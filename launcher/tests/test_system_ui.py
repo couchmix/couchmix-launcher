@@ -55,7 +55,7 @@ class Screens(Driver, unittest.TestCase):
         return {"key": PRO.lower(), "slot": 0, "name": "Pro Controller", "battery": None, "has_home": True,
                 "silent": False, "layout": "nintendo", **kw}
 
-    def ready(self, launch_seconds=0.2, system=True, tv=None):
+    def ready(self, launch_seconds=0.2, system=True, tv=None, viewer_active=None):
         """The launcher on home, the design seed's library in, the Pro
         Controller connected as player 1, couchmix-system's TV known
         (design_tv's four modes, or the recorded tv)."""
@@ -75,7 +75,8 @@ class Screens(Driver, unittest.TestCase):
         if system:
             self.sys = System(self.tmp, self.sock, tv=tv or "samsung-4k30", outs=None if tv else design_tv())
             self.addCleanup(self.sys.close)
-        la = self.launcher(bt_socket=self.bt.path, system_socket=self.sys.path if system else None)
+        la = self.launcher(bt_socket=self.bt.path, system_socket=self.sys.path if system else None,
+                           viewer_active=viewer_active)
         self.input({"event": "pads", "pads": [self.pro()]})
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.bt.up and la.bt_pads
                                   and la.look() == "content" and (not system or la.output() and la.sys_info),
@@ -700,6 +701,19 @@ class Screens(Driver, unittest.TestCase):
         self.assertEqual((la.sleep, la.row_index()), ("awake", 0))
         self.assertIn(clock.property("text"), (before, time.strftime("%-I:%M %p")), "the clock caught up")
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "Breakout is ready to play."))
+
+    def test_viewer_active_pauses_ambient_animations(self):
+        """With --viewer-active, ambient animations pause when no browser viewer
+        is connected and resume as soon as the marker appears."""
+        marker = os.path.join(self.tmp, "viewer", "connected")
+        self.ready(viewer_active=marker)
+        self.assertFalse(self.backend.viewer_active_)
+        self.pump(timeout=0.3)
+        self.assertNotIn("focusPulse", self.backend.anims)
+        open(marker, "wb").close()
+        self.assertTrue(self.pump(lambda: self.backend.viewer_active_ and "focusPulse" in self.backend.anims, timeout=3))
+        os.unlink(marker)
+        self.assertTrue(self.pump(lambda: not self.backend.viewer_active_ and "focusPulse" not in self.backend.anims, timeout=3))
 
 
 if __name__ == "__main__":

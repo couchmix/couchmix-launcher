@@ -267,6 +267,30 @@ http.client.HTTPConnection = viewer_connection
         self.assertEqual(await status(), {"connected": False})
         self.assertEqual(await claim(), {"open": True})
 
+    async def test_active_marker_tracks_connected_tabs(self):
+        from viewer_server import application
+        active_file = self.root / "viewer" / "connected"
+        active_file.parent.mkdir(parents=True)
+        active_file.touch()  # Stale marker from an earlier crash must clear on startup.
+        app = application(self.root, self.rfb_port, self.root / "sock", key_file=self.key_file, active_file=active_file)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        origin = f"http://{client.host}:{client.port}"
+        self.assertFalse(active_file.exists())
+        async with client.ws_connect("/ws/viewer", origin=origin, protocols=self.protocols) as first:
+            self.assertTrue((await first.receive_json())["active"])
+            self.assertTrue(active_file.exists())
+            async with client.ws_connect("/ws/viewer", origin=origin, protocols=self.protocols) as second:
+                self.assertFalse((await second.receive_json())["active"])
+                self.assertTrue(active_file.exists())
+            self.assertTrue(active_file.exists())
+        for _ in range(100):
+            if not active_file.exists():
+                break
+            await asyncio.sleep(.01)
+        self.assertFalse(active_file.exists())
+
     async def test_host_and_browser_have_separate_authority(self):
         from aiohttp import WSServerHandshakeError
         for key in (None, self.keys["host"]):

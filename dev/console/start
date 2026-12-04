@@ -68,6 +68,7 @@ for _ in $(seq 100); do
   [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && break
   sleep 0.05
 done
+mkdir -p "$XDG_RUNTIME_DIR/viewer"
 service viewer python3 "$HOME/couchmix-dev/viewer_server.py" --listen 0.0.0.0 --port 5901 \
   --rfb-port 5902 --novnc /usr/local/share/novnc --cli /usr/local/bin/couchmix.pyz
 service supervisor env COUCHMIX_DEV_START_PID="$$" python3 "$HOME/couchmix-console/supervisor/couchmix_supervisor.py" \
@@ -129,7 +130,8 @@ fi
 service system env PATH="$HOME/couchmix-system/sim/bin:$PATH" PYTHONPATH="$HOME/couchmix-system" \
   python3 -m couchmix_system --power-dry-run --runner-stamp "$HOME/couchmix-runner.stamp" "$@"
 service launcher env PYTHONPATH="$HOME/couchmix-launcher" QT_QPA_PLATFORM=wayland \
-  QT_WAYLAND_DISABLE_WINDOWDECORATION=1 python3 -m couchmix_launcher
+  QT_WAYLAND_DISABLE_WINDOWDECORATION=1 python3 -m couchmix_launcher \
+  --viewer-active "$XDG_RUNTIME_DIR/viewer/connected"
 
 echo "couchmix-dev: up at $MODE; browser TV on port 5901"
 # labwc gone means no console: stop the rest and let the container end.

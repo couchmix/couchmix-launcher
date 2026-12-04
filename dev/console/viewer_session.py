@@ -21,8 +21,9 @@ async def finish_on_eof(*streams):
 
 
 class ViewerSession:
-    def __init__(self, owner_file):
+    def __init__(self, owner_file, active_file=None):
         self.owner_file = owner_file
+        self.active_file = active_file
         try:
             self.resume = owner_file.read_text().strip()
         except FileNotFoundError:
@@ -48,6 +49,19 @@ class ViewerSession:
         self.listeners = set()
         self.reload_until = 0.0
         self.reload_requested = False
+        self._sync_active()
+
+    def _sync_active(self):
+        if self.active_file is None:
+            return
+        try:
+            if self.tabs:
+                self.active_file.parent.mkdir(parents=True, exist_ok=True)
+                self.active_file.touch()
+            else:
+                self.active_file.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     async def status(self, request):
         return web.json_response({"connected": bool(self.tabs)}, headers={"Cache-Control": "no-store"})
@@ -106,6 +120,8 @@ class ViewerSession:
         if self.promotion:
             self.promotion.cancel()
             await asyncio.gather(self.promotion, return_exceptions=True)
+        self.tabs.clear()
+        self._sync_active()
 
     async def viewer(self, request):
         ws = web.WebSocketResponse(max_msg_size=256, heartbeat=15, protocols=("couchmix",))
@@ -114,6 +130,7 @@ class ViewerSession:
         try:
             async with self.tab_lock:
                 self.tabs[ws] = updates
+                self._sync_active()
                 self.open_until = 0
                 resume = request.query.get("resume")
                 returning = resume and resume == self.resume
@@ -155,6 +172,7 @@ class ViewerSession:
         finally:
             async with self.tab_lock:
                 self.tabs.pop(ws, None)
+                self._sync_active()
                 if self.rejoining is ws:
                     self.rejoining = None
                 if self.active is ws:
@@ -362,8 +380,8 @@ def valid_snapshot(events):
 SESSION = web.AppKey("viewer_session", ViewerSession)
 
 
-def register(app, owner_file):
-    session = app[SESSION] = ViewerSession(owner_file)
+def register(app, owner_file, active_file=None):
+    session = app[SESSION] = ViewerSession(owner_file, active_file=active_file)
     app.on_cleanup.append(session.cleanup)
     app.router.add_get("/api/viewer", session.status)
     app.router.add_get("/ws/viewer", session.viewer)

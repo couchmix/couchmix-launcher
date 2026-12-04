@@ -647,5 +647,29 @@ class Simulator(unittest.TestCase):
                     self.assertTrue(json.loads(output.getvalue())["ok"])
 
 
+    def test_up_reports_and_configures_idle_timeout(self):
+        with patch.object(cli, "make_target", return_value=self.sim), patch.object(cli, "open_viewer"), \
+                redirect_stdout(io.StringIO()) as out:
+            cli.main(["up", "--target", "sim", "--no-open"])
+        self.assertIn("60 idle minutes", out.getvalue())
+        self.assertIn("down --target sim", out.getvalue())
+        with patch.object(cli, "make_target", return_value=self.sim), patch.object(cli, "open_viewer"), \
+                patch.object(cli, "Agent") as make_agent, redirect_stdout(io.StringIO()) as out:
+            make_agent.return_value.sup.return_value = {"ok": True, "accepted": True}
+            cli.main(["up", "--target", "sim", "--no-open", "--idle-timeout", "15"])
+            make_agent.return_value.sup.assert_called_once_with("sim_idle_stop", seconds=15 * 60)
+            self.assertIn("15 idle minutes", out.getvalue())
+        with patch.object(cli, "make_target", return_value=self.sim), patch.object(cli, "open_viewer"), \
+                patch.object(cli, "Agent") as make_agent, redirect_stdout(io.StringIO()) as out:
+            make_agent.return_value.sup.return_value = {"ok": True, "accepted": True}
+            cli.main(["up", "--target", "sim", "--no-open", "--idle-timeout", "0"])
+            make_agent.return_value.sup.assert_called_once_with("sim_idle_stop", seconds=0)
+            self.assertIn("stay running", out.getvalue())
+        with patch.object(cli, "make_target", return_value=self.sim), patch.dict(os.environ, COUCHMIX_IDLE_TIMEOUT="-5"):
+            with self.assertRaises(SystemExit) as bad:
+                cli.main(["up", "--target", "sim", "--no-open"])
+            self.assertEqual(bad.exception.code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

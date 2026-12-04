@@ -163,7 +163,7 @@ Item {
             // is drawn then, and nothing should wake.
             Timer {
                 id: minute
-                running: (root.screens || root.look === "launching") && !root.frozen && !root.asleep
+                running: (root.screens || root.look === "launching") && !root.frozen && !root.asleep && backend.viewerActive
                 repeat: true  // a new interval each time: to the next minute
                 onTriggered: clock.tick()
                 onRunningChanged: if (running) clock.tick()

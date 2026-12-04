@@ -832,6 +832,23 @@ class SimIdleStop(Base):
         self.assertEqual(self.ended(mark)["reason"], "quit")
         self.assertFalse(self.c.call("sim_idle_stop", seconds=0, dev_session=session)["accepted"])
 
+    def test_base_idle_stop_arms_without_dev_session_and_respects_retain(self):
+        # Hold the simulator open with a retaining client while a short base
+        # timeout is armed; once that client disconnects, the idle timer fires.
+        retainer = self.sup.client()
+        self.assertTrue(retainer.call("status", retain_sim=True)["ok"])
+        self.assertTrue(self.c.call("sim_idle_stop", seconds=0.3)["accepted"])
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.start_shell.wait(timeout=1.2)
+        # Disabling with seconds=0 keeps the simulator up even after the retainer leaves.
+        self.assertTrue(self.c.call("sim_idle_stop", seconds=0)["accepted"])
+        retainer.close()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.start_shell.wait(timeout=1.2)
+        # Re-arming without dev_session stops the idle simulator automatically.
+        self.assertTrue(self.c.call("sim_idle_stop", seconds=0.2)["accepted"])
+        self.assertEqual(self.start_shell.wait(timeout=4), -signal.SIGTERM)
+
 
 if __name__ == "__main__":
     unittest.main()

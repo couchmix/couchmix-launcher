@@ -134,18 +134,19 @@ the TV and the simulator, or `c` for the runtime checks. Press `o` to open
 the simulator's TV window, including after starting with `--no-open`. On a
 hardware TV, `o` opens the loopback viewer configured with `--viewer-port`.
 `q` or Ctrl-C in a local simulator dev session asks the game to quit and waits for its
-final save. The simulator stays warm for 25 idle minutes by default. Run
-`couchmix down --target sim` to stop it. Use
+final save. The simulator stays warm for 60 idle minutes (1 hour) by default, whether started
+by `couchmix up` or `couchmix dev`. Run `couchmix down --target sim` to stop it now. Use
 `couchmix dev --target sim --ephemeral` to also stop the VM on exit or when
 switching away from the simulator. The named volume keeps carts, saves and logs.
-To change the warm restart window, use `couchmix dev --target sim --idle-timeout 15`.
-Set the timeout to 0 to keep the simulator running indefinitely. Using another CLI command
-that retains the simulator cancels the timer. Games, downloads and pack
-transfers pause an armed timer. A full idle interval starts when they finish. Leaving a
-browser TV open on the idle launcher lets the timer expire. Concurrent dev
-sessions keep the VM awake.
-A dev session on a paired LAN simulator clears its idle timer. Stop that
-simulator from its host with `couchmix down --target sim`.
+To change the idle shutdown window, pass `--idle-timeout MINUTES` to `couchmix up` or
+`couchmix dev` (for example `couchmix up --target sim --idle-timeout 15`) or set
+`COUCHMIX_IDLE_TIMEOUT`. Set the timeout to 0 to keep the simulator running indefinitely.
+Games, downloads, pack transfers and active dev sessions pause the idle timer; a full idle
+interval starts again when they finish. Leaving a browser TV open on the idle launcher lets
+the timer expire, and closing the browser pauses launcher animations so the idle VM uses
+minimal CPU.
+A dev session on a paired LAN simulator pauses the simulator's idle timer while connected.
+Stop that simulator from its host with `couchmix down --target sim`.
 From another terminal, `couchmix input --pad 1 A right:500ms`
 exercises the input service on the selected console.
 

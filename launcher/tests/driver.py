@@ -50,14 +50,15 @@ class Driver:
            "has_home": True, "silent": False}
     shots = os.environ.get("COUCHMIX_SCREENS")
 
-    def launcher(self, bt_socket=None, system_socket=None, state=None, before_show=None, power=False):
+    def launcher(self, bt_socket=None, system_socket=None, state=None, before_show=None, power=False, viewer_active=None):
         """before_show: called with the backend once it's built, before
         the window is shown (so before its first expose). power: watch the
         power button as the real launcher does (patch backend.PowerButton)."""
         args = types.SimpleNamespace(
             socket=self.sock, input_socket=os.path.join(self.tmp, "no-input.sock"),
             bt_socket=bt_socket or os.path.join(self.tmp, "no-bt.sock"), results=self.tmp,
-            system_socket=system_socket or os.path.join(self.tmp, "no-system.sock"), state=state, boot_mark=None)
+            system_socket=system_socket or os.path.join(self.tmp, "no-system.sock"), state=state, boot_mark=None,
+            viewer_active=viewer_active)
         del WARNINGS[:]
         log = Log(self.tmp)
         self.addCleanup(log.close)  # after close_launcher's: cleanups run last first

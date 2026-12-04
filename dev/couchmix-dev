@@ -38,6 +38,7 @@ DEFAULT_CONSOLE = "couchmix@couchmix.local"
 CONTAINER = os.environ.get("COUCHMIX_DEV_CONTAINER", "couchmix-dev")
 VOLUME = os.environ.get("COUCHMIX_DEV_VOLUME", "couchmix-dev-state")
 CART_EXT = ".cmx"
+DEFAULT_IDLE_TIMEOUT = 60  # minutes before an idle local simulator powers off
 LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
 PREPARE_WAIT = 120.0  # only an acknowledged new dev archive's preparation
 RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
@@ -184,6 +185,12 @@ class Sim(LocalSimulator):
                     self.viewer_ready()
                 return
         if started:
+            delay, explicit = resolve_idle_timeout(None)
+            if explicit:
+                with closing(Agent(self)) as agent:
+                    reply = agent.sup("sim_idle_stop", seconds=delay * 60)
+                if not reply.get("ok"):
+                    raise Fail(refusal(reply))
             interactive = sys.stdin.isatty() and sys.stdout.isatty()
             announce_sim_viewer(self.port, no_open=not (open_browser and interactive), stream=sys.stderr,
                                 keys=getattr(self, "viewer_keys", None))
@@ -1610,11 +1617,32 @@ def announce_lan_pairing(bind, port):
         say(f"  {COMMAND} pair --console {addr}{port_flag}")
 
 
+def resolve_idle_timeout(value=None):
+    source = "--idle-timeout"
+    explicit = value is not None
+    if not explicit:
+        raw = os.environ.get("COUCHMIX_IDLE_TIMEOUT", "").strip()
+        if not raw:
+            return DEFAULT_IDLE_TIMEOUT, False
+        source = "COUCHMIX_IDLE_TIMEOUT"
+        try:
+            value = float(raw)
+        except ValueError:
+            raise Fail(f"{source} must be a nonnegative, finite number of minutes") from None
+        explicit = True
+    if not (value >= 0 and math.isfinite(value * 60)):
+        raise Fail(f"{source} must be a nonnegative, finite number of minutes")
+    return value, explicit
+
+
 def cmd_up(args, target, project):
     lan, bind = getattr(args, "lan", None), getattr(args, "lan_bind", None)
+    raw_idle = getattr(args, "idle_timeout", None)
     if isinstance(target, Console):
         if lan is not None or bind is not None:
             raise Fail(f"Run {COMMAND} up --target sim on the simulator host to configure LAN access.")
+        if raw_idle is not None:
+            raise Fail(f"Run {COMMAND} up --target sim on the simulator host to configure idle shutdown.")
         target.ready()
         agent = Agent(target)
         try:
@@ -1627,16 +1655,33 @@ def cmd_up(args, target, project):
         else:
             say(status + " (a hardware console starts at boot; console/pi/deploy.sh updates it)")
         return
+    delay, explicit_delay = resolve_idle_timeout(raw_idle)
     dev_modules()
     from kit.progress import BootstrapProgress
     with target.lifecycle(wait=True), BootstrapProgress(None) as progress:
         token = bootstrap_display.set(progress)
         try:
-            target.up(getattr(args, "mode", None), progress=progress, lan=lan, lan_bind=bind)
+            started = target.up(getattr(args, "mode", None), progress=progress, lan=lan, lan_bind=bind)
             progress.done(2)
         finally:
             bootstrap_display.reset(token)
+    accepted = True
+    if explicit_delay:
+        with closing(Agent(target)) as agent:
+            reply = agent.sup("sim_idle_stop", seconds=delay * 60)
+        if not reply.get("ok"):
+            raise Fail(refusal(reply))
+        accepted = bool(reply.get("accepted"))
     announce_sim_viewer(target.port, getattr(args, "no_open", False), keys=getattr(target, "viewer_keys", None))
+    if not accepted:
+        say(f"Simulator is in use by a dev session. Run {COMMAND} down --target sim to stop it.")
+    elif explicit_delay or started:
+        if delay:
+            say(f"Simulator will stop after {delay:g} idle minutes. Run {COMMAND} down --target sim to stop it now.")
+        else:
+            say(f"Simulator will stay running until stopped. Run {COMMAND} down --target sim to stop it.")
+    else:
+        say(f"Run {COMMAND} down --target sim to stop it.")
     if target.lan:
         announce_lan_pairing(target.lan_bind, target.pair_port)
 
@@ -1735,8 +1780,8 @@ def cmd_dev(args):
     if not project:
         raise Fail(f"No {PROJECT_FILE} here or above. Open your game directory and run {COMMAND} init, "
                    f"then {COMMAND} dev.")
-    if args.idle_timeout is not None and not (args.idle_timeout >= 0 and math.isfinite(args.idle_timeout * 60)):
-        raise Fail("--idle-timeout must be a nonnegative, finite number of minutes")
+    if not getattr(args, "ephemeral", False):
+        resolve_idle_timeout(args.idle_timeout)
     target = dev_target(args, project)
     captures = set()
     try:
@@ -1973,15 +2018,13 @@ def finish_dev_game(cleanup, project, agent):
 
 def finish_dev_sim(args, target, project, agent):
     immediate = getattr(args, "ephemeral", False)
-    delay = getattr(args, "idle_timeout", None)
+    delay = 0 if immediate else resolve_idle_timeout(getattr(args, "idle_timeout", None))[0]
     # Ctrl-C reaches msb in the foreground process group. Reconnect to
     # observe the final save, then check ownership under the lifecycle lock
     # before an immediate stop can race a new 'couchmix up'.
     with closing(Agent(target)) as cleanup:
         if agent.dev_launch_attempted:
             finish_dev_game(cleanup, project, agent)
-        if delay is None and not immediate:
-            delay = 25
         if not (immediate or delay):
             if cleanup.sup("status").get("state") == "idle":
                 say_quiet(f"Simulator is idling for fast restarts. Run {COMMAND} down --target sim to stop it.")
@@ -4402,6 +4445,8 @@ def main(argv=None):
     s.add_argument("--lan", action=argparse.BooleanOptionalAction, default=None,
                    help="publish simulator pairing and SSH on the LAN (default off on first start)")
     s.add_argument("--lan-bind", metavar="ADDR", help="bind pairing and SSH to this IP address (implies --lan)")
+    s.add_argument("--idle-timeout", type=float, metavar="MINUTES",
+                   help="stop the idle simulator after this many minutes (default: 60, 0 keeps it running; also COUCHMIX_IDLE_TIMEOUT)")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--mode", help="the output, WxH (default 1920x1080, the Pi's)")
     s.set_defaults(fn=cmd_up)
@@ -4412,7 +4457,8 @@ def main(argv=None):
     s = sub.add_parser("dev", parents=[common], help="start the sim or paired TV and watch the project with logs and stats")
     power = s.add_mutually_exclusive_group()
     power.add_argument("--ephemeral", action="store_true", help="stop the simulator when leaving its dev session (keeps saves)")
-    power.add_argument("--idle-timeout", type=float, metavar="MINUTES", help="stop the idle simulator this many minutes after leaving (default: 25, 0 keeps it running)")
+    power.add_argument("--idle-timeout", type=float, metavar="MINUTES",
+                       help="stop the idle simulator this many minutes after leaving (default: 60, 0 keeps it running; also COUCHMIX_IDLE_TIMEOUT)")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--mode", help="simulator output size, WxH (default 1920x1080)")
     s.add_argument("--viewer-port", type=int, help="send build events to the viewer on this loopback port")

@@ -78,7 +78,7 @@ Item {
             }
 
             SequentialAnimation {
-                running: launching.shown && !root.frozen
+                running: launching.shown && !root.frozen && backend.viewerActive
                 loops: Animation.Infinite
                 onRunningChanged: backend.anim("progress", running)
                 XAnimator { target: sweep; from: 0; to: track.width - sweep.width; duration: 900; easing.type: Easing.InOutSine }

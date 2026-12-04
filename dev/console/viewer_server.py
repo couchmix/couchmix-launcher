@@ -170,7 +170,7 @@ RFB_PORT = web.AppKey("rfb_port", int)
 INPUT_SOCKET = web.AppKey("input_socket", Path)
 
 
-def application(novnc, rfb_port, input_socket, cli_path=DEFAULT_CLI, *, key_file=None):
+def application(novnc, rfb_port, input_socket, cli_path=DEFAULT_CLI, *, key_file=None, active_file=None):
     app = web.Application(middlewares=[loopback_origin])
     key_file = key_file or Path.home() / "couchmix/.viewer-keys"
     app[KEYS] = viewer_keys(key_file)
@@ -206,7 +206,7 @@ def application(novnc, rfb_port, input_socket, cli_path=DEFAULT_CLI, *, key_file
     app.router.add_get("/ws/video", video)
     app.router.add_get("/ws/pads", pads)
     app.router.add_get("/ws/audio", audio)
-    register_session(app, key_file.with_suffix(".owner"))
+    register_session(app, key_file.with_suffix(".owner"), active_file=active_file)
     register_controls(app, cli_path)
     return app
 
@@ -221,7 +221,8 @@ if __name__ == "__main__":
                         help="path to the guest's couchmix.pyz or couchmix-dev")
     args = parser.parse_args()
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
-    app = application(args.novnc, args.rfb_port, runtime / "couchmix-input.sock", args.cli)
+    app = application(args.novnc, args.rfb_port, runtime / "couchmix-input.sock", args.cli,
+                      active_file=runtime / "viewer/connected")
     if sys.stdout.isatty():
         print(f'Open http://127.0.0.1:{args.port}/#access={app[KEYS]["browser"]}', flush=True)
     web.run_app(app, host=args.listen, port=args.port, shutdown_timeout=1, access_log=None)

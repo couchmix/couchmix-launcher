@@ -69,6 +69,8 @@ def parse_args(argv=None):
     p.add_argument("--boot-mark", default=os.path.join(rt, "couchmix-whos-playing"),
                    help="made once Who's playing has come up; the runtime directory empties at boot")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
+    p.add_argument("--viewer-active", default=None,
+                   help="marker file present while a simulator browser viewer is connected")
     p.add_argument("--windowed", action="store_true")
     p.add_argument("--size", default="1280x720", help="window size with --windowed")
     return p.parse_args(argv)

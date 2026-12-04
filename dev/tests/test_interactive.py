@@ -449,7 +449,7 @@ while not (state / "finish").exists():
                     with self.assertRaises(KeyboardInterrupt), cli.dev_agent(args, sim, Mock()):
                         raise KeyboardInterrupt
                 self.assertEqual(sim.down.call_count, int(ephemeral and accepted))
-                self.assertEqual(make_agent.return_value.sup.call_args.kwargs["seconds"], 0 if ephemeral else (delay or 25) * 60)
+                self.assertEqual(make_agent.return_value.sup.call_args.kwargs["seconds"], 0 if ephemeral else (delay or 60) * 60)
 
     @unittest.skipUnless(hasattr(signal, "SIGHUP"), "terminal hangup is a POSIX signal")
     def test_terminal_hangup_arms_default_idle_shutdown(self):
@@ -469,8 +469,18 @@ while not (state / "finish").exists():
             self.assertEqual(stopped.exception.code, 130)
             call = make_agent.return_value.sup.call_args
             self.assertEqual(call.args, ("sim_idle_stop",))
-            self.assertEqual(call.kwargs["seconds"], 25 * 60)
+            self.assertEqual(call.kwargs["seconds"], 60 * 60)
         self.assertEqual(signal.getsignal(signal.SIGHUP), original)
+
+    def test_env_idle_timeout_configures_dev_sim(self):
+        cli = load_tool()
+        sim = Mock(spec=cli.Sim)
+        sim.lifecycle.return_value = contextlib.nullcontext()
+        with patch.dict(os.environ, COUCHMIX_IDLE_TIMEOUT="15"), patch.object(cli, "Agent") as make_agent:
+            make_agent.return_value.sup.side_effect = [{"ok": True}, {"ok": True, "accepted": True}]
+            with self.assertRaises(KeyboardInterrupt), cli.dev_agent(argparse.Namespace(idle_timeout=None, ephemeral=False), sim, Mock()):
+                raise KeyboardInterrupt
+        self.assertEqual(make_agent.return_value.sup.call_args.kwargs["seconds"], 15 * 60)
 
     def test_runtime_check_retains_simulator_before_build(self):
         cli = load_tool()
