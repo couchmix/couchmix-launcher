@@ -558,8 +558,10 @@ class Simulator(unittest.TestCase):
         args = argparse.Namespace(console=None, target=None)
         store = {"consoles": {}, "default": None}
         with patch.object(cli, "load_consoles", return_value=store), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+                patch.object(cli, "discover", return_value=([], [], cli.new_report())):
+            self.assertIsInstance(cli.dev_target(args, project), cli.Sim)  # nothing on the network
+        with patch.object(cli, "load_consoles", return_value=store), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
-            self.assertIsInstance(cli.dev_target(args, project), cli.Sim)
             args.target, args.console = None, "existing-tv"
             self.assertIsInstance(cli.dev_target(args, project), cli.Console)
         with patch.object(cli, "load_consoles", return_value=store), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \

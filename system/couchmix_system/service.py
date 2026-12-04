@@ -42,11 +42,12 @@ whenever something in them changes:
                  "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
                  "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
                  "denied" | "no_timedatectl" | "not_set" | "failed", "gave_up": bool},
-   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "extras", "error", "user", "host",
+   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "system", "system_how", "extras",
+               "error", "user", "host",
                "pair": {"listening": bool, "port": 7979, "error": null | "port_busy" | ...,
                         "pending": null | {"code", "fingerprint", "comment", "name", "peer", "for_s"},
-                        "last": null | {"result": "added|declined|expired|write_failed",
-                                        "fingerprint", "comment", "added"}}},
+                        "last": null | {"result": "added|declined|expired|write_failed|card",
+                                        "fingerprint", "comment", "name", "added", "n"}}},
    "identity": {"id": "21a43c32dcb2" | null, "name": "couchmix.local",
                 "addresses": ["192.168.1.20", "fd00::20", ...]}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
@@ -87,17 +88,22 @@ whenever something in them changes:
   dark TV.
   devmode (devmode.py): developer mode, and pairing: while
   it's on, a listener on TCP 7979 for couchmix-dev pair, and pending is
-  the "Allow this computer?" prompt the launcher puts over whatever is up,
-  with the code the person reads to their computer.
+  the "Allow this computer?" prompt the launcher puts over whatever is up
+  (the first-time setup's screens too), with the code the person reads to
+  their computer. system: sudo for the console's user (from the card's
+  couchmix-system-dev, a console from before the tiers, or setup.sh);
+  last "card": a computer paired from the card (couchmix prepare-card),
+  which the launcher says in a toast.
   identity: what this console is known by. id: info.console_id (a hash of
   the machine-id, null before there is one); name: the mDNS host name
   avahi has (announce.py), else <hostname>.local; addresses: the network's
   (network.py), IPv4 first, no link-local or loopback.
 
 The mDNS record (announce.py): _couchmix._tcp on port 7979, always, every
-interface, with TXT txtvers=1, id=<id> and state=setup (the first-time
-setup's marker is there), dev (developer mode on and the pairing listener
-up) or off. Kept up to date as those change (sync_devmode).
+interface, with TXT txtvers=1, id=<id> and state=dev (developer mode on
+and the pairing listener up, first-time setup or not), setup (the
+first-time setup's marker is there, and no pairing) or off. Kept up to
+date as those change (sync_devmode).
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "status"}                     -> the whole state, as in the "system" event
@@ -456,7 +462,7 @@ class Service:
             keys_path=getattr(args, "devmode_keys", None),
             sim=getattr(args, "devmode_sim", False), ssh_port=getattr(args, "devmode_ssh_port", 22),
             host_key=getattr(args, "devmode_host_key", None) or devmode.HOST_KEY,
-            console_id=self.console_id, in_setup=self.setup_wanted,
+            console_id=self.console_id,
             groups=getattr(args, "devmode_groups", None))  # the sudo group's members: tests only
         # The mDNS record: always up, from start to close.
         self.announcer = announcer if announcer is not None else self.make_announcer(port)
@@ -502,12 +508,13 @@ class Service:
         return self.cid
 
     def announced(self):
-        """The record's state: setup while the first-time setup runs, dev
-        while a computer can pair, else off."""
-        if self.setup_wanted():
-            return "setup"
+        """The record's state: dev while a computer can pair (the
+        first-time setup's too: the prompt goes over its screens), else
+        setup while the first-time setup runs, else off."""
         if self.devmode.status.get("on") and self.devmode.listening:
             return "dev"
+        if self.setup_wanted():
+            return "setup"
         return "off"
 
     def sync_devmode(self):

@@ -1177,6 +1177,7 @@ class NetSetup:
             first = i if i < first else i - shown + 1 if i >= first + shown else first
         self.setup_first = first
         rows = []
+        wifi = (self.net or {}).get("wifi") or {}
         for k, (kind, x) in list(enumerate(items[:n]))[first:first + shown] + list(enumerate(items))[n:]:
             if kind == "later":
                 rows.append({"label": "Set up Wi-Fi later", "detail": "", "signal": -1, "lock": False,
@@ -1188,8 +1189,13 @@ class NetSetup:
                 rows.append({"label": "Wi-Fi country", "detail": x.get("name") or x.get("country") or "",
                              "signal": -1, "lock": False, "focused": k == i, "later": False, "plain": True})
             else:
-                rows.append({"label": x["ssid"], "detail": "Saved" if x["saved"] else "", "signal": signal_bars(
-                    x["signal"]), "lock": x["secure"], "focused": k == i, "later": False, "plain": False})
+                # Connected already (the card's couchmix-wifi.json, say),
+                # though not online yet: it's said, and the step goes on
+                # by itself once it is (on_net_state).
+                here = x["in_use"] and wifi.get("connected") and wifi.get("ssid") == x["ssid"]
+                rows.append({"label": x["ssid"], "detail": "Connected" if here else "Saved" if x["saved"] else "",
+                             "signal": signal_bars(x["signal"]), "lock": x["secure"], "focused": k == i,
+                             "later": False, "plain": False})
         net = self.net or {}
         if not self.system.up:
             status, tone = self.NO_SYSTEM, "bad"

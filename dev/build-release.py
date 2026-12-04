@@ -17,6 +17,9 @@ INDEX = {"application/vnd.oci.image.index.v1+json",
          "application/vnd.docker.distribution.manifest.list.v2+json"}
 MANIFEST = {"application/vnd.oci.image.manifest.v1+json",
             "application/vnd.docker.distribution.manifest.v2+json"}
+# couchmix new's starter: its sources, and the cart built from them.
+STARTER = {"kit/starter/src/main.c", "kit/starter/build.py", "kit/starter/.build-stamp",
+           "kit/starter/cart/manifest.json", "kit/starter/cart/bin/game"}
 
 
 def version(tag):
@@ -166,6 +169,8 @@ def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revis
         if ("kit/dev-console.json" not in app.namelist()
                 or json.loads(app.read("kit/dev-console.json")) != image):
             raise ValueError("CLI is missing the matching dev-console.json pin")
+        if not STARTER <= set(app.namelist()):
+            raise ValueError("CLI is missing couchmix new's starter project")
     for name in INSTALLERS:
         if (dist / name).read_bytes() != installer_bytes(name, tag, hashes["couchmix.pyz"], repository):
             raise ValueError(f"{name} does not install the verified CLI")

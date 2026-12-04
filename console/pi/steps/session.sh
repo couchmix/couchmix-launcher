@@ -71,8 +71,8 @@ step_user_units() {
   # On a development console the reboot fallback only logs until this file
   # is removed. A household console's reboots: couchmix-reboot@ stays up
   # within 5 minutes of boot, so a service broken at boot can't loop. On a
-  # console from the image it's developer mode's (its extras make it, and
-  # off takes it away).
+  # console from the image it's developer mode's system access's (its
+  # extras make it, and off takes it away).
   if live && ! image_console; then
     touch "$CM_HOME/.config/couchmix/reboot-dry-run"
   fi

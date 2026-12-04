@@ -31,6 +31,17 @@ import json, sys
 print(json.load(sys.stdin)["partitiontable"]["label"])'
 }
 
+# card_part -> the number of the image's own FAT partition, the one named
+# COUCHMIX (image/card-part.sh, on a board profile with CARD_MIB), or
+# nothing. With it, the root filesystem is partition 1, /boot in it.
+card_part() {
+  sfdisk -J "$IMG" | python3 -c '
+import json, sys
+for i, p in enumerate(json.load(sys.stdin)["partitiontable"]["partitions"], 1):
+    if p.get("name") == "COUCHMIX":
+        print(i)'
+}
+
 # loop VAR START SIZE [losetup options]: a loop device over those sectors
 # of the image, in $VAR. (Not $(loop ...): the list of devices to detach
 # would stay in the subshell.)

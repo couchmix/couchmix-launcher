@@ -3,15 +3,17 @@
 # filesystem booted in a container with systemd as PID 1, twice. Checks what
 # couchmix-firstboot does on the first boot (linger, its log), that it
 # disables itself and doesn't run on the second, that developer mode comes
-# on by default (SSH for keys only, with none yet, and sudo) and stays on,
+# on by default (SSH for keys only, with none yet, and no sudo: system
+# access only comes from the card) and stays on,
 # and that Raspberry Pi OS makes the per-device state the image leaves out.
 # Then the time zone: its never-chosen marker, and the polkit rule that lets
 # the console's user set it through timedated (and nothing else of
 # timedated's), as couchmix-system does. Then developer mode, on the image
 # as it is (check/devmode_boot.py): off, then on
-# from a key on the boot partition, a computer paired over the container
-# network (couchmix find and pair, allowed as the TV would), the
-# bench's extras, setup.sh run on it as deploy.sh does, and off. Then the reboot fallback, in
+# from the card's files on the boot partition (a key, system access, a
+# pairing secret and a Wi-Fi network), a computer paired over the container
+# network (couchmix find and pair, allowed as the TV would), system access's
+# extras, setup.sh run on it as deploy.sh does, and off. Then the reboot fallback, in
 # another: a launcher that keeps failing logs a reboot under the dev Pi's
 # dry-run file, and without it (the image's way) reboots the console. The
 # image file isn't written: the containers' changes go with them.
@@ -78,7 +80,14 @@ BOARD_FAMILY=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^B
 : "${BOARD:?the image's /etc/couchmix-release names no BOARD}"
 : "${BOARD_FAMILY:?the image's /etc/couchmix-release names no BOARD_FAMILY}"
 BOOT_DIR=/boot/firmware
-[ "$BOARD_FAMILY" = armbian-rk3588 ] && BOOT_DIR=/boot
+CARD_DIR=$BOOT_DIR
+if [ "$BOARD_FAMILY" = armbian-rk3588 ]; then
+  # /boot is ext4, in the root filesystem; the card's files go on the
+  # image's own FAT partition (image/card-part.sh), a directory here, as
+  # fstab is emptied.
+  BOOT_DIR=/boot
+  CARD_DIR=/boot/couchmix-card
+fi
 echo "== first boot ($BOARD, $BOARD_FAMILY)"
 # The container is privileged and shares the Docker VM's kernel: what
 # would change the VM rather than the container (swap on a loop device,
@@ -145,7 +154,8 @@ if [ "$BOARD_FAMILY" = rpi ]; then
 else
   check "the time zone the base OS's until it's looked up" 'readlink /etc/localtime | grep "/zoneinfo/"'
 fi
-check "sudo for couchmix (developer mode)" 'runuser -u couchmix -- sudo -n true'
+check "no sudo for couchmix (developer mode, without system access)" '! runuser -u couchmix -- sudo -n true &&
+   test ! -e /etc/sudoers.d/couchmix-dev'
 check "the user units there, couchmix.target wanting the five" \
   'u() { runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user "$@"; }
    for s in couchmix-supervisor couchmix-input couchmix-launcher couchmix-bt couchmix-system; do
@@ -156,10 +166,11 @@ check "labwc on the autologin tty starts couchmix.target" \
   'grep -q "systemctl --user start couchmix.target" /home/couchmix/.config/labwc/autostart &&
    grep -q couchmix-labwc /home/couchmix/.bash_profile &&
    cat /etc/systemd/system/getty@tty1.service.d/autologin.conf | grep -o "autologin couchmix"'
-check "developer mode on by default, without the extras" \
+check "developer mode on by default, without system access or the extras" \
   'test "$(systemctl is-enabled couchmix-devmode-boot.service)" = enabled &&
    python3 /usr/local/libexec/couchmix-devmode status | python3 -c "import json, sys; d = json.load(sys.stdin);
 assert d[\"on\"] and d[\"how\"] == \"default\" and d[\"extras\"][\"state\"] == \"none\" and d[\"locked\"] is None
+assert d[\"system\"] is False and d[\"system_how\"] is None
 assert d[\"user\"] == \"couchmix\", d"'
 
 echo "== second boot"
@@ -243,7 +254,7 @@ docker run --rm --privileged --platform linux/arm64 -v "$REPO":/repo:ro -v "$DIR
   couchmix-image-builder bash /repo/image/check/rootfs-tar.sh "$NAME" boot \
   | docker exec -i "$C" sh -c "mkdir -p ${BOOT_DIR}.stand-in && tar -xf - -C ${BOOT_DIR}.stand-in"
 python3 image/check/devmode_boot.py --container "$C" --network "$NET" --image "$TAG" --keys "$KEYS" --repo "$REPO" \
-  --boot-dir "$BOOT_DIR" || fails=$((fails + 1))
+  --boot-dir "$BOOT_DIR" --card-dir "$CARD_DIR" || fails=$((fails + 1))
 
 check_ic() {
   if [ "$2" = 0 ]; then echo "PASS $1${3:+: $3}"; else echo "FAIL $1${3:+: $3}"; fails=$((fails + 1)); fi

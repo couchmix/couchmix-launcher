@@ -11,7 +11,29 @@ Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64. Pre-release
 installers, the standalone CLI and the console image are published on GitHub
 Releases (starting with `v0.1.0-alpha.1`) and can also be assembled locally.
 
-With the CLI on PATH, initialize a game project and start the development loop:
+With the CLI on PATH, start a new game and play it:
+
+```sh
+couchmix new my-game
+cd my-game
+couchmix dev
+```
+
+`couchmix new [DIR]` (default `my-game`) writes a starter project into a new
+or empty directory: a small SDL3 game in C (`src/main.c`) where every
+connected controller is a player that moves, hops on A and changes colour on
+B, its `build.py`, and its cart (`cart/`) with the program already built for
+the console. The first `couchmix dev` plays it with no compiler installed.
+The project's `build` command is `python3 build.py`. It rebuilds
+`cart/bin/game` only once `src/` changes (`.build-stamp` records the
+sources it was built from), and then uses the first way it finds: a native
+compiler with SDL3 on Linux aarch64, an aarch64 cross compiler with SDL3 for
+arm64 on Linux, or Docker or Podman, where it makes a small Debian image with
+both the first time. The project's README says how to install each.
+`couchmix new --agents` also writes `AGENTS.md`, as `init --agents` does.
+
+For a game you already have, initialize a game project and start the
+development loop:
 
 ```sh
 cd my-game
@@ -22,16 +44,87 @@ couchmix dev
 `couchmix init --agents` writes a headless simulator playtest sequence in
 `AGENTS.md` (and refreshes the Couchmix section in an existing project).
 
+### First run on a TV
+
+From a blank microSD card to your game on the TV:
+
+1. **Flash** the Couchmix image for your board (Raspberry Pi 5 or ROCK 5C)
+   with Raspberry Pi Imager, balenaEtcher or `dd`. Take the card out and put
+   it back in, so the computer mounts its boot partition.
+2. **Prepare the card:**
+
+   ```sh
+   couchmix prepare-card --wifi "Home network"
+   ```
+
+   It finds the mounted Couchmix boot partition by its `couchmix-boot.txt`
+   (with several or none mounted it says so; name the folder to choose,
+   `couchmix prepare-card /Volumes/bootfs`), says what it will write and asks
+   first (`--yes` doesn't ask, and won't write a folder without
+   `couchmix-boot.txt`):
+   - `couchmix-dev.pub`: this computer's dedicated Couchmix SSH key, made
+     under `~/.config/couchmix-dev/` if it isn't there yet, as `couchmix pair`
+     makes it. The console adds it when it starts.
+   - `couchmix-dev.secret`: a one-time pairing secret. The console moves it
+     off the card at boot and wipes the card's copy.
+   - With `--wifi SSID`, `couchmix-wifi.json`: the console joins that network
+     at boot, then wipes the file. The password is asked for without echo and
+     never goes on a command line; leave it empty for an open network.
+     `--wifi-psk-stdin` reads it from standard input, for a script, and
+     `--wifi-hidden` is for a network that doesn't announce its name. Without
+     `--wifi`, plug in Ethernet or pick Wi-Fi in the console's first-time setup.
+   - With `--system`, an empty `couchmix-system-dev`: system access
+     (passwordless sudo) for working on Couchmix itself. Developer mode alone
+     is key-only SSH as the console's user, which is all a game needs.
+
+   A Raspberry Pi 5 card's boot partition and a ROCK 5C card's small
+   `COUCHMIX` partition are both FAT, so macOS, Linux and Windows all mount
+   them. A ROCK 5C card flashed before the `COUCHMIX` partition existed has
+   nowhere to put these files: flash it again, or pair with the code on the
+   TV (`couchmix pair`, or just `couchmix dev`, below).
+3. **Boot:** eject the card, put it in the console and turn it on.
+4. **Develop:** in your game's folder, run `couchmix dev`.
+
+With no console configured and no `--target`, `couchmix dev` looks for
+consoles on the network before it starts the simulator: about two seconds,
+or until the first console answers when there's a card to pair by. With
+nobody at the keyboard (a script, an agent) and no card it doesn't look,
+and starts the simulator at once. The console with your card proves it
+holds the card's secret (and this computer proves it does too), so it pairs
+with no code to type: its SSH host key is pinned as `couchmix pair` pins
+it, it becomes your default console, and the game plays on the TV. The
+first time a card's console hasn't come up yet, `couchmix dev` waits up to
+two minutes for it (Ctrl-C uses the simulator instead). A console that
+answers but won't take the card says why (for example, that it only pairs
+with a computer on its own network). The kit keeps each card it prepared, secret
+included and readable by you only, until its console pairs, for at most 30
+days; the console drops its copy once paired, when developer mode goes off,
+or after 30 days.
+
+Without a card, one console found that isn't paired is offered once:
+`Found Living room on your network. Play on the TV? [Y/n]`. Yes pairs with
+the six-digit code on the TV, then develops there (if that pairing doesn't
+work out, it says why and uses the simulator); no uses the simulator and is
+remembered for that console (`couchmix pair` still pairs with it). With
+several, `couchmix dev` lists them with the simulator to choose from. With
+nobody at the keyboard it uses the simulator. A console still in first-time
+setup pairs too, the TV asking over the setup screens, as long as its
+developer mode is on (it is from first boot); `couchmix find` says
+`finish_setup` for one that can't pair yet.
+
+### Everyday use
+
 Use `couchmix --version` to identify the installed kit, `couchmix upgrade`
 to install the latest stable release from the same GitHub repository, and
 `couchmix uninstall` to remove the installed CLI, PATH entry, caches, local
-simulator resources, and paired console config (pass `-y` / `--yes` to skip
-confirmation).
+simulator resources, paired console config and pending cards (pass `-y` /
+`--yes` to skip confirmation).
 
 The installers set up tab completion for detected shells. Open a new shell and
 type `couchmix ch` and press Tab to complete `check`. Type a space after
 `couchmix check --board` and press Tab to see the supported boards. `--console`, `use`, and `forget`
-also complete IDs and unique names from your locally paired consoles.
+also complete IDs and unique names from your locally paired consoles, and
+`prepare-card` completes folders.
 
 Run `couchmix completion --install bash` to enable completion for a specific
 shell. Supported shell names are `bash`, `zsh`, `fish`, and `powershell`.
@@ -54,9 +147,11 @@ first session will perform automatically. Run `couchmix doctor --install`
 to cache the runtime and image before working offline.
 Both modes leave the VM powered as they found it.
 
-With no TV configured, `couchmix dev` selects the local browser simulator
-on hosts with supported virtualization. On other hosts it looks for a hardware TV
-and offers to pair. On first run the simulator runtime and console image
+With no TV configured and none taken up on the network (see
+[First run on a TV](#first-run-on-a-tv)), `couchmix dev` selects the local
+browser simulator on hosts with supported virtualization. On other hosts it
+looks for a hardware TV and offers to pair (a prepared card's console pairs
+by itself there too). On first run the simulator runtime and console image
 download automatically. If the project defines a `build` command in
 `couchmix-dev.json`, the initial build runs in parallel while the simulator
 boots. The terminal shows transfer rates and build progress. The TV opens when
@@ -166,6 +261,13 @@ interrupted, rerun from the same checkout. The CLI rebuilds the game and
 resumes an identical upload or starts a draft for the changed assets.
 Abandoned drafts stay private. If another publisher wins the same catalog
 generation, rerun to merge that release before publishing.
+
+The starter project lives in `dev/kit/starter`, with its cart committed
+prebuilt. After changing its sources or build flags, run
+`python3 dev/build-starter.py` (it needs Podman or Docker) to rebuild
+`cart/bin/game` and its `.build-stamp` in a container and audit the cart, and
+commit them together; `dev/tests/test_new.py` fails while the stamp and the
+sources disagree.
 
 To try an unpublished kit, assemble the zipapp and render the installers:
 

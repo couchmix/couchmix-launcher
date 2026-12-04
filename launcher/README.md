@@ -169,9 +169,13 @@ node as the runner does).
 ## Developer mode
 
 Developer mode is on by default: a console turns it on at its first boot,
-and Settings can turn it off, where it then stays. It's SSH for computers
-on this network that you allow, with full control of the console, for
-making games.
+and Settings can turn it off, where it then stays. It's SSH, as the
+console's user, for computers on this network that you allow, for making
+games. It doesn't make that user root: system access (passwordless sudo
+and the bench's extras, for working on Couchmix itself) goes on only at
+boot, from an empty `couchmix-system-dev` file on the card's boot
+partition (`couchmix prepare-card --system` writes one), and goes when
+developer mode goes off. Nothing on the TV turns it on.
 
 **Pairing a computer.** On a computer on this network, `couchmix pair`
 asks the console over the network; there's no code to start. The TV puts
@@ -183,7 +187,17 @@ code against its own, and only then says to choose Allow. Only Allow,
 chosen on the TV, adds the computer's key: the focus starts on Don't
 allow, an A in the prompt's first moment isn't taken, and B is Don't
 allow. The prompt goes when couchmix-system stops saying it's pending
-(answered, or run out), and it wakes a dimmed screen.
+(answered, or run out), and it wakes a dimmed screen. It comes over the
+first-time setup's screens too (the pairing screen, the TV check, Wi-Fi
+and its password keyboard, Who's playing), the same way: a computer can
+pair as soon as the console is on the network.
+
+**Pairing from the card.** `couchmix prepare-card` writes the computer's
+key and a secret on the card's boot partition; at boot the key goes in
+and the secret is kept for couchmix-system, and `couchmix dev` proves it
+to the console. Nothing is asked on the TV: a toast says "Chris's
+MacBook is paired, from the card.", and About's Developer mode screen
+says the same under Last pairing.
 
 Settings > About's first row, Developer mode (saying On or Off), opens
 its screen; so does Home's Get started on a console with nothing
@@ -194,9 +208,15 @@ installed. The Developer mode screen, laid out as the pairing screen:
   screen's spinner.
 - **On:** "Ready. On a computer on this network, run:" and
   `couchmix pair`, big; SSH (`couchmix@couchmix.local`), the keys, how
-  the last pairing went, and whether the bench tools were enabled; Done, and Turn off, which asks first, on Cancel.
-- **Set up by setup.sh** (the dev Pi): "On, set up by setup.sh", and no
-  Turn off. Computers pair with it all the same.
+  the last pairing went, and System access: "On, from the card" (or "On,
+  kept from before the update", a console that had sudo from developer
+  mode before system access was its own), or "Off: couchmix prepare-card
+  --system", the command that gets it; Done, and Turn off, which asks
+  first, on Cancel, and says system access goes too.
+- **Set up by setup.sh** (the dev Pi, or a console whose user is in the
+  sudo group): "On, set up by setup.sh", and no Turn off, as before
+  (couchmix-system says system access is on there). Computers pair with
+  it all the same.
 
 With it on, Settings says so beside About ("Developer mode on"). About's
 facts start with how a computer finds the console: its Name on the
@@ -232,8 +252,11 @@ The first-time setup runs while couchmix-system says so (its marker,
 pairing screen (A is Next), the TV check ("Does this look right?": Keep, or
 the TV mode picker — skipped when the TV is already cleanly in its automatic
 1080p60 or 59.94 Hz mode), Wi-Fi (skipped when the console is online
-already, by cable or the Imager's settings; "Set up Wi-Fi later" is always
-the list's last row in view, and Up from the first network goes to it),
+already, by cable, the Imager's settings or the card's `couchmix-wifi.json`
+from `couchmix prepare-card --wifi`; a network that's connected but not
+online yet says Connected, and the step goes on by itself once it is;
+"Set up Wi-Fi later" is always the list's last row in view, and Up from
+the first network goes to it),
 and Who's playing (the profile form renaming the first profile), each with
 dynamic "Step N of M" in the top bar for the active steps. Home does
 nothing meanwhile. Saving Who's playing ends setup on home, and the marker

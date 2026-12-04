@@ -103,7 +103,7 @@ def _positional_spec(action, input_actions):
     elif action.dest == "actions":
         kind = "choices"
         choices = input_actions
-    elif action.dest == "src":
+    elif action.dest in ("src", "boot_dir", "directory"):
         kind = "dir"
     elif action.dest == "cart":
         kind = "file"

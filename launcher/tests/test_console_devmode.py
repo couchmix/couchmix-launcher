@@ -3,9 +3,11 @@
 (couchmix_launcher/devmode.py): About's Developer mode row and its Name,
 Address and Console ID, the Developer mode screen in each state (off,
 turning on, on, set up by setup.sh, not there at all), Turn off's
-question, and a computer's pairing prompt over every screen: on Don't
-allow, no A in its first moment, Allow and Don't allow (and B) answered
-with devmode_pair, gone when couchmix-system no longer has it pending.
+question, and a computer's pairing prompt over every screen (the
+first-time setup's too): on Don't allow, no A in its first moment, Allow
+and Don't allow (and B) answered with devmode_pair, gone when
+couchmix-system no longer has it pending. System access's row, and the
+toast for a computer paired from the card.
 And what's drawn from couchmix-system's state is cleaned first: long or
 control-character strings, wrong types. couchmix-system's side is faked:
 its state, as devmode.py and service.py in system/ send it. Standard
@@ -23,6 +25,8 @@ sys.path.insert(0, HERE)
 
 from couchmix_launcher import devmode  # noqa: E402
 from couchmix_launcher.console import NO_SYSTEM, safe  # noqa: E402
+from test_console_network import network  # noqa: E402
+from test_console_profiles import ONE, profiles_msg  # noqa: E402
 from test_console_settings import SystemBase, system_state  # noqa: E402
 
 FP = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
@@ -32,9 +36,13 @@ IDENTITY = {"id": ID, "name": "couchmix.local", "addresses": ["192.168.1.40", "f
 
 
 def dev(on=False, busy=None, locked=None, pair=None, available=True, keys=0, extras="none", error=None,
-        ssh=None):
+        ssh=None, system=None, system_how=None):
+    if system is None:  # as couchmix-system says it: a dev console's user can sudo anyway
+        system = bool(locked and locked != "sim")
+        system_how = system_how or (locked if system else None)
     return {"available": available, "on": on, "locked": locked, "busy": busy, "how": "default" if on else None,
             "ssh": ssh or ("active" if on else "inactive"), "keys": keys, "user": "couchmix", "host": "couchmix",
+            "system": system, "system_how": system_how,
             "extras": extras, "extras_error": None, "error": error,
             "pair": pair if pair is not None else listening(on)}
 
@@ -195,24 +203,26 @@ class Screen(DevBase):
         v = self.view()
         self.assertEqual((v["status"]["text"], v["status"]["icon"], v["buttons"]), ("Turning on...", "busy", []))
         self.press("confirm")  # nothing to press
-        self.state(on=True, keys=0, extras="installed")
+        self.state(on=True, keys=0)
         v = self.view()
         self.assertEqual((v["line"], v["command"]), (devmode.READY_LINE, "couchmix pair"))
         self.assertEqual(f"{v['line']} {v['command']}", "Ready. On a computer on this network, run: couchmix pair")
         self.assertEqual(v["rows"], [{"label": "SSH", "detail": "couchmix@couchmix.local", "tone": ""},
                                      {"label": "Keys", "detail": "None yet", "tone": "muted"},
-                                     {"label": "Bench tools", "detail": "Installed", "tone": ""}])
+                                     {"label": "System access", "detail": "Off: couchmix prepare-card --system",
+                                      "tone": "muted"}])
+        self.assertEqual(v["note"], "")
         self.assertEqual((v["buttons"], v["focus"]), (["Done", "Turn off"], 0))
         self.assertEqual(self.system.cmds().count("devmode_pair"), 0, "nothing asked of pairing")
 
     def test_on(self):
-        c = self.to_screen(on=True, keys=2, extras="installed",
+        c = self.to_screen(on=True, keys=2, extras="installed", system=True, system_how="card",
                            pair=listening(last={"result": "added", "fingerprint": FP, "comment": "me@mac",
                                                 "added": True}))
         v = self.view()
         self.assertEqual([(r["label"], r["detail"]) for r in v["rows"]],
                          [("SSH", "couchmix@couchmix.local"), ("Keys", "2"),
-                          ("Last pairing", "Allowed me@mac"), ("Bench tools", "Installed")])
+                          ("Last pairing", "Allowed me@mac"), ("System access", "On, from the card")])
         self.assertEqual((v["note"], v["status"]), ("", {}))
         for words in ("code", "Add a key", "New code"):
             self.assertNotIn(words, str(v["buttons"]))
@@ -227,13 +237,34 @@ class Screen(DevBase):
         self.state(on=True, ssh="failed")
         self.assertEqual(self.view()["rows"][0], {"label": "SSH", "detail": "Not running", "tone": "coral"})
 
-    def test_bench_tools_status(self):
-        """A console that's on by default has none, and doesn't say so."""
+    def test_system_access(self):
+        """Off on a console that's on by default, or turned on here; on, it
+        says where from. Nothing here turns it on."""
         self.to_screen(on=True)
-        self.assertNotIn("Bench tools", [r["label"] for r in self.view()["rows"]])
-        for x, words, tone in (("installed", "Installed", ""), ("failed", "Couldn't install", "coral")):
-            self.state(on=True, extras=x)
-            self.assertEqual(self.view()["rows"][-1], {"label": "Bench tools", "detail": words, "tone": tone})
+        self.assertEqual(self.view()["rows"][-1], {"label": "System access", "tone": "muted",
+                                                   "detail": "Off: couchmix prepare-card --system"})
+        self.assertEqual([label for label in self.view()["buttons"]], ["Done", "Turn off"])
+        for how, words in (("card", "On, from the card"), ("upgrade", "On, kept from before the update"),
+                           ("later", "On"), (None, "On")):
+            self.state(on=True, system=True, system_how=how, extras="installed")
+            v = self.view()
+            self.assertEqual(v["rows"][-1], {"label": "System access", "detail": words, "tone": ""}, how)
+            self.assertEqual(v["note"], "", "nothing to say how to get")
+        self.state(on=True, system=True, system_how="card", extras="failed")
+        self.assertEqual(self.view()["rows"][-1], {"label": "System access", "tone": "coral",
+                                                   "detail": "On, but not all of it installed"})
+        self.state(on=True, system="yes")
+        self.assertEqual(self.view()["rows"][-1]["detail"], devmode.SYSTEM_OFF, "only true is on")
+        self.state(on=True, locked="sudo group")
+        self.assertNotIn("System access", [r["label"] for r in self.view()["rows"]],
+                         "a dev console's screen as it was: its user can sudo anyway")
+
+    def test_no_full_control(self):
+        """It's for making games: nothing says it gives a computer the
+        whole console."""
+        self.to_screen()
+        self.assertNotIn("full control", self.view()["line"])
+        self.assertNotIn("sudo", self.view()["line"])
 
     def test_how_the_last_pairing_went(self):
         self.to_screen(on=True)
@@ -260,12 +291,16 @@ class Screen(DevBase):
         self.assertEqual((v["note"], v["tone"]), (devmode.ERRORS["port_busy"], "bad"))
 
     def test_turn_off_asks_first_on_cancel(self):
-        c = self.to_screen(on=True, keys=1, extras="installed")
+        c = self.to_screen(on=True, keys=1, extras="installed", system=True, system_how="card")
         self.press("right", "confirm")
         d = c.dialog_view()
         self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]),
                          ("Turn off developer mode?", "Turn off", "Cancel", "no"))
-        self.assertIn("keys, sudo", d["body"])
+        self.assertIn("keys are taken away, and system access too", d["body"])
+        self.state(on=True, keys=1)
+        self.assertEqual(c.dialog_view()["body"], "SSH stops and its keys are taken away. "
+                                                  "Computers pair again once it's back on.")
+        self.state(on=True, keys=1, extras="installed", system=True, system_how="card")
         self.press("confirm")  # Cancel
         self.assertEqual([m for m in self.sent("devmode") if "on" in m], [])
         self.press("confirm")  # Turn off again
@@ -280,7 +315,7 @@ class Screen(DevBase):
         c = self.to_screen(on=True, locked="setup.sh", keys=1)
         v = self.view()
         self.assertEqual(v["rows"][0], {"label": "Developer mode", "detail": "On, set up by setup.sh", "tone": ""})
-        self.assertNotIn("Bench tools", [r["label"] for r in v["rows"]], "setup.sh's own")
+        self.assertNotIn("System access", [r["label"] for r in v["rows"]], "as it was")
         self.assertEqual((v["buttons"], v["command"]), (["Done"], "couchmix pair"), "no Turn off")
         self.press("right", "confirm")
         self.assertEqual((c.screen, c.confirm), ("settings", None))
@@ -290,6 +325,7 @@ class Screen(DevBase):
         self.to_screen(on=True, locked="sim", pair={**listening(), "port": 7989})
         v = self.view()
         self.assertEqual(v["rows"][0]["detail"], "On (simulator LAN)")
+        self.assertNotIn("System access", [r["label"] for r in v["rows"]])
         self.assertEqual(v["buttons"], ["Done"])
         self.assertEqual(v["command"], "couchmix pair --console <simulator-host> --port 7989")
         self.asking(name="Halo", peer="")
@@ -480,7 +516,7 @@ class PairingPrompt(DevBase):
         self.assertEqual(self.dialog(), {})
 
     def test_a_refusal_is_only_logged(self):
-        c = self.to_screen(on=True)
+        c = self.to_screen(on=True, system=True, system_how="card")
         c.on_system({"reply_to": "devmode_pair", "ok": False, "error": "not_pending"})
         self.assertEqual(self.kinds("system_refused")[-1]["error"], "not_pending")
         self.assertEqual(self.view()["note"], "")
@@ -518,17 +554,117 @@ class PairingPrompt(DevBase):
         c.on_system({**system_state(), "devmode": {
             "available": "yes", "on": 1, "keys": True, "user": "u" * 100 + "\n", "host": ["x"],
             "extras": "rm -rf", "locked": {"x": 1}, "busy": "maybe", "error": "e" * 100,
+            "system": 1, "system_how": "\x1b[2J" + "x" * 50,
             "pair": {"listening": "yes", "port": "7979", "error": 3, "pending": None,
-                     "last": {"result": "added", "comment": "c" * 500, "fingerprint": 5, "added": "no"}}}})
+                     "last": {"result": "added", "comment": "c" * 500, "fingerprint": 5, "added": "no",
+                              "name": ["x"], "n": -1}}}})
         d = c.dev
         self.assertEqual((d["available"], d["on"], d["keys"], d["user"], d["host"], d["extras"], d["locked"],
-                          d["busy"], d["error"]),
-                         (False, False, 0, "u" * 32, "couchmix", "none", None, None, "e" * 30))
+                          d["busy"], d["error"], d["system"]),
+                         (False, False, 0, "u" * 32, "couchmix", "none", None, None, "e" * 30, False))
+        self.assertTrue(all(ch.isprintable() for ch in d["system_how"]) and len(d["system_how"]) <= 20)
         self.assertEqual(d["pair"], {"listening": False, "port": None, "error": None, "pending": None,
                                      "last": {"result": "added", "fingerprint": "", "comment": "c" * 100,
-                                              "added": True}})
+                                              "name": "", "added": True, "n": None}})
         self.assertEqual(devmode.clean_devmode("on", safe), {})
         self.assertEqual(devmode.clean_devmode({}, safe)["pair"], None)
+
+
+class DuringSetup(DevBase):
+    """The first-time setup: a computer can pair before it's done, and the
+    prompt holds as it does over any screen."""
+
+    def setup(self, online=False):
+        c = self.connect()
+        c.on_sup(profiles_msg(ONE))
+        self.sys(online=online)
+        self.assertEqual(c.screen, "pairing")
+        self.assertTrue(c.setup)
+        return c
+
+    def sys(self, online=False, pending=None, **d):
+        self.c.on_system({**system_state(), "network": network(in_use="Home" if online else None),
+                          "setup": {"wanted": True},
+                          "devmode": dev(on=True, pair=listening(pending=pending), **d), "identity": IDENTITY})
+
+    def test_over_each_of_its_screens(self):
+        c = self.setup()
+        steps = []
+        for step, code in (("pairing", "482913"), ("wifi", "111222"), ("wifipass", "123456"), ("profile", "654321")):
+            if step == "wifi":
+                c.setup_go("wifi")
+            elif step == "wifipass":
+                c.open_wifipass("Upstairs", "setup")
+            elif step == "profile":
+                c.setup_go("profile")
+            screen = c.screen
+            self.sys(pending=ask(code=code))  # a new request each time: its own code
+            d = self.dialog()
+            self.assertEqual((d["kind"], d["title"], d["focus"]), ("devpair", "Allow this computer?", "no"), step)
+            self.press("left", "confirm")  # its first moment: not taken
+            self.assertEqual(self.sent("devmode_pair")[len(steps):], [], step)
+            self.settle()
+            self.press("confirm")
+            steps.append(step)
+            self.assertEqual(self.sent("devmode_pair")[-1], {"cmd": "devmode_pair", "accept": True}, step)
+            self.assertEqual((c.screen, self.dialog()), (screen, {}), "the setup's screen, as it was")
+            self.sys()  # answered: couchmix-system no longer has it pending
+        self.assertTrue(c.setup, "still setting up")
+        self.assertEqual(c.wifi and c.wifi.get("kb") and c.wifi["kb"].text, "", "nothing typed by the presses")
+
+    def test_b_is_dont_allow_and_the_step_stays(self):
+        c = self.setup()
+        self.sys(pending=ask())
+        self.press("back")
+        self.assertEqual(self.sent("devmode_pair"), [{"cmd": "devmode_pair", "accept": False}])
+        self.assertEqual((c.screen, c.setup["step"]), ("pairing", "pairing"))
+
+    def test_it_wakes_a_dim_screen(self):
+        c = self.setup()
+        c.sleep = "dim"
+        self.sys(pending=ask())
+        self.assertEqual(c.sleep, "awake")
+        self.assertEqual(self.kinds("screen_wake")[-1]["source"], "devmode_pair")
+        self.assertEqual(self.dialog()["kind"], "devpair")
+
+
+class FromTheCard(DevBase):
+    """couchmix prepare-card's pairing: nothing to answer, only a toast."""
+
+    def card(self, n, name="Chris's MacBook"):
+        return listening(last={"result": "card", "fingerprint": "", "comment": "", "name": name, "added": True,
+                               "n": n})
+
+    def test_a_toast_each_time(self):
+        c = self.connect()
+        self.state(on=True)
+        self.state(on=True, pair=self.card(1))
+        self.assertEqual(c.toasts_said[-1], "Chris's MacBook is paired, from the card.")
+        self.assertEqual(self.dialog(), {}, "nothing to answer")
+        self.state(on=True, pair=self.card(1))
+        self.assertEqual(c.toasts_said.count("Chris's MacBook is paired, from the card."), 1, "the same one")
+        self.state(on=True, pair=self.card(2, name=""))
+        self.assertEqual(c.toasts_said[-1], "Your computer is paired, from the card.")
+        self.assertEqual(self.kinds("devmode_card_paired")[-1]["name"], "")
+
+    def test_not_the_one_there_already(self):
+        """A launcher started after it: the state's first news isn't."""
+        c = self.connect()
+        self.state(on=True, pair=self.card(4))
+        self.assertNotIn("from the card", " ".join(c.toasts_said))
+
+    def test_during_the_setup(self):
+        c = self.connect()
+        c.on_sup(profiles_msg(ONE))
+        base = {**system_state(), "network": network(in_use=None), "setup": {"wanted": True}}
+        c.on_system({**base, "devmode": dev(on=True)})
+        c.on_system({**base, "devmode": dev(on=True, pair=self.card(1, name="Lab"))})
+        self.assertEqual((c.screen, c.toasts_said[-1]), ("pairing", "Lab is paired, from the card."))
+
+    def test_the_last_pairing_row(self):
+        self.to_screen(on=True, pair=self.card(1))
+        row = next(r for r in self.view()["rows"] if r["label"] == "Last pairing")
+        self.assertEqual((row["detail"], row["tone"]), ("Chris's MacBook, from the card", ""))
 
 
 if __name__ == "__main__":

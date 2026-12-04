@@ -1451,6 +1451,21 @@ def cmd_init(args, project=None, quiet=False):
             f"{COMMAND} find, then {COMMAND} pair)")
 
 
+def cmd_new(args):
+    """A new directory with a starter game in it, made a project (kit/new.py)."""
+    from kit import new
+
+    def init(path, agents):
+        here = os.getcwd()
+        os.chdir(path)
+        try:
+            cmd_init(argparse.Namespace(name=None, build=new.BUILD, cart=new.CART, watch=None, force=False,
+                                        agents=agents, target=None, console=None), quiet=True)
+        finally:
+            os.chdir(here)
+    return new.run(args, init, COMMAND)
+
+
 def init_agents(d):
     path, changed = write_agents(d)
     say(f"{'wrote' if changed else 'already up to date:'} {path}")
@@ -1704,14 +1719,16 @@ def dev_target(args, project):
         raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
     which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
     if not kind and not which:
-        from msb_host import sim_host_issue
-        issue = sim_host_issue()
-        if not issue:
-            return Sim()
-        say(f"{issue} Looking for a hardware console.", sys.stderr)
+        return first_target(store)
     if which and (not ID_RE.fullmatch(which) or which in store["consoles"]):
         return console_for(which, store)
     consoles, _, report = discover(want=which, store=store)
+    return choose_console(consoles, report, which, store)
+
+
+def choose_console(consoles, report, which, store):
+    """The TV to develop on, of those found: the one, or the one chosen,
+    paired first when it isn't yet (the code on the TV)."""
     candidates = [c for c in consoles if c["next"] in ("pair", "ready") and (not which or c["id"] == which)]
     if not candidates:
         hint = find_hint(consoles, report, send_errors(report), store)
@@ -1735,8 +1752,241 @@ def dev_target(args, project):
     if c["next"] == "pair":
         if not sys.stdin.isatty():
             raise Fail(f"pair the TV first with couchmix pair --console {c['id']}")
-        pair_begin(argparse.Namespace(console=c["id"], key=None, name=None, json=False,
-                                      port=None, no_wait=False))
+        pair_found(c)
+    return console_for(c["id"], load_consoles())
+
+
+def pair_found(c):
+    """The usual pairing (the code on the TV) with c, a console just found."""
+    pair_begin(argparse.Namespace(console=c["id"], key=None, name=None, json=False, port=None, no_wait=False,
+                                  found=c))
+
+
+# ─── couchmix dev's first run ─────────────────────────────────────────────
+#
+# Nothing chosen yet (no --target, no console remembered as the default):
+# a short look around the network before the simulator starts. A console
+# with the card prepare-card made here pairs by itself; one the TV could
+# pair with is offered, once; else, as ever, the simulator. With nobody at
+# the keyboard and no card to pair by, there's nothing to look for: the
+# simulator, at once, as before.
+
+FIRST_LOOK_S = 2.0  # the look around: mDNS only, no sweep
+CARD_WAIT_S = 120.0  # how long a new card's console may take to come up
+
+
+def first_target(store):
+    from kit import card
+    from msb_host import sim_host_issue
+    cards = card.pending()
+    issue = sim_host_issue()
+    if not cards and not issue and not sys.stdin.isatty():
+        return Sim()
+    name = clean_text(socket.gethostname(), 40) or "a computer"
+    if issue:
+        # No simulator here: the whole look pair makes (a sweep too, when
+        # mDNS finds nothing), once, for the card and for choosing a TV.
+        say(f"{issue} Looking for a hardware console.", sys.stderr)
+        consoles, _, report = discover(store=store)
+    else:
+        # With a card, the look ends at the first console not yet paired
+        # that could hold it; without, it hears out everyone, for the offer.
+        until = (lambda found: any(c["state"] != "off" and not c["paired"] for c in found)) if cards else None
+        try:
+            consoles, _, report = discover(seconds=FIRST_LOOK_S, store=store, auto=False, until=until)
+        except (Fail, OSError):
+            consoles, report = [], new_report()
+    tv, consoles = card_target(cards, consoles, store, name)
+    if tv:
+        return tv
+    if issue:
+        return choose_console(consoles, report, None, store)
+    return offer_console(consoles)
+
+
+def card_target(cards, consoles, store, name):
+    """(the console that proved it holds one of cards, paired now and the
+    default; or None, and the consoles last found). The first time a card
+    hasn't been seen, waits for its console to come up. Why a console
+    that answered didn't pair is said, not swallowed."""
+    from kit import card
+    if not cards:
+        return None, consoles
+    tried, errors = set(), {}
+    tv = try_cards(cards, consoles, name, tried, errors)
+    new = [c for c in cards if not c.get("waited")]
+    if tv or not new or not sys.stdin.isatty():
+        card_errors(errors)
+        return tv, consoles
+    for c in new:
+        card.mark_waited(c["card_id"])
+    say(f"Waiting for the console with the card you prepared ({clean_text(new[0]['label'], 40) or 'its card'}) "
+        "to come up on this network: turn it on if it isn't. Ctrl-C stops waiting.")
+    deadline = time.monotonic() + CARD_WAIT_S
+
+    def untried(found):
+        return any(c["state"] != "off" and any((e["card_id"], c["id"]) not in tried for e in cards) for c in found)
+    try:
+        while time.monotonic() < deadline:
+            began = time.monotonic()
+            consoles, _, _ = discover(seconds=FIRST_LOOK_S, store=store, auto=False, until=untried)
+            tv = try_cards(cards, consoles, name, tried, errors)
+            if tv:
+                return tv, consoles
+            time.sleep(max(0.0, min(1.0 - (time.monotonic() - began), deadline - time.monotonic())))  # no spin
+    except KeyboardInterrupt:
+        say("")
+        card_errors(errors)
+        return None, consoles
+    card_errors(errors)
+    say(("It didn't pair (above, why)." if errors else "It didn't answer.") + f" {COMMAND} dev looks for it again "
+        f"each time; {COMMAND} pair pairs with the code on the TV instead.", sys.stderr)
+    return None, consoles
+
+
+def card_refused(e):
+    if e.error == "bad_request":
+        return f"it may have Couchmix from before cards: pair with the code on the TV instead ({COMMAND} pair)"
+    return PAIR_ERRORS.get(e.error) or str(e)
+
+
+def try_cards(cards, consoles, name, tried, errors):
+    """Each card asked of each console found that may hold it: the first
+    that proves it, paired. tried keeps who said they haven't one, or
+    refused for good (that's said at once); errors, by console id, why
+    the rest didn't pair: [what, whether it's been said]."""
+    from kit import card
+    for c in consoles:
+        if c["state"] == "off":
+            continue
+        who = f"{clean_text(c['name'])} ({c['id']})"
+        for entry in cards:
+            if (entry["card_id"], c["id"]) in tried:
+                continue
+            try:
+                return card_pair(c, entry, name)
+            except card.CardMiss:
+                tried.add((entry["card_id"], c["id"]))
+            except card.CardForged as e:
+                tried.add((entry["card_id"], c["id"]))
+                say(f"{COMMAND}: {e}", sys.stderr)
+            except card.CardRefused as e:
+                why = f"{who} didn't take the card: {card_refused(e)}"
+                if e.error == "slow_down":
+                    errors[c["id"]] = [why, False]
+                    continue
+                tried.add((entry["card_id"], c["id"]))
+                if errors.get(c["id"], [None])[0] != why:
+                    say(f"{COMMAND}: {why}", sys.stderr)
+                errors[c["id"]] = [why, True]
+            except (Fail, OSError, ValueError) as e:
+                errors[c["id"]] = [f"couldn't pair with {who} by the card: {clean_text(str(e), 300)}", False]
+    return None
+
+
+def card_errors(errors):
+    for what in errors.values():
+        if not what[1]:
+            say(f"{COMMAND}: {what[0]}", sys.stderr)
+            what[1] = True
+
+
+def card_pair(c, entry, name):
+    """Pairs with c by the card entry (kit/card.py's exchange): its host key
+    pinned, as pair pins it, remembered, and made the default, all before
+    the ack, after which the console forgets the secret: anything here
+    that fails, fails while the card still works."""
+    from kit import card
+
+    def accepting(addr):
+        def accept(r):
+            where = f"{c['name']} ({c['id']})"
+            if r["id"] != c["id"]:
+                raise Fail(f"{where} answered as console {r['id']}")
+            host_key = check_host_key(r["host_key"])
+            transport = paired_transport(r, where)
+            store = load_consoles()
+            store["consoles"][c["id"]] = {"name": clean_text(c["name"]) or c["id"], "user": r["user"],
+                                          "addrs": clean_addrs([addr] + list(c["addrs"])), "port": int(c["port"]),
+                                          "key": entry["key"], "paired_at": int(time.time()), **transport}
+            store["default"] = c["id"]
+            pin(c["id"], host_key)
+            save_consoles(store)
+        return accept
+
+    err = None
+    for addr in c["addrs"]:
+        try:
+            card.exchange(addr, c["port"], entry, name, accepting(addr))
+            break
+        except card.CardRefused as e:
+            if e.error == "slow_down":
+                time.sleep(1.1)
+                try:
+                    card.exchange(addr, c["port"], entry, name, accepting(addr))
+                    break
+                except (card.CardRefused, OSError) as again:
+                    err = again
+                    continue
+            err = e
+        except OSError as e:
+            err = e
+    else:
+        raise err or Fail(f"no address for {c['name']}")
+    card.forget(entry["card_id"])
+    say(f"Paired with {c['name']} ({c['id']}) by the card you prepared: it's your default console now.")
+    return console_for(c["id"], load_consoles())
+
+
+def offer_console(consoles):
+    """The simulator, or a TV found, not yet paired, that the user would
+    rather play on: asked once for each (a no is remembered; pair still
+    pairs with it)."""
+    from kit import card
+    declined = card.declined()
+    offers = [c for c in consoles if c["next"] == "pair" and c["id"] not in declined]
+    if not offers or not sys.stdin.isatty():
+        return Sim()
+    if len(offers) == 1:
+        c = offers[0]
+        try:
+            answer = input(f"Found {clean_text(c['name'])} on your network. Play on the TV? [Y/n] ")
+        except EOFError:
+            return Sim()
+        if answer.strip().lower() in ("", "y", "yes"):
+            return play_on(c)
+        card.decline(c["id"])
+        say(f"Using the simulator; {COMMAND} won't ask about {clean_text(c['name'])} again "
+            f"({COMMAND} pair --console {c['id']} pairs with it).")
+        return Sim()
+    say("Found these consoles on your network:")
+    for n, c in enumerate(offers, 1):
+        say(f"  {n}. {clean_text(c['name'])} ({c['id']})")
+    say(f"  {len(offers) + 1}. The simulator, on this computer")
+    while True:
+        try:
+            answer = input(f"Play on which? [1-{len(offers) + 1}] ").strip()
+        except EOFError:
+            return Sim()
+        if answer.isdigit() and 1 <= int(answer) <= len(offers) + 1:
+            break
+    if int(answer) <= len(offers):
+        return play_on(offers[int(answer) - 1])
+    for c in offers:
+        card.decline(c["id"])
+    say(f"Using the simulator; {COMMAND} won't ask about these again ({COMMAND} pair pairs with one).")
+    return Sim()
+
+
+def play_on(c):
+    """c paired with the code on the TV, or, when that doesn't work out,
+    the simulator after all: this is a first run, not a pair command."""
+    try:
+        pair_found(c)
+    except Fail as e:
+        say(f"{COMMAND}: didn't pair with {clean_text(c['name'])}: {e}. Using the simulator; "
+            f"{COMMAND} pair --console {c['id']} tries again.", sys.stderr)
+        return Sim()
     return console_for(c["id"], load_consoles())
 
 
@@ -1779,7 +2029,7 @@ def cmd_dev(args):
     project = find_project(".")
     if not project:
         raise Fail(f"No {PROJECT_FILE} here or above. Open your game directory and run {COMMAND} init, "
-                   f"then {COMMAND} dev.")
+                   f"then {COMMAND} dev. Or start a new game: {COMMAND} new my-game.")
     if not getattr(args, "ephemeral", False):
         resolve_idle_timeout(args.idle_timeout)
     target = dev_target(args, project)
@@ -3468,7 +3718,7 @@ def new_report():
     return {"sent": {"multicast": 0, "unicast": 0, "sweep": 0}, "errors": []}
 
 
-def browse(service=SERVICE, seconds=2.0, dest=MDNS, targets=(), sweep=(), ifaces=(), report=None):
+def browse(service=SERVICE, seconds=2.0, dest=MDNS, targets=(), sweep=(), ifaces=(), report=None, enough=None):
     """Who answers for service: [{"name", "host", "port", "addrs", "txt",
     "peers"}], with "conflict": [(host or ip, port), ...] when more than one
     machine answered for the same instance. One-shot mDNS queries from a
@@ -3479,8 +3729,9 @@ def browse(service=SERVICE, seconds=2.0, dest=MDNS, targets=(), sweep=(), ifaces
     asked again for whatever the answers left out. It listens for the
     whole of seconds, not just for the first answer: anything on the
     network can answer, and the first to isn't the console for that.
-    report (new_report()) counts what was sent and keeps the errors
-    sending had, as (via, to, errno, message)."""
+    Unless enough is given: then it stops as soon as enough(the answers
+    so far) is true. report (new_report()) counts what was sent and keeps
+    the errors sending had, as (via, to, errno, message)."""
     report = report if report is not None else new_report()
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -3508,6 +3759,25 @@ def browse(service=SERVICE, seconds=2.0, dest=MDNS, targets=(), sweep=(), ifaces
             report["sent"][via] += 1
         except OSError as e:
             report["errors"].append((via, to[0], e.errno, e.strerror or str(e)))
+
+    def answers():
+        found = []
+        for n in sorted(ptr):
+            if n in srv:
+                host, port = srv[n]
+                label = ptr[n]
+                found.append({"name": label[:-len(service) - 1] if n.endswith("." + svc) else label, "host": host,
+                              "port": port, "addrs": addrs.get(host, []), "txt": txt.get(n, {}),
+                              "peers": sorted(srv_peers.get(n, ()))})
+                if len(srv_all.get(n, ())) > 1:
+                    found[-1]["conflict"] = sorted(srv_all[n])
+                elif len(a_all.get(host, ())) > 1:
+                    found[-1]["conflict"] = [(ip, port) for ip in sorted(a_all[host])]
+                elif len(srv_peers.get(n, ())) > 1:
+                    found[-1]["conflict"] = [(ip, port) for ip in sorted(srv_peers[n])]
+                elif len(txt_all.get(n, ())) > 1:
+                    found[-1]["conflict"] = [(ip, port) for ip in sorted(srv_peers.get(n, ()))]
+        return found
 
     try:
         while True:
@@ -3566,25 +3836,11 @@ def browse(service=SERVICE, seconds=2.0, dest=MDNS, targets=(), sweep=(), ifaces
                     addrs.setdefault(key, [])
                     if value not in addrs[key] and len(addrs[key]) < 16:
                         addrs[key].append(value)
+            if enough is not None and enough(answers()):
+                break
     finally:
         s.close()
-    found = []
-    for n in sorted(ptr):
-        if n in srv:
-            host, port = srv[n]
-            label = ptr[n]
-            found.append({"name": label[:-len(service) - 1] if n.endswith("." + svc) else label, "host": host,
-                          "port": port, "addrs": addrs.get(host, []), "txt": txt.get(n, {}),
-                          "peers": sorted(srv_peers.get(n, ()))})
-            if len(srv_all.get(n, ())) > 1:
-                found[-1]["conflict"] = sorted(srv_all[n])
-            elif len(a_all.get(host, ())) > 1:
-                found[-1]["conflict"] = [(ip, port) for ip in sorted(a_all[host])]
-            elif len(srv_peers.get(n, ())) > 1:
-                found[-1]["conflict"] = [(ip, port) for ip in sorted(srv_peers[n])]
-            elif len(txt_all.get(n, ())) > 1:
-                found[-1]["conflict"] = [(ip, port) for ip in sorted(srv_peers.get(n, ()))]
-    return found
+    return answers()
 
 
 def local_ipv4s():
@@ -3685,6 +3941,8 @@ def consoles_from(found, store, pins):
             clean_addrs([p for x in fs for p in x.get("peers", ())])
         paired = cid in store["consoles"] and cid in pins
         state = f["txt"]["state"]
+        # A console that can pair during first-time setup says dev then
+        # (the TV asks over the setup's screens); setup is one that can't.
         nxt = ("verify" if conflict else "finish_setup" if state == "setup" else
                "turn_on_developer_mode" if state == "off" else "ready" if paired else "pair")
         out.append({"id": cid, "name": clean_text(f.get("name") or "") or f"Couchmix {cid[:4]}",
@@ -3693,14 +3951,17 @@ def consoles_from(found, store, pins):
     return out
 
 
-def discover(seconds=2.0, hosts=(), subnets=(), wait=0.0, want=None, store=None, sweep_list=None, auto=True):
+def discover(seconds=2.0, hosts=(), subnets=(), wait=0.0, want=None, store=None, sweep_list=None, auto=True,
+             until=None):
     """The consoles that answer, and how they were looked for: (consoles
     (consoles_from), tried, report). Multicast, plus unicast to hosts and
     each remembered console's addresses, plus a sweep of subnets; and if
     that finds nothing (or not want, when it's given), a sweep of this
     computer's /24s (sweep_list, for a test to give). With wait, asks
     again until want (else the default console, else anything) answers,
-    for up to wait seconds."""
+    for up to wait seconds. until(consoles so far), when given, ends the
+    look as soon as it's true (a console whose answer isn't whole yet
+    isn't one so far)."""
     store = store or load_consoles()
     pins = read_pins()
     sought, want = want, want or store["default"]
@@ -3712,8 +3973,12 @@ def discover(seconds=2.0, hosts=(), subnets=(), wait=0.0, want=None, store=None,
     tried, deadline = [], time.monotonic() + max(0.0, wait)
     while True:
         report = new_report()
+        enough = None
+        if until is not None:
+            def enough(found):
+                return until([c for c in consoles_from(found, store, pins) if c["addrs"]])
         found = browse(SERVICE, seconds, dest=MDNS, targets=[(a, MDNS_PORT) for a in uni],
-                       sweep=[(a, MDNS_PORT) for a in swept], ifaces=local_ipv4s(), report=report)
+                       sweep=[(a, MDNS_PORT) for a in swept], ifaces=local_ipv4s(), report=report, enough=enough)
         for how, did in (("multicast", True), ("unicast", uni), ("sweep", swept)):
             if did and how not in tried:
                 tried.append(how)
@@ -4054,7 +4319,7 @@ def pair_none():
 def pair_begin(args):
     key, pub, priv = pair_key(args.key)
     store = load_consoles()
-    c = pick_console(getattr(args, "console", None), args.port, store)
+    c = getattr(args, "found", None) or pick_console(getattr(args, "console", None), args.port, store)
     name = clean_text(args.name or socket.gethostname(), 40) or "a computer"
     st, err = None, None
     for addr in c["addrs"]:
@@ -4183,6 +4448,22 @@ def pair_allow(args, p):
     if not default:
         say(f"  {COMMAND} use {p['id']}    makes it the default")
     return 0
+
+
+# ─── prepare-card ─────────────────────────────────────────────────────────
+
+
+def cmd_prepare_card(args):
+    """The card's files: kit/card.py. The key is the one pair would use."""
+    dev_modules()
+    from kit import card
+    if args.boot_dir:
+        args.boot_dir = os.path.abspath(args.boot_dir)
+
+    def key():
+        line, _, priv = pair_key(None)
+        return line, priv
+    return card.prepare_card(args, COMMAND, key)
 
 
 # ─── use, forget ──────────────────────────────────────────────────────────
@@ -4368,9 +4649,10 @@ class Commands:
 
     def help_text(self):
         groups = [
-            ("Local dev", ("dev", "init", "doctor", "upgrade", "uninstall", "completion", "up", "down")),
+            ("Local dev", ("dev", "new", "init", "doctor", "upgrade", "uninstall", "completion", "up", "down")),
             ("Playtest & inspect", ("run", "input", "screenshot", "logs", "stats", "check")),
-            ("Hardware TV & publishing", ("find", "pair", "use", "forget", "push", "pack", "serve", "publish")),
+            ("Hardware TV & publishing", ("find", "pair", "prepare-card", "use", "forget", "push", "pack", "serve",
+                                          "publish")),
         ]
         grouped = {name for _, names in groups for name in names}
         groups.append(("Other commands", [name for name in self.descriptions if name not in grouped]))
@@ -4409,6 +4691,11 @@ def main(argv=None):
     s.add_argument("--agents", action="store_true",
                    help="write the simulator playtest loop in AGENTS.md")
     s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("new", parents=[here], help="start a new game: a starter that plays right away")
+    s.add_argument("directory", nargs="?", metavar="DIR", help="the new game's directory (default: my-game)")
+    s.add_argument("--agents", action="store_true", help="write the simulator playtest loop in AGENTS.md")
+    s.set_defaults(fn=cmd_new)
 
     # The development tools can deploy prepacked carts without the packer sources.
     full_kit = ARCHIVE or os.path.isfile(os.path.join(REPO, "console", "runner", "pack.py"))
@@ -4532,6 +4819,19 @@ def main(argv=None):
     s.add_argument("--port", type=int, help="override the pairing port (default 7979 for a new address)")
     s.set_defaults(fn=cmd_pair)
 
+    s = sub.add_parser("prepare-card", parents=[here],
+                       help="ready a freshly flashed card: the console pairs with this computer as it starts")
+    s.add_argument("boot_dir", nargs="?", metavar="BOOT_DIR",
+                   help="the card's boot partition, as mounted here (default: the one mounted Couchmix card)")
+    s.add_argument("--wifi", metavar="SSID", help="the Wi-Fi network the console joins (its password is asked for)")
+    s.add_argument("--wifi-hidden", action="store_true", help="that network doesn't announce its name")
+    s.add_argument("--wifi-psk-stdin", action="store_true",
+                   help="read the Wi-Fi password from standard input, for a script")
+    s.add_argument("--system", action="store_true",
+                   help="also give the console's user passwordless sudo, for working on Couchmix itself")
+    s.add_argument("-y", "--yes", action="store_true", help="write the card without asking")
+    s.set_defaults(fn=cmd_prepare_card)
+
     s = sub.add_parser("use", parents=[here], help="make a paired console the default (and this project's)")
     s.add_argument("which", metavar="ID|NAME")
     s.set_defaults(fn=cmd_use)
@@ -4595,8 +4895,8 @@ def main(argv=None):
                     raise Fail(f"--bind must be the address on the route to the paired console ({route})")
                 return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
-        if args.fn in (cmd_pack, cmd_dev, cmd_doctor, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init,
-                       cmd_find, cmd_pair, cmd_use, cmd_forget):
+        if args.fn in (cmd_pack, cmd_dev, cmd_doctor, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init, cmd_new,
+                       cmd_find, cmd_pair, cmd_prepare_card, cmd_use, cmd_forget):
             return args.fn(args)
         project = find_project(".")
         target = make_target(args, project.cfg if project else {})

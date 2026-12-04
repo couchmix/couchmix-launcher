@@ -1,22 +1,41 @@
 [Unit]
-Description=Couchmix developer mode at boot: on by default, or from a key on the boot partition
+Description=Couchmix developer mode at boot: on by default, or from the card's boot partition
 Documentation=file:///usr/local/libexec/couchmix-devmode
 # Developer mode is on by default: on a console with no state yet (it was
-# never turned on or off, as at the image's first boot) this turns it on.
-# Turning it off writes the state, so it never comes back by itself; a
-# setup.sh console, on for good, gets no state, and this does nothing there.
-# Recovery, for a console that can't reach its screen: a public key in
-# couchmix-dev.pub on the card's boot partition goes into the console
-# user's authorized_keys and turns developer mode on. The file is then
-# renamed couchmix-dev.pub.used (or .bad), so that runs once.
+# never turned on or off, as at the image's first boot) this turns it on,
+# without system access. Turning it off writes the state, so it never comes
+# back by itself; a setup.sh console, on for good, gets no state, and this
+# does nothing there.
+# The card's files, each taken once (the helper's docstring has them all):
+# couchmix-dev.pub, a public key for the console user's authorized_keys,
+# which turns developer mode on (recovery, for a console that can't reach
+# its screen, and the dev kit's prepare-card); couchmix-system-dev, which
+# turns it on with system access (sudo and the extras), the only way that
+# goes on; couchmix-dev.secret, the card's pairing secret; and
+# couchmix-wifi.json, a Wi-Fi network. Each is renamed .used (or .bad), or
+# overwritten and removed, so it runs once.
 ConditionPathExists=|/boot/firmware/couchmix-dev.pub
+ConditionPathExists=|/boot/couchmix-card/couchmix-dev.pub
 ConditionPathExists=|/boot/couchmix-dev.pub
+ConditionPathExists=|/boot/firmware/couchmix-system-dev
+ConditionPathExists=|/boot/couchmix-card/couchmix-system-dev
+ConditionPathExists=|/boot/couchmix-system-dev
+ConditionPathExists=|/boot/firmware/couchmix-dev.secret
+ConditionPathExists=|/boot/couchmix-card/couchmix-dev.secret
+ConditionPathExists=|/boot/couchmix-dev.secret
+ConditionPathExists=|/boot/firmware/couchmix-wifi.json
+ConditionPathExists=|/boot/couchmix-card/couchmix-wifi.json
+ConditionPathExists=|/boot/couchmix-wifi.json
 ConditionPathExists=|!/var/lib/couchmix-devmode/state.json
-# Wait for local filesystems (/boot/firmware or /boot, /var) and the SSH
-# host keys sshd will serve: Raspberry Pi OS makes them on a card's first
-# boot (regenerate_ssh_host_keys, which deletes any there first), and
-# couchmix-firstboot where it doesn't.
+# Wait for local filesystems (/boot/firmware or /boot, /var; the ROCK 5C
+# image's /boot/couchmix-card, nofail, puts itself before this in its fstab
+# line, image/customize.sh) and the SSH host keys sshd will serve:
+# Raspberry Pi OS makes them on a card's first boot
+# (regenerate_ssh_host_keys, which deletes any there first), and
+# couchmix-firstboot where it doesn't. Before NetworkManager, which reads
+# the card's Wi-Fi network as it starts.
 After=local-fs.target regenerate_ssh_host_keys.service couchmix-firstboot.service
+Before=NetworkManager.service
 
 [Service]
 Type=oneshot

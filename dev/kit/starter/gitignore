@@ -1,0 +1,5 @@
+# Packed carts (couchmix pack) and the build's leftovers.
+/dist/
+*.cmx
+*.cmx.json
+/cart/bin/.game.new

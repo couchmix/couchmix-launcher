@@ -1,13 +1,17 @@
 """Developer mode, as couchmix-system runs it.
 
 Every console runs the same image: no SSH, and the console's user can't
-sudo. Developer mode turns that on and off; a console from the image turns
-it on at its first boot (devhelper's boot verb, how "default"), and the
-household can turn it off in Settings, where it then stays. What needs
-root is devhelper.py's, run as couchmix-devmode@on.service and
-@off.service, which polkit lets this user start (devmode/install.sh); this
-side keeps the state the launcher shows, starts those units, and pairs a
-computer with the console.
+sudo. Developer mode turns SSH on and off, for making games; a console
+from the image turns it on at its first boot (devhelper's boot verb, how
+"default"), and the household can turn it off in Settings, where it then
+stays. It never makes the console's user root: system access (sudo
+without a password, and the bench's extras), for working on Couchmix
+itself, goes on only at boot, from a couchmix-system-dev file on the
+card's boot partition, and off with developer mode. What needs root is
+devhelper.py's, run as couchmix-devmode@on.service and @off.service,
+which polkit lets this user start (devmode/install.sh); this side keeps
+the state the launcher shows, starts those units, and pairs a computer
+with the console.
 
 Pairing: while developer mode is on (a locked console's too), this listens
 on TCP port PORT, every address, for a computer's couchmix-dev pair. The
@@ -28,7 +32,7 @@ each way:
      "expired" | "unknown_session"}. An outcome is kept KEPT_S.
 
 A LAN simulator advertises "sim": true and its nonstandard "ssh_port" in
-replies 2 and 5. The simulator
+replies 2 and 5 (and in the card's reply). The simulator
 keeps its host key, machine ID and authorized_keys in ~/couchmix/dev-sim.
 
 The computer works out the same code and checks it against the one the
@@ -41,38 +45,76 @@ the TV, is the only thing that adds the key to this user's
 the network gets a key in without someone with the controller. The code
 is never logged and never sent over the network.
 
+Pairing from the card (couchmix prepare-card): the card's boot partition
+carried the computer's key (couchmix-dev.pub, in authorized_keys already)
+and a secret, 32 random bytes as 64 hex, which the helper moved at boot to
+CARD_SECRET in this user's home (0600). Nothing goes on the TV but a
+toast; the secret is what proves the computer is the one that wrote the
+card, and the console the one it went into:
+
+  1. C->S {"card": 1, "card_id": the first 16 hex of sha256(secret),
+     "nonce": Nc (64 hex), "name": what it calls itself (optional)}
+  2. S->C {"ok": false, "error": "no_card"} with no secret here, or one
+     whose id isn't that one (the same either way, so a wrong id learns
+     nothing); else {"ok": true, "id", "host_key", "user", "nonce": Ns,
+     "mac": hex HMAC-SHA256(secret, "couchmix-card-v1\n" Nc "\n" Ns "\n" id
+     "\n" host_key "\n" user)}, with "sim" and "ssh_port" as reply 2 has
+     them.
+  3. C->S {"card_ack": hex HMAC-SHA256(secret, "couchmix-card-ack-v1\n"
+     Ns)}, once it has checked the mac and pinned the host key. Checked
+     here in constant time (bad_ack, and the secret stays: whatever is in
+     between saw the id, and mustn't be able to spend it), the secret is
+     removed, {"ok": true}, and the TV says "<name> is paired, from the
+     card" (pair.last, result "card").
+
+The secret works only while developer mode is on, and goes when it goes
+off, after an ack, or CARD_MAX_S after it was first seen with the clock
+set from the network (a first boot's clock is the image's, and the
+network's can be months on: counted from the file's own time, a card
+would be stale before anyone used it). Card requests take no prompt, so
+neither the prompt's limits nor the first-time setup hold them up; the
+listener's own do (nearby only, CONNS_MAX, CONN_S, LINE_MAX).
+
 Limits: one prompt at a time ("busy"), one new request a TRY_GAP_S from
 anyone (shared, so more addresses don't buy more prompts), and after
 MISSES_MAX prompts declined or run out in MISSES_S none for COOLDOWN_S
 (slow_down, with retry_s); a connection has CONN_S for each line and
 CONNS_MAX are open at once; only from this network (nearby: a private
 (RFC 1918), unique local, link-local or loopback address, or one on a
-network the console is on). None while the first-time setup runs
-("in_setup"): the household hasn't got as far as the TV's prompts. The
-other errors: not_on, bad_request, bad_key (with detail), bad_reveal,
-not_nearby, no_host_key (no /etc/ssh/ssh_host_ed25519_key.pub yet), no_id
-(no machine-id yet) and write_failed.
+network the console is on). The first-time setup doesn't stop it: the
+prompt goes over its screens. The other errors: not_on, bad_request,
+bad_key (with detail), bad_reveal, not_nearby, no_host_key (no
+/etc/ssh/ssh_host_ed25519_key.pub yet), no_id (no machine-id yet),
+write_failed, and the card's no_card and bad_ack. (in_setup, which an
+older console says, isn't said any more.)
 
 Who can turn it on: someone with the controller, in front of the TV, and
 anything running as the console's user, which polkit lets start the
 helper (the launcher is such a thing). Pairing keeps the network out; it
-can't keep out code already running as that user.
+can't keep out code already running as that user. Neither can give that
+user root: the helper's on never installs sudo.
 
 A console set up by console/pi/setup.sh (the dev Pi), or whose user is in
 the sudo group, has developer mode on for good ("locked"): off is refused
-here and in the helper, and pairing only adds a key.
+here and in the helper, and pairing only adds a key. Its user can sudo
+anyway, so it says system access is on.
 
 In the state ("devmode"):
   {"available": bool (the helper is installed), "on": bool, "locked": null |
    "setup.sh" | "sudo group" | "sim", "busy": null | "on" | "off", "how": null | "ui" |
    "boot" | "default", "ssh": "active" | "inactive" | ... | null, "keys": n,
-   "user", "host", "extras": "none" | "installed" | "failed",
+   "user", "host", "system": bool (sudo: the helper's state.json says so, or
+   locked other than "sim"), "system_how": null | "card" | "upgrade" |
+   "setup.sh" | "sudo group" | what the helper said,
+   "extras": "none" | "installed" | "failed",
    "extras_error", "error": null | why the last on or off didn't work,
    "pair": {"listening": bool, "port": 7979, "error": null | "port_busy" | str,
             "pending": null | {"code": "482913", "fingerprint", "comment", "name",
                                "peer", "for_s": seconds left} (on the TV),
             "last": null | {"result": "added" | "declined" | "expired" |
-                            "write_failed", "fingerprint", "comment", "added": bool}}}
+                            "write_failed" | "card", "fingerprint", "comment",
+                            "name", "added": bool, "n": counts up, one per
+                            outcome}}}
 """
 
 import base64
@@ -88,6 +130,7 @@ import re
 import secrets
 import selectors
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -114,6 +157,14 @@ UNIT = "couchmix-devmode@{}.service"
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key.pub"
 HOWS = ("ui", "boot", "default")
 HEX64 = re.compile(r"[0-9a-f]{64}")
+HEX16 = re.compile(r"[0-9a-f]{16}")
+# The card's secret, where the helper puts it at boot (as this user, 0600).
+CARD_SECRET = os.path.join("~", ".config", "couchmix", "dev-card-secret")
+CARD_MAX_S = 30 * 86400.0  # a card secret's life, counted from when it was first seen with the network's time
+CARD_CHECK_S = 3600.0  # how often a secret that's waiting is looked at for its age
+SYNCED = "/run/systemd/timesync/synchronized"  # systemd-timesyncd's: the clock is the network's
+CARD_MAC = b"couchmix-card-v1\n"
+CARD_ACK = b"couchmix-card-ack-v1\n"
 
 
 class Locked(Exception):
@@ -194,18 +245,134 @@ def clean_name(name):
     return "".join(ch for ch in name if ch.isprintable()).strip()[:NAME_MAX].strip()
 
 
+# ── the card (dev/kit works these out the same way) ──
+
+def card_id(secret):
+    """What the computer names the card by: sha256 of the secret, its first
+    16 hex. Enough to say which card, and nothing toward the secret."""
+    return hashlib.sha256(secret).hexdigest()[:16]
+
+
+def card_mac(secret, nc, ns, console_id, host_key, user):
+    """Reply 2's mac: the secret's word that this console, this host key
+    and this user answered this computer's nonce. Each a string as sent."""
+    msg = CARD_MAC + "\n".join((nc, ns, console_id, host_key, user)).encode()
+    return hmac.new(secret, msg, hashlib.sha256).hexdigest()
+
+
+def card_ack(secret, ns):
+    """Message 3: the computer's word that it holds the secret too."""
+    return hmac.new(secret, CARD_ACK + ns.encode(), hashlib.sha256).hexdigest()
+
+
+class Card:
+    """The card's secret, as the helper left it in this user's home (path),
+    and when it was first seen with the network's time (path.since, ours:
+    {"id": card_id, "since": the wall clock})."""
+
+    def __init__(self, path, log, wall=time.time, synced=None):
+        self.path, self.since_path, self.log = path, path + ".since", log
+        self.wall = wall
+        self.synced = synced or (lambda: os.path.exists(SYNCED))
+
+    def secret(self):
+        """The 32 bytes, while there's a sound secret in date; else None. One
+        that isn't sound (not a file, not 64 hex) or is out of date goes."""
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            if e.errno == errno.ELOOP:  # a symlink: not the helper's
+                self.remove("link")
+            else:
+                self.log("devmode_card_read", ok=False, error=str(e)[:200])
+            return None
+        try:
+            data = os.read(fd, 256) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+        except OSError:
+            data = b""
+        finally:
+            os.close(fd)
+        text = data.decode("ascii", "replace").strip()
+        if not HEX64.fullmatch(text):
+            self.remove("bad")
+            return None
+        secret = bytes.fromhex(text)
+        if self.expired(secret):
+            self.remove("expired")
+            return None
+        return secret
+
+    def expired(self, secret):
+        """CARD_MAX_S since it was first seen with the clock set from the
+        network. Until the clock is, it's in date: a first boot's clock is
+        the image's, and the network's can be months on."""
+        if not self.synced():
+            return False
+        cid, now = card_id(secret), self.wall()
+        try:
+            with open(self.since_path) as f:
+                rec = json.load(f)
+            since = rec.get("since") if isinstance(rec, dict) and rec.get("id") == cid else None
+        except (OSError, ValueError):
+            since = None
+        if not isinstance(since, (int, float)) or isinstance(since, bool) or since > now + 86400:
+            # First seen now (or the clock went back a long way: counted again).
+            try:
+                tmp = self.since_path + ".tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    json.dump({"id": cid, "since": now}, f)
+                os.replace(tmp, self.since_path)
+            except OSError as e:
+                self.log("devmode_card_since", ok=False, error=str(e)[:200])
+            return False
+        return now - since >= CARD_MAX_S
+
+    def remove(self, why, **fields):
+        """The secret gone, its since with it. Said in the log if there was one."""
+        gone = False
+        for p in (self.path, self.since_path):
+            try:
+                os.remove(p)
+                gone = gone or p == self.path
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                self.log("devmode_card_removed", ok=False, why=why, error=str(e)[:200])
+        if gone:
+            self.log("devmode_card_removed", why=why, **fields)
+        return gone
+
+    def holds(self, secret):
+        """The file still holds this secret (and not a newer card's)."""
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return False
+        try:
+            data = os.read(fd, 256)
+        except OSError:
+            data = b""
+        finally:
+            os.close(fd)
+        return hmac.compare_digest(data.decode("ascii", "replace").strip(), secret.hex())
+
+
 class Pairer:
     """The pairing listener, its connections, the prompt on the TV and the
     sessions waiting on it. Lives on the service's loop: sel is its
     selector, after(s, fn) its timers. on_key(key) adds a key and says if
-    it did; refusal() is why no pairing now ("not_on", "in_setup") or
-    None; console_id() the id; changed() is news."""
+    it did; refusal() is why no pairing now ("not_on") or None;
+    console_id() the id; changed() is news; card the Card, or None."""
 
     def __init__(self, sel, after, on_key, changed, log, user, host, refusal, console_id, port=PORT,
-                 host_key=HOST_KEY, clock=time.monotonic, bind="", nonce=secrets.token_bytes, ssh_port=22, sim=False):
+                 host_key=HOST_KEY, clock=time.monotonic, bind="", nonce=secrets.token_bytes, ssh_port=22, sim=False,
+                 card=None):
         self.sel, self.after, self.on_key, self.changed, self.log = sel, after, on_key, changed, log
         self.user, self.host, self.refusal, self.console_id = user, host, refusal, console_id
-        self.ssh_port, self.sim = ssh_port, sim
+        self.ssh_port, self.sim, self.card = ssh_port, sim, card
         self.host_key, self.clock, self.bind, self.nonce = host_key, clock, bind, nonce
         self.want_port = self.port = port  # 0: any (tests), and port is the one it got
         self.wanted = False
@@ -213,7 +380,8 @@ class Pairer:
         self.error = None
         self.retry_s = LISTEN_RETRY_S[0]
         self.retrying = False
-        self.conns = {}  # socket -> {"buf", "peer", "n", "stage": first|reveal|after|wait, "hello", "session"}
+        # socket -> {"buf", "peer", "n", "stage": first|reveal|after|wait|card_ack, "hello", "session"}
+        self.conns = {}
         self.conn_n = 0
         self.last_try = None
         self.misses = []  # when prompts were declined or ran out, within MISSES_S
@@ -224,6 +392,14 @@ class Pairer:
         self.prompt_n = 0
         self.sessions = {}  # session -> the reply pair_wait gets, or None while it's on the TV
         self.last = None
+        self.last_n = 0
+
+    def outcome(self, result, key=None, name="", added=False):
+        """How the last pairing went, as the state has it: n counts up, so
+        the launcher tells one card pairing from the next."""
+        self.last_n += 1
+        self.last = {"result": result, "fingerprint": key.fingerprint() if key else "",
+                     "comment": key.comment if key else "", "name": name, "added": added, "n": self.last_n}
 
     @property
     def listening(self):
@@ -293,8 +469,7 @@ class Pairer:
         if self.pending:
             p, self.pending = self.pending, None
             self.log("devmode_pair_answer", accept=False, why="closed", fingerprint=p["key"].fingerprint())
-            self.last = {"result": "declined", "fingerprint": p["key"].fingerprint(), "comment": p["key"].comment,
-                         "added": False}
+            self.outcome("declined", p["key"], p["name"])
             self.settle(p["session"], {"ok": False, "error": "declined"})
         if self.listener:
             try:
@@ -419,7 +594,12 @@ class Pairer:
             return self.finish(s, {"ok": False, "error": "bad_request"})
         if "pair_wait" in msg and c["stage"] in ("first", "after"):
             return self.wait(s, c, msg["pair_wait"])
-        if c["stage"] == "first" and "pair" in msg:
+        if c["stage"] == "card_ack" and "card_ack" in msg:
+            return self.finish(s, self.card_done(c, msg))
+        if c["stage"] == "first" and "card" in msg:
+            reply = self.card_hello(c, msg)
+            nxt = "card_ack"
+        elif c["stage"] == "first" and "pair" in msg:
             reply = self.hello(c, msg)
             nxt = "reveal"
         elif c["stage"] == "reveal" and "reveal" in msg:
@@ -487,8 +667,62 @@ class Pairer:
         c["hello"] = {"key": key, "commit": msg["commit"], "name": clean_name(name or ""), "host": host,
                       "id": cid, "ns": ns}
         self.log("devmode_pair_try", peer=peer, result="hello", fingerprint=key.fingerprint(), comment=key.comment)
-        return {"ok": True, "id": cid, "host_key": f"{host.kind} {base64.b64encode(host.blob).decode()}",
+        return {"ok": True, "id": cid, "host_key": self.host_key_line(host),
                 "nonce": ns.hex(), "user": self.user, **self.connection_fields()}
+
+    def host_key_line(self, host):
+        return f"{host.kind} {base64.b64encode(host.blob).decode()}"
+
+    # ── the card ──
+    def card_hello(self, c, msg):
+        """The card's message 1: no prompt, so none of the prompt's limits;
+        the secret is the proof. A card that isn't this one's, or no card,
+        is no_card either way."""
+        peer = c["peer"]
+        why = self.refusal()
+        if why:
+            self.log("devmode_card_try", peer=peer, result=why)
+            return {"ok": False, "error": why}
+        name, cid, nc = msg.get("name"), msg.get("card_id"), msg.get("nonce")
+        if msg.get("card") != 1 or isinstance(msg.get("card"), bool) or not isinstance(cid, str) \
+                or not HEX16.fullmatch(cid) or not isinstance(nc, str) or not HEX64.fullmatch(nc) \
+                or not (name is None or isinstance(name, str)):
+            self.log("devmode_card_try", peer=peer, result="bad_request")
+            return {"ok": False, "error": "bad_request"}
+        secret = self.card.secret() if self.card else None
+        if secret is None or not hmac.compare_digest(card_id(secret), cid):
+            self.log("devmode_card_try", peer=peer, result="no_card")
+            return {"ok": False, "error": "no_card"}
+        host = self.read_host_key()
+        if host is None:
+            self.log("devmode_card_try", peer=peer, result="no_host_key", path=self.host_key)
+            return {"ok": False, "error": "no_host_key"}
+        console = self.console_id()
+        if not console:
+            self.log("devmode_card_try", peer=peer, result="no_id")
+            return {"ok": False, "error": "no_id"}
+        ns, hk = self.nonce(32).hex(), self.host_key_line(host)
+        c["hello"] = {"secret": secret, "ns": ns, "name": clean_name(name or "")}
+        self.log("devmode_card_try", peer=peer, result="hello", name=c["hello"]["name"])
+        return {"ok": True, "id": console, "host_key": hk, "user": self.user, "nonce": ns,
+                "mac": card_mac(secret, nc, ns, console, hk, self.user), **self.connection_fields()}
+
+    def card_done(self, c, msg):
+        """The card's message 3: the computer holds the secret too, and has
+        pinned the host key. The secret is spent, and the TV says so."""
+        h, peer = c["hello"], c["peer"]
+        ack = msg.get("card_ack")
+        if not isinstance(ack, str) or not hmac.compare_digest(ack.encode(), card_ack(h["secret"], h["ns"]).encode()):
+            self.log("devmode_card_try", peer=peer, result="bad_ack")
+            return {"ok": False, "error": "bad_ack"}
+        if self.refusal():  # off meanwhile: its secret went with it
+            return {"ok": False, "error": "not_on"}
+        if self.card.holds(h["secret"]):
+            self.card.remove("used")
+        self.log("devmode_card_try", peer=peer, result="paired", name=h["name"])
+        self.outcome("card", name=h["name"], added=True)
+        self.changed()
+        return {"ok": True}
 
     def read_host_key(self):
         """sshd's ed25519 host key (world-readable), or None: none yet, or
@@ -552,8 +786,7 @@ class Pairer:
         if p and p["n"] == n:
             self.pending = None
             self.log("devmode_pair_answer", accept=False, why="expired", fingerprint=p["key"].fingerprint())
-            self.last = {"result": "expired", "fingerprint": p["key"].fingerprint(), "comment": p["key"].comment,
-                         "added": False}
+            self.outcome("expired", p["key"], p["name"])
             self.miss()
             self.settle(p["session"], {"ok": False, "error": "expired"})
             self.changed()
@@ -569,7 +802,7 @@ class Pairer:
         fp = key.fingerprint()
         if not accept:
             self.log("devmode_pair_answer", accept=False, fingerprint=fp)
-            self.last = {"result": "declined", "fingerprint": fp, "comment": key.comment, "added": False}
+            self.outcome("declined", key, p["name"])
             self.miss()
             self.settle(p["session"], {"ok": False, "error": "declined"})
             self.changed()
@@ -578,13 +811,13 @@ class Pairer:
             added = self.on_key(key)
         except OSError as e:
             self.log("devmode_pair_answer", accept=True, peer=p["peer"], result="write_failed", error=str(e)[:200])
-            self.last = {"result": "write_failed", "fingerprint": fp, "comment": key.comment, "added": False}
+            self.outcome("write_failed", key, p["name"])
             self.settle(p["session"], {"ok": False, "error": "write_failed", "detail": str(e)[:200]})
             self.changed()
             return True, None
         self.log("devmode_pair_answer", accept=True, peer=p["peer"], fingerprint=fp, comment=key.comment,
                  name=p["name"], added=added)
-        self.last = {"result": "added", "fingerprint": fp, "comment": key.comment, "added": added}
+        self.outcome("added", key, p["name"], added)
         self.settle(p["session"], {"ok": True, "added": added, "user": self.user, "host": self.host,
                                    "id": self.console_id(), "fingerprint": fp, **self.connection_fields()})
         self.changed()
@@ -613,11 +846,13 @@ class Pairer:
 class DevMode:
     """The state, the jobs that turn it on and off (on a thread of their
     own: systemctl waits for the helper), and the Pairer, which listens
-    while it's on (sync, on the loop)."""
+    while it's on (sync, on the loop). The card's secret is beside the
+    keys: ~/.config/couchmix/dev-card-secret for ~/.ssh/authorized_keys,
+    and in a simulator's directory, there."""
 
     def __init__(self, run, log, changed, sel, after, keys_path=None, paths=None, helper=HELPER, port=PORT,
                  host=None, user=None, groups=None, clock=time.monotonic, bind="", host_key=HOST_KEY,
-                 console_id=lambda: None, in_setup=lambda: False, nonce=secrets.token_bytes, sim=False, ssh_port=22):
+                 console_id=lambda: None, nonce=secrets.token_bytes, sim=False, ssh_port=22, card_path=None):
         self.run, self.log, self.changed = run, log, changed
         self.after = after
         self.sim = sim
@@ -627,14 +862,19 @@ class DevMode:
         self.keys_path = keys_path or os.path.join(os.path.expanduser("~"), ".ssh", "authorized_keys")
         self.host = host or socket.gethostname().split(".")[0]
         self.groups = groups
-        self.in_setup = in_setup
         self.lock = threading.Lock()
         self.status = {}
         self.busy = None
         self.error = None
         self.polling = False
+        if card_path is None:
+            keys_dir = os.path.dirname(self.keys_path)
+            card_path = os.path.join(keys_dir, "dev-card-secret") if sim else \
+                os.path.join(os.path.dirname(keys_dir), CARD_SECRET.removeprefix("~" + os.sep))
+        self.card = Card(card_path, log)
+        self.card_checking = False  # check_card's round started (by the first sync)
         self.pairer = Pairer(sel, after, self.add_key, changed, log, self.user, self.host, self.refusal, console_id,
-                             port, host_key, clock, bind, nonce, ssh_port=ssh_port, sim=sim)
+                             port, host_key, clock, bind, nonce, ssh_port=ssh_port, sim=sim, card=self.card)
         self.thread = None
 
     # ── the state ──
@@ -647,7 +887,7 @@ class DevMode:
             except OSError:
                 ssh = "inactive"
             st = {"available": True, "on": True, "locked": "sim", "ssh": ssh,
-                  "keys": devhelper.count_keys(self.keys_path), "how": None,
+                  "keys": devhelper.count_keys(self.keys_path), "how": None, "system": False, "system_how": None,
                   "extras": "none", "extras_error": None, "helper_error": None}
         else:
             st = self.read_hardware()
@@ -667,9 +907,13 @@ class DevMode:
                 pass
         ssh = (r.stdout or "").strip() or None if r is not None else None
         x = s.get("extras") if isinstance(s.get("extras"), dict) else {}
+        # System access, as the helper reads it (a sudo rule from before
+        # the tiers can't be seen from here: /etc/sudoers.d is root's).
+        system, system_how = devhelper.system_access(s, self.paths, why)
         st = {"available": available, "on": bool(s.get("on")) or bool(why),
               "locked": why, "how": s.get("how") if s.get("how") in HOWS else None, "ssh": ssh,
-              "keys": devhelper.count_keys(self.keys_path),
+              "keys": devhelper.count_keys(self.keys_path), "system": bool(system),
+              "system_how": str(system_how)[:20] if system and system_how else None,
               "extras": x.get("state") if x.get("state") in ("none", "installed", "failed") else "none",
               "extras_error": str(x["error"])[:300] if x.get("error") else None,
               "helper_error": str(s["error"])[:300] if s.get("error") else None}
@@ -696,17 +940,26 @@ class DevMode:
         with self.lock:
             on, busy = bool(self.status.get("on")), self.busy
         self.pairer.want(on and busy != "off")
+        if not self.card_checking:
+            self.card_checking = True
+            self.check_card()
+
+    def check_card(self):
+        """Every CARD_CHECK_S, on the loop: a card nobody paired with goes
+        once it's out of date, whether or not anyone asks (Card.secret
+        removes it then)."""
+        self.card.secret()
+        self.after(CARD_CHECK_S, self.check_card)
 
     @property
     def listening(self):
         return self.pairer.listening
 
     def refusal(self):
-        """Why a computer can't pair now, or None."""
+        """Why a computer can't pair now, or None. The first-time setup
+        isn't a reason: the prompt goes over its screens."""
         if not self.status.get("on"):
             return "not_on"
-        if self.in_setup():
-            return "in_setup"
         return None
 
     def wire(self):
@@ -745,13 +998,14 @@ class DevMode:
             if not on:
                 if devhelper.locked_why(self.user, self.paths, self.groups):
                     raise Locked()  # marked since: nothing goes
-                # The keys go first, as this user: whatever the helper
-                # manages after, nobody new gets in.
+                # The keys go first, as this user, and the card's secret:
+                # whatever the helper manages after, nobody new gets in.
                 for p in (self.keys_path, self.keys_path + "2"):
                     try:
                         os.remove(p)
                     except OSError:
                         pass
+                self.card.remove("off")
             r = self.run(["systemctl", "--no-ask-password", "start", UNIT.format("on" if on else "off")],
                          capture_output=True, text=True, timeout=JOB_S)
             if r.returncode != 0:

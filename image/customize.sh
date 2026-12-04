@@ -5,8 +5,9 @@
 # image's arm64 chroot, as root (image/inside.sh), with the checkout at
 # $CM_REPO. The console's own steps are setup.sh's (console/pi/steps, in
 # image mode); what's here is only the image's: its user, Couchmix's code,
-# SSH off and no sudo, the first-boot unit, the first-time setup's marker,
-# the time zone's never-chosen marker, base bloat out, and leaving
+# SSH off and no sudo, the first-boot unit, the boot partition's marker
+# (couchmix-boot.txt), the first-time setup's marker, the time zone's
+# never-chosen marker, base bloat out, and leaving
 # nothing behind (caches, seed files, per-device state).
 set -euo pipefail
 : "${CM_REPO:?}" "${CM_REVISION:?}" "${CM_IMAGE_NAME:?}" "${BOARD:?}" "${BOARD_FAMILY:?}"
@@ -16,6 +17,12 @@ if ! ischroot; then
 fi
 export DEBIAN_FRONTEND=noninteractive
 BOOT_MNT=${BOOT_MNT:-/boot/firmware}
+# Where the card's files go: the boot partition, or on a board whose boot
+# partition a computer can't read (armbian-rk3588) the image's own FAT
+# partition, COUCHMIX, which inside.sh made (image/card-part.sh) and mounts
+# here; CARD_PARTUUID is its partition GUID, for fstab.
+CARD_MNT=${CARD_MNT:-$BOOT_MNT}
+CARD_PARTUUID=${CARD_PARTUUID:-}
 export CM_BOARD=$BOARD
 CM_USER=couchmix
 RECORD=/var/lib/couchmix-image   # image/inside.sh moves it to the output
@@ -61,8 +68,9 @@ else
   rm -f /etc/sudoers.d/radxa /etc/sudoers.d/90-armbian-user
 fi
 # No sudo: the steps below run as root here, and on the console root work
-# goes through polkit, a capability or a narrow root helper. Developer mode
-# (step_devmode) gives sudo back while it's on. Not adm either: the system's
+# goes through polkit, a capability or a narrow root helper. Developer mode's
+# system access (step_devmode; only from the card) gives sudo back while it's
+# on. Not adm either: the system's
 # logs aren't the console's business.
 for g in sudo adm; do
   if id -nG "$CM_USER" | grep -qw "$g"; then
@@ -209,6 +217,38 @@ BASE=${BASE_URL:-}
 BASE_SHA256=${BASE_SHA256:-}
 EOF
 cat /etc/couchmix-release
+
+say "the boot partition's marker, in $CARD_MNT"
+# Neither base OS says Couchmix anywhere on its boot partition: this does,
+# so the dev kit's couchmix prepare-card can tell a Couchmix card's boot
+# partition from any other mounted on a computer. Its first line is the
+# marker, exactly. The files it lists are developer mode's helper's
+# (system/couchmix_system/devhelper.py), each taken once at boot.
+if [ -n "$CARD_PARTUUID" ]; then
+  # The card's own partition, mounted before developer mode's boot unit
+  # reads it. nofail and a short wait: a console whose partition is gone
+  # still boots, without the card's files. Root's alone: a pairing secret
+  # passes through it.
+  mountpoint -q "$CARD_MNT" || { echo "the card's partition isn't mounted at $CARD_MNT" >&2; exit 1; }
+  sed -i "\\|[[:space:]]$CARD_MNT[[:space:]]|d" /etc/fstab
+  printf 'PARTUUID=%s %s vfat %s 0 2\n' "${CARD_PARTUUID,,}" "$CARD_MNT" \
+    defaults,nofail,noatime,umask=0077,x-systemd.device-timeout=10s,x-systemd.before=couchmix-devmode-boot.service \
+    >> /etc/fstab
+  grep "[[:space:]]$CARD_MNT[[:space:]]" /etc/fstab
+fi
+cat > "$CARD_MNT/couchmix-boot.txt" <<'EOF'
+couchmix-boot 1
+This is a Couchmix console's boot partition. Leave this file here: the
+Couchmix dev kit ("couchmix prepare-card") looks for it to find the card.
+
+Files put beside it are read once, the next time the console starts:
+  couchmix-dev.pub      a computer's public key, for SSH (developer mode)
+  couchmix-dev.secret   the dev kit's pairing secret for this card
+  couchmix-wifi.json    a Wi-Fi network to join
+  couchmix-system-dev   an empty file: system access (sudo) too, for
+                        working on Couchmix itself
+EOF
+head -n 1 "$CARD_MNT/couchmix-boot.txt"
 
 say "the first-time setup on the first boot"
 # couchmix-system runs it while this marker is there, and the launcher

@@ -299,7 +299,7 @@ install_couchmix() {
     printf '    %scouchmix doctor%s\n\n' "$c_cyan" "$c_reset"
     printf '  %sStart the Browser TV simulator%s\n' "$c_dim" "$c_reset"
     printf '    %scouchmix up --target sim%s\n\n' "$c_cyan" "$c_reset"
-    printf '  %sSee project commands (init, dev, pack, publish)%s\n' "$c_dim" "$c_reset"
+    printf '  %sSee project commands (new, init, dev, pack, publish)%s\n' "$c_dim" "$c_reset"
     printf '    %scouchmix --help%s\n\n' "$c_cyan" "$c_reset"
 }
 install_couchmix

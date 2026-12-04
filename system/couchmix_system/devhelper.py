@@ -11,38 +11,79 @@ writes it) lets that user start couchmix-devmode@on.service and
 couchmix-devmode@off.service and no other unit. It takes no input from the
 user: the verb is in the unit's name, the user's name in a root-owned file.
 
-  on      sshd for keys only and the console's user only (a drop-in
-          checked with sshd -t), enabled and started; passwordless sudo
-          for that user (/etc/sudoers.d/couchmix-dev, checked with visudo
-          -cf before installation). Explicit developer mode also enables
-          the reboot dry run (~/.config/couchmix/reboot-dry-run) and adds
-          journal access for the bench. Record each new change before
-          applying it so off can undo an interrupted on.
-  off     the user's authorized_keys (and authorized_keys2), the sudo
-          rule, SSH (stopped, disabled, its sessions ended) and the extras,
-          all gone.
-  boot    at boot, from couchmix-devmode-boot.service. When the card's
-          boot partition has couchmix-dev.pub: its first public key goes
-          into the user's authorized_keys, developer mode goes on, and the
-          file is renamed couchmix-dev.pub.used (.bad when it had no key).
-          For a console that can't reach its screen. Without one, on a
-          console that has no state yet (developer mode never turned on or
-          off: the image's first boot), developer mode goes on by default:
-          SSH and sudo as for on, but not the extras, which are for working
-          on Couchmix itself (off and on again from the TV brings them). Off writes the state,
-          so after it boot never turns developer mode on by itself again;
-          an on that failed wrote none, and is tried again next boot.
+It comes in two tiers:
+
+  developer mode   for making games: SSH for keys only and the console's
+                   user only (couchmix-system adds the pairing listener).
+                   The console's user stays a user: no sudo.
+  system access    for working on Couchmix itself: developer mode, and
+                   passwordless sudo for that user (/etc/sudoers.d/couchmix-dev,
+                   checked with visudo -cf before installation) and the
+                   extras: the reboot fallback's dry run
+                   (~/.config/couchmix/reboot-dry-run) and journal access
+                   (systemd-journal), which the bench needs. The dev kit
+                   needs neither: its logs are the game's run logs, its
+                   stats couchmix-system's. It goes on only at boot, from
+                   an empty couchmix-system-dev on the card's boot
+                   partition: nothing couchmix-system can start through
+                   polkit installs sudo.
+
+  on      developer mode: sshd's drop-in (checked with sshd -t), SSH
+          enabled and started. Where system access is on already, it
+          stays as it is; where it isn't, there's no sudo rule. Record
+          each new change before applying it so off can undo an
+          interrupted on.
+  off     the user's authorized_keys (and authorized_keys2), the card's
+          pairing secret, the sudo rule, SSH (stopped, disabled, its
+          sessions ended) and the extras, all gone: system access goes
+          with developer mode, and on again from the TV is developer mode
+          alone.
+  boot    at boot, from couchmix-devmode-boot.service, for the files on
+          the card's boot partition (/boot/firmware on Raspberry Pi OS;
+          on the ROCK 5C the image's own FAT partition, COUCHMIX, at
+          /boot/couchmix-card, or else /boot itself), each taken once:
+            couchmix-wifi.json   {"ssid", "psk", "hidden"}: a Wi-Fi
+                                 network, a NetworkManager connection
+                                 (a keyfile: the password on no command
+                                 line), whatever developer mode is. The
+                                 file is overwritten and removed.
+            couchmix-dev.pub     its first public key goes into the user's
+                                 authorized_keys and developer mode goes
+                                 on (renamed .used; .bad with no key).
+                                 For a console that can't reach its screen.
+            couchmix-system-dev  developer mode on with system access
+                                 (renamed .used).
+            couchmix-dev.secret  64 hex digits: the card's pairing secret,
+                                 the console's user's while developer
+                                 mode is on (~/.config/couchmix/dev-card-secret,
+                                 0600, for couchmix-system's card pairing),
+                                 and the card's copy overwritten and
+                                 removed (renamed .bad when it isn't one).
+          Without a key or couchmix-system-dev, on a console that has no
+          state yet (developer mode never turned on or off: the image's
+          first boot), developer mode goes on by default, without system
+          access. Off writes the state, so after it boot never turns
+          developer mode on by itself again; an on that failed wrote none,
+          and is tried again next boot.
   status  the state, as JSON.
 
 A console set up from a computer by console/pi/setup.sh (the dev Pi) is
 marked (/etc/couchmix/devmode-setup-sh), and so is one whose user is in
 the sudo group (Raspberry Pi Imager's first user is): developer mode is on
-there for good. on and boot change nothing on it but a key (no default,
-no state), and off refuses. Nothing here may cost the dev Pi its SSH or
-its sudo.
+there for good, with system access. on and boot change nothing on it but
+a key and the card's secret (no default, no state), and off refuses.
+Nothing here may cost the dev Pi its SSH or its sudo.
 
 The state is /var/lib/couchmix-devmode/state.json, readable by everyone:
 couchmix-system shows it. on, off and boot hold a lock while they work.
+Its "system" says whether system access is on, and "system_how" how:
+"card", or "upgrade" for a console whose state is from before the tiers
+(on, no "system" in it, and the sudo rule there), which keeps its sudo
+until developer mode goes off. system_access() reads it as couchmix-system
+should. The card's secret goes when developer mode goes off, and
+couchmix-system removes it once a computer has paired with it, or once
+it's 30 days old by the network's clock (dev-card-secret.since, its own,
+which off removes too).
 
 couchmix-system imports this file for the key checks (parse_key, add_key),
 so it uses the standard library only. Installed as root's own copy
@@ -62,6 +103,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 
 # Public keys: what sshd takes for a key line, less the hardware-backed and
 # certificate kinds. RSA under 2048 bits is refused, as OpenSSH does.
@@ -73,11 +115,24 @@ COMMENT_MAX = 100
 BOOT_KEY_MAX = 65536  # the boot partition's key file, read at most this much
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
-# Developer tools read the journal. Raspberry Pi OS
+# The bench reads the journal (system access's extras). Raspberry Pi OS
 # keeps it in memory, one file for everyone, which root, adm and this group
 # may read; the image's user is in neither.
 EXTRA_GROUPS = ("systemd-journal",)
 MADE = "# Made by couchmix-devmode (developer mode)."
+
+# The card's files, on its boot partition (Paths.boot_dirs), each taken
+# once at boot.
+CARD_KEY = "couchmix-dev.pub"
+CARD_SECRET = "couchmix-dev.secret"
+CARD_WIFI = "couchmix-wifi.json"
+CARD_SYSTEM = "couchmix-system-dev"
+CARD_FILE_MAX = 4096  # the secret and the Wi-Fi file, read at most this much
+SECRET_RE = re.compile(r"[0-9a-f]{64}")
+# The card's secret, in the console's user's home: couchmix-system's to
+# read for card pairing (and to remove once a computer has paired with it).
+SECRET_FILE = os.path.join(".config", "couchmix", "dev-card-secret")
+SSID_MAX = 32  # bytes
 
 SSH_UNIT = "ssh.service"
 
@@ -260,11 +315,28 @@ class Paths:
         self.lock = j("run", "couchmix-devmode.lock")
         self.sudoers = j("etc", "sudoers.d", "couchmix-dev")
         self.sshd_conf = j("etc", "ssh", "sshd_config.d", "00-couchmix-dev.conf")
-        self.boot_key = j("boot", "firmware", "couchmix-dev.pub")
-        self.boot_keys = (self.boot_key, j("boot", "couchmix-dev.pub"))
+        # The card's boot partition: /boot/firmware on Raspberry Pi OS. On
+        # Armbian (the ROCK 5C) /boot is ext4, which a computer can't
+        # write: the image adds a FAT partition, COUCHMIX, mounted at
+        # /boot/couchmix-card (image/card-part.sh). /boot itself last, for
+        # a console set up by setup.sh on Armbian's own image.
+        self.boot_dirs = (j("boot", "firmware"), j("boot", "couchmix-card"), j("boot"))
+        self.boot_key = os.path.join(self.boot_dirs[0], CARD_KEY)
+        self.boot_keys = tuple(os.path.join(d, CARD_KEY) for d in self.boot_dirs)
+        self.nm_connections = j("etc", "NetworkManager", "system-connections")
         # sshd -t wants its privilege separation directory, which ssh.service
         # makes only as it starts: on a console where SSH never ran, it's not there.
         self.privsep = j("run", "sshd")
+
+
+    def boot_file(self, name):
+        """The card's file called name, in the first boot directory that
+        has it, or None."""
+        for d in self.boot_dirs:
+            p = os.path.join(d, name)
+            if os.path.lexists(p):
+                return p
+        return None
 
 
 def write_root_file(path, text, mode):
@@ -318,6 +390,127 @@ def locked_why(user, paths, groups=None):
     if user and user in members:
         return "sudo group"
     return None
+
+
+def system_access(s, paths, why=None):
+    """(on, how) for system access, from the state s as read from its file
+    and locked_why's why: the lock's reason on a dev console, the state's
+    "system" and "system_how" ("card", "upgrade") while developer mode is
+    on, and, for a state from before the tiers (on, and no "system" in
+    it), "upgrade" if the sudo rule is there."""
+    if why:
+        return True, why
+    if not s.get("on"):
+        return False, None
+    if "system" in s:
+        return (True, s.get("system_how") or "card") if s.get("system") else (False, None)
+    if os.path.exists(paths.sudoers):
+        return True, "upgrade"
+    return False, None
+
+
+# ── the card's files ──
+
+def read_card_file(path, limit=CARD_FILE_MAX):
+    """Up to limit bytes of a file on the card, and whether there was more."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(limit + 1)
+    return data[:limit], len(data) > limit
+
+
+def wipe(path):
+    """A file on the card overwritten with zeros where it lies, flushed to
+    the card, and removed: what was in it isn't left in its clusters."""
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    try:
+        left = os.fstat(fd).st_size
+        zeros = bytes(65536)
+        while left > 0:
+            left -= os.write(fd, zeros[:min(left, len(zeros))])
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.remove(path)
+    with contextlib.suppress(OSError):
+        dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+
+def parse_secret(data):
+    """The card's secret file's one line, 64 lowercase hex digits (32
+    random bytes), as a str, or ValueError."""
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError("not ASCII")
+    line = text[:-1] if text.endswith("\n") else text
+    line = line[:-1] if line.endswith("\r") else line
+    if not SECRET_RE.fullmatch(line):
+        raise ValueError("not one line of 64 lowercase hex digits")
+    return line
+
+
+def parse_wifi(data):
+    """couchmix-wifi.json, {"ssid": str, "psk": str | null, "hidden": bool},
+    checked strictly: the name 1 to 32 bytes of UTF-8 with no control
+    characters, the password null (an open network), 8 to 63 printable
+    ASCII characters or 64 hex digits, hidden optional (false). A dict of
+    the three, or ValueError saying why (never with the password in it)."""
+    try:
+        v = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("not JSON")
+    if not isinstance(v, dict):
+        raise ValueError("not a JSON object")
+    extra = sorted(set(v) - {"ssid", "psk", "hidden"})
+    if extra:
+        raise ValueError(f"unknown keys: {', '.join(k[:20] for k in extra)[:100]}")
+    if "ssid" not in v or "psk" not in v:
+        raise ValueError("ssid and psk are needed (psk null for an open network)")
+    ssid, psk, hidden = v["ssid"], v["psk"], v.get("hidden", False)
+    if not isinstance(ssid, str) or not 1 <= len(ssid.encode("utf-8", "surrogatepass")) <= SSID_MAX:
+        raise ValueError("ssid: 1 to 32 bytes")
+    if any(ord(ch) < 0x20 or 0x7f <= ord(ch) < 0xa0 or 0xd800 <= ord(ch) < 0xe000 for ch in ssid):
+        raise ValueError("ssid: control characters")
+    if psk is not None:
+        if not isinstance(psk, str):
+            raise ValueError("psk: a string, or null")
+        if len(psk) == 64:
+            if not all(c in "0123456789abcdefABCDEF" for c in psk):
+                raise ValueError("psk: 64 characters, but not hex digits")
+        elif not (8 <= len(psk) <= 63 and all(" " <= c <= "~" for c in psk)):
+            raise ValueError("psk: 8 to 63 printable ASCII characters, or 64 hex digits")
+    if not isinstance(hidden, bool):
+        raise ValueError("hidden: true or false")
+    return {"ssid": ssid, "psk": psk, "hidden": hidden}
+
+
+def kf_escape(text):
+    """A string as a GKeyFile value (NetworkManager's keyfiles): backslash,
+    spaces, tabs and line ends escaped."""
+    return (text.replace("\\", "\\\\").replace(" ", "\\s").replace("\t", "\\t")
+            .replace("\n", "\\n").replace("\r", "\\r"))
+
+
+def wifi_keyfile(net, conn_uuid):
+    """A NetworkManager keyfile for net (parse_wifi's): the name as a list
+    of byte values, as NetworkManager writes one that isn't plain, so no
+    byte of it is read as anything else."""
+    ssid = net["ssid"].encode("utf-8")
+    lines = [f"{MADE[:-1]}, from the card's {CARD_WIFI}.",
+             "[connection]", f"id={kf_escape(net['ssid'])}", f"uuid={conn_uuid}", "type=wifi",
+             "autoconnect=true", "",
+             "[wifi]", "mode=infrastructure", "ssid=" + "".join(f"{b};" for b in ssid)]
+    if net["hidden"]:
+        lines.append("hidden=true")
+    if net["psk"] is not None:
+        lines += ["", "[wifi-security]", "key-mgmt=wpa-psk", f"psk={kf_escape(net['psk'])}"]
+    lines += ["", "[ipv4]", "method=auto", "", "[ipv6]", "addr-gen-mode=default", "method=auto"]
+    return "\n".join(lines) + "\n"
 
 
 class Helper:
@@ -395,10 +588,15 @@ class Helper:
         return res.get("result")
 
     def state(self):
+        """The state, with "system" and "system_how" for one from before
+        the tiers (system_access's upgrade), so the next save keeps them."""
         s = read_json(self.paths.state)
         s.setdefault("on", False)
         if not isinstance(s.get("extras"), dict):
             s["extras"] = {"state": "none"}
+        if "system" not in s:
+            system, how = system_access(s, self.paths)
+            s["system"], s["system_how"] = system, how
         return s
 
     def save(self, s):
@@ -432,15 +630,21 @@ class Helper:
     def status(self):
         s = self.state()
         why = self.why_locked()
+        system, system_how = system_access(s, self.paths, why)
         return {**s, "on": bool(s.get("on")) or bool(why), "locked": why, "user": self.user,
+                "system": system, "system_how": system_how,
                 "sudoers": os.path.exists(self.paths.sudoers), "sshd_conf": os.path.exists(self.paths.sshd_conf)}
 
-    def on(self, how="ui", block=True):
-        """how: "ui" (the TV), "boot" (the boot partition's key) or
-        "default" (boot, on a console that has never had it on or off).
-        The default goes on only while there's still no state, looked at
-        under the lock (an off from the TV meanwhile wins), and without
-        the extras."""
+    def on(self, how="ui", block=True, system=False):
+        """how: "ui" (the TV), "boot" (the card) or "default" (boot, on a
+        console that has never had it on or off). The default goes on
+        only while there's still no state, looked at under the lock (an
+        off from the TV meanwhile wins).
+
+        system: system access too (sudo and the extras), which only boot
+        asks for, for the card's couchmix-system-dev. Without it, system
+        access that's on stays as it is, untouched, and where it's off
+        there's no sudo rule: nothing the TV starts writes one."""
         self.check_user()
         with self.locked():
             why = self.why_locked()
@@ -451,9 +655,14 @@ class Helper:
             if how == "default" and os.path.lexists(self.paths.state):
                 return "set already"
             s = self.state()
+            keep = bool(s.get("on") and s.get("system"))
             try:
                 self.ssh_on(block)
-                self.sudo_on()
+                if system:
+                    self.sudo_on()
+                elif not keep:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(self.paths.sudoers)
             except BaseException:
                 if not s.get("on"):
                     # Half on is worse than off: nothing shows it, and
@@ -464,11 +673,16 @@ class Helper:
                 raise
             if not s.get("on"):
                 s.update(on=True, how=how, since=int(self.clock()))
+            if system:
+                s.update(system=True, system_how="card")
+            elif not keep:
+                s.update(system=False, system_how=None)
             s["error"] = None
-            if how != "default" and s["extras"].get("state") != "installed":
+            if s["system"] and s["extras"].get("state") != "installed":
                 self.install_extras(s)
             self.save(s)
-        self.say(f"on ({how}): SSH for {self.user}'s keys, sudo without a password")
+        self.say(f"on ({how}): SSH for {self.user}'s keys"
+                 + (", sudo without a password" if s["system"] else ", no sudo"))
         return "on"
 
     def sudo_on(self):
@@ -524,10 +738,12 @@ class Helper:
                 self.as_user(self.remove_keys_fn())
             except (Failed, OSError) as e:
                 key_err = self.remove_keys_fallback(e)
+            self.remove_secret()
             self.extras_off(s)
-            s.update(on=False, how=None, since=None, error=key_err, turning_off=False)
+            s.update(on=False, how=None, since=None, error=key_err, turning_off=False, system=False,
+                     system_how=None)
             self.save(s)
-        self.say("off: no SSH, no keys, no sudo, no extras")
+        self.say("off: no SSH, no keys, no card secret, no sudo, no extras")
         return "off"
 
     def remove_keys_fn(self):
@@ -632,41 +848,167 @@ class Helper:
         s["extras"] = {"state": "none"}
 
     def boot(self):
-        """The boot partition's key: in, developer mode on, the file renamed.
-        No key: developer mode on by default, if it never was on or off."""
-        self.check_user()
-        candidates = [self.paths.boot_key] + [p for p in getattr(self.paths, "boot_keys", ())
-                                              if p != self.paths.boot_key]
-        path = text = None
-        for candidate in candidates:
+        """The card's files, each once (the module's docstring): its Wi-Fi
+        network, then its key in and developer mode on (with system
+        access for couchmix-system-dev), and its secret, the user's while
+        developer mode is on. With no key and no couchmix-system-dev:
+        developer mode on by default, if it never was on or off. What
+        failed is said, after the rest is done."""
+        errors = []
+        wifi = self.paths.boot_file(CARD_WIFI)
+        if wifi:
             try:
-                with open(candidate, "rb") as f:
-                    text = f.read(BOOT_KEY_MAX).decode("utf-8", "replace")
-                path = candidate
-                break
-            except FileNotFoundError:
-                continue
-        if path is None:
-            return self.default_on()
-        keys = key_lines(text)
-        if not keys:
-            os.replace(path, path + ".bad")
-            raise Failed(f"no public key in {path}: renamed {os.path.basename(path)}.bad")
-        key = keys[0]
-        line = key.line()
-        keys_path = self.keys_path()
-        added = self.as_user(lambda: add_key(keys_path, parse_key(line)))
-        self.say(f"{'added' if added else 'already had'} {key.fingerprint()} from {path}")
+                self.take_wifi(wifi)
+            except (Failed, OSError, subprocess.TimeoutExpired) as e:
+                errors.append(f"{CARD_WIFI}: {e}")
+        self.check_user()
+        key_path = self.paths.boot_file(CARD_KEY)
+        system_path = self.paths.boot_file(CARD_SYSTEM)
+        key = None
+        if key_path:
+            with open(key_path, "rb") as f:
+                keys = key_lines(f.read(BOOT_KEY_MAX).decode("utf-8", "replace"))
+            if keys:
+                key = keys[0]
+            else:
+                os.replace(key_path, key_path + ".bad")
+                errors.append(f"no public key in {key_path}: renamed {CARD_KEY}.bad")
+        result, failure = None, None
         try:
-            result = self.on(how="boot", block=False)
+            if key:
+                line, keys_path = key.line(), self.keys_path()
+                added = self.as_user(lambda: add_key(keys_path, parse_key(line)))
+                self.say(f"{'added' if added else 'already had'} {key.fingerprint()} from {key_path}")
+            if key or system_path:
+                if system_path:
+                    self.say(f"system access asked for by {system_path}")
+                result = self.on(how="boot", block=False, system=bool(system_path))
+            elif not key_path:
+                result = self.default_on()
+        except (Failed, OSError, subprocess.TimeoutExpired) as e:
+            failure = e
         finally:
-            os.replace(path, path + ".used")
+            # Taken once, whatever came of it: never again at every boot.
+            if key:
+                os.replace(key_path, key_path + ".used")
+            if system_path:
+                os.replace(system_path, system_path + ".used")
+        secret = self.paths.boot_file(CARD_SECRET)
+        if secret:
+            try:
+                self.take_secret(secret)
+            except (Failed, OSError) as e:
+                errors.append(f"{CARD_SECRET}: {e}")
+        if failure is not None:
+            if errors:
+                self.say("and: " + "; ".join(errors))
+            raise failure
+        if errors:
+            raise Failed("; ".join(errors))
         return result
+
+    # ── the card's Wi-Fi network ──
+    def take_wifi(self, path):
+        """couchmix-wifi.json as a NetworkManager connection: a keyfile,
+        root's and 0600 as NetworkManager wants it (it reads it as it
+        starts, and couchmix-devmode-boot comes before it; one that's up
+        already is told to load it). The card's file is overwritten and
+        removed either way: a password isn't left on it. One that isn't
+        right leaves a .bad note beside it saying why, without it."""
+        try:
+            data, more = read_card_file(path)
+            if more:
+                raise ValueError("too long")
+            net = parse_wifi(data)
+        except ValueError as e:
+            wipe(path)
+            with contextlib.suppress(OSError):
+                with open(path + ".bad", "w") as f:
+                    f.write(f"couchmix-devmode: {CARD_WIFI} wasn't taken: {e}. It was removed.\n")
+            raise Failed(f"not taken: {e}")
+        ssid = net["ssid"].encode("utf-8")
+        name = f"couchmix-card-{hashlib.sha256(ssid).hexdigest()[:12]}.nmconnection"
+        dest = os.path.join(self.paths.nm_connections, name)
+        try:
+            os.makedirs(self.paths.nm_connections, mode=0o700, exist_ok=True)
+            tmp = write_root_file(dest, wifi_keyfile(net, uuid.uuid4()), 0o600)
+            try:
+                os.replace(tmp, dest)
+            except BaseException:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(tmp)
+                raise
+        finally:
+            wipe(path)
+        self.say(f"Wi-Fi from the card: {net['ssid']!r}{' (hidden)' if net['hidden'] else ''}"
+                 f"{'' if net['psk'] is not None else ', open'}, in {dest}")
+        if self.sh("systemctl", "is-active", "--quiet", "NetworkManager.service", check=False).returncode == 0:
+            self.sh("nmcli", "connection", "load", dest, check=False, timeout=30)
+        return dest
+
+    # ── the card's pairing secret ──
+    def secret_path(self):
+        return os.path.join(self.home(), SECRET_FILE)
+
+    def take_secret(self, path):
+        """couchmix-dev.secret, the console's user's while developer mode is
+        on (written as the user, 0600, nothing followed), and the card's
+        copy overwritten and removed. One that isn't a secret is renamed
+        .bad; with developer mode off it's removed, not taken."""
+        data, more = read_card_file(path, 256)
+        try:
+            if more:
+                raise ValueError("too long")
+            secret = parse_secret(data)
+        except ValueError as e:
+            os.replace(path, path + ".bad")
+            raise Failed(f"not a card secret ({e}): renamed {CARD_SECRET}.bad")
+        try:
+            if not self.status()["on"]:
+                self.say(f"developer mode is off: {path} removed, not taken")
+                return False
+            dest = self.secret_path()
+
+            def put():
+                d = os.path.dirname(dest)
+                os.makedirs(d, mode=0o700, exist_ok=True)
+                tmp = os.path.join(d, f".dev-card-secret.{os.getpid()}")
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(tmp)
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                try:
+                    with os.fdopen(fd, "w") as f:
+                        f.write(secret + "\n")
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp, dest)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.remove(tmp)
+                    raise
+                return True
+            self.as_user(put)
+            self.say(f"the card's pairing secret is {self.user}'s now")
+            return True
+        finally:
+            wipe(path)
+
+    def remove_secret(self):
+        """The user's card secret, and couchmix-system's note of when it was
+        first seen (.since), gone: as the user, as it was written."""
+        dest = self.secret_path()
+
+        def remove():
+            for p in (dest, dest + ".since"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(p)
+        with contextlib.suppress(Failed, OSError):
+            self.as_user(remove)
 
     def default_on(self):
         """On, the console's default, where nothing has said otherwise: no
-        state yet. A setup.sh console is on for good already, and nothing
-        is written there."""
+        state yet. Developer mode alone, no system access. A setup.sh
+        console is on for good already, and nothing is written there."""
         if os.path.lexists(self.paths.state):
             return "left as it is"
         if self.why_locked():

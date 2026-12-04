@@ -3,10 +3,13 @@ Without Qt, so a press's effect is testable
 (tests/test_console_devmode.py).
 
 Developer mode is on by default (a console turns it on at its first
-boot): SSH for computers on this network that the person at the TV
-allows, full control of the console, for making games. couchmix-system
-does it (its devmode.py, and a root helper it starts through polkit);
-the launcher only draws and asks.
+boot): SSH, as the console's user, for computers on this network that
+the person at the TV allows, for making games. It doesn't make that user
+root: system access (sudo, for working on Couchmix itself) goes on only
+at boot, from a couchmix-system-dev file on the card's boot partition
+(couchmix prepare-card --system writes one), and nothing here turns it
+on. couchmix-system does it (its devmode.py, and a root helper it starts
+through polkit); the launcher only draws and asks.
 
 A computer pairs with couchmix pair. There's no code to start: the
 computer asks over the network, and the TV puts up a prompt over
@@ -18,7 +21,14 @@ match), and then says to choose Allow. Only Allow, chosen here, adds the
 computer's key: the focus starts on Don't allow, an A in the moment it
 appears isn't taken (CONFIRM_SETTLE_S: a press meant for the screen under
 it mustn't allow it), and B is Don't allow. It goes when couchmix-system
-says it's no longer pending (answered here, or it ran out).
+says it's no longer pending (answered here, or it ran out). It comes
+over the first-time setup's screens too: a computer can pair before the
+household has finished it.
+
+A computer can also pair from the card (couchmix prepare-card put its
+key and a secret there, and couchmix dev proves the secret to the
+console): nothing to answer, only a toast, "<name> is paired, from the
+card." (couchmix-system's pair.last, result "card", a new n).
 
 The way to the Developer mode screen is About's first row in Settings
 (saying On or Off), or Home's Get started with nothing in the library
@@ -27,11 +37,13 @@ yet. The screen (devmode) says whether it's on, and:
 - off: what it does, Turn on and Cancel (focus on Cancel: the press that
   got here mustn't carry on into it).
 - on: "Ready", the command to run on a computer (couchmix pair), and
-  rows for SSH, the keys, how the last pairing went and the bench's tools
-  (once enabled here); Done, and Turn off, which asks
-  first, on Cancel.
+  rows for SSH, the keys, how the last pairing went and System access
+  (On, and where from: the card, the upgrade; or Off, and the command
+  that gets it, couchmix prepare-card --system); Done, and Turn off,
+  which asks first, on Cancel.
 - on a console set up by console/pi/setup.sh (the dev Pi, or one whose
-  user can sudo anyway): "On, set up by setup.sh", and no Turn off.
+  user can sudo anyway): "On, set up by setup.sh", and no Turn off (as
+  before the tiers: couchmix-system says system access is on there).
 
 About also says how a computer finds the console (couchmix-system's
 identity): its name on the network, its address, and its console ID.
@@ -42,8 +54,8 @@ import re
 
 CONFIRM_SETTLE_S = 0.6  # A on a pairing prompt that's just come up isn't taken before this
 TITLE = "Developer mode"
-OFF_LINE = ("Developer mode turns on SSH for computers on this network that you allow, and gives them full "
-            "control of the console. It's for making games.")
+OFF_LINE = ("Developer mode turns on SSH for computers on this network that you allow, so they can send games "
+            "here and run them on the TV. It's for making games.")
 READY_LINE = "Ready. On a computer on this network, run:"
 READY_COMMAND = "couchmix pair"
 PAIR_TITLE = "Allow this computer?"
@@ -57,8 +69,14 @@ ERRORS = {"failed": "That didn't work. Try again in a moment.",
           "busy": "Still working on the last change. Try again in a moment.",
           "port_busy": "Something else is using the port it listens on, so computers can't pair.",
           "not_on": "Developer mode isn't on."}
-EXTRAS = {"installed": "Installed", "failed": "Couldn't install"}
-LAST = ("added", "declined", "expired", "write_failed")
+EXTRAS = ("none", "installed", "failed")
+# System access, and where it came from (couchmix-system's system_how).
+SYSTEM_HOW = {"card": "On, from the card", "upgrade": "On, kept from before the update"}
+# Off: how to get it, in the row (the screen has no room for a line more
+# under four rows). The card's empty couchmix-system-dev is what that
+# command writes.
+SYSTEM_OFF = "Off: couchmix prepare-card --system"
+LAST = ("added", "declined", "expired", "write_failed", "card")
 ADDRESSES_MAX = 8  # identity's addresses kept: About shows the first
 
 
@@ -86,7 +104,8 @@ def clean_pair(p, s):
     last = p.get("last") if isinstance(p.get("last"), dict) else None
     if last:
         last = {"result": last["result"], "fingerprint": s(last.get("fingerprint"), 80) or "",
-                "comment": s(last.get("comment"), 100) or "", "added": last.get("added") is not False} \
+                "comment": s(last.get("comment"), 100) or "", "name": s(last.get("name"), 40) or "",
+                "added": last.get("added") is not False, "n": count(last.get("n"))} \
             if last.get("result") in LAST else None
     port = count(p.get("port"))
     return {"listening": p.get("listening") is True, "port": port if port and port < 65536 else None,
@@ -107,6 +126,7 @@ def clean_devmode(d, safe):
             "how": s(d.get("how"), 10), "ssh": s(d.get("ssh"), 20),
             "keys": count(d.get("keys")) or 0,
             "user": s(d.get("user"), 32) or "couchmix", "host": s(d.get("host"), 64) or "couchmix",
+            "system": d.get("system") is True, "system_how": s(d.get("system_how"), 20),
             "extras": d.get("extras") if d.get("extras") in EXTRAS else "none",
             "error": s(d.get("error"), 30), "pair": clean_pair(d.get("pair"), s)}
 
@@ -170,6 +190,18 @@ class DevModeScreen:
             self.woken_by("devmode_pair", None, False)
         if self.devscreen is not None and was.get("busy") and not self.dev.get("busy") and self.dev.get("error"):
             self.log("devmode_failed", error=self.dev["error"])
+        self.card_paired(was)
+
+    def card_paired(self, was):
+        """A computer paired from the card: a new pair.last of "card" (by
+        its n), said in a toast. Not the one already there when the state
+        first came in (a launcher restart)."""
+        last = (self.dev.get("pair") or {}).get("last") or {}
+        before = (was.get("pair") or {}).get("last") or {}
+        if not was or last.get("result") != "card" or (before.get("result"), before.get("n")) == ("card", last["n"]):
+            return
+        self.log("devmode_card_paired", name=last["name"])
+        self.say(f"{last['name'] or 'Your computer'} is paired, from the card.")
 
     def on_identity(self, d):
         self.identity = clean_identity(d, self.safe_text)
@@ -305,9 +337,10 @@ class DevModeScreen:
         self.send_system("devmode", on=False)
 
     def devmode_off_words(self):
+        gone = "SSH stops and its keys are taken away, and system access too." if self.dev.get("system") \
+            else "SSH stops and its keys are taken away."
         return {"kind": "confirm", "title": "Turn off developer mode?",
-                "body": "SSH stops, and its keys, sudo and the bench's tools are taken away. "
-                        "Computers pair again once it's back on.",
+                "body": f"{gone} Computers pair again once it's back on.",
                 "yes": "Turn off", "no": "Cancel"}
 
     def devmode_view(self):
@@ -364,17 +397,24 @@ class DevModeScreen:
         if last:
             who = last["comment"] or "A computer"
             rows.append({"label": "Last pairing",
-                         "tone": {"added": "", "write_failed": "coral"}.get(last["result"], "muted"),
+                         "tone": {"added": "", "card": "", "write_failed": "coral"}.get(last["result"], "muted"),
                          "detail": {"added": f"Allowed {who}" if last["added"] else f"{who}, already allowed",
                                     "declined": f"Didn't allow {who}",
                                     "expired": "Nobody answered in time",
-                                    "write_failed": f"Couldn't add {who}"}[last["result"]]})
-        x = d.get("extras") or "none"
-        if not d.get("locked") and x != "none":
-            # Enabled by turning on developer mode here: they're for working
-            # on Couchmix itself, and a console that's on by default has none.
-            rows.append({"label": "Bench tools", "detail": EXTRAS[x],
-                         "tone": "coral" if x == "failed" else ""})
+                                    "write_failed": f"Couldn't add {who}",
+                                    "card": f"{last['name'] or 'A computer'}, from the card"}[last["result"]]})
+        if not d.get("locked"):
+            # Sudo, for working on Couchmix itself: from the card at boot,
+            # never from here. Its extras (the bench's) come with it. A dev
+            # console's user can sudo anyway, and its screen says setup.sh.
+            if not d.get("system"):
+                rows.append({"label": "System access", "detail": SYSTEM_OFF, "tone": "muted"})
+            elif d.get("extras") == "failed":
+                rows.append({"label": "System access", "detail": "On, but not all of it installed",
+                             "tone": "coral"})
+            else:
+                rows.append({"label": "System access", "detail": SYSTEM_HOW.get(d.get("system_how"), "On"),
+                             "tone": ""})
         return rows
 
     def identity_rows(self):

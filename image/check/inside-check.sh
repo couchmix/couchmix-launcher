@@ -15,7 +15,22 @@ if [ "$(part_label)" = gpt ]; then
   sgdisk -v "$IMG"
 fi
 nparts=$(part_count)
-if [ "$nparts" -ge 2 ]; then
+cpart=$(card_part)
+card_dir=
+if [ -n "$cpart" ]; then
+  # armbian-rk3588: the root filesystem (/boot in it) is partition 1, and
+  # the card's own FAT partition, COUCHMIX, is beside it (image/card-part.sh).
+  read -r s n < <(part 1)
+  loop root "$s" "$n" -r
+  read -r s n < <(part "$cpart")
+  loop card "$s" "$n" -r
+  mkdir -p /mnt/root /mnt/card
+  mnt -o ro,noload "$root" /mnt/root
+  mnt -o ro "$card" /mnt/card
+  boot_dir=/mnt/root/boot
+  card_dir=/mnt/card
+  df -h /mnt/root /mnt/card
+elif [ "$nparts" -ge 2 ]; then
   read -r s n < <(part 2)
   loop root "$s" "$n" -r
   read -r s n < <(part 1)
@@ -44,6 +59,7 @@ mnt -t proc proc /mnt/root/proc
 mnt --bind /dev /mnt/root/dev
 
 args=(--root /mnt/root --boot "$boot_dir" --repo /repo)
+[ -z "$card_dir" ] || args+=(--card "$card_dir")
 [ -d "/img/$NAME.records" ] && args+=(--records "/img/$NAME.records")
 [ -s "/img/$NAME.git-files.txt" ] && args+=(--git-files "/img/$NAME.git-files.txt")
 echo

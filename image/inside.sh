@@ -8,7 +8,11 @@
 # runs image/customize.sh in an arm64 chroot of it, then shrinks the root
 # filesystem back to what it holds (grown to the card on first boot),
 # zeroes its free blocks and compresses it. Supports both MBR (the rpi
-# family) and GPT with raw Rockchip U-Boot sectors (armbian-rk3588).
+# family) and GPT with raw Rockchip U-Boot sectors (armbian-rk3588). A
+# board profile with CARD_MIB (armbian-rk3588, whose /boot is ext4) gets
+# the card's own FAT partition first (image/card-part.sh), mounted at its
+# CARD_MNT in the chroot; elsewhere the boot partition is the card's
+# (CARD_MNT is BOOT_MNT).
 set -euo pipefail
 : "${BASE_XZ:?}" "${BASE_SHA256:?}" "${OUT_NAME:?}" "${CM_REVISION:?}"
 BOARD=${BOARD:-pi5}
@@ -26,6 +30,7 @@ cli_sha=$BASE_SHA256
 : "${BOARD_FAMILY:?image/boards/$BOARD.conf names no BOARD_FAMILY}"
 BASE_URL=${cli_url:-$BASE_URL}
 BASE_SHA256=$cli_sha
+CARD_MNT=${CARD_MNT:-$BOOT_MNT}
 . "$REPO/image/loop.sh"
 trap detach_all EXIT
 
@@ -65,6 +70,18 @@ else
   echo "no partitions in $IMG" >&2
   exit 1
 fi
+CARD_PART=
+CARD_PARTUUID=
+if [ -n "${CARD_MIB:-}" ]; then
+  step "the card's own partition: COUCHMIX, $CARD_MIB MiB of FAT before the root filesystem, for $CARD_MNT"
+  bash "$REPO/image/card-part.sh" "$IMG" "$CARD_MIB"
+  CARD_PART=$(card_part)
+  [ -n "$CARD_PART" ] || { echo "image/card-part.sh left no COUCHMIX partition" >&2; exit 1; }
+  read -r card_start card_size < <(part "$CARD_PART")
+  read -r root_start root_size < <(part "$ROOT_PART")
+  CARD_PARTUUID=$(sfdisk --part-uuid "$IMG" "$CARD_PART")
+  echo "card (p$CARD_PART -> $CARD_MNT, PARTUUID $CARD_PARTUUID): sectors $card_start+$card_size, root (p$ROOT_PART): $root_start+$root_size"
+fi
 
 step "root filesystem grown by $GROW_MIB MiB for the build"
 truncate -s +"${GROW_MIB}M" "$IMG"
@@ -87,6 +104,11 @@ if [ -n "$BOOT_PART" ]; then
   mkdir -p "$MNT$BOOT_MNT"
   mnt "$boot" "$MNT$BOOT_MNT"
 fi
+if [ -n "$CARD_PART" ]; then
+  loop card "$card_start" "$card_size"
+  mkdir -p "$MNT$CARD_MNT"
+  mnt "$card" "$MNT$CARD_MNT"
+fi
 mnt --bind /dev "$MNT/dev"
 mnt --bind /dev/pts "$MNT/dev/pts"
 mnt -t proc proc "$MNT/proc"
@@ -107,7 +129,7 @@ chmod 755 "$MNT/usr/sbin/policy-rc.d"
 step "customize.sh"
 chroot "$MNT" /usr/bin/env -i \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 \
-  BOARD="$BOARD" BOARD_FAMILY="$BOARD_FAMILY" BOOT_MNT="$BOOT_MNT" \
+  BOARD="$BOARD" BOARD_FAMILY="$BOARD_FAMILY" BOOT_MNT="$BOOT_MNT" CARD_MNT="$CARD_MNT" CARD_PARTUUID="$CARD_PARTUUID" \
   CM_REPO=/tmp/couchmix-repo CM_REVISION="$CM_REVISION" CM_IMAGE_NAME="$OUT_NAME" \
   BASE_URL="${BASE_URL:-}" BASE_SHA256="$BASE_SHA256" \
   /bin/bash /tmp/couchmix-repo/image/customize.sh
@@ -129,6 +151,7 @@ if [ -n "$BOOT_PART" ]; then
 else
   df -h "$MNT"
 fi
+[ -z "$CARD_PART" ] || df -h "$MNT$CARD_MNT"
 # Whatever the build started in the chroot (gpg's agents, say) goes first:
 # a mount it holds wouldn't come off.
 for p in /proc/[0-9]*; do
@@ -184,6 +207,11 @@ if [ -n "$BOOT_PART" ]; then
     vfat) fsck.vfat -n "$boot" || echo "WARNING: fsck.vfat -n on the boot partition exited $?" ;;
     ext2|ext3|ext4) fsck_ext4 -fn "$boot" ;;
   esac
+fi
+if [ -n "$CARD_PART" ]; then
+  read -r card_start card_size < <(part "$CARD_PART")
+  loop card "$card_start" "$card_size"
+  fsck.vfat -n "$card" || echo "WARNING: fsck.vfat -n on the card's partition exited $?"
 fi
 detach_all
 

@@ -165,7 +165,7 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
         Write-Output "  ${cDim}Start the Browser TV simulator${cReset}"
         Write-Output "    ${cCyan}couchmix up --target sim${cReset}"
         Write-Output ''
-        Write-Output "  ${cDim}See project commands (init, dev, pack, publish)${cReset}"
+        Write-Output "  ${cDim}See project commands (new, init, dev, pack, publish)${cReset}"
         Write-Output "    ${cCyan}couchmix --help${cReset}"
         Write-Output ''
     } finally {

@@ -297,11 +297,12 @@ class NativeCLI(unittest.TestCase):
             self.assertIn(heading, help_text)
         self.assertIn("upgrade", help_text)
         self.assertIn("uninstall", help_text)
-        self.assertNotIn("  new ", help_text)
+        self.assertIn("  new ", help_text)
         self.assertNotIn("  build ", help_text)
         outside = subprocess.run([sys.executable, TOOL, "dev"], cwd=self.root, capture_output=True, text=True)
         self.assertNotEqual(outside.returncode, 0)
         self.assertIn("couchmix-dev init, then couchmix-dev dev", outside.stderr)
+        self.assertIn("start a new game: couchmix-dev new my-game", outside.stderr)
 
     def test_doctor_distinguishes_occupied_viewer_port_from_running_sim(self):
         import msb_host

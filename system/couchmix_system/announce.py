@@ -5,8 +5,9 @@ it the address of.
 
   instance  "Couchmix 21a4" (the id's first four), or "Couchmix" with no id
   TXT       txtvers=1, id=<the console's id, info.console_id>,
-            state=setup | off | dev (first-time setup, developer mode off,
-            developer mode on and pairing listening)
+            state=dev | setup | off (developer mode on and pairing
+            listening, the first-time setup's too; else first-time setup;
+            else developer mode off)
 
 Nothing else goes in the TXT: anyone on the network can read it, and
 anyone can answer with a record of their own, so what couchmix-dev trusts

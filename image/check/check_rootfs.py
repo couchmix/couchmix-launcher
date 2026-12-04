@@ -2,7 +2,10 @@
 """Checks a built image's filesystems, mounted read-only (image/check-rootfs.sh
 mounts them in Docker and runs this there). Standard library only.
 
-  check_rootfs.py --root R --boot B --repo REPO [--records DIR] [--git-files FILE]
+  check_rootfs.py --root R --boot B [--card C] --repo REPO [--records DIR] [--git-files FILE]
+
+C is the ROCK 5C image's own FAT partition (image/card-part.sh), where the
+card's files and couchmix-boot.txt go; elsewhere that's the boot partition.
 
 Each check reports its result. A failed check exits with status 1.
 """
@@ -45,6 +48,12 @@ POLKIT_RULES = {
     "50-couchmix-wifi-country.rules": "system/root/50-couchmix-wifi-country.rules.in",
     "50-couchmix-timedate.rules": None,
 }
+# What developer mode's helper takes from the card's boot partition at boot
+# (system/couchmix_system/devhelper.py), each a trigger for its boot unit.
+CARD_FILES = ("couchmix-dev.pub", "couchmix-system-dev", "couchmix-dev.secret", "couchmix-wifi.json")
+# Where it looks for them: the Pi's boot partition, the ROCK 5C image's own
+# FAT partition (image/card-part.sh), and /boot itself.
+CARD_DIRS = ("/boot/firmware", "/boot/couchmix-card", "/boot")
 # Out of the base image on purpose (image/customize.sh), with what only it
 # brought (the build's removed-from-base.txt).
 REMOVED_FROM_BASE = ("rpi-connect-lite",)
@@ -58,9 +67,12 @@ def check(name, ok, detail=""):
 
 
 class Image:
-    def __init__(self, root, boot):
+    def __init__(self, root, boot, card=None):
         self.root = root
         self.boot = boot
+        # The partition the card's files go on: the boot partition, or the
+        # image's own FAT one (armbian-rk3588).
+        self.card = card or boot
 
     def p(self, path):
         return os.path.join(self.root, path.lstrip("/"))
@@ -265,14 +277,48 @@ def check_devmode_boot(img):
           dm == ["multi-user.target.wants/couchmix-devmode-boot.service"], ", ".join(dm))
     unit = img.read("/etc/systemd/system/couchmix-devmode-boot.service", "")
     conds = sorted(ln for ln in unit.splitlines() if ln.startswith("ConditionPathExists="))
-    want = sorted(["ConditionPathExists=|/boot/firmware/couchmix-dev.pub",
-                   "ConditionPathExists=|/boot/couchmix-dev.pub",
-                   "ConditionPathExists=|!/var/lib/couchmix-devmode/state.json"])
-    check("couchmix-devmode-boot runs with no developer mode state (on by default) or a key",
+    want = sorted([f"ConditionPathExists=|{d}/{f}" for f in CARD_FILES for d in CARD_DIRS]
+                  + ["ConditionPathExists=|!/var/lib/couchmix-devmode/state.json"])
+    check("couchmix-devmode-boot runs with no developer mode state (on by default) or a file on the card",
           conds == want, " | ".join(conds))
     after = next((ln.split("=", 1)[1].split() for ln in unit.splitlines() if ln.startswith("After=")), [])
     check("couchmix-devmode-boot after the SSH host keys are made",
           {"regenerate_ssh_host_keys.service", "couchmix-firstboot.service"} <= set(after), " ".join(after))
+    before = next((ln.split("=", 1)[1].split() for ln in unit.splitlines() if ln.startswith("Before=")), [])
+    check("couchmix-devmode-boot before NetworkManager (the card's Wi-Fi network)",
+          "NetworkManager.service" in before, " ".join(before))
+
+
+def check_boot_marker(img):
+    """couchmix-boot.txt on the boot partition (the card's, img.card): what
+    the dev kit's prepare-card finds a Couchmix card by. Its first line,
+    exactly; no card file of developer mode's left there by the build."""
+    try:
+        with open(os.path.join(img.card, "couchmix-boot.txt"), encoding="utf-8") as f:
+            first = f.readline()
+    except OSError as e:
+        first = f"({e.strerror})"
+    check("couchmix-boot.txt on the boot partition, its first line the marker", first == "couchmix-boot 1\n",
+          repr(first))
+    left = [f for f in CARD_FILES if os.path.lexists(os.path.join(img.card, f))]
+    check("no card files of developer mode's on the boot partition", not left, ", ".join(left))
+
+
+def check_card_mount(img):
+    """armbian-rk3588: the image's own FAT partition (image/card-part.sh),
+    which a computer can read where it can't Armbian's ext4 /boot, mounted
+    at /boot/couchmix-card by its partition GUID, root's alone, without
+    holding up a boot that hasn't it, and before developer mode's boot
+    unit reads it."""
+    lines = [ln.split() for ln in img.read("/etc/fstab", "").splitlines()
+             if ln.strip() and not ln.lstrip().startswith("#")]
+    mine = [f for f in lines if len(f) >= 4 and f[1] == "/boot/couchmix-card"]
+    opts = mine[0][3].split(",") if len(mine) == 1 else []
+    check("fstab: the card's partition at /boot/couchmix-card",
+          len(mine) == 1 and re.fullmatch(r"PARTUUID=[0-9a-f-]{36}", mine[0][0]) is not None
+          and mine[0][2] == "vfat" and {"nofail", "umask=0077", "x-systemd.before=couchmix-devmode-boot.service"}
+          <= set(opts), " | ".join(" ".join(f) for f in mine) or "none")
+    check("/boot/couchmix-card there to mount it on", os.path.isdir(img.p("/boot/couchmix-card")))
 
 
 def check_devmode_off(img):
@@ -302,7 +348,8 @@ def check_session(img, repo, family):
     check("systemd-user-sessions without network.target", ours.startswith("# Made by couchmix-console/pi/setup.sh")
           and "network.target" not in ours.split("\n", 1)[-1])
     # The reboot fallback: real here, a dry run only on
-    # the dev Pi (setup.sh's file) and in developer mode (its extras').
+    # the dev Pi (setup.sh's file) and with developer mode's system access
+    # (its extras').
     check("no reboot-dry-run file: a crash-looping launcher reboots the console",
           not img.exists(f"{HOME}/.config/couchmix/reboot-dry-run"))
     with open(os.path.join(repo, "console/pi/systemd/couchmix-reboot@.service")) as f:
@@ -490,6 +537,9 @@ def check_system(img, repo, family):
             check("RK3588 boot configuration (armbianEnv.txt)", False, f"none in {img.boot}")
     seeds = [s for s in SEEDS if os.path.lexists(os.path.join(img.boot, s))]
     check("no Imager or cloud-init seed files on the boot partition", not seeds, ", ".join(seeds))
+    if family != "rpi":
+        check_card_mount(img)
+    check_boot_marker(img)
     # Per-device state, which the first boot makes.
     check("machine-id uninitialized (first boot)", img.read("/etc/machine-id", "") == "uninitialized\n",
           repr(img.read("/etc/machine-id", "")))
@@ -622,13 +672,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root")
     ap.add_argument("--boot")
+    ap.add_argument("--card", help="the card's own partition (armbian-rk3588), if not --boot")
     ap.add_argument("--repo")
     ap.add_argument("--records")
     ap.add_argument("--git-files")
     a = ap.parse_args()
     if not (a.root and a.boot and a.repo):
         ap.error("--root, --boot and --repo")
-    img = Image(a.root, a.boot)
+    img = Image(a.root, a.boot, a.card)
     boards = load_boards(a.repo)
     board = image_board(img)
     family = image_family(img)

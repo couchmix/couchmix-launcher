@@ -5,7 +5,10 @@ added to authorized_keys and nothing lost, the sudo rule visudo checks, and
 on, off, extras and boot over a pretend root filesystem with every command
 recorded (boot's default on, at a console's first boot, and never again once
 it has a state), a console setup.sh set up (or whose user can sudo) left as
-it is.
+it is. The two tiers: developer mode with no sudo, system access only from
+the card's couchmix-system-dev, a console from before them kept as it was
+until off. The card's other files: its pairing secret and its Wi-Fi
+network, each taken once and wiped from the card.
 The real thing, root and all, is system/sim/devmode/run.py's, in Docker.
 
 Standard library only (ssh-keygen and visudo where there are some):
@@ -14,6 +17,7 @@ Standard library only (ssh-keygen and visudo where there are some):
 """
 
 import base64
+import contextlib
 import json
 import os
 import pwd
@@ -221,13 +225,27 @@ class HelperBase(unittest.TestCase):
 class On(HelperBase):
     def test_on_installs_extras_after_reading_null_extras(self):
         helper = self.helper()
-        helper.save({"on": True, "extras": None})
+        helper.save({"on": True, "system": True, "system_how": "card", "extras": None})
         self.assertEqual(helper.status()["extras"], {"state": "none"})
         helper.on()
         self.assertEqual(self.state()["extras"]["state"], "installed")
 
-    def test_on_writes_ssh_and_sudo_and_installs_the_extras(self):
+    def test_on_is_ssh_alone_no_sudo_no_extras(self):
+        """Developer mode, for making games: the console's user stays a user."""
         self.assertEqual(self.helper().on(), "on")
+        self.assertTrue(self.exists(self.paths.sshd_conf))
+        self.assertFalse(self.exists(self.paths.sudoers))
+        self.assertEqual(self.run.ran("visudo"), [])
+        self.assertEqual(self.run.ran("gpasswd"), [])
+        self.assertFalse(self.exists(os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")))
+        s = self.state()
+        self.assertEqual((s["on"], s["how"], s["system"], s["system_how"], s["extras"]),
+                         (True, "ui", False, None, {"state": "none"}))
+        st = self.helper().status()
+        self.assertEqual((st["system"], st["system_how"], st["sudoers"]), (False, None, False))
+
+    def test_on_with_system_access_writes_ssh_and_sudo_and_installs_the_extras(self):
+        self.assertEqual(self.helper().on(system=True), "on")
         with open(self.paths.sshd_conf) as f:
             conf = f.read()
         for want in ("PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin no",
@@ -247,9 +265,41 @@ class On(HelperBase):
         self.assertLess(self.run.calls.index(["sshd", "-t"]),
                         self.run.calls.index(["systemctl", "enable", "ssh.service"]))
         s = self.state()
-        self.assertEqual((s["on"], s["how"], s["since"], s["extras"]["state"]),
-                         (True, "ui", 1_790_000_000, "installed"))
+        self.assertEqual((s["on"], s["how"], s["since"], s["extras"]["state"], s["system"], s["system_how"]),
+                         (True, "ui", 1_790_000_000, "installed", True, "card"))
         self.assertEqual(stat.S_IMODE(os.stat(self.paths.state).st_mode), 0o644, "couchmix-system reads it")
+        self.assertEqual(devhelper.system_access(s, self.paths), (True, "card"))
+
+    def test_on_from_the_tv_keeps_system_access_as_it_is_and_never_writes_sudo(self):
+        self.helper().on(system=True)
+        self.run.calls.clear()
+        self.assertEqual(self.helper().on(), "on")
+        self.assertEqual(self.run.ran("visudo"), [], "not written again")
+        self.assertTrue(self.exists(self.paths.sudoers))
+        self.assertEqual((self.state()["system"], self.state()["system_how"]), (True, "card"))
+        # Taken away by hand meanwhile: the TV doesn't bring it back.
+        os.remove(self.paths.sudoers)
+        self.helper().on()
+        self.assertFalse(self.exists(self.paths.sudoers))
+        self.assertEqual(self.run.ran("visudo"), [])
+
+    def test_a_stale_sudo_rule_goes_when_system_access_is_off(self):
+        os.makedirs(os.path.dirname(self.paths.sudoers))
+        self.helper().save({"on": True, "how": "ui", "system": False, "extras": {"state": "none"}})
+        with open(self.paths.sudoers, "w") as f:
+            f.write("couchmix ALL=(ALL:ALL) NOPASSWD: ALL\n")
+        self.helper().on()
+        self.assertFalse(self.exists(self.paths.sudoers))
+
+    def test_main_on_is_developer_mode_alone(self):
+        """couchmix-devmode@on, which polkit lets the console's user start:
+        never system access."""
+        from unittest import mock
+        with mock.patch.object(os, "geteuid", return_value=0), \
+                mock.patch.object(devhelper, "Helper") as mock_cls, \
+                mock.patch.object(devhelper.signal, "signal"):
+            self.assertEqual(devhelper.main(["on"]), 0)
+        mock_cls.return_value.on.assert_called_once_with()
 
     def test_sshd_refusing_its_config_leaves_it_all_off(self):
         self.run.replies[("sshd", "-t")] = (255, "", "line 9: Bad configuration option: Nope")
@@ -264,14 +314,14 @@ class On(HelperBase):
     def test_visudo_refusing_leaves_no_rule_and_no_ssh(self):
         self.run.replies[("visudo",)] = (1, "", "syntax error")
         with self.assertRaises(Failed):
-            self.helper().on()
+            self.helper().on(system=True)
         self.assertFalse(self.exists(self.paths.sudoers))
         self.assertFalse(self.exists(self.paths.sshd_conf))
         self.assertIn(["systemctl", "disable", "--now", "ssh.service"], self.run.calls)
         self.assertEqual(os.listdir(os.path.dirname(self.paths.sudoers)), [], "nor the file it checked")
 
     def test_on_again_keeps_its_since_and_doesnt_install_twice(self):
-        self.helper().on()
+        self.helper().on(system=True)
         s = self.state()
         s["extras"] = {"state": "installed", "dry_run": True, "groups": ["systemd-journal"]}
         self.helper().save(s)
@@ -280,6 +330,7 @@ class On(HelperBase):
         s = self.state()
         self.assertEqual((s["how"], s["since"], s["extras"]["state"]), ("ui", 1_790_000_000, "installed"))
         self.assertEqual(self.run.ran("systemctl", "start"), [])
+        self.assertEqual(self.run.ran("gpasswd"), [])
 
     def test_a_setup_sh_console_is_left_as_it_is(self):
         self.mark()
@@ -288,18 +339,23 @@ class On(HelperBase):
         self.assertEqual(self.run.calls, [], "not a single command")
         self.assertFalse(self.exists(self.paths.sshd_conf) or self.exists(self.paths.sudoers))
         st = h.status()
-        self.assertEqual((st["on"], st["locked"]), (True, "setup.sh"))
+        self.assertEqual((st["on"], st["locked"], st["system"], st["system_how"]), (True, "setup.sh", True, "setup.sh"))
+        self.assertEqual(h.on(system=True), "locked")
+        self.assertEqual(self.run.calls, [], "nor for system access")
 
     def test_so_is_one_whose_user_can_sudo(self):
         self.groups.append(self.me)
         self.assertEqual(self.helper().on(), "locked")
         self.assertEqual(self.run.calls, [])
-        self.assertEqual(self.helper().status()["locked"], "sudo group")
+        st = self.helper().status()
+        self.assertEqual((st["locked"], st["system"], st["system_how"]), ("sudo group", True, "sudo group"))
 
 
 class Extras(HelperBase):
+    """System access's: developer mode alone has none (On)."""
+
     def test_only_whats_missing_and_its_written_down(self):
-        self.helper().on()
+        self.helper().on(system=True)
         x = self.state()["extras"]
         self.assertEqual(x["groups"], ["systemd-journal"], "the bench reads the journal")
         self.assertIn(["gpasswd", "-a", self.me, "systemd-journal"], self.run.calls)
@@ -317,7 +373,7 @@ class Extras(HelperBase):
             except OSError as e:
                 raise Failed(str(e))
         h.as_user = as_user
-        h.on()
+        h.on(system=True)
         self.assertEqual(self.state()["extras"]["state"], "failed")
         x = self.state()["extras"]
         self.assertIn("reboot dry run", x["error"])
@@ -328,14 +384,14 @@ class Extras(HelperBase):
         dry = os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")
         os.makedirs(os.path.dirname(dry))
         open(dry, "w").close()
-        self.helper().on()
+        self.helper().on(system=True)
         self.assertFalse(self.state()["extras"]["dry_run"])
         self.helper().off()
         self.assertTrue(self.exists(dry), "not developer mode's to take away")
 
     def test_a_journal_reader_already_isnt_added_or_taken_out(self):
         self.journal.append(self.me)
-        self.helper().on()
+        self.helper().on(system=True)
         self.assertNotIn("groups", self.state()["extras"])
         self.helper().off()
         self.assertEqual(self.run.ran("gpasswd"), [])
@@ -352,13 +408,13 @@ class Extras(HelperBase):
                     seen[what] = json.loads(json.dumps(self.state()["extras"]))
             return look
         self.run.hooks[("gpasswd", "-a")] = at("group")
-        self.helper().on()
+        self.helper().on(system=True)
         self.assertTrue(seen["group"]["dry_run"])
         self.assertEqual(seen["group"]["groups"], ["systemd-journal"])
 
 class Off(HelperBase):
     def on_with_everything(self):
-        self.helper().on()
+        self.helper().on(system=True)
         devhelper.add_key(self.keys(), parse_key(ED))
         self.run.calls.clear()
 
@@ -373,7 +429,8 @@ class Off(HelperBase):
         self.assertIn(["pkill", "-x", "sshd-session"], self.run.calls)
         self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
         s = self.state()
-        self.assertEqual((s["on"], s["extras"]), (False, {"state": "none"}))
+        self.assertEqual((s["on"], s["extras"], s["system"], s["system_how"]), (False, {"state": "none"}, False, None))
+        self.assertEqual(devhelper.system_access(s, self.paths), (False, None))
 
     def test_extras_stopped_part_way_are_taken_away_too(self):
         """Off during the extras (or a power cut) takes away what they
@@ -383,14 +440,14 @@ class Off(HelperBase):
             raise SystemExit("SIGTERM")
         self.run.hooks[("gpasswd", "-a")] = killed
         with self.assertRaises(SystemExit):
-            self.helper().on()
+            self.helper().on(system=True)
         self.run.calls.clear()
         self.helper().off()
         self.assertFalse(self.exists(os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")))
         self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
         # And a later on starts afresh: the group is joined, and written down, again.
         self.run.hooks.clear()
-        self.helper().on()
+        self.helper().on(system=True)
         self.assertEqual(self.state()["extras"]["groups"], ["systemd-journal"])
 
     def test_authorized_keys2_goes_too(self):
@@ -514,7 +571,8 @@ class Boot(HelperBase):
             self.assertEqual(f.read(), ECDSA + "\n", "the first key only")
         self.assertFalse(self.exists(self.paths.boot_key))
         self.assertTrue(self.exists(self.paths.boot_key + ".used"))
-        self.assertEqual(self.state()["how"], "boot")
+        self.assertEqual((self.state()["how"], self.state()["system"]), ("boot", False))
+        self.assertFalse(self.exists(self.paths.sudoers), "a key is developer mode, not system access")
         self.assertIn(["systemctl", "reload-or-restart", "--no-block", "ssh.service"], self.run.calls,
                       "not waited for, from inside the boot")
 
@@ -556,6 +614,23 @@ class Boot(HelperBase):
         self.assertTrue(self.exists(alt + ".used"))
         self.assertEqual(self.state()["how"], "boot")
 
+    def test_boot_key_on_the_rock5c_images_card_partition(self):
+        """The ROCK 5C image's own FAT partition (image/card-part.sh),
+        mounted at /boot/couchmix-card: Armbian's /boot is ext4, which a
+        computer can't write. Looked in before /boot itself."""
+        self.assertEqual(Paths("/").boot_dirs, ("/boot/firmware", "/boot/couchmix-card", "/boot"))
+        card = os.path.join(self.root, "boot", "couchmix-card", "couchmix-dev.pub")
+        os.makedirs(os.path.dirname(card), exist_ok=True)
+        with open(card, "w") as f:
+            f.write(ED + "\n")
+        with open(os.path.join(self.root, "boot", "couchmix-dev.pub"), "w") as f:
+            f.write("not a public key\n")
+        self.assertEqual(self.helper().boot(), "on")
+        with open(self.keys()) as f:
+            self.assertEqual(f.read(), ED + "\n")
+        self.assertTrue(self.exists(card + ".used"))
+        self.assertFalse(self.exists(card))
+
     def test_bad_boot_key_under_boot_is_renamed_bad(self):
         alt = os.path.join(self.root, "boot", "couchmix-dev.pub")
         os.makedirs(os.path.dirname(alt), exist_ok=True)
@@ -570,10 +645,14 @@ class Boot(HelperBase):
         unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")
         with open(unit) as f:
             text = f.read()
-        self.assertIn("ConditionPathExists=|/boot/firmware/couchmix-dev.pub\n", text)
-        self.assertIn("ConditionPathExists=|/boot/couchmix-dev.pub\n", text)
+        for name in ("couchmix-dev.pub", "couchmix-system-dev", "couchmix-dev.secret", "couchmix-wifi.json"):
+            for d in ("/boot/firmware", "/boot/couchmix-card", "/boot"):
+                self.assertIn(f"ConditionPathExists=|{d}/{name}\n", text)
+        self.assertIn("Before=NetworkManager.service\n", text, "it reads the card's Wi-Fi network as it starts")
         self.assertIn("After=local-fs.target", text)
         self.assertNotIn("RequiresMountsFor=/boot/firmware", text)
+        self.assertNotIn("RequiresMountsFor=/boot/couchmix-card", text,
+                         "the ROCK 5C's fstab line orders the mount before this, nofail")
 
     def test_boot_unit_also_runs_with_no_state_after_the_host_keys(self):
         unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")
@@ -594,9 +673,10 @@ class DefaultOn(HelperBase):
     def test_no_key_and_no_state_turns_it_on_without_the_extras(self):
         self.assertEqual(self.helper().boot(), "on")
         s = self.state()
-        self.assertEqual((s["on"], s["how"], s["since"], s["extras"]),
-                         (True, "default", 1_790_000_000, {"state": "none"}))
-        self.assertTrue(self.exists(self.paths.sshd_conf) and self.exists(self.paths.sudoers))
+        self.assertEqual((s["on"], s["how"], s["since"], s["extras"], s["system"]),
+                         (True, "default", 1_790_000_000, {"state": "none"}, False))
+        self.assertTrue(self.exists(self.paths.sshd_conf))
+        self.assertFalse(self.exists(self.paths.sudoers), "developer mode alone: no sudo")
         self.assertIn(["ssh-keygen", "-A"], self.run.calls)
         self.assertEqual(self.run.ran("systemctl"),
                          [["systemctl", "enable", "ssh.service"],
@@ -626,13 +706,14 @@ class DefaultOn(HelperBase):
         self.assertFalse(self.exists(self.paths.sshd_conf) or self.exists(self.paths.sudoers))
         self.assertFalse(self.helper().status()["on"])
 
-    def test_on_from_the_tv_after_that_brings_the_extras(self):
+    def test_on_from_the_tv_after_that_is_developer_mode_alone(self):
         self.helper().boot()
         self.helper().off()
         self.run.calls.clear()
         self.assertEqual(self.helper().on(), "on")
         s = self.state()
-        self.assertEqual((s["how"], s["extras"]["state"]), ("ui", "installed"))
+        self.assertEqual((s["how"], s["extras"]["state"], s["system"]), ("ui", "none", False))
+        self.assertFalse(self.exists(self.paths.sudoers))
 
     def test_a_state_written_meanwhile_wins(self):
         """An off from the TV between boot's look and on's lock."""
@@ -651,14 +732,14 @@ class DefaultOn(HelperBase):
         self.assertEqual(self.helper().boot(), "on")
 
     def test_a_key_still_turns_it_on_as_before(self):
-        """Off, then the recovery key: on, how "boot", with the extras."""
+        """Off, then the recovery key: on, how "boot", developer mode alone."""
         self.helper().save({"on": False, "extras": {"state": "none"}})
         os.makedirs(os.path.dirname(self.paths.boot_key), exist_ok=True)
         with open(self.paths.boot_key, "w") as f:
             f.write(ED + "\n")
         self.assertEqual(self.helper().boot(), "on")
         s = self.state()
-        self.assertEqual((s["on"], s["how"], s["extras"]["state"]), (True, "boot", "installed"))
+        self.assertEqual((s["on"], s["how"], s["extras"]["state"], s["system"]), (True, "boot", "none", False))
         self.assertTrue(self.exists(self.keys()))
         self.assertTrue(self.exists(self.paths.boot_key + ".used"))
 
@@ -674,6 +755,404 @@ class DefaultOn(HelperBase):
         self.assertEqual(self.helper().boot(), "locked")
         self.assertEqual(self.run.calls, [])
         self.assertFalse(self.exists(self.paths.state))
+
+
+class CardBase(HelperBase):
+    def card(self, name, data=b"", where=("boot", "firmware")):
+        """A file on the card's boot partition, and a second name for it
+        (a hard link, outside the boot directory) that sees what's written
+        over it after it's removed."""
+        d = os.path.join(self.root, *where)
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        peek = os.path.join(self.root, f"peek-{name}")
+        os.link(path, peek)
+        return path, peek
+
+    def zeroed(self, peek, n):
+        with open(peek, "rb") as f:
+            return f.read() == bytes(n)
+
+    def boot_files(self, where=("boot", "firmware")):
+        d = os.path.join(self.root, *where)
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+
+class SystemAccess(CardBase):
+    """couchmix-system-dev on the card: the only way to system access."""
+
+    def test_the_card_turns_on_developer_mode_with_sudo_and_the_extras(self):
+        path, _ = self.card("couchmix-system-dev")
+        self.assertEqual(self.helper().boot(), "on")
+        s = self.state()
+        self.assertEqual((s["on"], s["how"], s["system"], s["system_how"], s["extras"]["state"]),
+                         (True, "boot", True, "card", "installed"))
+        with open(self.paths.sudoers) as f:
+            self.assertIn(f"{self.me} ALL=(ALL:ALL) NOPASSWD: ALL\n", f.read())
+        self.assertEqual(len(self.run.ran("visudo")), 1)
+        self.assertEqual(self.boot_files(), ["couchmix-system-dev.used"])
+        st = self.helper().status()
+        self.assertEqual((st["system"], st["system_how"]), (True, "card"))
+
+    def test_under_boot_too(self):
+        self.card("couchmix-system-dev", where=("boot",))
+        self.assertEqual(self.helper().boot(), "on")
+        self.assertTrue(self.state()["system"])
+        self.assertEqual(self.boot_files(("boot",)), ["couchmix-system-dev.used"])
+
+    def test_with_a_key(self):
+        self.card("couchmix-dev.pub", (ED + "\n").encode())
+        self.card("couchmix-system-dev")
+        self.assertEqual(self.helper().boot(), "on")
+        self.assertEqual(self.boot_files(), ["couchmix-dev.pub.used", "couchmix-system-dev.used"])
+        self.assertTrue(self.exists(self.keys()) and self.exists(self.paths.sudoers))
+
+    def test_added_to_developer_mode_thats_on_already(self):
+        self.helper().boot()  # the default
+        self.card("couchmix-system-dev")
+        self.helper().boot()
+        s = self.state()
+        self.assertEqual((s["how"], s["system"], s["system_how"]), ("default", True, "card"))
+        self.assertTrue(self.exists(self.paths.sudoers))
+
+    def test_off_takes_it_away_and_on_from_the_tv_doesnt_bring_it_back(self):
+        self.card("couchmix-system-dev")
+        self.helper().boot()
+        self.helper().off()
+        self.assertFalse(self.exists(self.paths.sudoers))
+        self.assertEqual((self.state()["system"], self.state()["system_how"]), (False, None))
+        self.run.calls.clear()
+        self.helper().on()
+        self.assertFalse(self.exists(self.paths.sudoers))
+        self.assertEqual(self.run.ran("visudo"), [])
+        self.assertEqual(self.state()["extras"], {"state": "none"})
+
+    def test_a_bad_key_beside_it_still_gives_system_access(self):
+        self.card("couchmix-dev.pub", b"not a key\n")
+        self.card("couchmix-system-dev")
+        with self.assertRaises(Failed) as e:
+            self.helper().boot()
+        self.assertIn("no public key", str(e.exception))
+        self.assertTrue(self.state()["system"])
+        self.assertEqual(self.boot_files(), ["couchmix-dev.pub.bad", "couchmix-system-dev.used"])
+
+    def test_on_failing_still_renames_it(self):
+        self.card("couchmix-system-dev")
+        self.run.replies[("sshd", "-t")] = (255, "", "bad")
+        with self.assertRaises(Failed):
+            self.helper().boot()
+        self.assertEqual(self.boot_files(), ["couchmix-system-dev.used"], "never again at every boot")
+        self.assertFalse(self.exists(self.paths.sudoers))
+
+    def test_a_setup_sh_console_is_left_as_it_is(self):
+        self.mark()
+        self.card("couchmix-system-dev")
+        self.assertEqual(self.helper().boot(), "locked")
+        self.assertEqual(self.run.calls, [])
+        self.assertEqual(self.boot_files(), ["couchmix-system-dev.used"])
+        self.assertFalse(self.exists(self.paths.state))
+
+
+class Upgrade(HelperBase):
+    """A state from before the tiers: on, no "system", the sudo rule there."""
+
+    def old(self, on=True, sudoers=True):
+        self.helper().save({"on": on, "how": "ui" if on else None, "since": 1, "error": None,
+                            "extras": {"state": "installed", "dry_run": True, "groups": ["systemd-journal"]}
+                            if on else {"state": "none"}})
+        if sudoers:
+            os.makedirs(os.path.dirname(self.paths.sudoers), exist_ok=True)
+            with open(self.paths.sudoers, "w") as f:
+                f.write(devhelper.sudoers_text(self.me))
+
+    def test_its_sudo_is_system_access_until_off(self):
+        self.old()
+        raw = devhelper.read_json(self.paths.state)
+        self.assertEqual(devhelper.system_access(raw, self.paths), (True, "upgrade"), "couchmix-system's reading")
+        st = self.helper().status()
+        self.assertEqual((st["system"], st["system_how"]), (True, "upgrade"))
+        self.helper().on()  # the TV's on, again
+        self.assertTrue(self.exists(self.paths.sudoers), "kept")
+        self.assertEqual(self.run.ran("visudo"), [], "and not written")
+        s = self.state()
+        self.assertEqual((s["system"], s["system_how"]), (True, "upgrade"), "written down now")
+        self.helper().off()
+        self.assertFalse(self.exists(self.paths.sudoers))
+        self.helper().on()
+        self.assertFalse(self.exists(self.paths.sudoers))
+        self.assertFalse(self.state()["system"])
+
+    def test_on_with_no_rule_is_developer_mode_alone(self):
+        self.old(sudoers=False)
+        self.assertEqual(self.helper().status()["system"], False)
+        self.assertEqual(devhelper.system_access(devhelper.read_json(self.paths.state), self.paths), (False, None))
+
+    def test_off_is_off(self):
+        self.old(on=False)
+        self.assertEqual(devhelper.system_access(devhelper.read_json(self.paths.state), self.paths), (False, None))
+
+    def test_locked_says_why(self):
+        self.mark()
+        self.assertEqual(devhelper.system_access({}, self.paths, "setup.sh"), (True, "setup.sh"))
+
+
+SECRET = "0123456789abcdef" * 4
+
+
+class CardSecret(CardBase):
+    """couchmix-dev.secret: the user's while developer mode is on, the
+    card's copy wiped."""
+
+    def dest(self):
+        return os.path.join(self.home, ".config", "couchmix", "dev-card-secret")
+
+    def test_taken_with_the_key_and_wiped_from_the_card(self):
+        self.card("couchmix-dev.pub", (ED + "\n").encode())
+        _, peek = self.card("couchmix-dev.secret", (SECRET + "\n").encode())
+        self.assertEqual(self.helper().boot(), "on")
+        with open(self.dest()) as f:
+            self.assertEqual(f.read(), SECRET + "\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.dest()).st_mode), 0o600)
+        self.assertEqual(os.listdir(os.path.dirname(self.dest())), ["dev-card-secret"], "no leftovers")
+        self.assertEqual(self.boot_files(), ["couchmix-dev.pub.used"], "the card's copy gone")
+        self.assertTrue(self.zeroed(peek, 65), "and overwritten first")
+        self.assertFalse(any(SECRET in " ".join(c) for c in self.run.calls))
+        self.assertFalse(any(SECRET in m for m in self.said), "never said")
+
+    def test_taken_at_the_first_boot_with_crlf(self):
+        self.card("couchmix-dev.secret", (SECRET + "\r\n").encode())
+        self.assertEqual(self.helper().boot(), "on")
+        with open(self.dest()) as f:
+            self.assertEqual(f.read(), SECRET + "\n")
+
+    def test_not_taken_while_developer_mode_is_off(self):
+        self.helper().save({"on": False, "extras": {"state": "none"}})
+        _, peek = self.card("couchmix-dev.secret", SECRET.encode())
+        self.assertEqual(self.helper().boot(), "left as it is")
+        self.assertFalse(self.exists(self.dest()))
+        self.assertEqual(self.boot_files(), [], "removed from the card all the same")
+        self.assertTrue(self.zeroed(peek, 64))
+
+    def test_on_a_setup_sh_console_its_taken(self):
+        self.mark()
+        self.card("couchmix-dev.secret", SECRET.encode())
+        self.assertEqual(self.helper().boot(), "locked")
+        self.assertTrue(self.exists(self.dest()))
+        self.assertEqual(self.run.calls, [])
+
+    def test_what_isnt_a_secret_is_renamed_bad_and_the_rest_goes_on(self):
+        for bad in (SECRET.upper(), SECRET[:-1], SECRET + "0", SECRET + "\n" + SECRET, "", "\xff" * 64,
+                    " " + SECRET):
+            with self.subTest(bad=bad[:10]):
+                for f in self.boot_files():
+                    os.remove(os.path.join(self.root, "boot", "firmware", f))
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(self.root, "peek-couchmix-dev.secret"))
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(self.paths.state)
+                self.card("couchmix-dev.secret", bad.encode("latin-1"))
+                with self.assertRaises(Failed) as e:
+                    self.helper().boot()
+                self.assertIn("couchmix-dev.secret", str(e.exception))
+                self.assertEqual(self.boot_files(), ["couchmix-dev.secret.bad"])
+                self.assertFalse(self.exists(self.dest()))
+                self.assertTrue(self.state()["on"], "the default went on all the same")
+
+    def test_written_as_the_user_without_following_a_link(self):
+        victim = os.path.join(self.root, "victim")
+        with open(victim, "w") as f:
+            f.write("keep me\n")
+        os.makedirs(os.path.dirname(self.dest()))
+        os.symlink(victim, self.dest())
+        ran_as_user = []
+        h = self.helper()
+        h.as_user = lambda fn: (ran_as_user.append(fn), fn())[1]
+        self.card("couchmix-dev.secret", SECRET.encode())
+        h.boot()
+        self.assertTrue(ran_as_user)
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep me\n")
+        self.assertFalse(os.path.islink(self.dest()))
+        with open(self.dest()) as f:
+            self.assertEqual(f.read(), SECRET + "\n")
+
+    def test_a_failure_to_write_it_still_wipes_the_card(self):
+        open(os.path.join(self.home, ".config"), "w").close()  # no ~/.config/couchmix to make
+        self.card("couchmix-dev.secret", SECRET.encode())
+        with self.assertRaises(Failed):
+            h = self.helper()
+
+            def as_user(fn):
+                try:
+                    return fn()
+                except OSError as e:
+                    raise Failed(str(e))
+            h.as_user = as_user
+            h.boot()
+        self.assertEqual(self.boot_files(), [])
+
+    def test_off_takes_it_away(self):
+        self.card("couchmix-dev.secret", SECRET.encode())
+        self.helper().boot()
+        self.assertTrue(self.exists(self.dest()))
+        with open(self.dest() + ".since", "w") as f:  # couchmix-system's
+            f.write('{"id": "x", "since": 1}\n')
+        self.helper().off()
+        self.assertFalse(self.exists(self.dest()))
+        self.assertFalse(self.exists(self.dest() + ".since"))
+
+    def test_the_name_couchmix_system_reads(self):
+        self.assertEqual(devhelper.SECRET_FILE, os.path.join(".config", "couchmix", "dev-card-secret"))
+
+
+WIFI = {"ssid": "Home net", "psk": "correct horse", "hidden": False}
+
+
+def gkeyfile(text):
+    """A GKeyFile's groups, its string values unescaped as GLib does."""
+    out, group = {}, None
+    for raw in text.splitlines():
+        if not raw or raw.startswith("#"):
+            continue
+        if raw.startswith("["):
+            group = out.setdefault(raw.strip("[]"), {})
+            continue
+        k, _, v = raw.partition("=")
+        val, i = [], 0
+        while i < len(v):
+            if v[i] == "\\" and i + 1 < len(v):
+                val.append({"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}[v[i + 1]])
+                i += 2
+            else:
+                val.append(v[i])
+                i += 1
+        group[k] = "".join(val)
+    return out
+
+
+class CardWifi(CardBase):
+    """couchmix-wifi.json: a NetworkManager keyfile, the card's copy wiped."""
+
+    def put(self, net, where=("boot", "firmware")):
+        data = json.dumps(net).encode() if not isinstance(net, bytes) else net
+        return self.card("couchmix-wifi.json", data, where)
+
+    def conns(self):
+        d = self.paths.nm_connections
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def keyfile(self):
+        (name,) = self.conns()
+        path = os.path.join(self.paths.nm_connections, name)
+        with open(path) as f:
+            return path, gkeyfile(f.read())
+
+    def test_a_wpa_network(self):
+        _, peek = self.put(WIFI)
+        n = os.path.getsize(peek)
+        self.assertEqual(self.helper().boot(), "on")
+        path, kf = self.keyfile()
+        self.assertRegex(os.path.basename(path), r"^couchmix-card-[0-9a-f]{12}\.nmconnection$")
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600, "NetworkManager reads no other")
+        self.assertEqual(stat.S_IMODE(os.stat(self.paths.nm_connections).st_mode), 0o700)
+        self.assertEqual(kf["connection"]["id"], "Home net")
+        self.assertEqual(kf["connection"]["type"], "wifi")
+        self.assertEqual(bytes(int(b) for b in kf["wifi"]["ssid"].rstrip(";").split(";")), b"Home net")
+        self.assertNotIn("hidden", kf["wifi"])
+        self.assertEqual((kf["wifi-security"]["key-mgmt"], kf["wifi-security"]["psk"]), ("wpa-psk", "correct horse"))
+        self.assertEqual(self.boot_files(), [], "the card's copy gone")
+        self.assertTrue(self.zeroed(peek, n), "overwritten first")
+        for c in self.run.calls:
+            self.assertNotIn("correct horse", " ".join(c), "never on a command line")
+        self.assertFalse(any("correct horse" in m for m in self.said), "never said")
+        self.assertIn(["nmcli", "connection", "load", path], self.run.calls, "a NetworkManager that's up loads it")
+
+    def test_before_networkmanager_starts_its_left_for_it(self):
+        self.run.replies[("systemctl", "is-active")] = (3, "", "")
+        self.put(WIFI)
+        self.helper().boot()
+        self.assertEqual(self.run.ran("nmcli"), [])
+        self.assertEqual(len(self.conns()), 1)
+
+    def test_open_hidden_and_awkward(self):
+        for net, check in (
+                ({"ssid": "Café ☕", "psk": None}, lambda kf: "wifi-security" not in kf),
+                ({"ssid": "x", "psk": None, "hidden": True}, lambda kf: kf["wifi"]["hidden"] == "true"),
+                ({"ssid": " a;b\\c ", "psk": " back\\slash ; #x "}, lambda kf: kf["wifi-security"]["psk"]
+                 == " back\\slash ; #x " and kf["connection"]["id"] == " a;b\\c "),
+                ({"ssid": "12;34", "psk": "A" * 64}, lambda kf: kf["wifi-security"]["psk"] == "A" * 64),
+                ({"ssid": "é" * 16, "psk": "~" * 63}, lambda kf: True)):
+            with self.subTest(net=net):
+                for c in self.conns():
+                    os.remove(os.path.join(self.paths.nm_connections, c))
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(self.root, "peek-couchmix-wifi.json"))
+                self.put(net)
+                self.helper().boot()
+                _, kf = self.keyfile()
+                self.assertEqual(bytes(int(b) for b in kf["wifi"]["ssid"].rstrip(";").split(";")),
+                                 net["ssid"].encode())
+                self.assertTrue(check(kf), kf)
+
+    def test_under_boot_too_and_whatever_developer_mode_is(self):
+        self.helper().save({"on": False, "extras": {"state": "none"}})
+        self.put(WIFI, where=("boot",))
+        self.assertEqual(self.helper().boot(), "left as it is")
+        self.assertEqual(len(self.conns()), 1)
+        self.assertEqual(self.boot_files(("boot",)), [])
+
+    def test_the_same_network_again_replaces_it(self):
+        self.put(WIFI)
+        self.helper().boot()
+        os.remove(os.path.join(self.root, "peek-couchmix-wifi.json"))
+        self.put({**WIFI, "psk": "another password"})
+        self.helper().boot()
+        _, kf = self.keyfile()
+        self.assertEqual(kf["wifi-security"]["psk"], "another password")
+
+    def test_what_isnt_right_is_wiped_with_a_note_and_the_rest_goes_on(self):
+        bad = {
+            b"not json": "not JSON",
+            b"[]": "not a JSON object",
+            json.dumps({"ssid": "x"}).encode(): "ssid and psk",
+            json.dumps({**WIFI, "extra": 1}).encode(): "unknown keys",
+            json.dumps({**WIFI, "ssid": ""}).encode(): "ssid",
+            json.dumps({**WIFI, "ssid": "a" * 33}).encode(): "ssid",
+            json.dumps({**WIFI, "ssid": "é" * 16 + "a"}).encode(): "ssid",
+            json.dumps({**WIFI, "ssid": "a\nb"}).encode(): "control",
+            json.dumps({**WIFI, "ssid": 5}).encode(): "ssid",
+            json.dumps({**WIFI, "psk": "short12"}).encode(): "psk",
+            json.dumps({**WIFI, "psk": "a" * 64 + "a"}).encode(): "psk",
+            json.dumps({**WIFI, "psk": "g" * 64}).encode(): "hex",
+            json.dumps({**WIFI, "psk": "pässwörd1"}).encode(): "psk",
+            json.dumps({**WIFI, "psk": "tab\there1"}).encode(): "psk",
+            json.dumps({**WIFI, "psk": 12345678}).encode(): "psk",
+            json.dumps({**WIFI, "hidden": "yes"}).encode(): "hidden",
+            b"{" + b" " * 5000 + b"}": "too long",
+        }
+        for data, why in bad.items():
+            with self.subTest(why=why, data=data[:40]):
+                for f in self.boot_files():
+                    os.remove(os.path.join(self.root, "boot", "firmware", f))
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(self.root, "peek-couchmix-wifi.json"))
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(self.paths.state)
+                _, peek = self.put(data)
+                with self.assertRaises(Failed) as e:
+                    self.helper().boot()
+                self.assertIn(why, str(e.exception))
+                self.assertEqual(self.conns(), [])
+                self.assertEqual(self.boot_files(), ["couchmix-wifi.json.bad"])
+                self.assertTrue(self.zeroed(peek, len(data)))
+                with open(os.path.join(self.root, "boot", "firmware", "couchmix-wifi.json.bad")) as f:
+                    note = f.read()
+                self.assertIn(why, note)
+                for pw in ("short12", "pässwörd1", "tab\there1", "correct horse"):
+                    self.assertNotIn(pw, note + str(e.exception))
+                self.assertTrue(self.state()["on"], "developer mode's default all the same")
 
 
 class Install(unittest.TestCase):

@@ -68,7 +68,8 @@ save-worker progress when that service provides a nonblocking snapshot.
 The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run`
 exists: setup.sh makes it on the dev Pi. A console from the image has none,
 so a launcher or supervisor that keeps failing reboots it; developer mode's
-extras put the file there while it's on.
+system access (from the card's `couchmix-system-dev`) puts the file there
+while it's on.
 
 Setup also trims the boot for a console: cloud-init off
 after the Imager's first boot, the autologin no longer waits for idle jobs

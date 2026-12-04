@@ -11,6 +11,9 @@ IMG=/work/$NAME.img
 trap 'detach_all; rm -f "$IMG"' EXIT
 xz -dc -T0 "/img/$NAME.img.xz" > "$IMG"
 nparts=$(part_count)
+# With the card's own FAT partition (armbian-rk3588, image/card-part.sh) the
+# root filesystem, /boot in it, is partition 1 of two.
+if [ -n "$(card_part)" ]; then nparts=1; fi
 if [ "${2:-}" = boot ]; then
   read -r s n < <(part 1)
   loop boot "$s" "$n" -r

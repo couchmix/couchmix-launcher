@@ -8,9 +8,11 @@ still agree (every step, in the same order, the development console's own
 left out of the image), that the image lays the code out as deploy.sh does,
 that every board profile is pinned with SHA-256, that GPT /
 Rockchip U-Boot sectors are protected, that image mode won't run on a
-console, and that the image ships developer mode off for its boot unit to
-turn on at the first boot. The image itself is checked by image/check-rootfs.sh and
-image/test-firstboot.sh.
+console, that the image ships developer mode off for its boot unit to
+turn on at the first boot, and that the ROCK 5C image gets a FAT partition
+for the card's files (image/card-part.sh, run on a made-up image where
+sfdisk, sgdisk and mkfs.fat are). The image itself is checked by
+image/check-rootfs.sh and image/test-firstboot.sh.
 """
 
 import os
@@ -333,6 +335,123 @@ class Pins(unittest.TestCase):
         self.assertRegex(rock["BASE_URL"], r"_trixie_vendor_[\d.]+_minimal\.img\.xz$")
 
 
+def tools(*names):
+    return all(shutil.which(n) for n in names)
+
+
+class CardPartition(unittest.TestCase):
+    """The card's files and couchmix-boot.txt go where a computer can write
+    them: the Pi's FAT boot partition, and on the ROCK 5C, whose Armbian
+    /boot is a directory of its ext4 root partition, a FAT partition the
+    image adds (image/card-part.sh), COUCHMIX, mounted at
+    /boot/couchmix-card, where developer mode's helper looks too."""
+
+    def boards(self):
+        sys.path.insert(0, os.path.join(REPO, "image", "check"))
+        import check_rootfs
+        return check_rootfs, check_rootfs.load_boards(REPO)
+
+    def test_the_board_profiles(self):
+        cr, boards = self.boards()
+        pi, rock = boards["pi5"], boards["rock5c"]
+        self.assertEqual(pi["CARD_MNT"], pi["BOOT_MNT"], "the Pi's boot partition is FAT already")
+        self.assertNotIn("CARD_MIB", pi)
+        self.assertEqual(rock["CARD_MNT"], "/boot/couchmix-card")
+        self.assertGreaterEqual(int(rock["CARD_MIB"]), 16)
+        self.assertEqual(int(rock["CARD_MIB"]) % 4, 0, "the root partition stays 4 MiB aligned")
+        sys.path.insert(0, os.path.join(REPO, "system"))
+        from couchmix_system.devhelper import Paths
+        dirs = Paths("/").boot_dirs
+        unit = read("system", "devmode", "couchmix-devmode-boot.service")
+        for meta in (pi, rock):
+            self.assertIn(meta["CARD_MNT"], dirs, "the helper looks there")
+            self.assertIn(meta["CARD_MNT"], cr.CARD_DIRS)
+            self.assertIn(f"ConditionPathExists=|{meta['CARD_MNT']}/couchmix-dev.pub\n", unit)
+        self.assertEqual(set(cr.CARD_DIRS), set(dirs))
+
+    def test_the_build_makes_and_mounts_it(self):
+        inside = read("image", "inside.sh")
+        self.assertIn('bash "$REPO/image/card-part.sh" "$IMG" "$CARD_MIB"', inside)
+        self.assertLess(inside.index("card-part.sh"), inside.index('step "root filesystem grown'),
+                        "before the build grows the root filesystem: less to move")
+        self.assertIn('mnt "$card" "$MNT$CARD_MNT"', inside)
+        self.assertIn('CARD_MNT="$CARD_MNT" CARD_PARTUUID="$CARD_PARTUUID"', inside)
+        self.assertIn('fsck.vfat -n "$card"', inside)
+        custom = read("image", "customize.sh")
+        self.assertIn('CARD_MNT=${CARD_MNT:-$BOOT_MNT}', custom)
+        m = re.search(r"printf 'PARTUUID=%s %s vfat %s 0 2\\n' \"\$\{CARD_PARTUUID,,\}\" \"\$CARD_MNT\" \\\n\s+(\S+)", custom)
+        self.assertIsNotNone(m, "customize.sh mounts it by its partition GUID")
+        opts = m.group(1).split(",")
+        for want in ("nofail", "umask=0077", "x-systemd.before=couchmix-devmode-boot.service"):
+            self.assertIn(want, opts)
+        for script in ("inside-check.sh", "rootfs-tar.sh"):
+            self.assertIn("card_part", read("image", "check", script), f"{script} knows the layout")
+        self.assertIn("--card-dir", read("image", "test-firstboot.sh"))
+
+    def make_armbian_like(self, img, root_sectors=8192):
+        """A GPT image laid out as Armbian's ROCK 5C one: U-Boot's raw sectors
+        (here a pattern) at 64.., one Linux partition at 32768, flagged
+        LegacyBIOSBootable, and recognisable data in it."""
+        size = (32768 + root_sectors + 34) * 512
+        with open(img, "wb") as f:
+            f.truncate(size)
+            f.seek(64 * 512)
+            f.write(bytes(range(256)) * ((32768 - 64) * 2))
+            f.seek(32768 * 512)
+            f.write(os.urandom(root_sectors * 512))
+        table = ("label: gpt\nfirst-lba: 34\n"
+                 f"start=32768, size={root_sectors}, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, "
+                 'name="rootfs", attrs="LegacyBIOSBootable"\n')
+        subprocess.run(["sfdisk", "-q", img], input=table, text=True, check=True)
+        subprocess.run(["sgdisk", "-e", img], capture_output=True, check=True)
+
+    def table(self, img):
+        import json
+        out = subprocess.run(["sfdisk", "-J", img], capture_output=True, text=True, check=True).stdout
+        return json.loads(out)["partitiontable"]["partitions"]
+
+    @unittest.skipUnless(tools("bash", "sfdisk", "sgdisk", "mkfs.fat"), "needs sfdisk, sgdisk and mkfs.fat")
+    def test_card_part_sh(self):
+        tmp = tempfile.mkdtemp(prefix="card-part-")
+        self.addCleanup(shutil.rmtree, tmp)
+        img = os.path.join(tmp, "a.img")
+        self.make_armbian_like(img)
+        with open(img, "rb") as f:
+            f.seek(64 * 512)
+            uboot = f.read((32768 - 64) * 512)
+            f.seek(32768 * 512)
+            data = f.read(8192 * 512)
+        (before,) = self.table(img)
+        r = subprocess.run(["bash", os.path.join(REPO, "image", "card-part.sh"), img, "32"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        root, card = self.table(img)
+        self.assertEqual(root["start"], 32768 + 32 * 2048, "the root filesystem moved past the gap")
+        for k in ("size", "type", "uuid", "name", "attrs"):
+            self.assertEqual(root.get(k), before.get(k), f"partition 1 keeps its {k}: U-Boot and fstab find it")
+        self.assertEqual((card["start"], card["size"], card["name"]), (32768, 32 * 2048, "COUCHMIX"))
+        self.assertEqual(card["type"], "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "basic data: a computer mounts it")
+        with open(img, "rb") as f:
+            f.seek(64 * 512)
+            self.assertTrue(f.read((32768 - 64) * 512) == uboot, "U-Boot's sectors untouched")
+            f.seek(root["start"] * 512)
+            self.assertTrue(f.read(8192 * 512) == data, "the root filesystem's data moved with it")
+            f.seek(32768 * 512)
+            boot = f.read(512)
+        self.assertEqual(boot[510:512], b"\x55\xaa")
+        self.assertEqual((boot[43:54], boot[54:62]), (b"COUCHMIX   ", b"FAT16   "))
+        self.assertTrue(r.stdout.count("No problems found"), r.stdout)
+        env = dict(os.environ, IMG=img)
+        got = subprocess.run(["bash", "-c", f'. "{REPO}/image/loop.sh"; card_part'], env=env,
+                             capture_output=True, text=True, check=True).stdout
+        self.assertEqual(got, "2\n", "loop.sh's card_part finds it, for the checks")
+        r = subprocess.run(["bash", os.path.join(REPO, "image", "card-part.sh"), img, "32"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, "never twice: it wants the base image's one partition")
+        self.assertIn("one partition", r.stderr)
+        self.assertEqual(len(self.table(img)), 2)
+
+
 class ImageMode(unittest.TestCase):
     def test_image_mode_wont_run_on_a_console(self):
         """Not root in a chroot: lib.sh refuses before any step is defined."""
@@ -564,6 +683,62 @@ class DeveloperModeByDefault(unittest.TestCase):
                 got, out = self.results(self.cr.check_devmode_off)
                 self.assertIn("FAIL", got, out)
                 os.remove(self.img.p(path))
+
+    def test_a_unit_after_networkmanager_fails(self):
+        text = read("system", "devmode", "couchmix-devmode-boot.service")
+        self.put(self.UNIT, text.replace("Before=NetworkManager.service\n", ""))
+        got, out = self.results(self.cr.check_devmode_boot)
+        self.assertEqual(got.count("FAIL"), 1, out)
+
+    def test_the_boot_partitions_marker(self):
+        """couchmix-boot.txt, as customize.sh writes it, on either board's
+        card partition ($CARD_MNT: the Pi's boot partition, /boot/firmware,
+        or the ROCK 5C image's own FAT one, /boot/couchmix-card)."""
+        custom = read("image", "customize.sh")
+        m = re.search(r'cat > "\$CARD_MNT/couchmix-boot\.txt" <<\'EOF\'\n(.*?)\nEOF\n', custom, re.S)
+        self.assertIsNotNone(m, "customize.sh writes it to the board's boot partition")
+        text = m.group(1) + "\n"
+        self.assertEqual(text.splitlines()[0], "couchmix-boot 1", "the marker, exactly, first")
+        self.assertIn("Couchmix console's boot partition", text)
+        for f in self.cr.CARD_FILES:
+            self.assertIn(f, text)
+        got, out = self.results(self.cr.check_boot_marker)
+        self.assertEqual(got.count("FAIL"), 1, out)
+        self.put("/boot/couchmix-boot.txt", text)
+        got, out = self.results(self.cr.check_boot_marker)
+        self.assertEqual(set(got), {"PASS"}, out)
+        self.put("/boot/couchmix-dev.secret", "0" * 64)
+        got, out = self.results(self.cr.check_boot_marker)
+        self.assertEqual(got.count("FAIL"), 1, out)
+        os.remove(self.img.p("/boot/couchmix-dev.secret"))
+        self.put("/boot/couchmix-boot.txt", "couchmix-boot 10\n")
+        got, out = self.results(self.cr.check_boot_marker)
+        self.assertEqual(got.count("FAIL"), 1, out)
+
+    def test_the_rock5cs_card_partition_mounted(self):
+        """armbian-rk3588: fstab mounts the image's own FAT partition at
+        /boot/couchmix-card (check_card_mount), and the marker is checked
+        there, not in the ext4 /boot."""
+        got, out = self.results(self.cr.check_card_mount)
+        self.assertEqual(got.count("FAIL"), 2, out)
+        line = ("PARTUUID=0b6f4c1e-8d2a-4c8e-9a51-3f2b7c9d1e40 /boot/couchmix-card vfat "
+                "defaults,nofail,noatime,umask=0077,x-systemd.device-timeout=10s,"
+                "x-systemd.before=couchmix-devmode-boot.service 0 2\n")
+        self.put("/etc/fstab", "UUID=1234 / ext4 defaults 0 1\n" + line)
+        os.makedirs(self.img.p("/boot/couchmix-card"))
+        got, out = self.results(self.cr.check_card_mount)
+        self.assertEqual(set(got), {"PASS"}, out)
+        self.put("/etc/fstab", line.replace("umask=0077,", ""))
+        got, out = self.results(self.cr.check_card_mount)
+        self.assertEqual(got.count("FAIL"), 1, "root's alone: a pairing secret passes through it")
+        card = self.cr.Image(self.root, self.img.p("/boot"), self.img.p("/boot/couchmix-card"))
+        self.put("/boot/couchmix-boot.txt", "couchmix-boot 1\n")
+        del self.cr.results[:]
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.cr.check_boot_marker(card)
+        self.assertEqual(self.cr.results.count("FAIL"), 1, "the marker in /boot is no use to a computer")
 
     def test_nothing_in_the_build_turns_it_on(self):
         """Neither customize.sh nor the steps it runs write the state or

@@ -4,29 +4,37 @@ runs this once the image's root filesystem has booted twice in its
 container, with nothing of the repo's code in the console but what the
 image has. Standard library only; it drives Docker.
 
-  devmode_boot.py --container C --network NET --image TAG --keys VOLUME --repo REPO [--boot-dir DIR]
+  devmode_boot.py --container C --network NET --image TAG --keys VOLUME --repo REPO [--boot-dir DIR] [--card-dir DIR]
+
+DIR is the boot partition's directory (/boot/firmware by default), and
+--card-dir where the card's files go when that's another (the ROCK 5C
+image's own FAT partition, /boot/couchmix-card).
 
 Checked, in order:
-  - on by default from the image's first boot; then off, through the
-    helper's own unit;
-  - recovery: a public key in couchmix-dev.pub on the boot partition and a
-    boot turn developer mode on with that key (the file renamed .used):
-    SSH for keys only, the key in, sudo without a password, from "the
-    computer" (another container on the network) too;
+  - on by default from the image's first boot, without system access (no
+    sudo); then off, through the helper's own unit;
+  - the card, as couchmix prepare-card writes it: a public key in
+    couchmix-dev.pub, an empty couchmix-system-dev, a pairing secret in
+    couchmix-dev.secret and a Wi-Fi network in couchmix-wifi.json on the
+    boot partition, and a boot, turn developer mode on with that key and
+    system access (the files renamed .used): SSH for keys only, the key
+    in, sudo without a password, from "the computer" (another container
+    on the network) too; the secret the user's, the Wi-Fi network
+    NetworkManager's (a keyfile), neither left on the card;
   - pairing: couchmix-system (the image's, its user unit, as the console's
     user) advertises _couchmix._tcp through the image's avahi, couchmix
     find on "the computer" sees it, and couchmix pair puts a prompt
     and a code on the TV: a wrong code refused by the CLI, the right
     one pins the console's host key, and the key goes in only with Allow
     (as the launcher asks for it); ssh in with it, against the pin;
-  - the bench's extras: the reboot fallback in dry run, the user in
+  - system access's extras: the reboot fallback in dry run, the user in
     systemd-journal and reading the journal;
   - setup.sh run on it over ssh, as deploy.sh does (with the image's own
     cmdline.txt and config.txt standing in for the boot partition): it
     works and doesn't mark the console, so
     developer mode can still be turned off;
-  - off, from couchmix-system: no SSH, no keys, no sudo rule, no extras,
-    and still none after another boot.
+  - off, from couchmix-system: no SSH, no keys, no card secret, no sudo
+    rule, no extras, and still none after another boot.
 
 The keys are made in the VOLUME, in Docker, for the run.
 """
@@ -60,6 +68,7 @@ class Console:
     def __init__(self, a):
         self.c, self.net, self.tag, self.keys, self.repo = a.container, a.network, a.image, a.keys, a.repo
         self.boot_dir = a.boot_dir.rstrip("/")
+        self.card_dir = (a.card_dir or a.boot_dir).rstrip("/")
 
     def x(self, cmd, check=False, timeout=900):
         """A shell command in the console, as root."""
@@ -185,15 +194,19 @@ def run(con):
 
     print("== on by default, from the first boot; then off", flush=True)
     st = json.loads(con.out("python3 /usr/local/libexec/couchmix-devmode status") or "{}")
-    check("on by default: how=default, no extras", st.get("on") and st.get("how") == "default"
-          and (st.get("extras") or {}).get("state") == "none", json.dumps(st))
-    check("on by default: SSH running, sudo", con.can_sudo() and con.out("systemctl is-active ssh") == "active")
+    check("on by default: how=default, no system access, no extras", st.get("on") and st.get("how") == "default"
+          and st.get("system") is False and (st.get("extras") or {}).get("state") == "none", json.dumps(st))
+    check("on by default: SSH running, no sudo", not con.can_sudo() and con.out("systemctl is-active ssh") == "active")
     r = con.x("systemctl start couchmix-devmode@off.service")
     check("off, through the helper's unit", r.returncode == 0, r.stderr)
 
-    print("== developer mode from a key on the boot partition (a third boot)", flush=True)
+    print("== developer mode and system access from the card's boot partition (a third boot)", flush=True)
     check("off before: no sudo, SSH not running", not con.can_sudo() and con.out("systemctl is-active ssh") != "active")
-    sh("docker", "exec", "-i", con.c, "sh", "-c", f"mkdir -p {con.boot_dir} && cat > {con.boot_dir}/couchmix-dev.pub",
+    secret = "5e" * 32
+    wifi = json.dumps({"ssid": "Couchmix test", "psk": "not a real one", "hidden": False})
+    sh("docker", "exec", "-i", con.c, "sh", "-c",
+       f"mkdir -p {con.card_dir} && cat > {con.card_dir}/couchmix-dev.pub && : > {con.card_dir}/couchmix-system-dev"
+       f" && echo {secret} > {con.card_dir}/couchmix-dev.secret && echo {shlex.quote(wifi)} > {con.card_dir}/couchmix-wifi.json",
        input=boot_pub + "\n")
     print(f"booted: {con.restart()}", flush=True)
     for _ in range(60):
@@ -203,9 +216,23 @@ def run(con):
     check("couchmix-devmode-boot ran and succeeded",
           con.out("systemctl show -P Result couchmix-devmode-boot.service") == "success",
           con.out("journalctl -b -u couchmix-devmode-boot -o cat --no-pager | tail -5"))
-    check("the key file renamed .used",
-          con.x(f"test -f {con.boot_dir}/couchmix-dev.pub.used && test ! -e {con.boot_dir}/couchmix-dev.pub").returncode == 0,
-          con.out(f"ls {con.boot_dir}"))
+    check("the key file and couchmix-system-dev renamed .used",
+          con.x(f"test -f {con.card_dir}/couchmix-dev.pub.used && test ! -e {con.card_dir}/couchmix-dev.pub && "
+                f"test -f {con.card_dir}/couchmix-system-dev.used && test ! -e {con.card_dir}/couchmix-system-dev"
+                ).returncode == 0, con.out(f"ls {con.card_dir}"))
+    st = json.loads(con.out("python3 /usr/local/libexec/couchmix-devmode status") or "{}")
+    check("on, how=boot, with system access from the card", st.get("on") and st.get("how") == "boot"
+          and st.get("system") is True and st.get("system_how") == "card", json.dumps(st))
+    check("the secret the user's, 0600, and gone from the card",
+          con.out(f"stat -c '%U %a' {HOME}/.config/couchmix/dev-card-secret") == f"{USER} 600"
+          and con.out(f"cat {HOME}/.config/couchmix/dev-card-secret") == secret
+          and con.x(f"ls {con.card_dir}/couchmix-dev.secret*").returncode != 0, con.out(f"ls {con.card_dir}"))
+    conns = con.out("ls /etc/NetworkManager/system-connections")
+    keyfile = f"/etc/NetworkManager/system-connections/{conns}"
+    check("the Wi-Fi network a NetworkManager keyfile, root's and 0600, and gone from the card",
+          conns.startswith("couchmix-card-") and con.out(f"stat -c '%U %a' {shlex.quote(keyfile)}") == "root 600"
+          and "psk=not\\sa\\sreal\\sone" in con.out(f"cat {shlex.quote(keyfile)}")
+          and con.x(f"ls {con.card_dir}/couchmix-wifi.json*").returncode != 0, conns)
     check("SSH running and enabled", con.out("systemctl is-active ssh") == "active"
           and con.out("systemctl is-enabled ssh") == "enabled")
     conf = con.out(f"sshd -T -C user={USER},host=x,addr=10.0.0.1").lower()
@@ -267,7 +294,7 @@ def run(con):
     check("the pin is the console's host key", f"couchmix-{cid} {host}" in con.mac(
         "cat /keys/state/couchmix-dev/known_hosts").stdout)
 
-    print("== the bench's extras", flush=True)
+    print("== system access's extras", flush=True)
     d = con.devmode()
     check("extras installed", d["extras"] == "installed", d.get("extras_error") or "")
     check("the reboot fallback in dry run", con.x(f"test -f {HOME}/.config/couchmix/reboot-dry-run").returncode == 0)
@@ -307,7 +334,7 @@ def run(con):
           .returncode != 0, tail)
     d = con.devmode()
     check("setup.sh: developer mode still on, and not locked on", d["on"] and d["locked"] is None, json.dumps(d))
-    check("setup.sh: the bench's extras still developer mode's", d["extras"] == "installed", json.dumps(d))
+    check("setup.sh: the extras still system access's", d["extras"] == "installed", json.dumps(d))
 
     print("== off, from couchmix-system", flush=True)
     r = con.ask({"cmd": "devmode", "on": False})
@@ -320,6 +347,7 @@ def run(con):
     r = ssh_works(con, "mac")
     check("off: ssh refused", r.returncode != 0 and "refused" in r.stderr.lower(), r.stderr)
     check("off: no keys", con.x(f"test -e {HOME}/.ssh/authorized_keys").returncode != 0)
+    check("off: no card secret", con.x(f"test -e {HOME}/.config/couchmix/dev-card-secret").returncode != 0)
     check("off: no sudo", not con.can_sudo())
     check("off: no sudo rule, no sshd drop-in",
           con.out("ls /etc/sudoers.d/couchmix-dev /etc/ssh/sshd_config.d/00-couchmix-dev.conf 2>/dev/null") == "")
@@ -345,6 +373,7 @@ def main():
     for a in ("container", "network", "image", "keys", "repo"):
         p.add_argument(f"--{a}", required=True)
     p.add_argument("--boot-dir", default="/boot/firmware")
+    p.add_argument("--card-dir")
     con = Console(p.parse_args())
     try:
         run(con)

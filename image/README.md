@@ -8,7 +8,12 @@ The build produces a separate image for each supported board.
 | `rock5c` | Radxa ROCK 5C with Mali-G610 GPU | Armbian Minimal, Debian trixie arm64 with its vendor kernel and Mesa |
 
 Both images boot into the launcher's first-time setup. Developer mode turns on
-key-only SSH at first boot. A computer pairs through the TV before it can log in.
+key-only SSH at first boot, with no sudo. A computer pairs through the TV
+before it can log in, or through the card: the dev kit's `couchmix
+prepare-card` finds the card's boot partition on a computer by its
+`couchmix-boot.txt` and leaves files there that the console takes once at
+its next boot (a key, a pairing secret, a Wi-Fi network, and with
+`--system` system access: sudo, for working on Couchmix itself).
 
 ```sh
 image/build.sh [--board <board>] [--out DIR] [--cache DIR]      # pi5, image/out and image/cache by default
@@ -36,7 +41,14 @@ and runs `customize.sh`, then shrinks it back, zeroes its free space and
 compresses it. On `armbian-rk3588` GPT images, `inside.sh` preserves Rockchip U-Boot in
 raw sectors 64 (`idbloader.img`) and 16384 (`u-boot.itb`) before partition 1
 (`>= 32768`) and relocates the secondary GPT header with `sgdisk -e` on both
-grow and shrink. The output directory gets the `.img.xz`, its `.sha256`, an
+grow and shrink. There, first of all, `card-part.sh` gives the card a
+partition a computer can write: it moves the root partition `CARD_MIB`
+(32 MiB) further in, data and all (`sfdisk --move-data`), keeping its
+number, GUID, name and attributes (still partition 1, where U-Boot finds
+`boot.scr`, and still the last, which the first boot grows), and makes the
+gap partition 2, `COUCHMIX`: Microsoft basic data, FAT16, which macOS,
+Windows and Linux mount by themselves. A card flashed with an older ROCK 5C
+image has no such partition: flash it again for the card's files. The output directory gets the `.img.xz`, its `.sha256`, an
 `.info` (time, sizes), the log and `NAME.records/` (every package and
 version, what was installed for the build only, the Couchmix source files used by the build). Only git's files go in: `build.sh` sends `git archive` of the
 checkout (with `git stash create` for changes not committed, which the
@@ -52,6 +64,15 @@ console's (`steps/dev.sh`: service restarts). Around them, only what's the image
   first-login prompt disabled), with no password and not in `sudo` or `adm`;
 - Couchmix's runtime code. Tests, benches, sample carts and simulator files
   stay in the checkout. The deploy scripts apply the same exclusions;
+- `couchmix-boot.txt` on the card's FAT partition (`CARD_MNT`), whose first
+  line is exactly `couchmix-boot 1`: neither base OS says Couchmix anywhere
+  there, and the dev kit's `couchmix prepare-card` finds the card by it. On
+  the Pi that's the boot partition. On the ROCK 5C, Armbian's `/boot` is a
+  directory of its one ext4 partition, which macOS and Windows can't read
+  and Linux mounts as root's, so the image adds a FAT partition of its own
+  (below), mounted at `/boot/couchmix-card` by its partition GUID in
+  `/etc/fstab` (`nofail`, root's alone, before
+  `couchmix-devmode-boot.service`);
 - the first-boot unit (`firstboot/`), the first-time setup's marker,
   `/etc/couchmix-release` (recording the board and its family, `BOARD=rock5c`
   and `BOARD_FAMILY=armbian-rk3588`);
@@ -81,8 +102,9 @@ starts through polkit (`steps/helpers.sh`): the Wi-Fi country's
 (`system/devmode/install.sh`, without setup.sh's `--setup-sh` mark, so
 the image ships it off, the console turns it on at its first boot
 (`couchmix-devmode-boot.service`, for want of a state), and it can be
-turned off and on again). The reboot fallback's dry run is one of
-developer mode's extras, not the image's: on a console from the image a launcher or supervisor that keeps
+turned off and on again; sudo only with system access, from the card's
+`couchmix-system-dev`). The reboot fallback's dry run is one of
+system access's extras, not the image's: on a console from the image a launcher or supervisor that keeps
 failing reboots it (after the first 5 minutes of a boot), where the dev Pi
 only logs it. The steps also write the polkit rule that lets the
 console's user set the time zone through timedated, and nothing else of
@@ -101,7 +123,9 @@ A board is a profile, `image/boards/<board>.conf`: its name (`BOARD`), its
 family (`BOARD_FAMILY`, which picks the base OS's branch in `customize.sh`,
 the setup steps and the checks), the pinned base image (`BASE_URL`,
 `BASE_SHA256`, and `ALLOWED_URL_PREFIX` for `--base-url`), where the boot
-files are (`BOOT_MNT`), and the first sector a partition may start at
+files are (`BOOT_MNT`), where the card's files go (`CARD_MNT`: the boot
+partition, or with `CARD_MIB` the image's own FAT partition of that size,
+`card-part.sh`), and the first sector a partition may start at
 (`MIN_FIRST_SECTOR`, past the bootloader's raw sectors). The ROCK 5C checks
 include its AIC8800D80 Wi-Fi and Bluetooth modules. If Armbian removes the
 pinned release from `dl.armbian.com`, update the ROCK 5C profile with the

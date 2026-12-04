@@ -1150,6 +1150,23 @@ class Setup(NetBase):
         self.sys(network(ethernet={"connected": True}, in_use=None), setup=True)
         self.assertEqual((c.screen, c.step_text()), ("profile", "Step 2 of 2"))
 
+    def test_on_the_cards_wifi_already(self):
+        """The card's couchmix-wifi.json joined a network at boot: online by
+        the Wi-Fi step, it's skipped; connected but not online yet (next
+        test), the list says Connected, and the step goes on once it is."""
+        c = self.start(network(in_use=UP, connectivity="full", saved=(UP,)))
+        self.press("confirm")
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 2 of 2"))
+
+    def test_on_the_cards_wifi_not_online_yet(self):
+        c = self.start(network(in_use=UP, connectivity="limited", saved=(UP,)))
+        self.press("confirm")
+        self.assertEqual(c.screen, "setupwifi")
+        rows = {r["label"]: r["detail"] for r in c.setupwifi_view()["rows"]}
+        self.assertEqual((rows[UP], rows[HOME]), ("Connected", ""))
+        self.sys(network(in_use=UP, connectivity="full", saved=(UP,)), setup=True)
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 2 of 2"))
+
     def test_not_for_the_users_console(self):
         c = self.connect()
         c.on_sup(profiles_msg(ONE))

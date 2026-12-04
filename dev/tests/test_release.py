@@ -292,6 +292,7 @@ class Release(unittest.TestCase):
             self.assertEqual(json.loads(app.read("kit/dev-console.json")), image)
             self.assertEqual(app.namelist(), sorted(app.namelist()))
             self.assertEqual({f.date_time for f in app.infolist()}, {(1980, 1, 1, 0, 0, 0)})
+            self.assertLessEqual(release.STARTER, set(app.namelist()))
         self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
         self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
         self.enter_patch(mock.patch.object(release, "resolve_image", return_value=image))

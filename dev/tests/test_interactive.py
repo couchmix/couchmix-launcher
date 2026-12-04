@@ -536,14 +536,29 @@ time.sleep(30)
                           cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertTrue((root / "cancelled").exists())
 
-    def test_default_and_explicit_sim_do_not_probe_the_lan(self):
+    def test_default_and_explicit_sim_do_not_probe_the_lan_unattended(self):
+        # With nothing chosen and someone at the keyboard (or a card to pair
+        # by), couchmix dev looks around first: test_card has that. Unattended
+        # with no card, and with --target sim, it never does.
         cli = load_tool()
-        with patch("msb_host.sim_host_issue", return_value=None), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+        with tempfile.TemporaryDirectory() as config, \
+                patch("msb_host.sim_host_issue", return_value=None), \
+                patch.dict(os.environ, COUCHMIX_CONSOLE="", XDG_CONFIG_HOME=config), \
+                patch.object(sys, "stdin", Mock(isatty=lambda: False)), \
                 patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
             for target_flag in (None, "sim"):
                 target = cli.dev_target(argparse.Namespace(target=target_flag, console=None), argparse.Namespace(cfg={}))
                 self.assertIsInstance(target, cli.Sim)
+        with tempfile.TemporaryDirectory() as config, \
+                patch("msb_host.sim_host_issue", return_value=None), \
+                patch.dict(os.environ, COUCHMIX_CONSOLE="", XDG_CONFIG_HOME=config), \
+                patch.object(sys, "stdin", Mock(isatty=lambda: True)), \
+                patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
+                patch.object(cli, "discover", return_value=([], [], cli.new_report())) as discover:
+            self.assertIsInstance(cli.dev_target(argparse.Namespace(target=None, console=None),
+                                                 argparse.Namespace(cfg={})), cli.Sim)
+            self.assertFalse(discover.call_args.kwargs["auto"], "a short look, no sweep")
 
     def test_headless_viewer_leaves_foreground_browsers_alone(self):
         cli = load_tool()
@@ -619,9 +634,10 @@ time.sleep(30)
                  "key": "/tmp/id_ed25519", "paired_at": 1}
         store_empty = {"default": None, "consoles": {}}
         store_paired = {"default": ID, "consoles": {ID: entry}}
-        with patch("msb_host.sim_host_issue", return_value=None), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+        with tempfile.TemporaryDirectory() as config, patch("msb_host.sim_host_issue", return_value=None), \
+                patch.dict(os.environ, COUCHMIX_CONSOLE="", XDG_CONFIG_HOME=config), \
                 patch.object(cli, "load_consoles", return_value=store_empty), \
-                patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
+                patch.object(cli, "discover", return_value=([], [], cli.new_report())):
             sim = cli.dev_target(args, project)
         self.assertIsInstance(sim, cli.Sim)
         with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \

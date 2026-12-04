@@ -521,6 +521,8 @@ def format_plan(plan):
         lines.append(f"  Cache:            {path}")
     if plan.config_dir:
         lines.append(f"  Paired consoles:  {plan.config_dir}")
+        if _exists_or_symlink(plan.config_dir / "cards.json"):
+            lines.append("  Pending cards:    prepared with prepare-card, not yet paired (in the folder above)")
     for path in plan.state_dirs:
         if not _same_path(path, plan.install_dir):
             lines.append(f"  State:            {path}")
@@ -746,6 +748,14 @@ def execute_uninstall(plan):
             directory.rmdir()
         except OSError:
             pass
+    if plan.config_dir:
+        # Pending cards hold pairing secrets: gone even where the folder
+        # itself stays (a link to it, or the install inside it).
+        for name in ("cards.json", "declined.json"):
+            try:
+                (plan.config_dir / name).unlink()
+            except (FileNotFoundError, NotADirectoryError):
+                pass
     if plan.config_dir and not _same_path(plan.config_dir, plan.install_dir) and not _is_within(plan.install_dir, plan.config_dir):
         _rmtree(plan.config_dir)
     for state in plan.state_dirs:

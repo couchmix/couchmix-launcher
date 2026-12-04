@@ -17,6 +17,7 @@ Standard library only:
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -56,6 +57,24 @@ def their_code(client_key, host_key, cid, nc, ns):
 
 def their_commit(nc):
     return hashlib.sha256(b"couchmix-pair-commit\0" + nc).hexdigest()
+
+
+SECRET = bytes(range(32))  # the card's, as prepare-card would make it at random
+
+
+def their_card_id(secret):
+    return hashlib.sha256(secret).hexdigest()[:16]
+
+
+def their_mac(secret, nc, ns, cid, host_key, user):
+    """The card's mac as the computer checks it, written out again here
+    from the spec rather than taken from devmode.py."""
+    msg = f"couchmix-card-v1\n{nc}\n{ns}\n{cid}\n{host_key}\n{user}".encode()
+    return hmac.new(secret, msg, hashlib.sha256).hexdigest()
+
+
+def their_ack(secret, ns):
+    return hmac.new(secret, f"couchmix-card-ack-v1\n{ns}".encode(), hashlib.sha256).hexdigest()
 
 
 class Computer:
@@ -198,6 +217,23 @@ class DevBase(Base):
     def pending(self):
         return self.dev(lambda d: d["pair"]["pending"])["pair"]["pending"]
 
+    def card_path(self):
+        return os.path.join(self.home, ".config", "couchmix", "dev-card-secret")
+
+    def put_card(self, secret=SECRET, text=None):
+        """The secret where the helper leaves it at boot."""
+        os.makedirs(os.path.dirname(self.card_path()), exist_ok=True)
+        with open(self.card_path(), "w") as f:
+            f.write(secret.hex() + "\n" if text is None else text)
+        os.chmod(self.card_path(), 0o600)
+
+    def card(self, secret=SECRET, nc=NC, name="Chris's Mac", **extra):
+        """The card's messages 1 and 2: (the connection, the reply)."""
+        pc = Computer(self.port())
+        msg = {"card": 1, "card_id": their_card_id(secret), "nonce": nc.hex(),
+               **({"name": name} if name is not None else {}), **extra}
+        return pc, pc.ask(msg)
+
     def logged_text(self):
         self.svc.log_f.flush()
         with open(os.path.join(self.tmp, "system.jsonl")) as f:
@@ -265,11 +301,14 @@ class OnAndOff(DevBase):
         self.assertEqual(self.announcer.updates, [(CONSOLE_ID, "off")])
 
     def test_on_then_off(self):
+        """On from the TV is developer mode alone: SSH, never sudo."""
         self.start()
         d = self.turn_on()
-        self.assertEqual((d["how"], d["ssh"], d["extras"], d["error"]), ("ui", "active", "installed", None))
+        self.assertEqual((d["how"], d["ssh"], d["extras"], d["error"], d["system"], d["system_how"]),
+                         ("ui", "active", "none", None, False, None))
         self.assertEqual(self.units, ["couchmix-devmode@on.service"])
-        self.assertTrue(os.path.exists(self.paths.sudoers) and os.path.exists(self.paths.sshd_conf))
+        self.assertTrue(os.path.exists(self.paths.sshd_conf))
+        self.assertFalse(os.path.exists(self.paths.sudoers), "no sudo from anything polkit starts")
         devhelper.add_key(self.keys, devhelper.parse_key(ED))
         self.assertTrue(self.c.call("devmode", on=False)["ok"])
         d = self.dev(lambda d: not d["on"] and d["busy"] is None)
@@ -344,9 +383,267 @@ class OnAndOff(DevBase):
         open(self.paths.marker, "w").close()
         self.assertEqual(self.c.call("devmode", on=False)["error"], "locked")
         self.assertTrue(os.path.exists(self.keys))
-        self.assertTrue(os.path.exists(self.paths.sudoers))
+        self.assertTrue(os.path.exists(self.paths.sshd_conf))
+        self.assertTrue(self.c.call("devmode")["devmode"]["system"], "its user can sudo anyway")
         self.assertNotIn("couchmix-devmode@off.service", self.units)
         self.assertTrue(self.svc.devmode.listening)
+
+
+class SystemAccess(DevBase):
+    """System access (sudo, the bench's extras) as the helper's state has
+    it: from the card, a console from before the tiers, or setup.sh."""
+
+    def state_file(self, **s):
+        os.makedirs(os.path.dirname(self.paths.state), exist_ok=True)
+        with open(self.paths.state, "w") as f:
+            json.dump(s, f)
+
+    def test_from_the_card(self):
+        self.state_file(on=True, how="boot", system=True, system_how="card",
+                        extras={"state": "installed", "dry_run": True})
+        self.ssh = "active"
+        self.start()
+        d = self.c.call("devmode")["devmode"]
+        self.assertEqual((d["on"], d["system"], d["system_how"], d["extras"]), (True, True, "card", "installed"))
+
+    def test_developer_mode_alone(self):
+        self.state_file(on=True, how="default", system=False, extras={"state": "none"})
+        self.start()
+        d = self.c.call("devmode")["devmode"]
+        self.assertEqual((d["on"], d["system"], d["system_how"]), (True, False, None))
+
+    def test_from_before_the_tiers(self):
+        """Recorded by the helper as the upgrade's: kept till off."""
+        self.state_file(on=True, how="ui", system=True, system_how="upgrade", extras={"state": "installed"})
+        self.start()
+        d = self.c.call("devmode")["devmode"]
+        self.assertEqual((d["system"], d["system_how"]), (True, "upgrade"))
+
+    def test_off_is_off(self):
+        self.state_file(on=False, system=True, system_how="card")
+        self.start()
+        d = self.c.call("devmode")["devmode"]
+        self.assertEqual((d["on"], d["system"], d["system_how"]), (False, False, None))
+
+    def test_a_setup_sh_console_has_it(self):
+        os.makedirs(os.path.dirname(self.paths.marker))
+        open(self.paths.marker, "w").close()
+        self.start()
+        d = self.c.call("devmode")["devmode"]
+        self.assertEqual((d["locked"], d["system"], d["system_how"]), ("setup.sh", True, "setup.sh"))
+
+
+class CardPairing(DevBase):
+    """couchmix prepare-card's secret: the computer and the console prove
+    it to each other, and no prompt goes up on the TV, only a toast."""
+
+    def setUp(self):
+        super().setUp()
+        self.synced = os.path.join(self.tmp, "synchronized")
+        self.patch(devmode, "SYNCED", self.synced)
+
+    def test_the_whole_exchange(self):
+        self.put_card()
+        self.start()
+        self.turn_on()
+        pc, r = self.card()
+        hk, user = HOST_KEY.rsplit(" ", 1)[0], self.svc.devmode.user
+        self.assertEqual(r, {"ok": True, "id": CONSOLE_ID, "host_key": hk, "user": user, "nonce": NS.hex(),
+                             "mac": their_mac(SECRET, NC.hex(), NS.hex(), CONSOLE_ID, hk, user)})
+        self.assertTrue(os.path.exists(self.card_path()), "not spent before the computer's ack")
+        self.assertEqual(pc.ask({"card_ack": their_ack(SECRET, NS.hex())}), {"ok": True})
+        self.assertIsNone(pc.reply(), "and that's the end of the connection")
+        pc.close()
+        self.assertFalse(os.path.exists(self.card_path()), "spent")
+        d = self.dev(lambda d: (d["pair"]["last"] or {}).get("result") == "card")
+        self.assertEqual(d["pair"]["last"], {"result": "card", "fingerprint": "", "comment": "",
+                                             "name": "Chris's Mac", "added": True, "n": 1})
+        self.assertIsNone(d["pair"]["pending"], "nothing asked on the TV")
+        # Once is all: the card's spent.
+        pc, r = self.card()
+        self.assertEqual(r, {"ok": False, "error": "no_card"})
+        pc.close()
+        text = self.logged_text()
+        self.assertNotIn(SECRET.hex(), text)
+        self.assertNotIn(their_ack(SECRET, NS.hex()), text)
+
+    def test_the_tests_own_copy_agrees(self):
+        self.assertEqual(devmode.card_id(SECRET), their_card_id(SECRET))
+        self.assertEqual(devmode.card_mac(SECRET, "a", "b", "c", "d", "e"), their_mac(SECRET, "a", "b", "c", "d", "e"))
+        self.assertEqual(devmode.card_ack(SECRET, "b"), their_ack(SECRET, "b"))
+
+    def test_a_wrong_card_and_no_card_say_the_same(self):
+        self.start()
+        self.turn_on()
+        pc, none = self.card()
+        pc.close()
+        self.put_card()
+        pc, wrong = self.card(secret=b"\x09" * 32)
+        pc.close()
+        self.assertEqual(none, {"ok": False, "error": "no_card"})
+        self.assertEqual(wrong, none)
+        self.assertTrue(os.path.exists(self.card_path()), "a wrong id costs the card nothing")
+
+    def test_a_wrong_ack_leaves_the_card(self):
+        """Whatever's in between saw the id: it mustn't be able to spend
+        the card with an ack of its own."""
+        self.put_card()
+        self.start()
+        self.turn_on()
+        pc, r = self.card()
+        self.assertTrue(r["ok"])
+        self.assertEqual(pc.ask({"card_ack": their_ack(b"\x09" * 32, NS.hex())}), {"ok": False, "error": "bad_ack"})
+        pc.close()
+        for bad in ({"card_ack": 5}, {"card_ack": their_ack(SECRET, NS.hex()).upper()}, {"reveal": NC.hex()}):
+            pc, r = self.card()
+            self.assertTrue(r["ok"])
+            self.assertFalse(pc.ask(bad)["ok"], bad)
+            pc.close()
+        self.assertTrue(os.path.exists(self.card_path()))
+        self.assertIsNone(self.c.call("devmode")["devmode"]["pair"]["last"])
+
+    def test_bad_requests(self):
+        self.put_card()
+        self.start()
+        self.turn_on()
+        good = {"card": 1, "card_id": their_card_id(SECRET), "nonce": NC.hex()}
+        for bad in ({**good, "card": 2}, {**good, "card": True}, {**good, "card_id": their_card_id(SECRET).upper()},
+                    {**good, "card_id": their_card_id(SECRET)[:15]}, {**good, "card_id": 5},
+                    {**good, "nonce": "ab" * 31}, {**good, "nonce": "AB" * 32},
+                    {k: good[k] for k in ("card", "card_id")}, {**good, "name": 7},
+                    {"card_ack": their_ack(SECRET, NS.hex())}):
+            pc = Computer(self.port())
+            self.assertEqual(pc.ask(bad), {"ok": False, "error": "bad_request"}, bad)
+            pc.close()
+        self.assertTrue(os.path.exists(self.card_path()))
+
+    def test_a_card_that_isnt_one(self):
+        self.start()
+        self.turn_on()
+        for text in ("AB" * 32 + "\n", "ab" * 31, "not a secret", ""):
+            self.put_card(text=text)
+            pc, r = self.card()
+            self.assertEqual(r, {"ok": False, "error": "no_card"}, text)
+            pc.close()
+            self.assertFalse(os.path.exists(self.card_path()), "removed")
+        target = os.path.join(self.tmp, "elsewhere")
+        with open(target, "w") as f:
+            f.write(SECRET.hex() + "\n")
+        os.symlink(target, self.card_path())
+        pc, r = self.card()
+        self.assertEqual(r, {"ok": False, "error": "no_card"}, "a link isn't followed")
+        pc.close()
+
+    def test_not_while_off(self):
+        """Off, nobody listens; and going off spends the card."""
+        self.put_card()
+        self.start()
+        self.assertEqual(self.svc.devmode.refusal(), "not_on")
+        self.turn_on()
+        self.assertTrue(self.c.call("devmode", on=False)["ok"])
+        self.dev(lambda d: not d["on"] and not d["busy"])
+        self.assertFalse(os.path.exists(self.card_path()))
+
+    def test_no_prompt_limits(self):
+        """No prompt goes up, so a prompt on the TV, a cooldown or the
+        first-time setup holds nothing up; nor does it count as a try."""
+        self.put_card()
+        self.start()
+        self.turn_on()
+        self.assertTrue(self.c.call("setup", run=True)["ok"])
+        pp, _, r = self.pair()
+        self.assertTrue(r["pending"])
+        self.svc.devmode.pairer.cooldown_until = time.monotonic() + 60
+        pc, r = self.card(name=None)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(pc.ask({"card_ack": their_ack(SECRET, NS.hex())}), {"ok": True})
+        pc.close()
+        d = self.dev(lambda d: (d["pair"]["last"] or {}).get("result") == "card")
+        self.assertEqual((d["pair"]["last"]["name"], d["pair"]["pending"]["name"]), ("", "Chris's Mac"))
+        pp.close()
+
+    def test_a_new_card_meanwhile_isnt_spent(self):
+        self.put_card()
+        self.start()
+        self.turn_on()
+        pc, r = self.card()
+        self.put_card(secret=b"\x09" * 32)  # the card went back in with a fresh secret, and a boot
+        self.assertEqual(pc.ask({"card_ack": their_ack(SECRET, NS.hex())}), {"ok": True})
+        pc.close()
+        with open(self.card_path()) as f:
+            self.assertEqual(f.read(), (b"\x09" * 32).hex() + "\n")
+
+    def test_on_a_lan_simulator(self):
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        self.svc = None
+        a = self.args()
+        a.devmode_sim, a.devmode_ssh_port = True, listener.getsockname()[1]
+        self.args = lambda dry_run=True: a
+        os.remove(self.helper_path)
+        sim_card = os.path.join(os.path.dirname(self.keys), "dev-card-secret")
+        os.makedirs(os.path.dirname(sim_card), exist_ok=True)
+        with open(sim_card, "w") as f:
+            f.write(SECRET.hex() + "\n")
+        self.start()
+        pc, r = self.card()
+        self.assertEqual((r["ok"], r["sim"], r["ssh_port"]), (True, True, a.devmode_ssh_port))
+        self.assertEqual(r["mac"], their_mac(SECRET, NC.hex(), NS.hex(), CONSOLE_ID, r["host_key"], r["user"]))
+        self.assertEqual(pc.ask({"card_ack": their_ack(SECRET, NS.hex())}), {"ok": True})
+        pc.close()
+        self.assertFalse(os.path.exists(sim_card))
+
+    def test_thirty_days_from_when_the_clock_was_the_networks(self):
+        """A first boot's clock is the image's: the card's age counts from
+        the first look with the network's time, not from the file's."""
+        self.put_card()
+        old = time.time() - 400 * 86400
+        os.utime(self.card_path(), (old, old))  # written under the image's clock
+        self.start()
+        self.turn_on()
+        card = self.svc.devmode.card
+        now = [time.time()]
+        card.wall = lambda: now[0]
+        self.assertIsNotNone(card.secret(), "the clock isn't the network's yet: in date")
+        self.assertFalse(os.path.exists(card.since_path))
+        open(self.synced, "w").close()
+        self.assertIsNotNone(card.secret(), "first seen now")
+        with open(card.since_path) as f:
+            self.assertEqual(json.load(f), {"id": their_card_id(SECRET), "since": now[0]})
+        self.assertEqual(os.stat(card.since_path).st_mode & 0o777, 0o600)
+        now[0] += devmode.CARD_MAX_S - 60
+        pc, r = self.card()
+        self.assertTrue(r["ok"], "29 days and change")
+        pc.close()
+        now[0] += 120
+        pc, r = self.card()
+        self.assertEqual(r, {"ok": False, "error": "no_card"})
+        pc.close()
+        self.assertFalse(os.path.exists(self.card_path()) or os.path.exists(card.since_path), "removed")
+        self.assertEqual(self.logged("devmode_card_removed")[-1]["why"], "expired")
+
+    def test_out_of_date_goes_without_anyone_asking(self):
+        self.patch(devmode, "CARD_CHECK_S", 0.1)
+        self.put_card()
+        open(self.synced, "w").close()
+        self.start()
+        self.assertTrue(self.eventually(lambda: os.path.exists(self.svc.devmode.card.since_path)))
+        self.svc.devmode.card.wall = lambda: time.time() + devmode.CARD_MAX_S + 1
+        self.assertTrue(self.eventually(lambda: not os.path.exists(self.card_path())))
+
+    def test_another_cards_since_or_a_clock_gone_back_starts_again(self):
+        self.put_card()
+        open(self.synced, "w").close()
+        self.start()
+        card = self.svc.devmode.card
+        for rec in ({"id": "0" * 16, "since": 0}, {"id": their_card_id(SECRET), "since": time.time() + 9 * 86400},
+                    "not json"):
+            with open(card.since_path, "w") as f:
+                f.write(rec if isinstance(rec, str) else json.dumps(rec))
+            self.assertIsNotNone(card.secret(), rec)
+            with open(card.since_path) as f:
+                self.assertAlmostEqual(json.load(f)["since"], time.time(), delta=5)
 
 
 class Listening(DevBase):
@@ -390,22 +687,24 @@ class Listening(DevBase):
         pc.close()
         waiter.close()
 
-    def test_the_setup_says_setup(self):
-        """The first-time setup's marker: the record says setup, whatever
-        developer mode is, and nobody pairs until it's done."""
+    def test_pairing_during_the_setup(self):
+        """The first-time setup's marker: the record says setup while
+        developer mode is off, and dev while a computer can pair, which it
+        can mid-setup: the prompt goes over the setup's screens."""
         self.start()
-        self.turn_on()
         self.assertTrue(self.c.call("setup", run=True)["ok"])
         self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "setup")))
-        pc, r = self.hello()
-        self.assertEqual(r, {"ok": False, "error": "in_setup"})
+        self.turn_on()
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+        pc, _, r = self.pair()
+        self.assertTrue(r["pending"], r)
+        self.assertEqual(self.pending()["name"], "Chris's Mac")
+        self.assertTrue(self.c.call("devmode_pair", accept=True)["ok"])
+        self.assertTrue(pc.ask({"pair_wait": r["session"]})["added"])
         pc.close()
         self.c.call("setup", done=True)
-        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
-        self.gap()
-        pc, r = self.hello()
-        self.assertTrue(r["ok"], r)
-        pc.close()
+        time.sleep(0.2)
+        self.assertEqual(self.announcer.updates[-1], (CONSOLE_ID, "dev"))
 
     def test_a_port_in_use(self):
         self.patch(devmode, "LISTEN_RETRY_S", (0.2, 0.4))
@@ -457,7 +756,8 @@ class Pairing(DevBase):
         with open(self.keys) as f:
             self.assertEqual(f.read(), ECDSA + "\n")
         d = self.dev(lambda d: d["pair"]["last"])
-        self.assertEqual(d["pair"]["last"], {"result": "added", "fingerprint": fp, "comment": "me@mac", "added": True})
+        self.assertEqual(d["pair"]["last"], {"result": "added", "fingerprint": fp, "comment": "me@mac",
+                                             "name": "Chris's Mac", "added": True, "n": 1})
         self.assertIsNone(d["pair"]["pending"])
         self.assertEqual(d["keys"], 1)
         # Asked again after: the outcome's kept.

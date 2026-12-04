@@ -20,6 +20,7 @@ With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import socket
@@ -287,7 +288,8 @@ class DevModeScreens(Driver, unittest.TestCase):
                                   timeout=10))
         v = self.backend.views["devmode"]
         self.assertEqual((v["command"], v["buttons"]), ("couchmix pair", ["Done", "Turn off"]))
-        self.assertTrue(os.path.exists(self.dsys.paths.sudoers))
+        self.assertFalse(os.path.exists(self.dsys.paths.sudoers), "developer mode alone: no sudo")
+        self.assertEqual((v["rows"][-1]["label"], v["rows"][-1]["detail"]), ("System access", devmode.SYSTEM_OFF))
         self.checked("devmode-on")
         # Home, and "the Mac" asks: the prompt comes over it.
         self.tap("home")
@@ -312,6 +314,9 @@ class DevModeScreens(Driver, unittest.TestCase):
         rows = {r["label"]: r["detail"] for r in self.backend.views["devmode"]["rows"]}
         self.assertEqual((rows["Keys"], rows["Last pairing"]), ("1", "Allowed me@mac"))
         self.checked("devmode-on-paired")
+        details = [it for it, _ in self.drawn(self.item("devRows")) if it.objectName() == "devRowDetail"]
+        self.assertEqual(details[-1].property("text"), devmode.SYSTEM_OFF)
+        self.assertFalse(details[-1].property("truncated"), "the command in full")
         # Turn off: asked first, on Cancel.
         self.tap("right")
         self.tap("a")
@@ -360,6 +365,32 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertEqual((v["rows"][0]["detail"], v["buttons"], v["command"]),
                          ("On, set up by setup.sh", ["Done"], "couchmix pair"))
         self.checked("devmode-setup-sh")
+
+    def test_paired_from_the_card(self):
+        """couchmix dev with a card couchmix prepare-card wrote: the secret
+        proved both ways, and the TV says so in a toast."""
+        la = self.ready(locked=True)
+        secret = os.urandom(32)
+        path = os.path.join(self.dsys.home, ".config", "couchmix", "dev-card-secret")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(secret.hex() + "\n")
+        self.assertTrue(self.pump(lambda: (la.dev.get("pair") or {}).get("listening"), timeout=10))
+        nc = os.urandom(32).hex()
+        with socket.create_connection(("127.0.0.1", la.dev["pair"]["port"]), timeout=10) as s:
+            f = s.makefile("rb")
+            s.sendall((json.dumps({"card": 1, "card_id": hashlib.sha256(secret).hexdigest()[:16], "nonce": nc,
+                                   "name": "Test Mac"}) + "\n").encode())
+            r = json.loads(f.readline())
+            self.assertTrue(r.get("ok"), r)
+            msg = f"couchmix-card-v1\n{nc}\n{r['nonce']}\n{r['id']}\n{r['host_key']}\n{r['user']}".encode()
+            self.assertEqual(r["mac"], hmac.new(secret, msg, hashlib.sha256).hexdigest())
+            ack = hmac.new(secret, f"couchmix-card-ack-v1\n{r['nonce']}".encode(), hashlib.sha256).hexdigest()
+            s.sendall((json.dumps({"card_ack": ack}) + "\n").encode())
+            self.assertEqual(json.loads(f.readline()), {"ok": True})
+        self.assertFalse(os.path.exists(path), "spent")
+        self.assertTrue(self.pump(lambda: "Test Mac is paired, from the card." in la.toasts_said))
+        self.assertEqual(self.backend.views["dialog"], {}, "nothing to answer")
 
     def test_a_console_without_it(self):
         self.ready(installed=False)

@@ -13,8 +13,9 @@
 # root filesystem that isn't the running one (an image being built):
 # units are enabled there, and nothing is reloaded. Safe to run again.
 #
-# Nothing here starts SSH or touches sudo: that's the helper's, when
-# developer mode is turned on.
+# Nothing here starts SSH or touches sudo: that's the helper's, SSH when
+# developer mode is turned on, sudo only with system access (the card's
+# couchmix-system-dev, at boot).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 usage="usage: install.sh USER [--setup-sh] [--root DIR]"
