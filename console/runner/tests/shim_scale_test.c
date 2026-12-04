@@ -273,7 +273,8 @@ int main(int argc, char **argv)
     wl_proxy_marshal_flags(&params, 2, NULL, 4, 0, 3840, 2160, 0x34325258u, 0u);
     char lines[256] = {0};
     usleep(20000);
-    read(atoi(getenv("TEST_HB_READ")), lines, sizeof lines - 1);
+    ssize_t nread = read(atoi(getenv("TEST_HB_READ")), lines, sizeof lines - 1);
+    CHECK(nread > 0, "read heartbeat");
     int w[3] = {0}, hh[3] = {0}, n = 0;
     for (char *l = strtok(lines, "\n"); l && n < 3; l = strtok(NULL, "\n"))
         if (sscanf(l, "D %d %d", &w[n], &hh[n]) == 2)

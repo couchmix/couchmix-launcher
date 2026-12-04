@@ -122,6 +122,11 @@ static void *swap(void *arg)
     return stub_al_thread_ctx(); /* the shim put the thread's context back */
 }
 
+static void send_ctl(int ctl, char cmd)
+{
+    CHECK(write(ctl, &cmd, 1) == 1, "write %c", cmd);
+}
+
 /* A quit while the game plays (Close game from a restart, a quit from the
  * dev tool): no pause to let go silent, so the Q fades its OpenAL out at
  * once, on the control thread, the device left playing, as the game closes;
@@ -136,7 +141,7 @@ static int quit_playing(int ctl)
     eglSwapBuffers(NULL, NULL);
     usleep(20000);
     int sets = stub_al_gain_sets;
-    write(ctl, "Q", 1);
+    send_ctl(ctl, 'Q');
     usleep(150000);
     CHECK(stub_al_gain[(intptr_t)ctx] == 0.0f && stub_al_gain_sets >= sets + 4, "faded out: %g, %d sets",
           stub_al_gain[(intptr_t)ctx], stub_al_gain_sets - sets);
@@ -144,7 +149,7 @@ static int quit_playing(int ctl)
           stub_al_gain[(intptr_t)odd]);
     CHECK(stub_al_pauses == 0 && !paused(dev), "and nothing paused");
     CHECK(stub_al_current == ctx && stub_al_thread_ctx() == NULL, "the game's current context its own");
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_t t;
     void *left = (void *)1;
@@ -232,7 +237,7 @@ int main(int argc, char **argv)
     alListenerf(0x100A, 0.8f);
     eglSwapBuffers(NULL, NULL); /* the first frame starts the control thread */
     stub_al_in_call = probe_dev_mu;
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_t t;
     pthread_create(&t, NULL, swap, NULL);
@@ -246,7 +251,7 @@ int main(int argc, char **argv)
     CHECK(!paused(stub_no_pause_device) && stub_al_pauses == 1, "a device that can't pause is left alone");
     CHECK(stub_al_gain[(intptr_t)odd] == 1.0f, "and its gain");
     CHECK(stub_al_current == ctx, "the game's current context is its own");
-    write(ctl, "R", 1);
+    send_ctl(ctl, 'R');
     void *left = NULL;
     pthread_join(t, &left);
     CHECK(!paused(dev) && stub_al_resumes == 1, "resumed");
@@ -256,7 +261,7 @@ int main(int argc, char **argv)
     /* Two threads stop in the pause (a present on each, or a present and
      * an SDL pump): faded out by the first and paused once, resumed once
      * both are let go, at the game's gain, not the faded one. */
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_t t2;
     pthread_create(&t, NULL, swap, NULL);
@@ -264,7 +269,7 @@ int main(int argc, char **argv)
     pthread_create(&t2, NULL, swap, NULL);
     usleep(200000);
     CHECK(paused(dev) && stub_al_pauses == 2, "paused once: %d", stub_al_pauses);
-    write(ctl, "R", 1);
+    send_ctl(ctl, 'R');
     pthread_join(t, NULL);
     pthread_join(t2, NULL);
     CHECK(!paused(dev) && stub_al_resumes == 2, "resumed once: %d", stub_al_resumes);
@@ -273,11 +278,11 @@ int main(int argc, char **argv)
     /* A context destroyed, a device closed: nothing to pause. */
     alcDestroyContext(ctx);
     alcCloseDevice(stub_no_pause_device);
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_create(&t, NULL, swap, NULL);
     usleep(200000);
-    write(ctl, "R", 1);
+    send_ctl(ctl, 'R');
     pthread_join(t, NULL);
     CHECK(stub_al_pauses == 2, "nothing paused after they went: %d", stub_al_pauses);
 
@@ -288,11 +293,11 @@ int main(int argc, char **argv)
     void *gone = alcCreateContext(dev, NULL);
     stub_al_forget(gone);
     stub_al_stray_sets = 0;
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_create(&t, NULL, swap, NULL);
     usleep(300000);
-    write(ctl, "R", 1);
+    send_ctl(ctl, 'R');
     pthread_join(t, NULL);
     CHECK(stub_al_stray_sets == 0, "gain set with no context: %d times", stub_al_stray_sets);
     alcDestroyContext(gone);
@@ -303,13 +308,13 @@ int main(int argc, char **argv)
     void *ctx3 = alcCreateContext(dev, NULL);
     alcMakeContextCurrent(ctx3);
     alListenerf(0x100A, 0.8f);
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_create(&t, NULL, swap, NULL);
     usleep(300000);
     CHECK(paused(dev) && stub_al_gain[(intptr_t)ctx3] == 0.0f, "paused for the quit: %d %g", paused(dev),
           stub_al_gain[(intptr_t)ctx3]);
-    write(ctl, "Q", 1);
+    send_ctl(ctl, 'Q');
     pthread_join(t, NULL);
     CHECK(!paused(dev) && stub_al_resumes == 4, "resumed for the quit: %d", stub_al_resumes);
     CHECK(stub_al_gain[(intptr_t)ctx3] == 0.0f, "and silent: %g", stub_al_gain[(intptr_t)ctx3]);

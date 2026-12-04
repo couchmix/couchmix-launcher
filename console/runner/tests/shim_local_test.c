@@ -80,6 +80,11 @@ static void *swap(void *arg)
     return NULL;
 }
 
+static void send_ctl(int ctl, char cmd)
+{
+    CHECK(write(ctl, &cmd, 1) == 1, "write %c", cmd);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3)
@@ -158,7 +163,7 @@ int main(int argc, char **argv)
     make_current(ctx);
     listenerf(0x100A, 0.8f);
     swap_buffers(NULL, NULL); /* the first frame starts the control thread */
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_t t;
     pthread_create(&t, NULL, swap, NULL);
@@ -166,7 +171,7 @@ int main(int argc, char **argv)
     CHECK(*pauses == 1 && gain[(intptr_t)ctx] == 0.0f, "faded out and paused: %d, gain %g", *pauses,
           gain[(intptr_t)ctx]);
     CHECK(*at_pause == 0.0f, "silent before its device paused: %g", *at_pause);
-    write(ctl, "R", 1);
+    send_ctl(ctl, 'R');
     pthread_join(t, NULL);
     CHECK(*resumes == 1 && gain[(intptr_t)ctx] == 0.8f, "resumed at the game's gain: %d, %g", *resumes,
           gain[(intptr_t)ctx]);

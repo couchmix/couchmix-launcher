@@ -3183,6 +3183,15 @@ EXPORT int nanosleep(const struct timespec *requested, struct timespec *remainin
 typedef int (*poll_fn)(struct pollfd *, nfds_t, int);
 static poll_fn poll_next;
 
+static int poll_finish(int rc, int checkpoint)
+{
+    int saved_errno = errno;
+    if (rc >= 0 && checkpoint)
+        pumped();
+    errno = saved_errno;
+    return rc;
+}
+
 EXPORT int poll(struct pollfd *fds, nfds_t count, int timeout)
 {
     poll_fn next = __atomic_load_n(&poll_next, __ATOMIC_ACQUIRE);
@@ -3192,11 +3201,22 @@ EXPORT int poll(struct pollfd *fds, nfds_t count, int timeout)
     }
     int checkpoint = timeout == 0 && main_loop_caller(__builtin_return_address(0));
     int rc = next(fds, count, timeout);
-    int saved_errno = errno;
-    if (rc >= 0 && checkpoint)
-        pumped();
-    errno = saved_errno;
-    return rc;
+    return poll_finish(rc, checkpoint);
+}
+
+typedef int (*poll_chk_fn)(struct pollfd *, nfds_t, int, size_t);
+static poll_chk_fn poll_chk_next;
+
+EXPORT int __poll_chk(struct pollfd *fds, nfds_t count, int timeout, size_t fdslen)
+{
+    poll_chk_fn next = __atomic_load_n(&poll_chk_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        next = (poll_chk_fn)real("__poll_chk");
+        __atomic_store_n(&poll_chk_next, next, __ATOMIC_RELEASE);
+    }
+    int checkpoint = timeout == 0 && main_loop_caller(__builtin_return_address(0));
+    int rc = next(fds, count, timeout, fdslen);
+    return poll_finish(rc, checkpoint);
 }
 
 EXPORT uint64_t SDL_PollEvent(uint64_t ev)
@@ -3327,6 +3347,7 @@ static const struct {
     {"clock_gettime", (void *)clock_gettime, (void **)&clock_next},
     {"nanosleep", (void *)nanosleep, (void **)&nanosleep_next},
     {"poll", (void *)poll, (void **)&poll_next},
+    {"__poll_chk", (void *)__poll_chk, (void **)&poll_chk_next},
     {"SDL_CreateWindow", (void *)SDL_CreateWindow, (void **)&SDL_CreateWindow_next},
     {"SDL_OpenAudioDevice", (void *)SDL_OpenAudioDevice, (void **)&SDL_OpenAudioDevice_next},
     {"SDL_OpenAudio", (void *)SDL_OpenAudio, (void **)&SDL_OpenAudio_next},

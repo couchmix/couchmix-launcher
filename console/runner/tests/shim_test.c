@@ -56,6 +56,11 @@ static int hb, ctl;
 static char buf[8192];
 static size_t have;
 
+static void send_ctl(char cmd)
+{
+    CHECK(write(ctl, &cmd, 1) == 1, "write %c: %s", cmd, strerror(errno));
+}
+
 /* The next heartbeat line, waiting up to ms for it; "" on timeout. */
 static const char *line(int ms)
 {
@@ -120,7 +125,7 @@ static int quit_playing(void)
     float stream[128];
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 1 && stream[127] == 1.0f, "playing");
-    write(ctl, "Q", 1);
+    send_ctl('Q');
     usleep(50000);
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 2 && stream[0] == 1.0f && stream[126] == 0.0f && stream[127] == 0.0f,
@@ -201,7 +206,7 @@ int main(int argc, char **argv)
     CHECK(game_cb_calls == 1 && stream[127] == 1.0f, "playing: passed through");
 
     /* Pause: the next present stops in the shim. */
-    write(ctl, "S", 1);
+    send_ctl('S');
     usleep(50000);
     pthread_t t;
     pthread_create(&t, NULL, swap_thread, NULL);
@@ -218,7 +223,7 @@ int main(int argc, char **argv)
     usleep(250000);
     CHECK(stub_pumps > 0, "events pumped while paused");
 
-    write(ctl, "R", 1);
+    send_ctl('R');
     pthread_join(t, NULL);
     l = line(1000);
     CHECK(strncmp(l, "R 4 ", 4) == 0, "resume line %s", l);
@@ -241,12 +246,12 @@ int main(int argc, char **argv)
         ; /* a third, when Docker's sleeps run long (60 of them took 1.3 to 1.6 s) */
 
     /* A pause on a still screen takes effect in the pump. */
-    write(ctl, "S", 1);
+    send_ctl('S');
     usleep(150000);
     pthread_create(&t, NULL, poll_thread, NULL);
     l = line(1000);
     CHECK(strncmp(l, "S 4 ", 4) == 0, "paused in the pump: %s", l);
-    write(ctl, "R", 1);
+    send_ctl('R');
     pthread_join(t, NULL);
     l = line(1000);
     CHECK(strncmp(l, "R 4 ", 4) == 0, "resumed from the pump: %s", l);
@@ -297,7 +302,7 @@ int main(int argc, char **argv)
         ; /* its H lines */
 
     /* A quit lets a paused game go, with no R. */
-    write(ctl, "S", 1);
+    send_ctl('S');
     usleep(50000);
     pthread_create(&t, NULL, swap_thread, NULL);
     l = line(1000);
@@ -306,7 +311,7 @@ int main(int argc, char **argv)
     usleep(50000);
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream); /* the pause's fade: SDL calls on */
     CHECK(game_cb_calls == 4 && stream[127] == 0.0f, "faded out for the pause");
-    write(ctl, "Q", 1);
+    send_ctl('Q');
     pthread_join(t, NULL);
     l = line(300);
     CHECK(l[0] == 0, "no R after a quit: %s", l);

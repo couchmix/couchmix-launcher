@@ -27,6 +27,11 @@ static int fails;
 
 static void *swap(void *arg) { SDL_GL_SwapWindow(NULL); return NULL; }
 
+static void send_ctl(int ctl, char cmd)
+{
+    CHECK(write(ctl, &cmd, 1) == 1, "write %c", cmd);
+}
+
 int main(int argc, char **argv)
 {
     if (!getenv("COUCHMIX_HEARTBEAT_FD")) {
@@ -54,7 +59,7 @@ int main(int argc, char **argv)
         SDL_GL_SwapWindow(NULL);
         SDL_PauseAudioDevice(4);
         usleep(20000);
-        write(ctl, "Q", 1);
+        send_ctl(ctl, 'Q');
         usleep(150000);
         CHECK(!stub3_paused[d] && stub3_gain[d] == 0.0f, "faded out, not paused: %d %g", stub3_paused[d],
               stub3_gain[d]);
@@ -72,20 +77,20 @@ int main(int argc, char **argv)
     SDL_GL_SwapWindow(NULL); /* the first frame starts the control thread */
     SDL_PauseAudioDevice(4); /* the game paused this one itself */
     stub3_dirty_bool = 1;    /* dirty upper bytes in rax/x0 on SDL3 _Bool returns */
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_t t;
     pthread_create(&t, NULL, swap, NULL);
     usleep(300000);
     CHECK(stub3_paused[3] && stub3_gain[3] == 0.0f, "paused after a fade: %d %g", stub3_paused[3], stub3_gain[3]);
     CHECK(stub3_paused[4] && stub3_gain[4] == 0.5f, "the game's own pause left alone: %g", stub3_gain[4]);
-    write(ctl, "R", 1);
+    send_ctl(ctl, 'R');
     pthread_join(t, NULL);
     CHECK(!stub3_paused[3] && stub3_gain[3] == 1.0f, "resumed at its gain: %d %g", stub3_paused[3], stub3_gain[3]);
     CHECK(stub3_paused[4], "still paused by the game");
     /* Two threads stop in the pause: the second mustn't take the device
      * the first paused for one the game paused itself. */
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_t t2;
     pthread_create(&t, NULL, swap, NULL);
@@ -93,7 +98,7 @@ int main(int argc, char **argv)
     pthread_create(&t2, NULL, swap, NULL);
     usleep(200000);
     CHECK(stub3_paused[3] && stub3_gain[3] == 0.0f, "two threads, paused: %d %g", stub3_paused[3], stub3_gain[3]);
-    write(ctl, "R", 1);
+    send_ctl(ctl, 'R');
     pthread_join(t, NULL);
     pthread_join(t2, NULL);
     CHECK(!stub3_paused[3] && stub3_gain[3] == 1.0f, "two threads, resumed at its gain: %d %g", stub3_paused[3],
@@ -107,12 +112,12 @@ int main(int argc, char **argv)
     CHECK(SDL_WaitEventTimeout(NULL, 300) == 0, "a wait that ends with none");
     /* Let go for a quit (Q): resumed, its gain left at 0. Last: a quit is
      * for good. */
-    write(ctl, "S", 1);
+    send_ctl(ctl, 'S');
     usleep(50000);
     pthread_create(&t, NULL, swap, NULL);
     usleep(300000);
     CHECK(stub3_paused[3] && stub3_gain[3] == 0.0f, "paused for the quit: %d %g", stub3_paused[3], stub3_gain[3]);
-    write(ctl, "Q", 1);
+    send_ctl(ctl, 'Q');
     pthread_join(t, NULL);
     CHECK(!stub3_paused[3] && stub3_gain[3] == 0.0f, "resumed silent for the quit: %d %g", stub3_paused[3],
           stub3_gain[3]);
