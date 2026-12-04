@@ -375,7 +375,7 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget the network in use?")
         self.both("dialog-forget-network-in-use")
         self.tap("a")  # Cancel
-        self.assertEqual(la.net["saved"], ["Couchmix Home"])
+        self.assertEqual([n["ssid"] for n in la.net["networks"] if n["saved"]], ["Couchmix Home"])
 
     def test_a_long_network_name_stays_in_its_menu(self):
         """32 characters, the most a network's name has: the network menu's
