@@ -237,12 +237,14 @@ class ZipRules(Base):
         # 300 MiB of zeros that packs to ~300 KB: refused from the central
         # directory, without inflating. The program's cap...
         data = bomb_cart(300 * MiB)
+        asset_data = bomb_cart(600 * MiB, name="assets/zeros.bin")
         self.assertLess(len(data), 2 * MiB)
+        self.assertLess(len(asset_data), 4 * MiB)
         t = time.monotonic()
         r = self.refused(data, "file_too_large")
         self.assertEqual(r["detail"], "the program 'bin/game' unpacks to 300 MiB; the limit is 256 MiB")
         # ... and any file's.
-        r = self.refused(bomb_cart(600 * MiB, name="assets/zeros.bin"), "file_too_large")
+        r = self.refused(asset_data, "file_too_large")
         self.assertEqual(r["detail"], "'assets/zeros.bin' unpacks to 600 MiB; the limit is 512 MiB")
         self.assertLess(time.monotonic() - t, 2.0)
 
