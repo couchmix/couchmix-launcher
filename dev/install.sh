@@ -266,8 +266,11 @@ install_couchmix() {
     fi
     echo ''
     echo 'Next steps:'
-    echo '  couchmix doctor           # check local simulator readiness'
-    echo '  couchmix up --target sim  # start the local Browser TV simulator'
-    echo '  couchmix --help           # see project commands (init, dev, pack, publish)'
+    echo '  Check local simulator readiness:'
+    echo '    couchmix doctor'
+    echo '  Start the local Browser TV simulator:'
+    echo '    couchmix up --target sim'
+    echo '  See project commands (init, dev, pack, publish):'
+    echo '    couchmix --help'
 }
 install_couchmix

@@ -86,10 +86,11 @@ class Installers(unittest.TestCase):
         for _ in range(2):
             run = subprocess.run(installer, env=env, check=True, capture_output=True, text=True)
             self.assertIn('export PATH="$HOME/.local/bin:$PATH"', run.stdout)
-            self.assertIn("couchmix doctor", run.stdout)
-            self.assertIn("couchmix up --target sim", run.stdout)
-            self.assertIn("couchmix --help", run.stdout)
+            self.assertIn("    couchmix doctor\n", run.stdout)
+            self.assertIn("    couchmix up --target sim\n", run.stdout)
+            self.assertIn("    couchmix --help\n", run.stdout)
             self.assertNotIn("cd my-game", run.stdout)
+            self.assertNotIn("# ", run.stdout)
         cli = self.root / ".local/bin/couchmix"
         stored = self.root / ".local/share/couchmix/couchmix.pyz"
         self.assertEqual(stored.read_bytes(), self.app.read_bytes())

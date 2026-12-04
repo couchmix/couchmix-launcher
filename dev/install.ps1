@@ -142,9 +142,12 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
         Write-Output "Installed Couchmix $tag at $dest"
         Write-Output ''
         Write-Output 'Next steps:'
-        Write-Output '  couchmix doctor           # check local simulator readiness'
-        Write-Output '  couchmix up --target sim  # start the local Browser TV simulator'
-        Write-Output '  couchmix --help           # see project commands (init, dev, pack, publish)'
+        Write-Output '  Check local simulator readiness:'
+        Write-Output '    couchmix doctor'
+        Write-Output '  Start the local Browser TV simulator:'
+        Write-Output '    couchmix up --target sim'
+        Write-Output '  See project commands (init, dev, pack, publish):'
+        Write-Output '    couchmix --help'
     } finally {
         Remove-Item -LiteralPath $stage -Recurse -Force
     }
