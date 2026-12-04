@@ -169,7 +169,6 @@ class Home(Base):
         self.assertEqual(tiles["cart:probe.cmx"]["name"], "Probe")
         self.assertEqual(tiles["game:a1"]["cover"], covers.cover("a1"), "the generated cover for its id")
         self.assertEqual(c.row_index(), 0)
-        self.assertEqual(home["focus"], 0)
 
     def test_the_shelves_and_search(self):
         """Continue Playing, Library and Couch Co-op; Search, every game
@@ -381,7 +380,7 @@ class Options(Base):
             game("g1", "Game 1", last_played=999),
         ] + g_list[3:]
         c.on_sup({"reply_to": "library", "ok": True, "games": reordered})
-        self.assertEqual(c.home_view()["focus"], 1)
+        self.assertEqual(c.home_view()["browse"]["rows"][0]["index"], 1)
         self.assertEqual(c.options_view()["index"], 1)
 
         # Same on All games.
@@ -489,7 +488,7 @@ class Options(Base):
         c = self.open("b2")
         self.press("down", "down", "confirm", "left", "confirm")
         self.assertEqual(self.sup.last("remove"), {"cmd": "remove", "id": "b2"})
-        c.on_sup({"reply_to": "remove", "ok": True})
+        c.on_sup({"reply_to": "remove", "ok": True, "save_kept": False})
         self.assertNotIn(("game", "b2"), keys(c.row_items()))
         self.assertEqual((c.screen, c.row_index()), ("home", 2), "focus stays where the tile was")
         self.assertEqual(c.toasts_said[-1], "Deleted Beta.")
@@ -522,7 +521,7 @@ class Options(Base):
     def test_a_removed_game_takes_its_menu(self):
         c = self.open("a1")
         c.pending.setdefault("remove", []).append("a1")
-        c.on_sup({"reply_to": "remove", "ok": True})
+        c.on_sup({"reply_to": "remove", "ok": True, "save_kept": False})
         self.assertEqual((c.opts, c.options_view()), (None, {}))
 
     def test_a_game_removed_elsewhere_takes_its_menu(self):
@@ -834,7 +833,7 @@ class GameInfo(Base):
         self.assertNotIn("remove", self.sup.cmds())
         self.press("confirm", "left", "confirm")
         self.assertEqual(self.sup.last("remove"), {"cmd": "remove", "id": "a1"})
-        c.on_sup({"reply_to": "remove", "ok": True})
+        c.on_sup({"reply_to": "remove", "ok": True, "save_kept": False})
         self.assertEqual(c.screen, "home")
         self.assertEqual(c.toasts_said[-1], "Deleted Alpha.")
 
@@ -1614,8 +1613,6 @@ class AddGame(Base):
         kv = c.kb_view()
         self.assertEqual(kv["text"], "https://a🎮b")
         self.assertEqual(kv["before"], "https://a🎮")
-        self.assertEqual(kv["after"], "b")
-        self.assertEqual(kv["cursor"], len("https://a🎮"))
 
         # ProfileForm with emoji in name.
         c.to_home()
@@ -1626,8 +1623,7 @@ class AddGame(Base):
         c.pform.kb.caret(-2)  # right after 🎮
         pv = c.pform_view()
         self.assertEqual(pv["before"], "Jo🎮")
-        self.assertEqual(pv["after"], "Bo")
-        self.assertEqual(pv["cursor"], 3)
+        self.assertEqual(pv["text"], "Jo🎮Bo")
 
         # WifiPassword hidden vs shown.
         c.open_wifipass("MyNet", "settings")
@@ -1635,11 +1631,11 @@ class AddGame(Base):
         c.wifi["kb"].cursor = 3
         wv_hidden = c.wifipass_view()
         self.assertEqual(wv_hidden["before"], "•••")
-        self.assertEqual(wv_hidden["after"], "••")
+        self.assertEqual(wv_hidden["text"], "•••••")
         c.wifi["kb"].hidden = False
         wv_shown = c.wifipass_view()
         self.assertEqual(wv_shown["before"], "ab🎮")
-        self.assertEqual(wv_shown["after"], "cd")
+        self.assertEqual(wv_shown["text"], "ab🎮cd")
 
     def open(self):
         c = self.connect()
@@ -1741,7 +1737,7 @@ class AddGame(Base):
         self.press("y")
         self.assertEqual((c.kb_view()["shiftMode"], c.kb_view()["note"]), (osk.SHIFT_OFF, ""))
         self.press("lb")
-        self.assertEqual(c.kb_view()["cursor"], len("https://") - 1)
+        self.assertEqual(c.kb_view()["before"], "https:/")
         # Hints reflect the active controller's labels.
         self.assertEqual([h["label"] for h in c.kb_view()["hints"]], ["Delete", "Shift", "Move cursor", "Add game"])
 

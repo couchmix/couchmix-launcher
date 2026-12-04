@@ -56,12 +56,11 @@ SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 class Key:
-    def __init__(self, label, span=1, action=None, shifted=None, rowspan=1, icon=None, kind=None):
+    def __init__(self, label, span=1, action=None, rowspan=1, icon=None, kind=None):
         self.label = label
         self.span = span
         self.rowspan = rowspan
         self.action = action  # None: the key types its label
-        self.shifted = shifted  # what it types with Shift, if not its capital
         self.icon = icon  # optional Theme.icons key
         self.kind = kind or ("done" if action == DONE else "action" if action else "char")
         self.row = 0  # first row, set below
@@ -71,8 +70,6 @@ class Key:
         """What pressing it types."""
         if self.action:
             return ""
-        if shift and self.shifted:
-            return self.shifted
         return self.label.upper() if shift and len(self.label) == 1 else self.label
 
     def caption(self, shift):
@@ -218,14 +215,6 @@ class Keyboard:
     @property
     def shift(self):
         return self.shift_mode != SHIFT_OFF
-
-    @shift.setter
-    def shift(self, value):
-        if value:
-            if self.shift_mode == SHIFT_OFF:
-                self.shift_mode = SHIFT_ONCE
-        else:
-            self.shift_mode = SHIFT_OFF
 
     # ── focus ──
     def focused(self):

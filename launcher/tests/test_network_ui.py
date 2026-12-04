@@ -474,14 +474,14 @@ class Network(Driver, unittest.TestCase):
         and the country is on cmdline.txt."""
         la = self.setup_offline(fake_iw.recorded("pi5-scan-dump.txt"))
         v = self.backend.views["setupwifi"]
-        self.assertEqual((v["status"], v["mode"], self.rows()), ("Finding Wi-Fi...", "finding", ["Set up Wi-Fi later"]))
+        self.assertEqual((v["status"], self.rows()), ("Finding Wi-Fi...", ["Set up Wi-Fi later"]))
         self.assertEqual(self.item("setupWifiStatus").property("text"), "Finding Wi-Fi...")
         self.both("setup-2-finding", lambda m: (self.on_screen("setupWifiPage"),
                                                 self.readable("setupWifiPage", self.panel_fill)))
         self.netsys.go_on()
         self.assertTrue(self.pump(lambda: la.wcountry.get("state") == "set", timeout=10))
         self.assertEqual((la.wcountry["country"], la.wcountry["how"]), ("US", "announced"))
-        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("mode") == "list"
+        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("title") == "Connect to Wi-Fi"
                                   and len(self.rows()) > 1))
         self.assertEqual(self.rows()[0], "Couchmix Home")
         self.assertFalse(self.item("setupWifiStatus").isVisible())
@@ -495,7 +495,8 @@ class Network(Driver, unittest.TestCase):
         la = self.setup_offline([fake_iw.ap(1, "Couchmix Home", -50, country=None),
                                  fake_iw.ap(2, "Upstairs", -61, country=None)])
         self.netsys.go_on()
-        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("mode") == "pick", timeout=10))
+        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("title") == "Choose your country",
+                                  timeout=10))
         v = self.backend.views["setupwifi"]
         self.assertEqual(v["title"], "Choose your country")
         self.assertEqual(self.rows()[0], "United States")
@@ -522,7 +523,7 @@ class Network(Driver, unittest.TestCase):
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.wcountry.get("state") == "set", timeout=10))
         self.assertEqual((la.wcountry["country"], la.wcountry["how"]), ("CA", "picked"))
-        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("mode") == "list"
+        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("title") == "Connect to Wi-Fi"
                                   and len(self.rows()) > 1))
         self.assertEqual(self.backend.views["setupwifi"]["title"], "Connect to Wi-Fi")
         self.assertEqual(self.rows()[-2:], ["Wi-Fi country", "Set up Wi-Fi later"], "picked: it can be chosen again")

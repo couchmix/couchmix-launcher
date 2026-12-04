@@ -89,8 +89,6 @@ class Installers(unittest.TestCase):
             self.assertIn("    couchmix dev\n", run.stdout)
             self.assertIn("/dev/README.md#first-run-on-a-tv\n", run.stdout)
             self.assertIn("    couchmix --help\n", run.stdout)
-            self.assertNotIn("simulator", run.stdout)
-            self.assertNotIn("--target", run.stdout)
             self.assertNotIn("# ", run.stdout)
         cli = self.root / ".local/bin/couchmix"
         stored = self.root / ".local/share/couchmix/couchmix.pyz"
@@ -345,7 +343,6 @@ finally {
         self.assertIn("couchmix dev", result.stdout)
         self.assertIn("#first-run-on-a-tv", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
-        self.assertNotIn("simulator", result.stdout)
         dst = Path(env["LOCALAPPDATA"]) / "couchmix"
         self.assertIn(f'"{sys._base_executable}" -I "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
         env["NO_PYTHON"] = env["CORRUPT"] = "1"
@@ -372,7 +369,6 @@ finally {
         self.assertIn("couchmix dev", result.stdout)
         self.assertIn("#first-run-on-a-tv", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
-        self.assertNotIn("simulator", result.stdout)
         runtime = "python-3.13.17-amd64"
         self.assertIn(runtime, (dst / "couchmix.cmd").read_text())
         self.assertEqual((dst / runtime / "python.exe").read_text(), "fixture embedded runtime")
@@ -470,9 +466,6 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         self.assertEqual(replacements, 1)
         cli.write_text(updated)
         self.assertIn(str(bundled_py), cli.read_text())
-        cache_dir = home / ("Library/Caches/couchmix" if sys.platform == "darwin" else ".cache/couchmix")
-        (cache_dir / "microsandbox").mkdir(parents=True)
-        (cache_dir / "microsandbox/stub").touch()
         (home / ".config/couchmix-dev").mkdir(parents=True)
         (home / ".config/couchmix-dev/consoles.json").write_text("{}\n")
         (home / ".local/state/couchmix/build-locks").mkdir(parents=True)
@@ -487,7 +480,6 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         self.assertIn("PATH changes to take effect", uninstalled.stdout)
         self.assertFalse(cli.exists())
         self.assertFalse(install_dir.exists())
-        self.assertFalse(cache_dir.exists())
         self.assertFalse((home / ".config/couchmix-dev").exists())
         self.assertFalse((home / ".local/state/couchmix").exists())
         self.assertFalse(fish_path.exists())

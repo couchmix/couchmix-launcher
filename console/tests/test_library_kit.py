@@ -604,7 +604,8 @@ class Supervisor:
             try:
                 with open(os.path.join(self.dirs["results"], name)) as f:
                     for line in f:
-                        out.append(json.loads(line))
+                        if line.endswith("\n"):  # a concurrent append may still be in progress
+                            out.append(json.loads(line))
             except OSError:
                 pass
         return out
@@ -640,7 +641,7 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # arguments the supervisor gives bwrap, says the jail's first process on
 # --info-fd as bwrap does, and runs a fake game under a fake reaper there,
 # as bwrap's reaper runs the game. The game does what <dir>/fake-mode says:
-# the shim's heartbeat lines (I, F, S, P, R) on COUCHMIX_HEARTBEAT_FD, a
+# the shim's heartbeat lines (I, F, S, R) on COUCHMIX_HEARTBEAT_FD, a
 # pause on S from COUCHMIX_CONTROL_FD until R, a save into the directory
 # bound at /save, and load progress (A) as a game may send it. Each start
 # is recorded in fake-argv.jsonl (bwrap's arguments), and its jail's pids
@@ -671,7 +672,7 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # (2.4 s to save once closed); glfw_load (a 5 s load at frame 30, which
 # the close waits for); glfw_gone (closed, it takes its window down first,
 # then saves 1.5 s later); slow_present (a game taking 1.8 s to present,
-# before it stops at an S); stuck_paused (its S, and then nothing: no P);
+# before it stops at an S); stuck_paused (ignores resume and quit);
 # drawn (the shim's D lines, the size it draws at, at frames 2 to 5:
 # 1920x1080 twice, then 1280x720, then one that isn't numbers);
 # drawn_exit (1920x1080 at frame 2, 1280x720 at frame 3, and an exit at
@@ -840,13 +841,11 @@ def game():
             hb.write(f"F {frame} {us()}\n")
             continue
         if held:
-            # The shim: the frame loop stopped, a P every half second.
             if not suspended:
                 suspended = True
                 hb.write(f"S {frame} {us()}\n")
             while mode == "stuck_paused":
                 time.sleep(1)
-            hb.write(f"P {frame} {us()}\n")
             time.sleep(0.25)
             continue
         noticed = False

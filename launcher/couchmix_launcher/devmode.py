@@ -38,12 +38,10 @@ yet. The screen (devmode) says whether it's on, and:
   got here mustn't carry on into it).
 - on: "Ready", the command to run on a computer (couchmix pair), and
   rows for SSH, the keys, how the last pairing went and System access
-  (On, and where from: the card, the upgrade; or Off, and the command
-  that gets it, couchmix prepare-card --system); Done, and Turn off,
-  which asks first, on Cancel.
+  (On, from the card, or Off, with couchmix prepare-card --system).
+  Done closes the screen. Turn off asks first, with Cancel focused.
 - on a console set up by console/pi/setup.sh (the dev Pi, or one whose
-  user can sudo anyway): "On, set up by setup.sh", and no Turn off (as
-  before the tiers: couchmix-system says system access is on there).
+  user can sudo anyway): "On, set up by setup.sh", and no Turn off.
 
 About also says how a computer finds the console (couchmix-system's
 identity): its name on the network, its address, and its console ID.
@@ -67,11 +65,8 @@ ERRORS = {"failed": "That didn't work. Try again in a moment.",
           "not_allowed": "The console's system doesn't allow it here.",
           "locked": "Developer mode stays on for this console.",
           "busy": "Still working on the last change. Try again in a moment.",
-          "port_busy": "Something else is using the port it listens on, so computers can't pair.",
-          "not_on": "Developer mode isn't on."}
+          "port_busy": "Something else is using the port it listens on, so computers can't pair."}
 EXTRAS = ("none", "installed", "failed")
-# System access, and where it came from (couchmix-system's system_how).
-SYSTEM_HOW = {"card": "On, from the card", "upgrade": "On, kept from before the update"}
 # Off: how to get it, in the row (the screen has no room for a line more
 # under four rows). The card's empty couchmix-system-dev is what that
 # command writes.
@@ -86,7 +81,7 @@ def count(v):
 
 
 def clean_pair(p, s):
-    """devmode.pair: the listener, the prompt that's up and how the last
+    """devmode.pair: the error, the prompt that's up and how the last
     one went. A prompt without a 6-digit code and a fingerprint isn't
     one: nothing is drawn for it."""
     if not isinstance(p, dict):
@@ -97,19 +92,16 @@ def clean_pair(p, s):
         fp = s(pending.get("fingerprint"), 80)
         if isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code) and fp:
             pending = {"code": code, "fingerprint": fp, "comment": s(pending.get("comment"), 100) or "",
-                       "name": s(pending.get("name"), 40) or "", "peer": s(pending.get("peer"), 64) or "",
-                       "for_s": count(pending.get("for_s")) or 0}
+                       "name": s(pending.get("name"), 40) or "", "peer": s(pending.get("peer"), 64) or ""}
         else:
             pending = None
     last = p.get("last") if isinstance(p.get("last"), dict) else None
     if last:
-        last = {"result": last["result"], "fingerprint": s(last.get("fingerprint"), 80) or "",
+        last = {"result": last["result"],
                 "comment": s(last.get("comment"), 100) or "", "name": s(last.get("name"), 40) or "",
                 "added": last.get("added") is not False, "n": count(last.get("n"))} \
             if last.get("result") in LAST else None
-    port = count(p.get("port"))
-    return {"listening": p.get("listening") is True, "port": port if port and port < 65536 else None,
-            "error": s(p.get("error"), 30), "pending": pending, "last": last}
+    return {"error": s(p.get("error"), 30), "pending": pending, "last": last}
 
 
 def clean_devmode(d, safe):
@@ -123,7 +115,7 @@ def clean_devmode(d, safe):
 
     return {"available": d.get("available") is True, "on": d.get("on") is True,
             "locked": s(d.get("locked"), 20), "busy": d.get("busy") if d.get("busy") in ("on", "off") else None,
-            "how": s(d.get("how"), 10), "ssh": s(d.get("ssh"), 20),
+            "ssh": s(d.get("ssh"), 20),
             "keys": count(d.get("keys")) or 0,
             "user": s(d.get("user"), 32) or "couchmix", "host": s(d.get("host"), 64) or "couchmix",
             "system": d.get("system") is True, "system_how": s(d.get("system_how"), 20),
@@ -349,7 +341,7 @@ class DevModeScreen:
             return {}
         d, st = self.dev, self.devmode_state()
         buttons, _ = self.devmode_buttons()
-        v = {"title": TITLE, "line": "", "tone": "muted", "command": "", "status": {}, "rows": [],
+        v = {"title": TITLE, "line": "", "command": "", "status": "", "rows": [],
              "note": "", "buttons": [label for _, label in buttons],
              "focus": self.devmode_focus() if buttons else -1}
         pair = d.get("pair") or {}
@@ -361,15 +353,14 @@ class DevModeScreen:
             v["line"] = NOT_INSTALLED
         elif st == "busy":
             v["line"] = OFF_LINE if d["busy"] == "on" else ""
-            v["status"] = {"icon": "busy", "text": "Turning on..." if d["busy"] == "on" else "Turning off...",
-                           "tone": "busy"}
+            v["status"] = "Turning on..." if d["busy"] == "on" else "Turning off..."
         elif st == "off":
             v["line"] = OFF_LINE
         else:
             v["line"], v["command"] = READY_LINE, READY_COMMAND
             v["rows"] = self.dev_rows()
         if err and st in ("off", "on"):
-            v["note"], v["tone"] = ERRORS.get(err, ERRORS["failed"]), "bad"
+            v["note"] = ERRORS.get(err, ERRORS["failed"])
         return v
 
     def dev_ssh_host(self):
@@ -408,8 +399,8 @@ class DevModeScreen:
                 rows.append({"label": "System access", "detail": "On, but not all of it installed",
                              "tone": "coral"})
             else:
-                rows.append({"label": "System access", "detail": SYSTEM_HOW.get(d.get("system_how"), "On"),
-                             "tone": ""})
+                detail = "On, from the card" if d["system_how"] == "card" else "On"
+                rows.append({"label": "System access", "detail": detail, "tone": ""})
         return rows
 
     def identity_rows(self):

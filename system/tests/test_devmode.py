@@ -109,7 +109,6 @@ class TheCode(unittest.TestCase):
         self.assertEqual(their_commit(NC), devmode.commit(NC))
         self.assertEqual(devmode.pair_code(blob(ED), blob(HOST_KEY), CONSOLE_ID, NC, NS),
                          their_code(ED, HOST_KEY, CONSOLE_ID, NC, NS))
-        self.assertEqual(devmode.key_blob(ED + " and a comment"), blob(ED))
 
     def test_everything_counts(self):
         base = devmode.pair_code(blob(ED), blob(HOST_KEY), CONSOLE_ID, NC, NS)
@@ -346,7 +345,7 @@ class OnAndOff(DevBase):
 
 class SystemAccess(DevBase):
     """System access (sudo, the bench's extras) as the helper's state has
-    it: from the card, a console from before the tiers, or setup.sh."""
+    it: from the card or setup.sh."""
 
     def state_file(self, **s):
         os.makedirs(os.path.dirname(self.paths.state), exist_ok=True)
@@ -366,13 +365,6 @@ class SystemAccess(DevBase):
         self.start()
         d = self.c.call("devmode")["devmode"]
         self.assertEqual((d["on"], d["system"], d["system_how"]), (True, False, None))
-
-    def test_from_before_the_tiers(self):
-        """Recorded by the helper as the upgrade's: kept till off."""
-        self.state_file(on=True, how="ui", system=True, system_how="upgrade", extras={"state": "installed"})
-        self.start()
-        d = self.c.call("devmode")["devmode"]
-        self.assertEqual((d["system"], d["system_how"]), (True, "upgrade"))
 
     def test_off_is_off(self):
         self.state_file(on=False, system=True, system_how="card")

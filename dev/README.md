@@ -253,7 +253,7 @@ Use `couchmix --version` to identify the installed kit, `couchmix upgrade`
 to install the latest stable release from the same GitHub repository (it
 runs that release's installer, which sets up tab completion again, so it
 offers only the new kit's commands), and `couchmix uninstall` to remove the
-installed CLI, PATH entry, cache, paired console config and pending cards
+installed CLI, PATH entry, paired console config and pending cards
 (pass `-y` / `--yes` to skip confirmation).
 
 The installers set up tab completion for detected shells. Open a new shell and
@@ -273,15 +273,10 @@ files and profile entries during `couchmix uninstall`.
 
 Kits up to 0.1.x could run the console image in a local microsandbox VM
 with a browser TV. That simulator is gone: playtest in your engine on the
-desktop, and pair a TV for `couchmix dev`. `couchmix up`, `down` and
-`doctor` are gone, `--target sim` stops with that advice, and a project
-whose `couchmix-dev.json` says `"target": "sim"` gets a one-line warning
-and uses your paired TV. A paired LAN simulator is skipped with a note:
-`couchmix forget ID` removes it.
+desktop, and pair a TV for `couchmix dev`.
 
-Newer kits don't stop or remove an old simulator, so clean it up by hand
-before `couchmix uninstall`, which deletes the cached `msb` you need for
-it. It lives in the Couchmix cache:
+To clean up an old simulator, run its cached `msb` before deleting its
+files. Older kits stored the binary in the Couchmix cache:
 `~/.cache/couchmix/microsandbox/<hash>/msb` on Linux,
 `~/Library/Caches/couchmix/microsandbox/<hash>/msb` on macOS and
 `%LOCALAPPDATA%\Couchmix\Cache\microsandbox\<hash>\msb.exe` on Windows (or
@@ -300,7 +295,7 @@ names instead (`msb --local inspect NAME` shows a sandbox's
 `io.couchmix.dev-console` labels, including its volume and image). If
 nothing else on the computer uses microsandbox, delete `~/.microsandbox`
 (or your `MSB_HOME`) too. Then delete the `microsandbox` folder in the
-Couchmix cache; `couchmix uninstall` removes the whole cache. On Windows you
+Couchmix cache. On Windows you
 can turn off Windows Hypervisor Platform if nothing else needs it.
 
 ## Working on the kit

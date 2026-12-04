@@ -198,52 +198,6 @@ class Elf(unittest.TestCase):
             self.assertIn("bin/game", c.exception.detail)
 
 
-class Tree(unittest.TestCase):
-    def setUp(self):
-        self.root = tempfile.mkdtemp()
-        os.makedirs(os.path.join(self.root, "bin"))
-        with open(os.path.join(self.root, "bin", "game"), "wb") as f:
-            f.write(elf())
-
-    def tearDown(self):
-        shutil.rmtree(self.root)
-
-    def test_program(self):
-        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
-        self.assertEqual(jail.check_program(self.root, m)["needed"], ["libSDL2-2.0.so.0"])
-
-    def test_program_can_load_graphics_at_runtime(self):
-        with open(os.path.join(self.root, "bin", "game"), "wb") as f:
-            f.write(elf(needed=("libc.so.6",)))
-        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
-        self.assertEqual(jail.check_program(self.root, m)["needed"], ["libc.so.6"])
-
-    def test_runtime_graphics_does_not_relax_elf_requirements(self):
-        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
-        for program, reason in ((elf(needed=("libc.so.6",), interp=False), "static_binary"),
-                                (elf(needed=("libc.so.6",), machine=62), "bad_elf"),
-                                (elf(needed=("libc.so.6",)).replace(b"ld-linux-aarch64", b"ld-other-aarch64"),
-                                 "bad_elf")):
-            with self.subTest(reason=reason):
-                with open(os.path.join(self.root, "bin", "game"), "wb") as f:
-                    f.write(program)
-                with self.assertRaises(manifest.Refused) as c:
-                    jail.check_program(self.root, m)
-                self.assertEqual(c.exception.reason, reason)
-
-    def test_symlinks(self):
-        os.symlink("game", os.path.join(self.root, "bin", "link"))
-        with self.assertRaises(manifest.Refused):
-            jail.check_program(self.root, manifest.Manifest({"couchmix": 1, "exec": ["bin/link"]}))
-        os.symlink("bin", os.path.join(self.root, "b2"))
-        with self.assertRaises(manifest.Refused):
-            jail.check_program(self.root, manifest.Manifest({"couchmix": 1, "exec": ["b2/game"]}))
-
-    def test_missing(self):
-        with self.assertRaises(manifest.Refused):
-            jail.check_program(self.root, manifest.Manifest({"couchmix": 1, "exec": ["bin/nope"]}))
-
-
 class Saves(unittest.TestCase):
     """SaveWatch.sync: what changed since the last sync fsynced, file then
     directories, opened with no symlink followed (the game owns the tree),
@@ -738,7 +692,7 @@ class RunTree(unittest.TestCase):
             with open(os.path.join(cart_dir, "manifest.json"), "wb") as f:
                 f.write(huge)
             with self.assertRaises(manifest.Refused) as c:
-                run.read_manifest(cart_dir)
+                run.check_tree(cart_dir)
             self.assertEqual(c.exception.reason, "manifest_damaged")
             self.assertEqual(run.main([cart_dir, "--print"]), 64)
 
@@ -747,9 +701,8 @@ class RunTree(unittest.TestCase):
             cart_dir = self.tree(tmp)
             with open(os.path.join(cart_dir, "lib", "libbad.so.1"), "wb") as f:
                 f.write(elf(interp=False, align=0x1000))
-            man = run.read_manifest(cart_dir)
             with self.assertRaises(manifest.Refused) as c:
-                jail.check_bundled_libs(cart_dir, man)
+                run.check_tree(cart_dir)
             self.assertEqual(c.exception.reason, "bad_elf")
             self.assertEqual(run.main([cart_dir, "--print"]), 64)
 
@@ -757,9 +710,8 @@ class RunTree(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cart_dir = self.tree(tmp)
             os.symlink("/etc/passwd", os.path.join(cart_dir, "lib", "libevil.so.1"))
-            man = run.read_manifest(cart_dir)
             with self.assertRaises(manifest.Refused) as c:
-                jail.check_bundled_libs(cart_dir, man)
+                run.check_tree(cart_dir)
             self.assertEqual(c.exception.reason, "bad_tree")
 
 

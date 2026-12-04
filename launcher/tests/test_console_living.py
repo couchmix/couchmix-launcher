@@ -501,8 +501,7 @@ class PadTest(LivingBase):
         self.assertEqual(c.screen, "padtest")
         self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": "aa:00"})
         v = c.padtest_view()
-        self.assertEqual((v["title"], v["name"], v["player"], v["live"]),
-                         ("Test controller", "Pro Controller", "Player 1", False))
+        self.assertEqual((v["title"], v["line"]), ("Test controller", "Pro Controller · Player 1"))
         self.assertEqual((v["labels"]["a"], v["labels"]["b"], v["labels"]["lt"], v["labels"]["start"]),
                          ("B", "A", "ZL", "+"), "a Nintendo pad's own labels, by position")
         c.on_input({"event": "pad_state", "key": "aa:00", "buttons": ["b", "lb", "guide"],

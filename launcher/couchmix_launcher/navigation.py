@@ -82,7 +82,10 @@ class LauncherMenus(Console):
         return [self.tile(key, rec) for key, rec in entries]
 
     def home_view(self):
-        view = super().home_view()
+        # Save the selected place once the library has restored it.
+        focus = self.row_index()
+        if self.place_pending is None:
+            self.keep_place()
         if self.screen in ("home", "shelves") and not self.pmenu:
             current = 0 if self.screen == "home" else self.shelf
             self.first_shelf = max(current - 1, min(self.first_shelf, current))
@@ -91,24 +94,22 @@ class LauncherMenus(Console):
             shelves = SHELVES if self.games or self.carts else (EMPTY_SHELF,) if empty else SHELVES[:1]
             for i, title in enumerate(shelves):
                 entries = self.entries(i)
-                selected = view["focus"] if i == 0 else self.item_index if i == current else self.shelf_positions.get(i, 0)
+                selected = focus if i == 0 else self.item_index if i == current else self.shelf_positions.get(i, 0)
                 selected = min(selected, max(0, len(entries) - 1))
                 first = selected // 6 * 6
                 rows.append(dict(title=title, cards=self.cards(entries[first:first + 6]), index=selected - first))
-            view["browse"] = dict(rows=rows, current=current, first=self.first_shelf,
-                                  hint=EMPTY_HINT if empty else "")
-            return view
+            return {"browse": dict(rows=rows, current=current, first=self.first_shelf,
+                                   hint=EMPTY_HINT if empty else "")}
         if self.screen != "search":
-            return view
+            return {}
         entries = self.entries(self.shelf)
         self.item_index = min(self.item_index, max(0, len(entries) - 1))
         first = self.item_index // 6 * 6
         title = "Search results" if self.search_keys.text else "All games"
         kb = self.search_keys
-        view["browse"] = dict(title=title, cards=self.cards(entries[first:first + 6]), index=self.item_index - first,
-                              count=len(entries), query=kb.text, field=self.search_field, editing=self.editing_search,
-                              keyRow=kb.row, keyCol=kb.focused().col if kb.focused() else -1, shift=kb.shift)
-        return view
+        return {"browse": dict(title=title, cards=self.cards(entries[first:first + 6]), index=self.item_index - first,
+                               count=len(entries), query=kb.text, field=self.search_field, editing=self.editing_search,
+                               keyRow=kb.row, keyCol=kb.focused().col if kb.focused() else -1, shift=kb.shift)}
 
     def press_home(self, action):
         if self.screen not in ("shelves", "search"):
@@ -140,7 +141,8 @@ class LauncherMenus(Console):
         if action in ("left", "right"):
             self.item_index = max(0, min(len(items) - 1, self.item_index + (1 if action == "right" else -1)))
         elif action == "confirm" and items:
-            self.select_entry(*items[min(self.item_index, len(items) - 1)])
+            key, _ = items[min(self.item_index, len(items) - 1)]
+            self.select_entry(key)
         elif search and action == "up":
             self.search_field = True
         elif search and action == "back" and self.search_keys.text:
@@ -154,7 +156,7 @@ class LauncherMenus(Console):
             if not self.shelf:
                 self.set_screen("home")
 
-    def select_entry(self, key, rec):
+    def select_entry(self, key):
         kind = key[0]
         if kind == "game":
             self.page_from = self.screen

@@ -48,7 +48,7 @@ def dev_modules():
 
 
 dev_modules()
-from cli_common import (Fail, NAME_MAX, acquire_file_lock, checked_port, clean_text, say, state_dir, state_path,
+from cli_common import (Fail, acquire_file_lock, checked_port, clean_text, say, state_dir, state_path,
                         write_private)
 
 
@@ -182,7 +182,6 @@ def check_console_host(host):
 
 class Console:
     """A console reached over SSH."""
-    name = "console"
 
     def __init__(self, host):
         self.host = check_console_host(host)
@@ -232,7 +231,7 @@ class PinnedConsole(Console):
     login is ssh's to say, never got around."""
 
     def __init__(self, cid, entry):
-        self.id, self.entry = cid, entry
+        self.id = cid
         self.label = clean_text(entry.get("name") or "") or f"Couchmix {cid[:4]}"
         user, key = entry.get("user"), entry.get("key")
         if not isinstance(user, str) or not USER_RE.fullmatch(user) or not isinstance(key, str) or not key:
@@ -339,7 +338,6 @@ def console_for(which, store):
 
 NO_TV = (f"No Couchmix TV is paired. Playtest in your engine on the desktop; to run it on a TV: "
          f"{COMMAND} prepare-card (a freshly flashed card) or {COMMAND} pair.")
-SIM_REMOVED = "the simulator was removed: playtest in your engine on the desktop, or pair a TV"
 
 
 def explicit_console(args, cfg):
@@ -348,13 +346,7 @@ def explicit_console(args, cfg):
 
 
 def chosen_console(args, cfg, store):
-    """Which console: --console, else COUCHMIX_CONSOLE, else the project's,
-    else the default one; or None. A project that still says "target":
-    "sim" is told once that it's ignored."""
-    if cfg.get("target") == "sim" and not getattr(chosen_console, "warned", False):
-        chosen_console.warned = True
-        say(f"{COMMAND}: {PROJECT_FILE} says \"target\": \"sim\", which is ignored now ({SIM_REMOVED})",
-            sys.stderr)
+    """Use the explicitly chosen console or the paired default."""
     return explicit_console(args, cfg) or store["default"]
 
 
@@ -584,13 +576,6 @@ class Agent:
             if f:
                 f.close()
 
-    def abandon(self):
-        """End the agent: its input is out of step (a put cut short). Its
-        input ends here, so the far end finds the cart cut short, removes
-        its temp file and goes; ensure() starts another."""
-        with self.wlock:
-            self._close_input_locked(abandoned=True)
-
     def _close_input_locked(self, *, abandoned=False):
         # Called under wlock, including by the upload worker while its
         # parent holds wlock and waits for that worker to finish.
@@ -808,9 +793,6 @@ class Project:
         if (not isinstance(c, dict) or not isinstance(c.get("name") or "", str)
                 or not isinstance(c.get("cart", ""), str)):
             raise Fail(f"{path}: expected a project object with a cart path and optional name")
-        if c.get("toolchain"):
-            raise Fail(f"{path}: managed toolchains are no longer built into {COMMAND}; "
-                       f"build with your own toolchain and remove 'toolchain' from {PROJECT_FILE}")
         self.name = clean_name(c.get("name") or os.path.basename(self.dir))
         self.build_cmd = c.get("build") or ""
         if not c.get("cart"):
@@ -854,11 +836,11 @@ class Project:
             finally:
                 self._build_lock.held = False
 
-    def build(self, bundle_from=(), tick=None, profile="release", command=None):
+    def build(self, bundle_from=(), tick=None, profile="release"):
         with self.build_lock(tick):
-            return self._build(bundle_from, tick, profile, command)
+            return self._build(bundle_from, tick, profile)
 
-    def _build(self, bundle_from, tick, profile, command):
+    def _build(self, bundle_from, tick, profile):
         """(ok, output, seconds). With no build command, whether the cart
         is there: something else makes it, and may not have yet."""
         rel = os.path.relpath(self.cart, self.dir)
@@ -875,7 +857,7 @@ class Project:
         env = dict(os.environ)
         env["COUCHMIX_BUILD_PROFILE"] = profile
         env["PWD"] = self.dir
-        command = self.build_cmd if command is None else command
+        command = self.build_cmd
         # Windows embeddable Python has no python3.exe on PATH. Use the
         # interpreter that is running the CLI for Python build scripts.
         if command in ("python build.py", "python3 build.py"):
@@ -1136,7 +1118,7 @@ def cmd_completion(args, parser, commands):
         if args.shell:
             parser.error("the console lookup takes no shell name")
         try:
-            store = load_consoles(quiet=True)
+            store = load_consoles()
         except Fail:
             store = {"default": None, "consoles": {}}
         candidates = list(completion.console_candidates(store))
@@ -1164,7 +1146,7 @@ def cmd_completion(args, parser, commands):
     return 0
 
 
-def cmd_init(args, project=None, quiet=False):
+def cmd_init(args, *, quiet=False):
     d = os.path.abspath(".")
     path = os.path.join(d, PROJECT_FILE)
     agents = getattr(args, "agents", False)
@@ -1333,7 +1315,6 @@ def first_target(store):
             return tv
     paired = sorted(store["consoles"])
     if len(paired) == 1:
-        # The default forgotten, or a simulator that was: the TV left.
         cid = store["default"] = paired[0]
         save_consoles(store)
         say(f"{clean_text(store['consoles'][cid].get('name') or cid)} ({cid}), the only paired TV, "
@@ -1395,12 +1376,6 @@ def card_target(cards, consoles, store, name):
     return None, consoles
 
 
-def card_refused(e):
-    if e.error == "bad_request":
-        return f"it may have Couchmix from before cards: pair with the code on the TV instead ({COMMAND} pair)"
-    return PAIR_ERRORS.get(e.error) or str(e)
-
-
 def try_cards(cards, consoles, name, tried, errors):
     """Each card asked of each console found that may hold it: the first
     that proves it, paired. tried keeps who said they haven't one, or
@@ -1422,7 +1397,7 @@ def try_cards(cards, consoles, name, tried, errors):
                 tried.add((entry["card_id"], c["id"]))
                 say(f"{COMMAND}: {e}", sys.stderr)
             except card.CardRefused as e:
-                why = f"{who} didn't take the card: {card_refused(e)}"
+                why = f"{who} didn't take the card: {PAIR_ERRORS.get(e.error) or str(e)}"
                 if e.error in ("slow_down", "busy", "no_host_key"):
                     errors[c["id"]] = [why, False]
                     continue
@@ -1456,7 +1431,6 @@ def card_pair(c, entry, name):
             if r["id"] != c["id"]:
                 raise Fail(f"{where} answered as console {r['id']}")
             host_key = check_host_key(r["host_key"])
-            not_a_sim(r, where)
             store = load_consoles()
             addrs = [addr] if c.get("conflict") else [addr] + list(c["addrs"])
             store["consoles"][c["id"]] = {"name": cname, "user": r["user"],
@@ -1727,21 +1701,20 @@ def cmd_run(args, target, project):
         agent.close()
 
 
-def cycle_failure(error, last, reset_save, keeps, emit, directory=None):
+def cycle_failure(error, last, reset_save, keeps, directory=None):
     trace = crash_trace(getattr(error, "backtrace", None), directory)
-    emit(f"{stamp()} {error}{keeps}" + ("\n" + trace if trace else ""))
+    say(f"{stamp()} {error}{keeps}" + ("\n" + trace if trace else ""))
     return False, last, reset_save
 
 
 def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None,
-          terminal=None, emit=None):
+          terminal=None):
     """Builds (or takes build, a build's result), and if that works copies
     the cart over and puts it in front (a restart if it's running: the
     save is written first). A failed build leaves the game alone. Says
     how it went, and returns (it worked, the cart now on the console or
     None, whether reset_save is still to do: it waits for a cycle that
     gets as far as the launch)."""
-    emit = emit or say
     ok, out, took = build or project.build(profile="dev")
     keeps = "; the game keeps running" if last else ""
     if not ok:
@@ -1749,20 +1722,20 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
             error = f"{stamp()} the build failed ({took:.2f} s){keeps}:\n{out.rstrip()}"
         else:
             error = f"{stamp()} {out.rstrip()}{keeps}"
-        emit(terminal.style(error, "error") if terminal else error)
+        say(terminal.style(error, "error") if terminal else error)
         return False, last, reset_save
     if verbose and out.strip():
-        emit(out.rstrip())
+        say(out.rstrip())
     built = f"built in {took:.2f} s, " if project.build_cmd else ""
     try:
         options = delta_pack_options(agent) if project.tree else {}
         hashes = runner_modules()[1].PackHashes() if options else None
         src, tmp = project.packed(hashes=hashes, tick=agent.poll_keys, **options)
     except Fail as e:
-        return cycle_failure(e, last, reset_save, keeps, emit)
+        return cycle_failure(e, last, reset_save, keeps)
     try:
         return send(agent, project, src, last, reset_save, built, keeps, t_change, bool(options), terminal,
-                    hashes=hashes, emit=emit)
+                    hashes=hashes)
     finally:
         if tmp:
             shutil.rmtree(tmp, True)
@@ -1947,14 +1920,13 @@ def install_cart(agent, name, src, digest=None, delta=False, hashes=None, manage
 
 
 def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=False, terminal=None,
-         hashes=None, emit=None):
+         hashes=None):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
-    emit = emit or say
     try:
         digest = hashes.digest if hashes is not None else cart_digest(src, agent.poll_keys)
     except OSError as e:  # gone since the build looked (something else makes it)
-        return cycle_failure(f"can't read the cart: {e}", last, reset_save, keeps, emit)
+        return cycle_failure(f"can't read the cart: {e}", last, reset_save, keeps)
     try:
         agent.ensure()
         if digest == last and not reset_save:
@@ -1964,26 +1936,26 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=Fa
                 if sync_cover(agent, project.console_cart, src, delta, reused=True, manage_missing_cover=project.tree):
                     agent.sup("carts_changed")
                 timing = terminal.style(built, "timing") if terminal else built
-                emit(f"{stamp()} {timing}the same cart, so the game carries on")
+                say(f"{stamp()} {timing}the same cart, so the game carries on")
                 return True, last, False
         installed = install_cart(agent, project.console_cart, src, digest=digest, delta=delta, hashes=hashes,
                                  manage_missing_cover=project.tree)
         digest = installed["sha256"]
         agent.sup("carts_changed")
     except Fail as e:
-        return cycle_failure(e, last, reset_save, keeps, emit)
+        return cycle_failure(e, last, reset_save, keeps)
     try:
         if reset_save:
             save_aside(agent, project.save)
             reset_save = False
         how, start = play(agent, project.console_cart)
     except Fail as e:
-        return cycle_failure(e, None, reset_save, "", emit, project.dir)
+        return cycle_failure(e, None, reset_save, "", project.dir)
     after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
     timing = f"{built}first frame {start:.2f} s later{after}"
     if terminal:
         timing = terminal.style(timing, "timing")
-    emit(f"{stamp()} {project.console_cart} {how} on {agent.target}: {timing}")
+    say(f"{stamp()} {project.console_cart} {how} on {agent.target}: {timing}")
     return True, digest, False
 
 
@@ -2558,10 +2530,8 @@ HEX32, HEX64 = re.compile(r"[0-9a-f]{32}"), re.compile(r"[0-9a-f]{64}")
 LINE_MAX = 16384    # the most a pairing reply line may be
 SWEEP_MAX = 4096    # the most addresses --subnet sweeps
 KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
-DEFAULT_KEYS = ()  # Explicit defaults take precedence over the managed pairing key.
 PAIR_ERRORS = {
     "not_on": "Developer mode is off on the console: on the TV, Settings > About > Developer mode > Turn on",
-    "in_setup": "The console is still in first-time setup: finish it on the TV first",
     "busy": "The console is already asking about another computer: answer it on the TV (or let it go), "
             "then try again",
     "slow_down": "Too many tries: wait a moment and try again (after five prompts nobody allowed, the console "
@@ -2627,49 +2597,26 @@ def is_ipv4(a):
 # ─── What's remembered ────────────────────────────────────────────────────
 
 
-SKIPPED_SIMS = set()  # paired simulator ids already warned about in this process
-
-
-def _read_consoles_raw():
+def load_consoles():
     path = state_path("consoles.json")
     try:
         with open(path) as f:
             data = json.load(f)
     except FileNotFoundError:
-        return {}
+        data = {}
     except (OSError, ValueError) as e:
         raise Fail(f"{path}: {e}")
-    return data if isinstance(data, dict) else {}
-
-
-def load_consoles(quiet=False, include_sims=False):
-    """consoles.json, with anything that isn't a console under an id left
-    out: {"default": id or None, "consoles": {id: {...}}}. A simulator an
-    older kit paired with is left out too (unless include_sims), and said so once."""
-    data = _read_consoles_raw()
+    if not isinstance(data, dict):
+        data = {}
     raw = data.get("consoles")
     out = {k: v for k, v in (raw or {}).items() if ID_RE.fullmatch(str(k)) and isinstance(v, dict)} \
         if isinstance(raw, dict) else {}
-    if not include_sims:
-        for cid in [k for k, v in out.items() if v.get("sim") is True]:
-            entry = out.pop(cid)
-            if not quiet and cid not in SKIPPED_SIMS:
-                SKIPPED_SIMS.add(cid)
-                say(f"{COMMAND}: skipping {clean_text(entry.get('name') or cid)} ({cid}), a paired simulator: "
-                    f"{SIM_REMOVED}. {COMMAND} forget {cid} removes it.", sys.stderr)
     default = data.get("default")
     return {"default": default if isinstance(default, str) and default in out else None, "consoles": out}
 
 
-def save_consoles(store, drop=()):
-    """Persist consoles.json, keeping any simulator entries still on disk
-    (except drop) so forget removes them without a concurrent save resurrecting them."""
-    existing = _read_consoles_raw().get("consoles")
-    sims = ({k: v for k, v in existing.items()
-             if ID_RE.fullmatch(str(k)) and isinstance(v, dict) and v.get("sim") is True and k not in drop}
-            if isinstance(existing, dict) else {})
-    data = dict(store, consoles={**sims, **store["consoles"]})
-    write_private(state_path("consoles.json"), json.dumps(data, indent=2, sort_keys=True) + "\n")
+def save_consoles(store):
+    write_private(state_path("consoles.json"), json.dumps(store, indent=2, sort_keys=True) + "\n")
 
 
 def read_pins():
@@ -3122,13 +3069,12 @@ def consoles_from(found, store, pins):
     return out
 
 
-def discover(seconds=2.0, hosts=(), subnets=(), wait=0.0, want=None, store=None, sweep_list=None, auto=True,
-             until=None):
+def discover(seconds=2.0, hosts=(), subnets=(), wait=0.0, want=None, store=None, auto=True, until=None):
     """The consoles that answer, and how they were looked for: (consoles
     (consoles_from), tried, report). Multicast, plus unicast to hosts and
     each remembered console's addresses, plus a sweep of subnets; and if
     that finds nothing (or not want, when it's given), a sweep of this
-    computer's /24s (sweep_list, for a test to give). With wait, asks
+    computer's /24s. With wait, asks
     again until want (else the default console, else anything) answers,
     for up to wait seconds. until(consoles so far), when given, ends the
     look as soon as it's true (a console whose answer isn't whole yet
@@ -3155,7 +3101,7 @@ def discover(seconds=2.0, hosts=(), subnets=(), wait=0.0, want=None, store=None,
                 tried.append(how)
         consoles = consoles_from(found, store, pins)
         if auto and (not consoles or sought and not any(c["id"] == sought for c in consoles)):
-            more = [h for h in (sweep_hosts() if sweep_list is None else sweep_list) if h not in swept]
+            more = [h for h in sweep_hosts() if h not in swept]
             if more:
                 kept = found
                 found = browse(SERVICE, min(seconds, 1.5), dest=None, sweep=[(a, MDNS_PORT) for a in more],
@@ -3284,13 +3230,6 @@ def pair_reply(f, where):
     return r
 
 
-def not_a_sim(message, where):
-    """A simulator an older kit shared on the LAN says so ("sim": true, and
-    its own SSH port); there's nothing here to reach it with."""
-    if message.get("sim", False) is not False:
-        raise Fail(f"{where} is a simulator: {SIM_REMOVED}")
-
-
 def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
     """Messages 1 to 4 with the console at addr: what the TV now asks
     about, {"id", "host_key", "user", "session", "for_s", "code"}, code
@@ -3313,7 +3252,6 @@ def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
             raise Fail(f"{where} answered without a nonce")
         if not isinstance(user, str) or not USER_RE.fullmatch(user):
             raise Fail(f"{where} answered with a user that can't be one")
-        not_a_sim(r, where)
         host_key = check_host_key(r.get("host_key"))
         pair_line(s, {"reveal": nc.hex()})
         r = pair_reply(f, where)
@@ -3448,8 +3386,6 @@ def pair_key(path):
     private key beside it, or the .pub itself (ssh -i takes one whose
     private half is in the agent)."""
     if not path:
-        path = next((p for p in DEFAULT_KEYS if os.path.exists(os.path.expanduser(p))), None)
-    if not path:
         path = managed_pair_key()
     line = read_public_key(path)
     full = os.path.abspath(os.path.expanduser(path))
@@ -3574,12 +3510,6 @@ def pair_allow(args, p):
             unpin(p["id"])
             drop_pairing()
         raise pair_error(r)
-    try:
-        not_a_sim(r, p["addr"])
-    except Fail:
-        unpin(p["id"])
-        drop_pairing()
-        raise
     fp = r.get("fingerprint")
     if r.get("id", p["id"]) != p["id"] or (fp is not None and fp != p.get("fingerprint")):
         unpin(p["id"])
@@ -3638,7 +3568,6 @@ def cmd_use(args):
     say(f"{store['consoles'][cid].get('name') or cid} ({cid}) is the default console now")
     project = find_project(".")
     if project:
-        project.cfg.pop("target", None)
         project.cfg["console"] = cid
         with open(project.path, "w") as f:
             json.dump(project.cfg, f, indent=2)
@@ -3648,24 +3577,17 @@ def cmd_use(args):
 
 
 def cmd_forget(args):
-    all_store = load_consoles(quiet=True, include_sims=True)
-    cid = remembered(args.which, all_store) or (args.which if ID_RE.fullmatch(args.which) else None)
-    entry = all_store["consoles"].get(cid) if cid else None
-    is_sim = isinstance(entry, dict) and entry.get("sim") is True
+    store = load_consoles()
+    cid = remembered(args.which, store) or (args.which if ID_RE.fullmatch(args.which) else None)
+    entry = store["consoles"].pop(cid, None)
     if not cid or (entry is None and cid not in read_pins()):
         raise Fail(f"no paired console {args.which!r}")
-    store = load_consoles(quiet=True)
-    gone = store["consoles"].pop(cid, None) or entry or {}
     if store["default"] == cid:
         store["default"] = None
-    SKIPPED_SIMS.discard(cid)
-    save_consoles(store, drop=(cid,))
+    save_consoles(store)
     unpin(cid)
-    if is_sim:
-        say(f"forgot the simulator {clean_text(gone.get('name') or cid)} ({cid})")
-    else:
-        say(f"forgot {clean_text(gone.get('name') or cid)} ({cid}); on the console, turning developer mode off and on "
-            "takes this computer's key away")
+    name = clean_text((entry or {}).get("name") or cid)
+    say(f"forgot {name} ({cid}); on the console, turning developer mode off and on takes this computer's key away")
     return 0
 
 
@@ -3825,9 +3747,6 @@ class Commands:
 
 def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
-    # The console is the only target. --target console is still taken (scripts
-    # pass it); --target sim says the simulator is gone.
-    common.add_argument("--target", choices=["sim", "console"], default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--console", metavar="ID|NAME|USER@HOST", default=argparse.SUPPRESS,
                         help="which console: a paired one's id or name, or USER@HOST over your own ssh "
                              "(defaults to $COUCHMIX_CONSOLE, the project's console, or the paired default)")
@@ -3986,7 +3905,7 @@ def main(argv=None):
         from kit.host import WINDOWS_REQUIREMENT, windows_arch
         if windows_arch() != "x86_64":
             p.exit(1, f"{COMMAND}: {WINDOWS_REQUIREMENT}\n")
-    args.target, args.console = getattr(args, "target", None), getattr(args, "console", None)
+    args.console = getattr(args, "console", None)
     # Terminal close and service shutdown must unwind worker and
     # session contexts just as an interactive interrupt does.
     import signal
@@ -3996,8 +3915,6 @@ def main(argv=None):
             for sig in (getattr(signal, "SIGHUP", None), signal.SIGTERM):
                 if sig is not None:
                     handlers[sig] = signal.signal(sig, signal.default_int_handler)
-        if args.target == "sim":
-            raise Fail(SIM_REMOVED)
         if getattr(args, "dir", None):
             os.chdir(args.dir)
         if args.command in ("serve", "publish"):
@@ -4028,7 +3945,6 @@ def main(argv=None):
             return args.fn(args)
         project = find_project(".")
         target = make_target(args, project.cfg if project else {})
-        args.target = target.name
         return args.fn(args, target, project)
     except Fail as e:
         trace = crash_trace(e.backtrace, project.dir if project else None) if isinstance(e, GameEnded) else ""
@@ -4036,7 +3952,7 @@ def main(argv=None):
         sys.exit(1)
     except KeyboardInterrupt:
         if args.command == "run" and target is not None:  # not while the first run was still choosing a TV
-            say(f"\nstopped; the game is still running on the {args.target}")
+            say(f"\nstopped; the game is still running on {target}")
         sys.exit(130)
     finally:
         for sig, handler in handlers.items():

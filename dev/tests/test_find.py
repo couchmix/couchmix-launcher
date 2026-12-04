@@ -38,6 +38,7 @@ loader = importlib.machinery.SourceFileLoader("couchmix_dev_find", TOOL)
 spec = importlib.util.spec_from_loader("couchmix_dev_find", loader)
 cd = importlib.util.module_from_spec(spec)
 loader.exec_module(cd)
+from cli_common import NAME_MAX
 
 ID = "21a43c32dcb2"
 
@@ -78,9 +79,8 @@ class Responder:
     AAAA) in the additional records, or with only_ptr, the PTR alone (the
     querier asks for the rest). Silent until mute_until (time.monotonic())."""
 
-    def __init__(self, consoles, only_ptr=False, service=None, mute_until=0.0):
+    def __init__(self, consoles, only_ptr=False, mute_until=0.0):
         self.consoles, self.only_ptr = consoles, only_ptr
-        self.service = service or cd.SERVICE
         self.mute_until = mute_until
         self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.s.bind(("127.0.0.1", 0))
@@ -107,12 +107,12 @@ class Responder:
             answers, extra = [], []
             for n, t in qs:
                 for c in self.consoles:
-                    inst = f"{c['name']}.{self.service}"
+                    inst = f"{c['name']}.{cd.SERVICE}"
                     srv = rr(inst, 33, struct.pack("!HHH", 0, 0, c["port"]) + name(c["host"]))
                     txt = rr(inst, 16, txt_rdata(c["txt"]))
                     a = [rr(c["host"], 1, socket.inet_aton(c["addr"]))] if c["addr"] else []
                     a += [rr(c["host"], 28, socket.inet_pton(socket.AF_INET6, x)) for x in c["aaaa"]]
-                    if t == 12 and n == self.service.lower():
+                    if t == 12 and n == cd.SERVICE.lower():
                         # The PTR's owner by a pointer to the question's name.
                         answers.append(rr(None, 12, name(inst), compressed_owner=b"\xc0\x0c"))
                         if not self.only_ptr:
@@ -338,11 +338,6 @@ class Dns(unittest.TestCase):
         self.assertEqual(cd.browse(seconds=0.5, dest=r.addr), [])
         self.assertLess(time.monotonic() - t0, 1.0)
 
-    def test_the_old_service_isnt_a_console(self):
-        r = Responder([console()], service="_couchmix-dev._tcp.local")
-        self.addCleanup(r.close)
-        self.assertEqual(cd.browse(seconds=0.5, dest=r.addr), [])
-
 
 class Find(State):
     def test_each_consoles_next_step(self):
@@ -430,7 +425,7 @@ class Find(State):
 
     def test_names_are_cleaned_and_capped(self):
         self.assertEqual(cd.clean_text("  a\tb\nc\x00\u200bd  "), "abcd")
-        self.assertEqual(len(cd.clean_text("x" * 500)), cd.NAME_MAX)
+        self.assertEqual(len(cd.clean_text("x" * 500)), NAME_MAX)
         self.assertEqual(len(cd.clean_text("x" * 500, 40)), 40)
 
     def test_remembered_consoles_are_asked_by_unicast(self):

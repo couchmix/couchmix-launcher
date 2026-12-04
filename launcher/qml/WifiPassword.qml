@@ -11,7 +11,7 @@ Fader {
     readonly property var info: backend.wifipass
 
     function toneColor(t) {
-        return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
+        return t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
     WidePane {

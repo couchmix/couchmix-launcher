@@ -224,7 +224,7 @@ class NetworkTests:
         st = net.wire()
         self.assertTrue(st["available"])
         w = st["wifi"]
-        self.assertEqual((w["device"], w["ssid"], w["connected"], w["enabled"]), ("wlan0", HOME, True, True))
+        self.assertEqual((w["device"], w["ssid"], w["connected"]), ("wlan0", HOME, True))
         self.assertEqual(w["signal"], 78)
         self.assertEqual(st["connectivity"], "full")
         self.assertIsNone(st["ethernet"], "unplugged: not shown")

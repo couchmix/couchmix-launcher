@@ -23,7 +23,7 @@ def build(output, version="development", repository=DEFAULT_REPOSITORY):
                  "watcher.py", "build_tasks.py", "project_files.py"):
         files[name] = DEV / name
     for source in (DEV / "kit").iterdir():
-        if source.suffix in (".py", ".json"):
+        if source.suffix == ".py":
             files["kit/" + source.name] = source
     # couchmix new's starter project, with its prebuilt cart (not what
     # build.py --desktop left in build/ or build leftovers).

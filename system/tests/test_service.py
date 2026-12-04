@@ -21,7 +21,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-import couchmix_system  # noqa: E402
 from couchmix_system import devmode, display, network, service  # noqa: E402
 from couchmix_system.service import Service  # noqa: E402
 from test_display import FakeRandr, FakeScanout  # noqa: E402
@@ -733,82 +732,15 @@ class Identity(Base):
 
 
 class MakeAnnouncer(Base):
-    """The real service builds its announcer from announce.py, and works
-    on without one."""
-
-    def module(self, mod):
-        """announce.py as mod (None: not there) while the test runs."""
-        old_attr = couchmix_system.__dict__.get("announce")
-        old_mod = sys.modules.get("couchmix_system.announce")
-        if mod is None:
-            couchmix_system.__dict__.pop("announce", None)
-        else:
-            couchmix_system.announce = mod
-        sys.modules["couchmix_system.announce"] = mod
-
-        def undo():
-            if old_attr is None:
-                couchmix_system.__dict__.pop("announce", None)
-            else:
-                couchmix_system.announce = old_attr
-            if old_mod is None:
-                sys.modules.pop("couchmix_system.announce", None)
-            else:
-                sys.modules["couchmix_system.announce"] = old_mod
-        self.addCleanup(undo)
-
-    def build(self, mdns_publish=None):
-        a = self.args()
-        a.mdns_publish = mdns_publish
-        a.devmode_port = devmode.PORT
-        svc = Service(a, randr=self.randr, audio=self.audio, run=self.run_cmd)
+    def test_service_configures_the_publisher(self):
+        args = self.args()
+        args.mdns_publish = "/usr/bin/avahi-publish --x"
+        svc = Service(args, randr=self.randr, audio=self.audio, run=self.run_cmd)
         self.addCleanup(svc.close)
-        return svc
-
-    def test_from_announce_py(self):
-        made = []
-
-        class Announcer:
-            def __init__(self, log, after, publish=None, port=7979, sel=None, changed=None):
-                made.append((publish, port, sel, changed))
-
-            def update(self, console_id, state):
-                pass
-
-            def wire(self):
-                return {"advertised": False, "name": None, "host": None, "error": None}
-
-            def close(self):
-                pass
-        self.module(types.SimpleNamespace(Announcer=Announcer))
-        svc = self.build("/usr/bin/avahi-publish --x")
-        self.assertEqual(made, [(["/usr/bin/avahi-publish", "--x"], devmode.PORT, svc.sel, svc.net_changed)])
-
-    def test_without_sel_or_changed(self):
-        made = []
-
-        class Announcer:
-            def __init__(self, log, after, publish=None, port=7979):
-                made.append(publish)
-
-            def close(self):
-                pass
-        self.module(types.SimpleNamespace(Announcer=Announcer))
-        self.build()
-        self.assertEqual(made, [None], "mdns.py, announce.py's default")
-
-    def test_no_announce_py(self):
-        self.module(None)
-        svc = self.build()
-        self.assertIsNone(svc.announcer)
-        self.assertEqual(svc.identity()["id"], CONSOLE_ID)
-        svc.sync_devmode()  # nothing to tell
-        self.assertEqual(len(self.logged_svc(svc, "announce_missing")), 1)
-
-    def logged_svc(self, svc, kind):
-        svc.log_f.flush()
-        with open(os.path.join(self.tmp, "system.jsonl")) as f:
-            return [r for r in map(json.loads, f) if r["kind"] == kind]
+        self.assertEqual(svc.announcer.publish, ["/usr/bin/avahi-publish", "--x"])
+        self.assertEqual(svc.announcer.port, devmode.PORT)
+        self.assertIs(svc.announcer.sel, svc.sel)
+        self.assertEqual(svc.announcer.changed, svc.net_changed)
 
 
 class Power(Base):

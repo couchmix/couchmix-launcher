@@ -9,11 +9,11 @@ import subprocess
 import sys
 import tempfile
 
-from runner import jail, manifest
+from runner import jail, manifest, pack
 
 
-def read_manifest(root, manifest_path=None):
-    """Read and parse a cart's manifest JSON with MANIFEST_MAX enforced before full read.
+def check_tree(root, manifest_path=None):
+    """Validate the test cart and return its manifest.
 
     Looks at manifest_path if provided; else for installed library/dev trees
     (.../root) reads <parent>/manifest.json (never letting a manifest.json inside
@@ -27,7 +27,7 @@ def read_manifest(root, manifest_path=None):
             mpath = os.path.join(os.path.dirname(abs_root), "manifest.json")
         else:
             mpath = os.path.join(abs_root, "manifest.json")
-    return manifest.Manifest(manifest.read_file(mpath, label="manifest.json"))
+    return pack.check(root, manifest_path=mpath)
 
 
 def kill_jail(proc, j):
@@ -69,8 +69,7 @@ def main(argv=None):
     handlers = {}
     try:
         root = a.cart
-        man = read_manifest(root, manifest_path=a.manifest_path)
-        jail.check_program(root, man)
+        man = check_tree(root, manifest_path=a.manifest_path)
         save = a.save_dir or os.path.join(tmp, "save")
         os.makedirs(save, exist_ok=True)
         hb = os.environ.get("COUCHMIX_HEARTBEAT_FD")

@@ -21,7 +21,7 @@ whenever something in them changes:
                     "state": "quitting|going|failed|dry_run", "detail": ...},
    "network": {"available": bool, "error": str | null,
                "ethernet": null | {"device", "state", "connected"},   (only when plugged in)
-               "wifi": null | {"device", "state", "connected", "enabled", "ssid", "uuid", "signal", "security"},
+               "wifi": null | {"device", "state", "connected", "ssid", "uuid", "signal", "security"},
                "connectivity": "full|limited|portal|none|unknown",
                "networks": [{"ssid", "signal", "security", "secure", "kind", "in_use", "saved"}, ...],
                "saved": [ssid, ...], "scanning": bool, "scanned": bool,
@@ -91,7 +91,7 @@ whenever something in them changes:
   the "Allow this computer?" prompt the launcher puts over whatever is up
   (the first-time setup's screens too), with the code the person reads to
   their computer. system: sudo for the console's user (from the card's
-  couchmix-system-dev, a console from before the tiers, or setup.sh);
+  couchmix-system-dev or a locked console);
   last "card": a computer paired from the card (couchmix prepare-card),
   which the launcher says in a toast.
   identity: what this console is known by. id: info.console_id (a hash of
@@ -192,7 +192,6 @@ system.jsonl.1 and a new one starts.
 
 import argparse
 import heapq
-import inspect
 import json
 import os
 import re
@@ -206,7 +205,7 @@ import threading
 import time
 import traceback
 
-from . import devhelper, devmode, display, edid, info, network, timezone, wificountry
+from . import announce, devhelper, devmode, display, edid, info, network, timezone, wificountry
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -464,7 +463,9 @@ class Service:
             console_id=self.console_id,
             groups=getattr(args, "devmode_groups", None))  # the sudo group's members: tests only
         # The mDNS record: always up, from start to close.
-        self.announcer = announcer if announcer is not None else self.make_announcer(port)
+        self.announcer = announcer if announcer is not None else announce.Announcer(
+            self.log, self.after, self.sel, self.net_changed, port=port or devmode.PORT,
+            publish=shlex.split(getattr(args, "mdns_publish", None) or "") or None)
 
     def log(self, kind, **fields):
         self.log_f.write_line(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
@@ -474,31 +475,6 @@ class Service:
         heapq.heappush(self.timers, (time.monotonic() + seconds, self.timer_n, fn))
 
     # ── who this is (the mDNS record, and About) ──
-    def make_announcer(self, port):
-        """announce.Announcer over mdns.py (or --mdns-publish), or None
-        where there's no announce.py (logged: the console isn't found
-        then, but everything else works)."""
-        try:
-            from . import announce
-        except ImportError as e:
-            self.log("announce_missing", error=repr(e)[:200])
-            return None
-        # Its publisher's output read on this loop (a "dev" key in the
-        # selector), and news of the record (avahi's name for it) a wake,
-        # where it takes them.
-        kw = {}
-        try:
-            params = inspect.signature(announce.Announcer).parameters
-        except (TypeError, ValueError):
-            params = {}
-        if "sel" in params:
-            kw["sel"] = self.sel
-        if "changed" in params:
-            kw["changed"] = self.net_changed
-        return announce.Announcer(self.log, self.after,
-                                  publish=shlex.split(getattr(self.args, "mdns_publish", None) or "") or None,
-                                  port=port or devmode.PORT, **kw)
-
     def console_id(self):
         """info.console_id, read until there is one (a first boot makes the
         machine-id as it starts), then kept."""
@@ -520,19 +496,16 @@ class Service:
         """On the loop, before every publish: the pairing listener follows
         developer mode, and the record follows both and the setup."""
         self.devmode.sync()
-        if self.announcer is not None:
-            try:
-                self.announcer.update(self.console_id(), self.announced())
-            except Exception as e:  # noqa: BLE001
-                self.log("announce_failed", error=repr(e)[:300])
+        try:
+            self.announcer.update(self.console_id(), self.announced())
+        except Exception as e:  # noqa: BLE001
+            self.log("announce_failed", error=repr(e)[:300])
 
     def identity(self):
-        w = {}
-        if self.announcer is not None:
-            try:
-                w = self.announcer.wire() or {}
-            except Exception:  # noqa: BLE001
-                w = {}
+        try:
+            w = self.announcer.wire() or {}
+        except Exception:  # noqa: BLE001
+            w = {}
         name = (w.get("host") or "").rstrip(".") or f"{socket.gethostname().split('.')[0]}.local"
         return {"id": self.console_id(), "name": name,
                 "addresses": list(self.network.wire().get("addresses") or [])}
@@ -1187,8 +1160,7 @@ class Service:
             self.nm_monitor.stdout.close()
         self.network.stop()
         self.devmode.close()
-        if self.announcer is not None:
-            self.announcer.close()  # the record withdrawn
+        self.announcer.close()  # the record withdrawn
         self.country.stop()
         self.tz.stop()
         if self.listener:

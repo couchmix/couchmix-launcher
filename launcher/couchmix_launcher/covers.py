@@ -13,8 +13,7 @@ Cover.qml scales them to the tile.
 
 cover(id) -> {"bg", "title", "shapes": [{x, y, w, h, clip: the clip (clip
 false: none needed); rx, ry, rw, rh, radius, rot, border, color, fill: the
-Rectangle, inside it; box: the [x, y, side, turn] it came from}]}. Cached:
-the views ask on every refresh.
+Rectangle inside it}]}. The views ask for these cached shapes on every refresh.
 """
 
 import functools
@@ -86,7 +85,6 @@ def _turn(px, py, c, rot):
 class Shapes:
     def __init__(self):
         self.out = []
-        self.box = None  # the box of the shape being drawn: [x, y, side, turn]
 
     def disc(self, box, cx, cy, r, color, clip=None, border=0.0):
         """A disc (or ring) centred at (cx, cy) in the box's own frame,
@@ -111,13 +109,12 @@ class Shapes:
         self.add(x, y, s, s, kx - side / 2, ky - side / 2, side, side, 0, 45, 0.0, color, True)
 
     def add(self, x, y, w, h, rx, ry, rw, rh, radius, rot, border, color, clip):
-        self.out.append({"box": self.box, "x": _r3(x), "y": _r3(y), "w": _r3(w), "h": _r3(h), "clip": clip,
+        self.out.append({"x": _r3(x), "y": _r3(y), "w": _r3(w), "h": _r3(h), "clip": clip,
                          "rx": _r3(rx), "ry": _r3(ry), "rw": _r3(rw), "rh": _r3(rh), "radius": _r3(radius),
                          "rot": rot, "border": _r3(border), "color": color, "fill": border == 0})
 
     def motif(self, kind, x, y, s, rot, col, alt, bg):
         box = (x, y, s, rot)
-        self.box = [x, y, s, rot]
         h = s / 2
         if kind == "circle":
             self.disc(box, h, h, h, col)

@@ -225,11 +225,10 @@ class DevModeScreens(Driver, unittest.TestCase):
     def ask(self, name="Test Mac"):
         """couchmix pair from "the Mac", up to the prompt on the TV
         (messages 1-4): the session, and the code it works out."""
-        la = self.la
-        self.assertTrue(self.pump(lambda: (la.dev.get("pair") or {}).get("listening"), timeout=10))
+        self.assertTrue(self.pump(lambda: self.dsys.svc.devmode.pairer.listening, timeout=10))
         time.sleep(1.05)  # couchmix-system's TRY_GAP_S since the last
         nc = os.urandom(32)
-        with socket.create_connection(("127.0.0.1", la.dev["pair"]["port"]), timeout=10) as s:
+        with socket.create_connection(("127.0.0.1", self.dsys.svc.devmode.pairer.port), timeout=10) as s:
             f = s.makefile("rb")
             s.sendall((json.dumps({"pair": 1, "key": ED, "name": name, "commit": hashlib.sha256(
                 b"couchmix-pair-commit\0" + nc).hexdigest()}) + "\n").encode())
@@ -243,7 +242,7 @@ class DevModeScreens(Driver, unittest.TestCase):
 
     def wait(self, session):
         """pair_wait, sent: read its answer once the TV has one."""
-        s = socket.create_connection(("127.0.0.1", self.la.dev["pair"]["port"]), timeout=10)
+        s = socket.create_connection(("127.0.0.1", self.dsys.svc.devmode.pairer.port), timeout=10)
         self.addCleanup(s.close)
         s.sendall((json.dumps({"pair_wait": session}) + "\n").encode())
         return s.makefile("rb")
@@ -281,11 +280,11 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.tap("left")
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.dev.get("busy") == "on"))
-        self.assertEqual(self.backend.views["devmode"]["status"]["text"], "Turning on...")
+        self.assertEqual(self.backend.views["devmode"]["status"], "Turning on...")
         self.assertTrue(self.pump(lambda: "devmode" in self.backend.anims), "the spinner turns")
         self.checked("devmode-turning-on")
         self.dsys.gate.set()
-        self.assertTrue(self.pump(lambda: la.dev.get("on") and (la.dev.get("pair") or {}).get("listening"),
+        self.assertTrue(self.pump(lambda: la.dev.get("on") and self.dsys.svc.devmode.pairer.listening,
                                   timeout=10))
         v = self.backend.views["devmode"]
         self.assertEqual((v["command"], v["buttons"]), ("couchmix pair", ["Done", "Turn off"]))
@@ -329,7 +328,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: not la.dev.get("on") and not la.dev.get("busy"), timeout=10))
         self.assertFalse(os.path.exists(self.dsys.keys))
         self.assertFalse(os.path.exists(self.dsys.paths.sudoers))
-        self.assertTrue(self.pump(lambda: not la.dev["pair"]["listening"]))
+        self.assertTrue(self.pump(lambda: not self.dsys.svc.devmode.pairer.listening))
         self.tap("b")
         self.assertTrue(self.pump(lambda: la.screen == "settings"))
         self.assertEqual({s["label"]: s["detail"] for s in la.settings_view()["sections"]}["About"], "")
@@ -376,9 +375,9 @@ class DevModeScreens(Driver, unittest.TestCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(secret.hex() + "\n")
-        self.assertTrue(self.pump(lambda: (la.dev.get("pair") or {}).get("listening"), timeout=10))
+        self.assertTrue(self.pump(lambda: self.dsys.svc.devmode.pairer.listening, timeout=10))
         nc = os.urandom(32).hex()
-        with socket.create_connection(("127.0.0.1", la.dev["pair"]["port"]), timeout=10) as s:
+        with socket.create_connection(("127.0.0.1", self.dsys.svc.devmode.pairer.port), timeout=10) as s:
             f = s.makefile("rb")
             s.sendall((json.dumps({"card": 1, "card_id": hashlib.sha256(secret).hexdigest()[:16], "nonce": nc,
                                    "name": "Test Mac"}) + "\n").encode())

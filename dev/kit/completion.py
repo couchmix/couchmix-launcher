@@ -710,20 +710,20 @@ def _config_home():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 
 
-def bash_completion_path(prog="couchmix"):
-    return _data_home() / "bash-completion" / "completions" / prog
+def bash_completion_path():
+    return _data_home() / "bash-completion" / "completions" / "couchmix"
 
 
-def zsh_completion_path(prog="couchmix"):
-    return _data_home() / "couchmix" / "completions" / f"_{prog}"
+def zsh_completion_path():
+    return _data_home() / "couchmix" / "completions" / "_couchmix"
 
 
-def fish_completion_path(prog="couchmix"):
-    return _config_home() / "fish" / "completions" / f"{prog}.fish"
+def fish_completion_path():
+    return _config_home() / "fish" / "completions" / "couchmix.fish"
 
 
-def powershell_completion_path(prog="couchmix"):
-    return _data_home() / "couchmix" / "completions" / f"{prog}.ps1"
+def powershell_completion_path():
+    return _data_home() / "couchmix" / "completions" / "couchmix.ps1"
 
 
 def powershell_profile_paths():

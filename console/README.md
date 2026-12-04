@@ -30,7 +30,7 @@ remain explicit. The worker never holds the supervisor lock.
 Deadline kills use that cached sample. They never read proc files or wait for
 sampling. A `tasks_max` kill sends SIGTERM first and has no deadline, so it
 takes one bounded sample after the trigger and before the signal. The signal precedes diagnostic serialization and log submission.
-The existing `kill` event retains `threads` and adds versioned `diagnostics`.
+The `kill` event includes the thread sample in `diagnostics.threads`.
 Its identity includes the launch, cart, profile, wrapper PID, game PID, and
 scope. Observation, completion, and signal-request timestamps use monotonic
 nanoseconds. `signal_ns` names the signal-request boundary, not kernel delivery.

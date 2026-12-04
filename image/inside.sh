@@ -202,11 +202,7 @@ zerofree "$root"
 fsck_ext4 -fn "$root"
 if [ -n "$BOOT_PART" ]; then
   loop boot "$boot_start" "$boot_size"
-  boot_fs=$(blkid -s TYPE -o value "$boot" 2> /dev/null || true)
-  case $boot_fs in
-    vfat) fsck.vfat -n "$boot" || echo "WARNING: fsck.vfat -n on the boot partition exited $?" ;;
-    ext2|ext3|ext4) fsck_ext4 -fn "$boot" ;;
-  esac
+  fsck.vfat -n "$boot" || echo "WARNING: fsck.vfat -n on the boot partition exited $?"
 fi
 if [ -n "$CARD_PART" ]; then
   read -r card_start card_size < <(part "$CARD_PART")

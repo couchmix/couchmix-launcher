@@ -237,7 +237,7 @@ def _check_zip(src, caps):
     except (zipfile.BadZipFile, OSError, ValueError, EOFError) as e:
         raise Refused("zip_damaged", f"the cartridge's archive is damaged ({e})") from None
     try:
-        return (z, *_check_entries(z.infolist(), caps))
+        return z, _check_entries(z.infolist(), caps)
     except Refused:
         z.close()
         raise
@@ -275,9 +275,7 @@ def _check_entries(infos, caps):
         raise Refused("too_large", f"the cartridge unpacks to {mib(total)}; the limit is {mib(caps['total_bytes'])}")
     if infos and min(i.header_offset for i in infos) != 0:
         raise Refused("zip_ambiguous", "the cartridge has data in front of its archive")
-    # Looked up the way miniz does: ASCII case ignored.
-    by_fold = {fold(i.filename): i for i in infos}
-    return by_fold, total
+    return total
 
 
 def _inflate_all(z, progress=None):
@@ -419,7 +417,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None,
         res["size"] = size
         if size > caps["cart_bytes"]:
             raise Refused("too_large", f"the cartridge is {mib(size)}; the limit is {mib(caps['cart_bytes'])}")
-        z, _, total = _check_zip(src, caps)
+        z, total = _check_zip(src, caps)
         files, dirs = _check_tree(z.infolist())
         res["files"], res["unpacked_total"] = len(files), total
 

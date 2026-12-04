@@ -130,7 +130,7 @@ class FakeSupervisor:
         self.args = argparse.Namespace(
             library=d["library"], downloads=d["downloads"], saves=d["saves"], results=d["results"],
             runtime_dir=d["run"], fetch_python=worker, scope=False,
-            download_stall=3.0, download_reserve=0, fetch_cpu_weight=20, fetch_memory_max="512M")
+            download_stall=3.0, download_reserve=0)
         self.lock = threading.RLock()
         self.events = Events()
         self.sent = []
@@ -1104,11 +1104,6 @@ class Trees(unittest.TestCase):
         self.lib.reconcile_one(rec, [])
         self.assertEqual(rec["state"], "unplayable")
         self.assertTrue(os.path.isdir(self.lib.cart(gid)))
-        # Refused by the runner for its runtime, which this console has:
-        # adopted, and judged again on Play.
-        self.lib.set_unplayable(rec, "runtime_unsupported", "built for runtime x", "runner")
-        self.lib.reconcile_one(rec, [])
-        self.assertEqual((rec["state"], rec["unplayable"]), ("installed", None))
         # Its tree gone, a runner's refusal is gone with it.
         self.lib.set_unplayable(rec, "missing_library", "x", "runner")
         shutil.rmtree(self.lib.cart(gid))
@@ -1120,12 +1115,8 @@ class Trees(unittest.TestCase):
         for reason in ("jail_failed", "save_too_large", "crashed", "oom"):
             self.lib.record_run(gid, 0, 1.0, reason, "x", 1, None)
             self.assertEqual(rec["state"], "installed", reason)
-        for reason in ("missing_library", "runtime_unsupported", "static_binary", "bad_elf"):
-            rec["state"] = "installed"
-            self.lib.record_run(gid, 0, 1.0, reason, "x", 1, None)
-            self.assertEqual(rec["state"], "unplayable", reason)
-        self.lib.record_info(gid, 1 << 20)
-        self.assertEqual(rec["save_size"], 1 << 20)
+        self.lib.record_run(gid, 0, 1.0, "missing_library", "x", 1, None)
+        self.assertEqual(rec["state"], "unplayable")
 
     def test_storage_counts_the_trees_without_walking_them(self):
         gid, rec = self.put("k", cart(files=[("payload/a.bin", b"x" * 10_000)]))

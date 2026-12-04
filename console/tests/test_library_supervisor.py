@@ -804,39 +804,6 @@ class KeepsSaves(Base):
     """A game's saves are a directory, saves/<profile>/<id>/, its /save in
     the jail: never under the library, and never deleted by it."""
 
-    def test_reset_dev_save_guards_the_launch_and_keeps_its_final_save(self):
-        set_fake_mode(self.root, "save_on_quit")
-        self.dev_cart("demo.cmx")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="demo.cmx")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, state="running"))
-        deadline = time.monotonic() + 3
-        while not self.c.call("status")["game_pid"] and time.monotonic() < deadline:
-            time.sleep(0.05)
-        current = self.c.call("status")["launch_id"]
-        self.assertFalse(self.c.call("reset_dev_save", launch_id="stale")["ok"])
-        self.assertEqual(self.c.call("status")["launch_id"], current)
-        self.assertTrue(self.c.call("home")["ok"])
-        m = self.c.mark()
-        self.assertTrue(self.c.call("reset_dev_save", launch_id=current)["ok"])
-        result = self.c.wait_event("dev_save_reset", m, launch_id=current)
-        self.assertEqual((result["ok"], result["had_save"]), (True, True))
-        self.assertIsNotNone(self.c.wait_event("state", m, state="running"))
-        self.assertNotEqual(self.c.call("status")["launch_id"], current)
-        save = os.path.join(self.sup.dirs["saves"], "default", "dev-demo")
-        self.assertEqual(self.read(os.path.join(save + ".cleared-1", "save.bin")), b"quitsave")
-        self.assertEqual(os.listdir(save), [])
-
-    def test_reset_dev_save_refuses_library_game_and_idle(self):
-        self.assertFalse(self.c.call("reset_dev_save")["ok"])
-        gid = self.install("/game.cmx")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, state="running"))
-        current = self.c.call("status")["launch_id"]
-        self.assertFalse(self.c.call("reset_dev_save", launch_id=current)["ok"])
-        self.assertEqual(self.c.call("status")["launch_id"], current)
-
     def test_remove_keeps_the_save(self):
         gid = self.install("/game.cmx")
         save = self.write_save(gid)
@@ -1018,10 +985,10 @@ class ShaderCache(Base):
 
 
 class HeartbeatDeadline(unittest.TestCase):
-    def test_deadlines_must_fit_the_runtime_wire_unit(self):
+    def test_deadlines_are_finite_positive_seconds(self):
         mod = load_supervisor()
         self.assertEqual(mod.heartbeat_deadline("0.125"), 0.125)
-        for value in ("0", "-1", "nan", "inf", "1e-12", "1e99"):
+        for value in ("0", "-1", "nan", "inf"):
             with self.subTest(value=value), self.assertRaises(mod.argparse.ArgumentTypeError):
                 mod.heartbeat_deadline(value)
 
@@ -1202,7 +1169,7 @@ class CoopPauseFallbackUnit(unittest.TestCase):
         self.send_heartbeat("S 120 500000\n")
         self.assertTrue(self.game.suspended)
 
-        # Past --coop-pause-fallback and past --heartbeat-deadline with no P lines
+        # Past --coop-pause-fallback and past --heartbeat-deadline while paused
         self.now = 110.0
         self.tick_watchdog()
         self.assertFalse(self.game.sigstop_fallback)
@@ -1764,7 +1731,7 @@ class TasksCount(unittest.TestCase):
                           "crashed"))
         self.assertEqual(why(fake, g, "launch_timeout", "no frame within 15.0s")[0], "tasks_max")
         self.assertEqual(why(fake, g, "exited", None)[1], "a new thread was refused at TasksMax=64; then exited")
-        for kept in ("oom", "quit", "cancelled", "missing_library", "static_binary"):
+        for kept in ("oom", "quit", "cancelled", "missing_library"):
             self.assertEqual(why(fake, g, kept, "d"), (kept, "d", None))
         g.tasks_refused = 0
         self.assertEqual(why(fake, g, "crashed", "signal SIGABRT"), ("crashed", "signal SIGABRT", None))
@@ -1921,7 +1888,7 @@ class TasksMax(Base):
         # SIGTERM, so it saved and went, as Quit does; with what the game's
         # threads were doing.
         self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM")])
-        self.assertEqual(len(kills[0]["threads"]["each"]), 12 - 2, kills[0])
+        self.assertEqual(len(kills[0]["diagnostics"]["threads"]["each"]), 12 - 2, kills[0])
         self.assertEqual(kills[0]["diagnostics"]["sample_status"], "ready", kills[0])
         first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
         self.assertLess(kills[0]["t"] - first["t"], 2.0)  # frame 30, then within a tick
@@ -2118,11 +2085,10 @@ class Launch(Base):
         # watcher's one saved event, once it had settled.
         self.assertEqual(self.read(self.save_file(gid)), b"fakesave")
         saved = self.c.events("saved", m, game=gid)
-        self.assertEqual([(e["id"], e["cart"]) for e in saved], [(gid, gid)])
+        self.assertEqual([(e["game"], e["cart"]) for e in saved], [(gid, gid)])
         logged = [e for e in self.sup.events() if e["kind"] == "saved"]
         self.assertEqual([e["bytes"] for e in logged], [len(b"fakesave")])
         g = self.game(gid)
-        self.assertEqual(g["save_size"], 64 * MiB)
         self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(g["last_played"])
         self.assertEqual(g["play_count"], 1)
@@ -2541,23 +2507,6 @@ class SaveSync(Base):
         self.assertIn(save, [e["path"] for e in self.synced() if e["t"] <= term["t"]])
         self.assertEqual(self.read(save), b"quitsave")
 
-    def test_failed_final_flush_preserves_dev_save_and_skips_restart(self):
-        self.dev_cart("demo.cmx")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="demo.cmx")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, state="running"))
-        save = os.path.join(self.sup.dirs["saves"], "default", "dev-demo")
-        with open(self.eio, "w") as f:
-            f.write(save)
-        self.assertIsNotNone(self.c.wait_event("saved", m, cart="demo.cmx"))
-        current = self.c.call("status")["launch_id"]
-        self.assertTrue(self.c.call("reset_dev_save", launch_id=current)["ok"])
-        result = self.c.wait_event("dev_save_reset", m, launch_id=current)
-        self.assertFalse(result["ok"])
-        self.assertTrue(os.path.isfile(os.path.join(save, "save.bin")))
-        self.assertFalse(os.path.exists(save + ".cleared-1"))
-        self.assertEqual(self.c.call("status")["state"], "idle")
-
     def test_a_stalled_sync_holds_neither_the_game_nor_the_console(self):
         gid = self.install("/game.cmx")
         open(self.gate, "w").close()
@@ -2675,7 +2624,7 @@ class SaveSync(Base):
 
 class Pause(Base):
     """Home and Resume: S and R go to the shim's control pipe, and the
-    paused game shows life with P lines; the SIGSTOP fallback stops
+    paused game waits for resume; the SIGSTOP fallback stops
     bwrap's whole process group, the jail in it."""
     extra = ("--heartbeat-deadline", "1.0")
 
@@ -2690,7 +2639,7 @@ class Pause(Base):
     def test_coop_pauses_through_the_control_pipe(self):
         m, _ = self.running()
         self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(2.5)  # past the heartbeat deadline: the P lines are life
+        time.sleep(2.5)  # past the heartbeat deadline while paused
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         self.assertEqual(self.c.call("status")["state"], "paused")
         evs = self.sup.events()
@@ -2939,7 +2888,7 @@ class CloseFirst(Base):
         kills = self.kills()
         self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("quit", "close"), ("quit", "SIGKILL")])
         self.assertEqual(kills[1]["detail"], "did not close within 3.0s")
-        self.assertIn("threads", kills[1])  # where it was, as for any kill of a game that's stuck
+        self.assertIn("threads", kills[1]["diagnostics"])  # where it was, as for any kill of a game that's stuck
         self.assertGreater(kills[1]["t"] - kills[0]["t"], 2.9)
         self.assertLess(kills[1]["t"] - kills[0]["t"], 3.6)
         self.assertFalse(os.path.exists(self.save_file(gid)), "it took no notice")
@@ -3046,10 +2995,10 @@ class LaunchDeadline(Base):
         kill = [e for e in evs if e["kind"] == "kill"][-1]
         self.assertEqual((kill["reason"], kill["sig"]), ("launch_timeout", "SIGKILL"))
         # It was waiting, not spinning: the game's main thread asleep.
-        main = kill["threads"]["main"]
+        main = kill["diagnostics"]["threads"]["main"]
         self.assertEqual(main["state"], "S", kill)
         self.assertNotEqual(main["wchan"], "0", kill)
-        self.assertEqual(kill["threads"]["running"], [], kill)
+        self.assertEqual(kill["diagnostics"]["threads"]["running"], [], kill)
         # Not before the deadline, and soon after it: the watchdog looks
         # every 50 ms.
         self.assertGreaterEqual(kill["t"] - launch["t"], 1.5)
@@ -3318,13 +3267,13 @@ class QuitTimeout(Base):
         self.assertEqual((kill["reason"], kill["sig"]), ("quit_timeout", "SIGKILL"))
         # The fake game's threads, its main one and its control pipe's
         # reader, asleep: "python3 S <wchan>". The game's, not bwrap's.
-        each = kill["threads"]["each"]
+        each = kill["diagnostics"]["threads"]["each"]
         self.assertEqual(len(each), 2, kill)
         for t in each:
             name, state, wchan = t.split(" ", 2)
             self.assertEqual(state, "S", each)
             self.assertTrue(name and wchan, each)
-        self.assertEqual(kill["threads"]["main"]["state"], "S", kill)
+        self.assertEqual(kill["diagnostics"]["threads"]["main"]["state"], "S", kill)
 
     def test_a_paused_game_on_its_way_out_isnt_resumed(self):
         """Close game on the suspended game, then Home before it has gone
@@ -3354,7 +3303,7 @@ class QuitTimeout(Base):
         self.assertEqual(self.launch_and_quit(gid, run_for=0.3)["reason"], "quit")
         kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
         self.assertEqual((kill["reason"], kill["sig"]), ("quit", "SIGTERM"))
-        self.assertNotIn("threads", kill)
+        self.assertNotIn("diagnostics", kill)
 
 
 class StopAfterQuit(Base):
@@ -3395,11 +3344,11 @@ class HangThreads(Base):
         self.assertIsNotNone(term, self.sup.output())
         self.assertEqual(term["reason"], "quit_timeout")
         kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
-        main = kill["threads"]["main"]
+        main = kill["diagnostics"]["threads"]["main"]
         self.assertEqual((main["state"], main["wchan"]), ("R", "0"), kill)
         self.assertGreater(main["cpu_s"], 0.5, kill)  # a second of spinning, at least
-        self.assertEqual(kill["threads"]["states"], {"R": 1, "S": 1}, kill)  # the control pipe's reader asleep
-        self.assertEqual(len(kill["threads"]["running"]), 1, kill)
+        self.assertEqual(kill["diagnostics"]["threads"]["states"], {"R": 1, "S": 1}, kill)  # the control pipe's reader asleep
+        self.assertEqual(len(kill["diagnostics"]["threads"]["running"]), 1, kill)
 
 
 class LongLoad(Base):
@@ -3972,7 +3921,8 @@ class CancelLaunch(Base):
         self.assertIn("did not exit within 1.0s of SIGTERM", term["detail"])
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         self.assertEqual(self.kills(), [("cancelled", "SIGTERM"), ("cancelled", "SIGKILL")])
-        self.assertIn("threads", [e for e in self.sup.events() if e["kind"] == "kill"][-1])
+        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
+        self.assertIn("threads", kill["diagnostics"])
         self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "cancel"]), 1)
         g = self.game(gid)
         self.assertEqual((g["failures"], g["play_count"], g["last_played"]), (0, 0, None))
@@ -5077,11 +5027,8 @@ class SlowDisk(Base):
 class SlowLog(Base):
     """Every append to the supervisor's logs (events.jsonl, a run's
     .frames) held for 3 s, as on the Pi under a 400 MB dd conv=fsync, where
-    one waited 3.08 s (COUCHMIX_TEST_LOG_GATE): the heartbeat's reader went
-    on reading a cooperatively paused game's P lines, so the watchdog left
-    the game alone, and commands were answered meanwhile. Written inline,
-    the reader stopped at the S line's log record, and the game was killed
-    as hung: "no heartbeat while paused"."""
+    one waited 3.08 s (COUCHMIX_TEST_LOG_GATE). Commands and the pause
+    handshake still complete while writes to the log are stalled."""
     extra = ("--heartbeat-deadline", "1.0")
     STALL = 3.0
 
@@ -5108,7 +5055,7 @@ class SlowLog(Base):
         t0 = time.monotonic()
         took = []
         t = time.monotonic()
-        self.assertTrue(self.c.call("home", timeout=5)["ok"])  # the game writes S, then a P every 0.25 s
+        self.assertTrue(self.c.call("home", timeout=5)["ok"])
         took.append(time.monotonic() - t)
         while time.monotonic() - t0 < self.STALL:
             t = time.monotonic()
@@ -5422,17 +5369,6 @@ class Restart(Base):
         self.assertTrue(os.path.exists(self.sup.cart_path(gid)))
         self.assertNotIn("cart_adopted", [e["what"] for e in self.sup.events() if e["kind"] == "reconcile"])
 
-    def test_a_runtime_refusal_on_play_is_judged_again(self):
-        # Refused for its runtime on Play, by a console that lacked it, and
-        # this one has it: installed again at start.
-        gid = self.install("/game.cmx")
-        self.rewrite(gid, state="unplayable", unplayable={
-            "reason": "runtime_unsupported", "detail": "built for runtime couchmix-1; this console has couchmix-0",
-            "source": "runner", "at": 1})
-        self.restart()
-        g = self.game(gid)
-        self.assertEqual((g["state"], g["unplayable"]), ("installed", None))
-
     def test_worker_killed_after_its_rename_is_adopted(self):
         # The worker put the tree in place and died before its last line
         # (the SIGKILL after a cancel's grace, the OOM killer). The game
@@ -5454,14 +5390,11 @@ class Restart(Base):
         self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
 
     def test_odd_records_dont_stop_a_start(self):
-        # A record missing a field gets its default; one that
-        # isn't a record (valid JSON, wrong shape) is left alone, and the
-        # supervisor still starts.
-        old = self.install("/game.cmx")
-        rec = self.sup.record(old)
-        for k in ("redirects", "insecure", "last_played", "added"):
-            rec.pop(k, None)
-        with open(os.path.join(self.sup.dirs["library"], old, "game.json"), "w") as f:
+        gid = self.install("/game.cmx")
+        incomplete = self.install("/other.cmx")
+        rec = self.sup.record(incomplete)
+        del rec["added"]
+        with open(os.path.join(self.sup.dirs["library"], incomplete, "game.json"), "w") as f:
             json.dump(rec, f)
         odd = os.path.join(self.sup.dirs["library"], "00000000000000aa")
         os.makedirs(odd)
@@ -5473,8 +5406,9 @@ class Restart(Base):
             json.dump({**rec, "id": "00000000000000bb"}, f)  # someone else's URL
         self.restart()
         lib = self.c.call("library")
-        self.assertEqual([g["id"] for g in lib["games"]], [old])
-        self.assertEqual(self.game(old)["state"], "installed")
+        self.assertEqual([g["id"] for g in lib["games"]], [gid])
+        self.assertEqual(self.game(gid)["state"], "installed")
+        self.assertEqual(self.sup.record(incomplete), rec)
         self.assertTrue(os.path.exists(odd))
 
     def test_record_whose_tree_is_missing(self):
@@ -5875,7 +5809,7 @@ class RealJail(Base):
         self.assertEqual([e["cart"] for e in self.c.events("loaded", m)], [gid])
         self.assertGreaterEqual(len(self.c.events("saved", m, game=gid)), 2)
         g = self.game(gid)
-        self.assertEqual((g["save_size"], g["save"]["state"]), (64 * MiB, "saved"))
+        self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(self.c.call("sync")["ok"])  # else the record's temp file may be there
         self.assertEqual(sorted(os.listdir(os.path.join(self.sup.dirs["library"], gid))),
                          ["game.json", "installed.json", "manifest.json", "root"])
@@ -5985,7 +5919,7 @@ class RealJail(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         time.sleep(0.5)
         self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(3.0)  # past the heartbeat deadline (2 s): the shim's P lines
+        time.sleep(3.0)  # past the heartbeat deadline (2 s) while paused
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         sus = [e for e in self.sup.events() if e["kind"] == "runner_suspended"]
         self.assertEqual(len(sus), 1, self.sup.output())

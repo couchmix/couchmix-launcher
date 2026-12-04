@@ -80,8 +80,7 @@ network the console is on). The first-time setup doesn't stop it: the
 prompt goes over its screens. The other errors: not_on, bad_request,
 bad_key (with detail), bad_reveal, not_nearby, no_host_key (no
 /etc/ssh/ssh_host_ed25519_key.pub yet), no_id (no machine-id yet),
-write_failed, and the card's no_card and bad_ack. (in_setup, which an
-older console says, isn't said any more.)
+write_failed, and the card's no_card and bad_ack.
 
 Who can turn it on: someone with the controller, in front of the TV, and
 anything running as the console's user, which polkit lets start the
@@ -99,7 +98,7 @@ In the state ("devmode"):
    "setup.sh" | "sudo group", "busy": null | "on" | "off", "how": null | "ui" |
    "boot" | "default", "ssh": "active" | "inactive" | ... | null, "keys": n,
    "user", "host", "system": bool (sudo: the helper's state.json says so, or
-   locked), "system_how": null | "card" | "upgrade" |
+   locked), "system_how": null | "card" |
    "setup.sh" | "sudo group" | what the helper said,
    "extras": "none" | "installed" | "failed",
    "extras_error", "error": null | why the last on or off didn't work,
@@ -188,11 +187,6 @@ class Locked(Exception):
 
 
 # ── the code (dev/couchmix-dev works it out the same way) ──
-
-def key_blob(line):
-    """An OpenSSH public key line's key: its second field, base64-decoded."""
-    return base64.b64decode(line.split()[1], validate=True)
-
 
 def commit(nc):
     return hashlib.sha256(b"couchmix-pair-commit\0" + nc).hexdigest()
@@ -359,7 +353,6 @@ class Card:
                 self.log("devmode_card_removed", ok=False, why=why, error=str(e)[:200])
         if gone:
             self.log("devmode_card_removed", why=why, **fields)
-        return gone
 
     def holds(self, secret):
         """The file still holds this secret (and not a newer card's)."""
@@ -381,14 +374,14 @@ class Pairer:
     sessions waiting on it. Lives on the service's loop: sel is its
     selector, after(s, fn) its timers. on_key(key) adds a key and says if
     it did; refusal() is why no pairing now ("not_on") or None;
-    console_id() the id; changed() is news; card the Card, or None."""
+    console_id() the id; changed() is news; card holds the card secret."""
 
-    def __init__(self, sel, after, on_key, changed, log, user, host, refusal, console_id, port=PORT,
-                 host_key=HOST_KEY, clock=time.monotonic, bind="", nonce=secrets.token_bytes, card=None):
+    def __init__(self, sel, after, on_key, changed, log, user, host, refusal, console_id, port, host_key, card):
         self.sel, self.after, self.on_key, self.changed, self.log = sel, after, on_key, changed, log
         self.user, self.host, self.refusal, self.console_id = user, host, refusal, console_id
         self.card = card
-        self.host_key, self.clock, self.bind, self.nonce = host_key, clock, bind, nonce
+        self.host_key = host_key
+        self.nonce = secrets.token_bytes
         self.want_port = self.port = port  # 0: any (tests), and port is the one it got
         self.wanted = False
         self.listener = None
@@ -427,7 +420,7 @@ class Pairer:
         return {"listening": self.listening, "port": self.port, "error": self.error,
                 "pending": {"code": p["code"], "fingerprint": p["key"].fingerprint(), "comment": p["key"].comment,
                             "name": p["name"], "peer": p["peer"],
-                            "for_s": max(0, math.ceil(p["until"] - self.clock()))} if p else None,
+                            "for_s": max(0, math.ceil(p["until"] - time.monotonic()))} if p else None,
                 "last": self.last}
 
     # ── the listener ──
@@ -442,7 +435,7 @@ class Pairer:
             self.close()
 
     def open(self):
-        self.networks, self.networks_at = local_networks(), self.clock()
+        self.networks, self.networks_at = local_networks(), time.monotonic()
         try:
             self.listener = self.listen()
         except OSError as e:
@@ -459,8 +452,8 @@ class Pairer:
         self.sel.register(self.listener, selectors.EVENT_READ, ("dev", self.accept))
         self.log("devmode_pair_listen", ok=True, port=self.port)
 
-    def retry(self, gen=None):
-        if gen is not None and gen != self.retry_gen:
+    def retry(self, gen):
+        if gen != self.retry_gen:
             return
         self.retrying = False
         if self.wanted and self.listener is None:
@@ -471,14 +464,14 @@ class Pairer:
         """TCP on every address, IPv6 too where there is one."""
         if socket.has_dualstack_ipv6():
             try:
-                s = socket.create_server((self.bind, self.want_port), family=socket.AF_INET6,
+                s = socket.create_server(("", self.want_port), family=socket.AF_INET6,
                                          dualstack_ipv6=True)
                 s.setblocking(False)
                 return s
             except OSError as e:
                 if e.errno == errno.EADDRINUSE:
                     raise
-        s = socket.create_server((self.bind, self.want_port))
+        s = socket.create_server(("", self.want_port))
         s.setblocking(False)
         return s
 
@@ -515,10 +508,10 @@ class Pairer:
             return
         s.setblocking(False)
         addr = peer[0]
-        if not nearby(addr, self.networks) and self.clock() - (self.networks_at or 0) >= NETWORKS_S:
+        if not nearby(addr, self.networks) and time.monotonic() - (self.networks_at or 0) >= NETWORKS_S:
             # A network joined since: the console's own are read again (not
             # more often than NETWORKS_S, whoever knocks).
-            self.networks, self.networks_at = local_networks(), self.clock()
+            self.networks, self.networks_at = local_networks(), time.monotonic()
         if not nearby(addr, self.networks):
             self.log("devmode_pair_try", peer=addr, result="not_nearby")
             self.reply_and_close(s, {"ok": False, "error": "not_nearby"})
@@ -648,7 +641,7 @@ class Pairer:
         if why:
             self.log("devmode_pair_try", peer=peer, result=why)
             return {"ok": False, "error": why}
-        now = self.clock()
+        now = time.monotonic()
         if self.cooldown_until is not None and now < self.cooldown_until:
             self.log("devmode_pair_try", peer=peer, result="slow_down", cooldown=True)
             return {"ok": False, "error": "slow_down", "retry_s": math.ceil(self.cooldown_until - now)}
@@ -704,7 +697,7 @@ class Pairer:
                 or not (name is None or isinstance(name, str)):
             self.log("devmode_card_try", peer=peer, result="bad_request")
             return {"ok": False, "error": "bad_request"}
-        secret = self.card.secret() if self.card else None
+        secret = self.card.secret()
         if secret is None or not hmac.compare_digest(card_id(secret), cid):
             self.log("devmode_card_try", peer=peer, result="no_card")
             return {"ok": False, "error": "no_card"}
@@ -778,7 +771,7 @@ class Pairer:
         n = self.prompt_n
         self.pending = {"session": session, "key": key, "name": h["name"], "n": n,
                         "code": pair_code(key.blob, h["host"].blob, h["id"], nc, h["ns"]),
-                        "peer": peer.split("%", 1)[0].removeprefix("::ffff:"), "until": self.clock() + PROMPT_S}
+                        "peer": peer.split("%", 1)[0].removeprefix("::ffff:"), "until": time.monotonic() + PROMPT_S}
         self.sessions[session] = None
         self.after(PROMPT_S, lambda: self.expire(n))
         # Never the code.
@@ -845,7 +838,7 @@ class Pairer:
     def miss(self):
         """A prompt declined or run out: MISSES_MAX of those in MISSES_S
         and the TV gets a rest."""
-        now = self.clock()
+        now = time.monotonic()
         self.misses = [t for t in self.misses if now - t < MISSES_S] + [now]
         if len(self.misses) >= MISSES_MAX:
             self.misses = []
@@ -869,29 +862,27 @@ class DevMode:
     keys: ~/.config/couchmix/dev-card-secret for ~/.ssh/authorized_keys."""
 
     def __init__(self, run, log, changed, sel, after, keys_path=None, paths=None, helper=HELPER, port=PORT,
-                 host=None, user=None, groups=None, clock=time.monotonic, bind="", host_key=HOST_KEY,
-                 console_id=lambda: None, nonce=secrets.token_bytes, card_path=None):
+                 groups=None, host_key=HOST_KEY, console_id=lambda: None):
         self.run, self.log, self.changed = run, log, changed
         self.after = after
         self.paths = paths or devhelper.Paths()
         self.helper = helper
-        self.user = user or pwd.getpwuid(os.getuid()).pw_name
+        self.user = pwd.getpwuid(os.getuid()).pw_name
         self.keys_path = keys_path or os.path.join(os.path.expanduser("~"), ".ssh", "authorized_keys")
-        self.host = host or socket.gethostname().split(".")[0]
+        self.host = socket.gethostname().split(".")[0]
         self.groups = groups
         self.lock = threading.Lock()
         self.status = {}
         self.busy = None
         self.error = None
-        if card_path is None:
-            keys_dir = os.path.dirname(self.keys_path)
-            card_path = os.path.join(os.path.dirname(keys_dir), CARD_SECRET.removeprefix("~" + os.sep))
+        keys_dir = os.path.dirname(self.keys_path)
+        card_path = os.path.join(os.path.dirname(keys_dir), CARD_SECRET.removeprefix("~" + os.sep))
         self.card = Card(card_path, log)
         self.card_checking = False  # check_card's round started (by the first sync)
         self.state_checking = False  # check_state's round started (catches late boot updates)
         self._state_sig = None
         self.pairer = Pairer(sel, after, self.add_key, changed, log, self.user, self.host, self.refusal, console_id,
-                             port, host_key, clock, bind, nonce, card=self.card)
+                             port, host_key, self.card)
         self.thread = None
 
     # ── the state ──
@@ -926,16 +917,13 @@ class DevMode:
                 pass
         ssh = (r.stdout or "").strip() or None if r is not None else None
         x = s.get("extras") if isinstance(s.get("extras"), dict) else {}
-        # System access, as the helper reads it (a sudo rule from before
-        # the tiers can't be seen from here: /etc/sudoers.d is root's).
-        system, system_how = devhelper.system_access(s, self.paths, why)
+        system, system_how = devhelper.system_access(s, why)
         st = {"available": available, "on": bool(s.get("on")) or bool(why),
               "locked": why, "how": s.get("how") if s.get("how") in HOWS else None, "ssh": ssh,
               "keys": devhelper.count_keys(self.keys_path), "system": bool(system),
               "system_how": str(system_how)[:20] if system and system_how else None,
               "extras": x.get("state") if x.get("state") in ("none", "installed", "failed") else "none",
-              "extras_error": str(x["error"])[:300] if x.get("error") else None,
-              "helper_error": str(s["error"])[:300] if s.get("error") else None}
+              "extras_error": str(x["error"])[:300] if x.get("error") else None}
         if why:
             st["extras"], st["extras_error"] = "none", None  # setup.sh's, not developer mode's
         return st

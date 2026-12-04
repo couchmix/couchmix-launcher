@@ -1820,13 +1820,12 @@ class Service:
             self.state = msg.get("state")
             if self.state in GAME_OWNS_INPUT:
                 self.game_took_pads()
-            theirs = {s: v.get("key") if isinstance(v, dict) else v for s, v in (msg.get("slots") or {}).items()}
+            slots = {s: v for s, v in (msg.get("slots") or {}).items() if isinstance(v, dict)}
             self.synced = True
             if self.state in GAME_OWNS_SLOTS:
                 # A restart of this service during a game: the numbering the
                 # supervisor has, and virtual pads for it again.
-                self.game_slots = {int(s): v for s, v in (msg.get("slots") or {}).items()
-                                   if isinstance(v, dict)}
+                self.game_slots = {int(s): v for s, v in slots.items()}
                 if not self.game_slots:
                     for key in self.connected_keys():
                         self.slots.assign(key)
@@ -1835,8 +1834,8 @@ class Service:
                 # An order set while the game was suspended, before this
                 # service restarted: the supervisor kept it for when the
                 # game ends. It's ours again, as if set here.
-                later = {s: v.get("key") if isinstance(v, dict) else v
-                         for s, v in (msg.get("later_slots") or {}).items()}
+                later = {s: v.get("key") for s, v in (msg.get("later_slots") or {}).items()
+                         if isinstance(v, dict)}
                 if later:
                     self.slots.adopt(later, self.connected_keys())
                     self.ordered = True
@@ -1846,7 +1845,8 @@ class Service:
                 # supervisor, which kept it; a restarted supervisor gets ours.
                 # An order set while a game was suspended is newer than
                 # what the supervisor kept (it refuses set_pads during a game).
-                if theirs and not self.ordered:
+                if slots and not self.ordered:
+                    theirs = {s: v.get("key") for s, v in slots.items()}
                     self.slots.adopt(theirs, self.connected_keys())
                 self.ordered = False
                 for key in self.connected_keys():
@@ -2042,7 +2042,7 @@ class Service:
             return 1 / 60  # a pad with no node to wake on (not Linux): poll
         return BACKSTOP_S
 
-    def timers(self, now):
+    def timers(self):
         due = [self.pumped + self.pump_every()]
         if self.pump_at:
             due.append(self.pump_at[0])
@@ -2078,7 +2078,7 @@ class Service:
     def step(self, max_wait=None):
         """One pass: wait for something, handle it."""
         now = time.monotonic()
-        wait = max(0.0, self.timers(now) - now)
+        wait = max(0.0, self.timers() - now)
         if max_wait is not None:
             wait = min(wait, max_wait)
         woke_pad = False

@@ -74,7 +74,7 @@ class LANServe(unittest.TestCase):
                 mock.patch.object(distribution, "run", return_value=0) as run:
             self.assertEqual(cli.main(["serve"]), 0)
             pinned.assert_called_once_with("first", {})
-            self.assertEqual(cli.main(["serve", "--target", "console", "--console", "second"]), 0)
+            self.assertEqual(cli.main(["serve", "--console", "second"]), 0)
             pinned.assert_called_with("second", {})
             args, selected, grant, token = run.call_args.args
             self.assertIs(selected, project)
@@ -88,10 +88,6 @@ class LANServe(unittest.TestCase):
             self.assertEqual(len(run.call_args.args), 2)
             self.assertEqual(run.call_args.kwargs, {})
             pinned.assert_not_called()
-
-            with mock.patch.object(cli, "say") as say, self.assertRaises(SystemExit):
-                cli.main(["--target", "sim", "serve"])
-            self.assertIn("the simulator was removed", say.call_args.args[0])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux abstract Unix sockets")
     def test_local_serve_is_live_only_for_its_loopback_port_and_project(self):

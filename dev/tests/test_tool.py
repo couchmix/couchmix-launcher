@@ -31,7 +31,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import socket
 import stat
@@ -171,13 +170,6 @@ class Offline(unittest.TestCase):
             self.assertEqual(cmdev.remote(target, cmdev.FOLLOW, "1", "0"), 0)
         self.assertEqual(output.getvalue(), "  game: café\tready[2J!\n")
 
-    def test_dev_has_no_simulator_options(self):
-        for option in ("--mode", "--viewer-port", "--idle-timeout", "--ephemeral", "--no-open"):
-            with self.subTest(option=option), mock.patch.object(cmdev, "cmd_dev") as run, \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                cmdev.main(["dev", option])
-            run.assert_not_called()
-
     def test_init_writes_the_project(self):
         d = os.path.join(self.dir, "My Game")
         os.makedirs(os.path.join(d, "src"))
@@ -193,7 +185,7 @@ class Offline(unittest.TestCase):
         r = self.tool("init", "--build", "make", cwd=d)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--force", r.stderr)
-        r = self.tool("init", "--cart", "game.cmx", "--target", "console", "--console", "me@pi.local", "--force", cwd=d)
+        r = self.tool("init", "--cart", "game.cmx", "--console", "me@pi.local", "--force", cwd=d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "", "cart": "game.cmx",
                                              "watch": ["game.cmx", "game.cmx.json"],
@@ -269,13 +261,6 @@ class Offline(unittest.TestCase):
             ok, out, _ = cmdev.Project(os.path.join(self.dir, "couchmix-dev.json")).build()
             self.assertFalse(ok, "the build worked but made no cart")
             self.assertIn(f"made no {cart}", out)
-
-    def test_legacy_toolchain_config_fails_with_clear_message(self):
-        path = os.path.join(self.dir, "couchmix-dev.json")
-        with open(path, "w") as f:
-            json.dump({"build": "make", "cart": "game.cmx", "toolchain": "couchmix-1"}, f)
-        with self.assertRaisesRegex(cmdev.Fail, "managed toolchains are no longer built"):
-            cmdev.Project(path)
 
     def test_delta_upload_uses_digests_from_the_private_pack(self):
         tree = make_tree(os.path.join(self.dir, "cart"), files=[("asset", b"sprites")])
@@ -613,14 +598,6 @@ class Offline(unittest.TestCase):
         self.assertEqual(game_memory(42, proc, cg), {"source": "rss", "current": 123000 * 1024,
                                                      "peak": 246000 * 1024})
         self.assertIsNone(game_memory(43, proc, cg))
-
-    def test_console_sim_copies_from_its_build_context(self):
-        context = Path(REPO) / "console"
-        dockerfile = (context / "sim/Dockerfile").read_text()
-        copies = re.findall(r"^COPY\s+(.+)\s+\S+$", dockerfile, re.M)
-        self.assertTrue(copies)
-        for src in " ".join(copies).split():
-            self.assertTrue((context / src).exists(), src)
 
     def test_stats_lines(self):
         line = cmdev.stats_line
@@ -1076,7 +1053,7 @@ class Cycle(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(cmdev.delta_pack_options(agent), {"stored_limit": 1 << 30, "large_first": True})
         self.assertEqual(self.sup.cmds, ["status", "status"])
-        agent.abandon()
+        agent.close()
         with mock.patch.object(self.sup, "send", advertise):
             self.assertEqual(cmdev.delta_pack_options(agent), {"stored_limit": 8192, "large_first": True})
         self.assertEqual(self.sup.cmds, ["status"] * 3)
@@ -1123,7 +1100,7 @@ class Cycle(unittest.TestCase):
         self.assertTrue(os.path.isfile(dest))
         # Reconnect the session that managed the artwork before noticing its
         # deletion. This also reconciles prepacked input on that connection.
-        agent.abandon()
+        agent.close()
         agent.ensure()
         cmdev.install_cart(agent, project.console_cart, src)
         self.assertFalse(os.path.exists(dest))
@@ -1316,7 +1293,7 @@ class Ssh(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         with mock.patch("os.path.abspath", return_value=tmp), self.assertRaises(cmdev.Fail):
             cmdev.cmd_init(argparse.Namespace(force=True, name="g", cart="g.cmx", build="", watch=None,
-                                              target="console", console="-oProxyCommand=id"), None)
+                                              console="-oProxyCommand=id"))
 
 
 ID_A, ID_B = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
@@ -1348,22 +1325,19 @@ class Consoles(unittest.TestCase):
         cmdev.save_consoles(store)
         cmdev.pin(cid, PIN)
 
-    def target(self, cfg=None, target=None, console=None):
-        return cmdev.make_target(argparse.Namespace(target=target, console=console), cfg or {})
+    def target(self, cfg=None, console=None):
+        return cmdev.make_target(argparse.Namespace(console=console), cfg or {})
 
     def test_resolution(self):
         # Nothing paired, and nobody at the keyboard: no TV to use, and no
         # couchmix@couchmix.local over plain ssh.
         with mock.patch.object(cmdev.sys, "stdin", io.StringIO()):
-            for target in (None, "console"):
-                with self.assertRaisesRegex(cmdev.Fail, "No Couchmix TV is paired"):
-                    self.target(target=target)
+            with self.assertRaisesRegex(cmdev.Fail, "No Couchmix TV is paired"):
+                self.target()
         self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)
         self.remember(ID_B, "Den", ["192.168.1.11"])
         t = self.target()
         self.assertEqual((type(t), t.id, t.host), (cmdev.PinnedConsole, ID_A, "couchmix@192.168.1.10"))
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(self.target({"target": "sim"}).id, ID_A, "the old sim target is ignored")
         # --console > COUCHMIX_CONSOLE > the project's > the default.
         self.assertEqual(self.target({"console": ID_B}).id, ID_B)
         with mock.patch.dict(os.environ, {"COUCHMIX_CONSOLE": "me@pi.local"}):
@@ -1447,7 +1421,7 @@ class Consoles(unittest.TestCase):
 
     def test_a_plain_console_isnt_looked_for(self):
         with mock.patch.object(cmdev, "port_open", side_effect=AssertionError("no probe")):
-            self.target(target="console", console="me@pi.local").ready()
+            self.target(console="me@pi.local").ready()
 
     def run_tool(self, *args, cwd):
         out, err = io.StringIO(), io.StringIO()
@@ -1504,8 +1478,6 @@ class Consoles(unittest.TestCase):
                       "couchmix-dev serve", "publish --repo OWNER/REPO", "on the desktop", "prepare-card",
                       "No Couchmix TV is paired"):
             self.assertIn(words, first)
-        for words in ("couchmix-dev build", "simulator", "--target", "doctor", "couchmix-dev up", "couchmix-dev down"):
-            self.assertNotIn(words, first)
         # Again: the same file, project file or not.
         rc, said = self.run_tool("init", "--agents", cwd=d)
         self.assertEqual(rc, 0, said)

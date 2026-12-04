@@ -10,7 +10,7 @@ try:
 except ImportError:  # the logic tests run without Qt
     class QObject:
         def __init__(self, parent=None):
-            self._parent = parent
+            pass
 
     QTimer = QLocalSocket = None
 

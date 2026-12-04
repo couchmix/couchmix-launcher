@@ -612,14 +612,14 @@ class Invalid(FetchBase):
 
 class TooLarge(FetchBase):
     def test_declared_size_over_cap(self):
-        r = self.run_worker(self.srv.url("/big.cmx.json"), extra=["--max-bytes", str(MiB)])
+        r = self.run_worker(self.srv.url("/big.cmx.json"), extra=["--caps", json.dumps({"cart_bytes": MiB})])
         self.assertFailed(r, "too_large")
         self.assertEqual(self.srv.requests("/big.cmx"), [])
         self.assertFalse(os.path.exists(self.part()))
 
     def test_content_length_over_cap(self):
         self.put_cart("/big-nosize.cmx", self.big, size=None)
-        r = self.run_worker(self.srv.url("/big-nosize.cmx.json"), extra=["--max-bytes", str(MiB)])
+        r = self.run_worker(self.srv.url("/big-nosize.cmx.json"), extra=["--caps", json.dumps({"cart_bytes": MiB})])
         self.assertFailed(r, "too_large")
         self.assertEqual(r.last["got"], 0)
         self.assertFalse(os.path.exists(self.part()))
@@ -627,7 +627,7 @@ class TooLarge(FetchBase):
     def test_chunked_over_cap(self):
         self.put_cart("/big-chunked.cmx", self.big, size=None)
         self.srv.script("/big-chunked.cmx", {"kind": "chunked"})
-        r = self.run_worker(self.srv.url("/big-chunked.cmx.json"), extra=["--max-bytes", str(MiB)])
+        r = self.run_worker(self.srv.url("/big-chunked.cmx.json"), extra=["--caps", json.dumps({"cart_bytes": MiB})])
         self.assertFailed(r, "too_large")
         self.assertLessEqual(r.last["got"], MiB)
         self.assertFalse(os.path.exists(self.part()))
@@ -651,8 +651,7 @@ class Caps(FetchBase):
         r = self.run_worker(self.srv.url("/big.cmx.json"), extra=["--caps", json.dumps({"cart_bytes": MiB})])
         self.assertFailed(r, "too_large")
         self.assertEqual(r.error["detail"], f"the cartridge is {validate.mib(len(self.big))}; the limit is 1 MiB")
-        r = self.run_worker(self.srv.url("/big.cmx.json"), extra=["--caps", json.dumps({"cart_bytes": MiB}),
-                                                                  "--max-bytes", str(len(self.big))])
+        r = self.run_worker(self.srv.url("/big.cmx.json"), extra=["--caps", json.dumps({"cart_bytes": len(self.big)})])
         self.assertInstalled(r, self.big)
 
 

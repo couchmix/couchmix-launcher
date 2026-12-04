@@ -392,7 +392,7 @@ class Play(Base, unittest.TestCase):
         self.tap("home")
         self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "content", 10), self.sup.output())
         self.assertTrue(self.pump(lambda: self.logged("painted")[-1]["state"] == "paused"))
-        self.assertEqual(self.backend.views["home"]["focus"], 0)
+        self.assertEqual(self.shelf_index(), 0)
         self.assertEqual(self.shelf_cards()[0]["badge"], "Suspended")
         self.shot("real-home")
         self.tap("start")

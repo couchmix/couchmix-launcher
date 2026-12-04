@@ -244,7 +244,6 @@ def clean_network(n, safe):
                      "security": s(wifi.get("security"), 40)} if wifi else None,
             "connectivity": conn if conn in ("full", "limited", "portal", "none", "unknown") else "unknown",
             "networks": nets[:64], "scanning": n.get("scanning") is True, "scanned": n.get("scanned") is True,
-            "saved": [s(x) for x in n.get("saved") or [] if s(x)] if isinstance(n.get("saved"), list) else [],
             "job": job, "back": back}
 
 
@@ -752,14 +751,13 @@ class NetSetup:
             note, tone = "", "dim"
         shown = kb.shown()
         return {"title": self.safe_text(w["ssid"], 64), "line": "Type the network's password.",
-                "text": shown, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "shift": kb.shift, "shiftMode": kb.shift_mode, "symbols": kb.symbols,
+                "text": shown, "before": kb.before(),
+                "shiftMode": kb.shift_mode, "symbols": kb.symbols,
                 "hidden": kb.hidden, "show": "Show" if kb.hidden else "Hide",
                 "fieldFocused": kb.row == osk.FIELD and not kb.field_show,
                 "showFocused": kb.row == osk.FIELD and kb.field_show,
                 "row": -1 if k is None else k.row, "col": 0 if k is None else k.col,
-                "note": note, "tone": tone, "hints": self.kb_hints("Join", shift=not kb.symbols),
-                "step": self.step_text()}
+                "note": note, "tone": tone, "hints": self.kb_hints("Join", shift=not kb.symbols)}
 
     # ── joining ──
     def start_join(self, ssid, password, frm, kb=None):
@@ -1181,13 +1179,13 @@ class NetSetup:
         for k, (kind, x) in list(enumerate(items[:n]))[first:first + shown] + list(enumerate(items))[n:]:
             if kind == "later":
                 rows.append({"label": "Set up Wi-Fi later", "detail": "", "signal": -1, "lock": False,
-                             "focused": k == i, "later": True, "plain": True})
+                             "focused": k == i, "plain": True})
             elif kind == "country":
                 rows.append({"label": x[1], "detail": "", "signal": -1, "lock": False, "focused": k == i,
-                             "later": False, "plain": True})
+                             "plain": True})
             elif kind == "repick":
                 rows.append({"label": "Wi-Fi country", "detail": x.get("name") or x.get("country") or "",
-                             "signal": -1, "lock": False, "focused": k == i, "later": False, "plain": True})
+                             "signal": -1, "lock": False, "focused": k == i, "plain": True})
             else:
                 # Connected already (the card's couchmix-wifi.json, say),
                 # though not online yet: it's said, and the step goes on
@@ -1195,7 +1193,7 @@ class NetSetup:
                 here = x["in_use"] and wifi.get("connected") and wifi.get("ssid") == x["ssid"]
                 rows.append({"label": x["ssid"], "detail": "Connected" if here else "Saved" if x["saved"] else "",
                              "signal": signal_bars(x["signal"]), "lock": x["secure"], "focused": k == i,
-                             "later": False, "plain": False})
+                             "plain": False})
         net = self.net or {}
         if not self.system.up:
             status, tone = self.NO_SYSTEM, "bad"
@@ -1214,10 +1212,10 @@ class NetSetup:
         if mode == "pick":
             return {"title": "Choose your country",
                     "line": "Wi-Fi uses the channels your country allows, and no network nearby says which it is.",
-                    "rows": rows, "status": status, "tone": tone, "mode": mode,
+                    "rows": rows, "status": status, "tone": tone,
                     "more": f"{first + 1}–{min(n, first + shown)} of {n} countries" if n > shown else ""}
         return {"title": "Connect to Wi-Fi", "line": "Choose your network. You can change it later in Settings.",
-                "rows": rows, "status": status, "tone": tone, "mode": mode,
+                "rows": rows, "status": status, "tone": tone,
                 "more": f"{first + 1}–{min(n, first + shown)} of {n} networks" if n > shown else ""}
 
     # Final step: who's playing (the profile form, profile_* in console.py).
@@ -1269,4 +1267,4 @@ class NetSetup:
         else:
             line = f"The TV is showing {name}, picked automatically."
         return {"title": "Does this look right?", "line": self.safe_text(line, 300),
-                "buttons": list(self.TV_BUTTONS), "focus": self.setup_sel, "step": self.step_text()}
+                "buttons": list(self.TV_BUTTONS), "focus": self.setup_sel}

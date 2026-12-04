@@ -58,13 +58,14 @@ import threading
 import time
 import traceback
 
-from library import fetch, link_drop, urls, validate
+from library import link_drop, urls, validate
 from library.catalog_store import CatalogStore
 from library.packs import PackManager
 from runner import manifest as mf
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
+FETCH_SCOPE_LIMITS = ("-p", "CPUWeight=20", "-p", "MemoryMax=512M", "-p", "MemorySwapMax=0")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
 KILL_GRACE = 3.0
 PROFILE_MAX = 8
@@ -512,7 +513,6 @@ class Library:
                 "unplayable": None, "partial": None, "update": None,
                 "played": {},
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None,
-                "save_size": None,
                 "failures": 0, "launch_pending": False}
 
     def apply_meta(self, rec, meta):
@@ -780,8 +780,7 @@ class Library:
         if a.scope:
             unit = f"couchmix-check-{os.getpid()}-{self.seq}"
             cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
-                   "-p", f"CPUWeight={a.fetch_cpu_weight}", "-p", f"MemoryMax={a.fetch_memory_max}",
-                   "-p", "MemorySwapMax=0", "--"] + cmd
+                   *FETCH_SCOPE_LIMITS, "--"] + cmd
 
         chk = {"proc": None, "unit": unit, "cancelled": False, "background": background}
         self._update_checks[gid] = chk
@@ -1167,8 +1166,7 @@ class Library:
             return {"ok": False, "error": "link_drop_start_failed", "detail": str(e)}
         with self._link_drop_lock:
             self._link_drop_server = srv
-        token_hint = (srv.token or "")[:6]
-        return {"ok": True, **st, "token_hint": token_hint}
+        return {"ok": True, **st}
 
     def stop_link_drop(self):
         with self._link_drop_lock:
@@ -1200,7 +1198,7 @@ class Library:
             srv = self._link_drop_server
         if srv is not None and srv.active:
             st = srv.status()
-            return {"ok": True, **st, "token_hint": (srv.token or "")[:6]}
+            return {"ok": True, **st}
         return {
             "ok": True,
             "active": False,
@@ -1386,8 +1384,7 @@ class Library:
 
     def start_update(self, gid):
         rec = self.games[gid]
-        sup_game = getattr(self.sup, "game", None)
-        if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
+        if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
@@ -1440,8 +1437,7 @@ class Library:
                 # supervisor's CPUWeight=200, and a memory cap for validation.
                 unit = f"couchmix-fetch-{os.getpid()}-{self.seq}"
                 cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
-                       "-p", f"CPUWeight={a.fetch_cpu_weight}", "-p", f"MemoryMax={a.fetch_memory_max}",
-                       "-p", "MemorySwapMax=0", "--"] + cmd
+                       *FETCH_SCOPE_LIMITS, "--"] + cmd
             try:
                 os.makedirs(self.downloads, exist_ok=True)
                 log_dir = os.path.join(a.results, "downloads")
@@ -1778,17 +1774,10 @@ class Library:
             rec["memory_peak_max"] = max(rec.get("memory_peak_max") or 0, memory_peak)
         if tasks_peak:  # the most tasks it has had at once, for TasksMax
             rec["tasks_peak_max"] = max(rec.get("tasks_peak_max") or 0, tasks_peak)
-        if reason in UNPLAYABLE_REASONS:
+        if reason == "missing_library":
             self.set_unplayable(rec, reason, detail, "runner")
         self.write(rec)
         self.changed(gid)
-
-    def record_info(self, gid, save_size):
-        """The shim's I line: the save cap the game ran with."""
-        rec = self.games.get(gid)
-        if rec and rec.get("save_size") != save_size:
-            rec["save_size"] = save_size
-            self.write(rec)
 
     def set_failures(self, gid, count, pending):
         """The supervisor's failure count for the game, and whether a launch
@@ -2105,6 +2094,8 @@ class Library:
                     rec = json.load(f)
                 if not isinstance(rec, dict) or rec.get("id") != name or rec.get("state") not in GAME_STATES:
                     raise ValueError("not a record for this directory")
+                if not {"name", "added", "size", "partial", "error", "unplayable"} <= rec.keys():
+                    raise ValueError("incomplete game record")
                 url = rec.get("normalized_url")
                 if not isinstance(url, str) or urls.game_id(url) != name:
                     raise ValueError("its URL isn't this game's")
@@ -2119,9 +2110,6 @@ class Library:
                 else:
                     notes.append(("orphan", f"{name}: {e}"))
                 continue
-            # A field added since the record was written gets its default,
-            # so nothing later trips over a key an older record lacks.
-            rec = {**self.new_record(rec.get("url") or url, url, name), **rec}
             self.games[name] = rec
             before = json.dumps(rec, sort_keys=True)
             self.reconcile_one(rec, notes)
@@ -2257,19 +2245,7 @@ class Library:
                 notes.append(("runtime_now_refused", gid))
                 return
             if rec["state"] == "unplayable" and u.get("source") == "runner" and same:
-                # The runner refused this very tree, so the record knows it:
-                # it stays refused, its page saying why. Except a refusal for
-                # its format or runtime when this console has them now:
-                # adopted below, and the runner judges it on Play.
-                if u.get("reason") not in RUNTIME_REASONS:
-                    return
-                refusal = validate.runtime_refusal(
-                    inst["validation"].get("manifest"),
-                )
-                if refusal:
-                    if (u["reason"], u.get("detail")) != refusal:
-                        self.set_unplayable(rec, *refusal, "runner")
-                    return
+                return
             # An install the record doesn't know: the worker installed it
             # and the supervisor died before writing the record, or the
             # record is out of date. Only the worker writes installed.json,
@@ -2324,7 +2300,7 @@ class Library:
                 self.writer.dirty(self.downloads)
             notes.append(("cart_adopted", gid))
             return
-        if rec["state"] == "unplayable" and u.get("source") == "validation" and u.get("reason") in RUNTIME_REASONS:
+        if rec["state"] == "unplayable" and u.get("source") == "validation" and u.get("reason") in validate.RUNTIME_REASONS:
             # Refused for its format or runtime: judged again by today's,
             # so a console that gains a runtime takes its carts. Re-check the manifest when one is available.
             manifest = (rec.get("validation") or {}).get("manifest")
@@ -2344,12 +2320,4 @@ class Library:
             notes.append(("cart_missing", gid))
 
 
-# The refusals for what this console has, the cart format and the runtime
-# (validate.runtime_refusal): judged again at every start.
-RUNTIME_REASONS = validate.RUNTIME_REASONS
-# What the runner refuses a cart for: it can never run here, as it is. The
-# manifest's and the program's rules (the supervisor checks a tree again at
-# launch), and a library the program needs that the console doesn't have.
-UNPLAYABLE_REASONS = RUNTIME_REASONS + ("bad_exec", "bad_env", "bad_tree", "bad_elf", "static_binary",
-                                        "missing_library")
 CART_CHANGED = "the installed cartridge changed on disk; download it again"

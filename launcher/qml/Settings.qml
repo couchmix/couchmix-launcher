@@ -281,11 +281,10 @@ Fader {
                 color: set.panelInk("muted", r.focused)
                 stroke: 2
             }
-            // A choice's detail follows its name: "Automatic  1920 × 1080".
-            // So does the TV mode's, the one row that opens a picker.
+            // The TV mode picker shows the current mode beside its name.
             Text {
                 id: inline
-                readonly property bool mine: r.kind === "choice" || r.kind === "picker"
+                readonly property bool mine: r.kind === "picker"
                 visible: mine && text !== ""
                 x: label.width + 20 * set.u
                 anchors.verticalCenter: parent.verticalCenter

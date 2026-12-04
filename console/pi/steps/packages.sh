@@ -20,7 +20,7 @@ PKGS_RUNTIME=(
 )
 # What the console runs on. The image has these.
 PKGS_CONSOLE=(
-  curl ca-certificates rsync iproute2
+  ca-certificates rsync iproute2
   labwc xwayland wlrctl wlr-randr wlopm grim
   python3 python3-evdev python3-dbus-fast fonts-dejavu-core
   pipewire pipewire-pulse wireplumber pipewire-bin
@@ -62,7 +62,7 @@ step_packages() {
       tmp=$(mktemp)
       cat > "$tmp" <<'PREF'
 # Prefer newer Mesa (panfrost / panvk for Mali-G610) when trixie-backports is configured.
-Package: libegl-mesa0 libgbm1 libgbm-dev libgl1-mesa-dri libglapi-mesa libglx-mesa0 mesa-vulkan-drivers mesa-libgallium
+Package: libegl-mesa0 libgbm1 libgl1-mesa-dri libglapi-mesa libglx-mesa0 mesa-vulkan-drivers mesa-libgallium
 Pin: release n=trixie-backports
 Pin-Priority: 990
 PREF

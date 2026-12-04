@@ -1224,11 +1224,10 @@ class Session:
 
 
 class Prompt:
-    def __init__(self, pid, kind, address, fields, timeout):
+    def __init__(self, pid, kind, address, timeout):
         self.id = pid
         self.kind = kind
         self.address = address
-        self.fields = fields
         self.timeout = timeout
         self.deadline = time.monotonic() + timeout
         self.future = asyncio.get_running_loop().create_future()
@@ -2188,7 +2187,7 @@ class Manager:
         # us (a DualShock 4 just plugged in): give it a moment, for the name.
         dev = await self.wait_device(address, 1.0)
         self.prompt_seq += 1
-        p = Prompt(self.prompt_seq, kind, address, fields, self.args.prompt_timeout)
+        p = Prompt(self.prompt_seq, kind, address, self.args.prompt_timeout)
         self.prompts[p.id] = p
         p.event = dict(id=p.id, request=kind, address=address, name=dev.name if dev else address,
                        icon=dev.icon if dev else None, timeout=p.timeout, **fields)

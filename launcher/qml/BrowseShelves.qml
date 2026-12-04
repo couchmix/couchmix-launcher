@@ -201,10 +201,10 @@ Item {
         }
     }
     Label {
-        visible: !browse.catalog && !browse.home && !(browse.search && browse.info.editing) && browse.info.count === 0
+        visible: browse.search && !browse.info.editing && browse.info.count === 0
         x: pane.contentInset
         y: browse.cardsY + 28 * browse.u
-        text: browse.search ? "No matching games" : "No games in this collection yet"
+        text: "No matching games"
         color: Theme.muted
     }
     Item {

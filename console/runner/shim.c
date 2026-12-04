@@ -12,7 +12,6 @@
  *       H <frame> <us>        alive on a still screen: presenting nothing
  *                             but reaching an idle checkpoint, every 0.5 s
  *       S <frame> <us>        paused (the frame loop stops here)
- *       P <frame> <us>        still paused, alive: every 0.5 s
  *       R <frame> <us>        resumed
  *       D <w> <h> <us>        the size the game draws at, its presented
  *                             Vulkan swapchain or Wayland buffers,
@@ -275,7 +274,6 @@ static int pause_wanted, quitting;
 static unsigned pause_seq, active_pause_seq, done_seq;
 static int stopped;          /* threads stopped in the pause (pause_here) */
 static int pumper, resuming;
-static uint64_t pause_beat_us;
 
 /* Godot's Unix game clock is CLOCK_MONOTONIC_RAW. Keep its elapsed time
  * still while presentation is suspended. MONOTONIC and REALTIME retain
@@ -1418,7 +1416,6 @@ static void pause_here(void)
         active_pause_seq = seq;
         raw_pause_start = raw_ns();
         atomic_store(&raw_clock_state, RAW_FROZEN | (raw_pause_start - raw_pause_total));
-        pause_beat_us = now_us();
     }
     if (first) {
         pthread_mutex_unlock(&mu);
@@ -1442,11 +1439,6 @@ static void pause_here(void)
         /* SIGTERM to a paused SDL game: SDL's handler queues SDL_QUIT,
          * which the game can only see once it's let go. */
         int sdl_quit = has_event && (has_event(SDL_QUIT_EVENT) & 0xff) != 0;
-        uint64_t now = now_us();
-        if (!sdl_quit && now > pause_beat_us && now - pause_beat_us >= 500000) {
-            pause_beat_us = now;
-            beat('P', atomic_load(&frame), now);
-        }
         pthread_mutex_lock(&mu);
         pumper = 0;
         if (sdl_quit) {
@@ -3378,13 +3370,11 @@ EXPORT void *dlsym(void *handle, const char *name)
     for (size_t i = 0; i < sizeof HOOKS / sizeof HOOKS[0]; i++) {
         if (strcmp(HOOKS[i].name, name) != 0)
             continue;
-        void *fn = HOOKS[i].fn ? HOOKS[i].fn : real_dlsym(RTLD_DEFAULT, name);
-        if (!fn || fn == p)
-            return p; /* the shim's own, or not the shim's at all */
-        if (HOOKS[i].next) {
-            void *expected = NULL;
-            __atomic_compare_exchange_n(HOOKS[i].next, &expected, p, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
-        }
+        void *fn = HOOKS[i].fn;
+        if (fn == p)
+            return p;
+        void *expected = NULL;
+        __atomic_compare_exchange_n(HOOKS[i].next, &expected, p, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
         return fn;
     }
     return p;

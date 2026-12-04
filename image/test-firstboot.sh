@@ -114,7 +114,6 @@ after=$(links in_c)
 changed=$(diff <(echo "$before") <(echo "$after") | grep '^[<>]' || true)
 unexpected=$(echo "$changed" | grep -v -e '^< .*/multi-user.target.wants/couchmix-firstboot.service ' \
   -e '^< .*/sysinit.target.wants/rpi-resize.service ' \
-  -e '^< .*/basic.target.wants/armbian-resize-filesystem.service ' \
   -e '^> .*/multi-user.target.wants/ssh.service ' -e '^> /etc/systemd/system/sshd.service ' | grep . || true)
 if [ -z "$unexpected" ]; then
   echo "PASS the first boot enabled only SSH (developer mode, by default), and disabled only first-boot units: $(echo "$changed" | tr '\n' ' ')"

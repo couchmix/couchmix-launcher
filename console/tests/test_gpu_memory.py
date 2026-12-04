@@ -181,7 +181,6 @@ class SupervisorTests(unittest.TestCase):
                 label="vkcart",
                 save_dir=os.path.join(self.root, "saves", "default", "dev-vkcart"),
                 cache_dir=os.path.join(self.root, "saves", "cache"),
-                spec={"cart": "vkcart.cmx"},
                 man=man,
                 tree=os.path.join(self.root, "carts"),
             )

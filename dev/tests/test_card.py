@@ -21,7 +21,6 @@ import json
 import os
 import secrets
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -314,14 +313,6 @@ class PrepareCard(CardState):
         self.assertIn("It has no couchmix-boot.txt", out.getvalue())
         self.assertIn(card.SECRET, os.listdir(stray), "asked, and told yes")
 
-    def test_a_root_partitions_boot_folder_isnt_a_card(self):
-        """Before the COUCHMIX partition, a ROCK 5C card kept /boot in its
-        ext4 root: such a folder (marked or not) isn't looked for."""
-        root = os.path.join(self.tmp, "media", "armbi_root")
-        os.makedirs(os.path.join(root, "boot"))
-        os.rename(os.path.join(self.boot, card.MARKER), os.path.join(root, "boot", card.MARKER))
-        self.assertEqual(card.find_boot([root]), [])
-
     def test_mount_points(self):
         mounts = os.path.join(self.tmp, "mounts")
         with open(mounts, "w") as f:
@@ -432,15 +423,6 @@ class FirstRun(CardState):
         self.assertEqual(cd.read_pins(), {})
         self.assertEqual(len(card.pending()), 1)
 
-    def test_a_simulator_isnt_paired_by_a_card(self):
-        secret, _ = self.new_card()
-        f = self.fake(secret, reply2={"sim": True, "ssh_port": 2222})
-        self.responder(console(addr="127.0.0.1", port=f.port))
-        self.no_tv()
-        self.assertIn("is a simulator: the simulator was removed", self.err)
-        self.assertFalse(f.acked)
-        self.assertEqual(cd.load_consoles()["consoles"], {})
-
     def test_waits_once_for_a_new_cards_console(self):
         secret, _ = self.new_card(waited=False)
         f = self.fake(secret)
@@ -483,7 +465,6 @@ class FirstRun(CardState):
             self.target(["7"], tty=True)
         self.assertEqual(self.asked, ["Select a TV by number: "])
         self.assertIn("  2. ", self.out)
-        self.assertNotIn("simulator", self.out)
 
     def test_several_choose_one(self):
         other = "bbbbbbbbbbbb"
@@ -511,8 +492,6 @@ class FirstRun(CardState):
         self.assertEqual(self.asked, [])
 
     def test_the_only_paired_tv_becomes_the_default(self):
-        # Its default forgotten, or the old default a simulator: no look,
-        # no NO_TV, keyboard or not.
         self.remember(addrs=["127.0.0.1"], default=False)
         with mock.patch.object(cd, "discover", side_effect=AssertionError("looked")):
             t = self.target()
@@ -533,9 +512,9 @@ class FirstRun(CardState):
 
     def test_a_pairing_that_fails_says_why(self):
         self.responder(console(name="Living room", addr="127.0.0.1"))
-        refused = cd.pair_error({"ok": False, "error": "in_setup"})
+        refused = cd.pair_error({"ok": False, "error": "busy"})
         with mock.patch.object(cd, "pair_begin", side_effect=refused), \
-                self.assertRaisesRegex(cd.Fail, "The console is still in first-time setup"):
+                self.assertRaisesRegex(cd.Fail, "The console is already asking about another computer"):
             self.target([], tty=True)
 
     def test_nobody_at_the_keyboard_and_no_card_doesnt_look(self):
@@ -575,13 +554,6 @@ class FirstRun(CardState):
         self.assertEqual(self.err.count("only pairs with a computer on its own network"), 1, self.err)
         self.assertIn("It didn't pair", self.err)
         self.assertEqual(len(f.received), 1, "a refusal isn't asked again")
-
-    def test_a_console_from_before_cards_says_so(self):
-        secret, _ = self.new_card()
-        f = self.fake(secret, refuse="bad_request")
-        self.responder(console(addr="127.0.0.1", port=f.port))
-        self.no_tv()
-        self.assertIn("from before cards", self.err)
 
     def test_the_console_keeps_the_card_until_this_computer_has_remembered_it(self):
         secret, entry = self.new_card()

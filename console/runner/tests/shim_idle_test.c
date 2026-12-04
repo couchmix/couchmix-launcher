@@ -554,10 +554,10 @@ static void idle_case(const char *library, const char *mode)
     CHECK(wait_kind(&c.heartbeat, 'S', 1500, line, sizeof line), "idle loop acknowledges pause");
     double paused_at = clock_ms(CLOCK_MONOTONIC);
     /* Progress written before S may already be in the pipe. Drain it,
-     * then check that a pause heartbeat arrives without game progress. */
+     * then check for game progress during the pause. */
     while (read_line(&c.progress, 0, line, sizeof line))
         ;
-    CHECK(wait_kind(&c.heartbeat, 'P', 1500, line, sizeof line), "paused heartbeat");
+    sleep_ms(500, NULL);
     CHECK(!read_line(&c.progress, 200, line, sizeof line), "main sleep returned during pause: %s", line);
     send_byte(c.control, 'R');
     CHECK(wait_kind(&c.heartbeat, 'R', 1000, line, sizeof line), "resume heartbeat");
@@ -622,7 +622,7 @@ static void dual_thread_pause_case(const char *library)
     sleep_ms(220, NULL);
     while (read_line(&c.progress, 0, line, sizeof line))
         ;
-    int extra_s = 0, frames_during_pause = 0, got_p = 0;
+    int extra_s = 0, frames_during_pause = 0;
     double wait_until = clock_ms(CLOCK_MONOTONIC) + 750;
     while (clock_ms(CLOCK_MONOTONIC) < wait_until) {
         if (!read_line(&c.heartbeat, 100, line, sizeof line))
@@ -631,12 +631,9 @@ static void dual_thread_pause_case(const char *library)
             extra_s++;
         else if (line[0] == 'F')
             frames_during_pause++;
-        else if (line[0] == 'P')
-            got_p = 1;
     }
     CHECK(extra_s == 0, "second thread entering pause_here does not emit duplicate S: %d", extra_s);
     CHECK(frames_during_pause == 0, "render thread stopped presenting during pause: %d", frames_during_pause);
-    CHECK(got_p, "paused heartbeat emitted while both threads stopped");
     CHECK(!read_line(&c.progress, 150, line, sizeof line), "main thread stayed paused: %s", line);
 
     send_byte(c.control, 'R');
@@ -819,7 +816,7 @@ static void clock_readers_case(const char *library)
         struct clock_sample fresh = request_sample(&c, 'N');
         CHECK(fresh.raw - frozen.raw > -0.05 && fresh.raw - frozen.raw < 0.05,
               "new reader shares frozen RAW: %.6f versus %.6f", fresh.raw, frozen.raw);
-        CHECK(wait_kind(&c.heartbeat, 'P', 1500, line, sizeof line), "reader paused heartbeat %d", cycle);
+        sleep_ms(500, NULL);
         struct clock_sample late = request_sample(&c, 'I');
         struct clock_sample late_fresh = request_sample(&c, 'N');
         CHECK(late.mono - frozen.mono >= 350, "host clock advances during pause: %.3f ms",
@@ -862,7 +859,7 @@ static void epipe_case(const char *library)
     send_byte(c.control, 'S');
     CHECK(wait_kind(&c.heartbeat, 'S', 1000, line, sizeof line), "pause before supervisor disappears");
     double paused_at = clock_ms(CLOCK_MONOTONIC);
-    CHECK(wait_kind(&c.heartbeat, 'P', 1500, line, sizeof line), "measured pause before EPIPE");
+    sleep_ms(500, NULL);
     send_byte(c.control, 'R');
     CHECK(wait_kind(&c.heartbeat, 'R', 1000, line, sizeof line), "resume before EPIPE");
     double paused_ms = clock_ms(CLOCK_MONOTONIC) - paused_at;

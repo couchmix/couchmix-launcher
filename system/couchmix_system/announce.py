@@ -29,22 +29,15 @@ dbus-fast) is started again, 1 s after, then 2, 4 ... and every 60 s, and
 a failure is logged once until it's a different one or the record is out
 again, so a console without avahi keeps trying, slowly and quietly.
 
-The publisher's output is read on the service's loop when it's given the
-loop's selector (sel): registered as ("dev", fn), which the loop calls
-with the event mask. Without one, a thread reads it, and what it read is
-taken in on the loop at the next update() or wire(); changed(), if
-given, is called (on that thread, then) when there's something to take
-in, as the network's is.
+The service's selector reads the publisher's output. It dispatches the
+event mask to io(), and changed() wakes the loop to publish new state.
 """
 
 import json
 import os
-import queue
 import selectors
 import subprocess
 import sys
-import threading
-import time
 
 SERVICE_TYPE = "_couchmix._tcp"
 PORT = 7979  # devmode.PORT, the pairing listener's
@@ -69,19 +62,16 @@ class Announcer:
     """The record and its publisher. Lives on the service's loop:
     after(s, fn) its timers, log(event, **kw) its log."""
 
-    def __init__(self, log, after, publish=None, port=PORT, spawn=subprocess.Popen, clock=time.monotonic,
-                 sel=None, changed=None):
-        self.log, self.after, self.port, self.spawn, self.clock = log, after, port, spawn, clock
+    def __init__(self, log, after, sel, changed, publish=None, port=PORT, spawn=subprocess.Popen):
+        self.log, self.after, self.port, self.spawn = log, after, port, spawn
         self.publish = list(publish or PUBLISH)
         self.sel = sel
-        self.changed = changed or (lambda: None)
+        self.changed = changed
         self.want = None  # (console_id, state), as last asked
         self.proc = None
-        self.gen = 0  # one more per publisher started: what an old one's reader says is ignored
         self.started_name = None
         self.sent = None  # the TXT the publisher has
         self.buf = b""  # a line not yet ended (the selector's reading)
-        self.lines = queue.Queue()  # (gen, line | None at the end), from the reader thread
         self.last_line = None  # the publisher's last line that wasn't "published": its error, if it ends
         self.advertised = False
         self.name = self.host = self.error = None
@@ -97,7 +87,6 @@ class Announcer:
         if self.closed:
             return
         self.want = (console_id, state)
-        self.take_in()
         if self.proc is None:
             if not self.due:
                 self.start()
@@ -111,7 +100,6 @@ class Announcer:
             self.send(txt)
 
     def wire(self):
-        self.take_in()
         return {"advertised": self.advertised, "name": self.name, "host": self.host, "error": self.error}
 
     def close(self):
@@ -124,18 +112,14 @@ class Announcer:
         console_id, state = self.want
         name, txt = instance_name(console_id), record_txt(console_id, state)
         argv = [*self.publish, "--stdin", "-s", name, SERVICE_TYPE, str(self.port), *txt]
-        self.gen += 1
         self.last_line, self.buf = None, b""
         try:
             p = self.spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except OSError as e:
             return self.ended(str(e))
         self.proc, self.started_name, self.sent = p, name, txt
-        if self.sel is not None:
-            os.set_blocking(p.stdout.fileno(), False)
-            self.sel.register(p.stdout, selectors.EVENT_READ, ("dev", self.io))
-        else:
-            threading.Thread(target=self.read, args=(p.stdout, self.gen), name="announce", daemon=True).start()
+        os.set_blocking(p.stdout.fileno(), False)
+        self.sel.register(p.stdout, selectors.EVENT_READ, ("dev", self.io))
 
     def send(self, txt):
         try:
@@ -163,35 +147,6 @@ class Announcer:
             line, self.buf = self.buf.split(b"\n", 1)
             self.line(line.decode("utf-8", "replace"))
         self.buf = self.buf[-4096:]
-
-    def read(self, stdout, gen):
-        """The reader thread's: lines, then None at the end."""
-        try:
-            for raw in stdout:
-                self.lines.put((gen, raw.decode("utf-8", "replace").rstrip("\n")))
-                self.changed()
-        except (OSError, ValueError):
-            pass
-        try:
-            stdout.close()
-        except OSError:
-            pass
-        self.lines.put((gen, None))
-        self.changed()
-
-    def take_in(self):
-        """What the reader thread read, on the loop."""
-        while True:
-            try:
-                gen, line = self.lines.get_nowait()
-            except queue.Empty:
-                return
-            if gen != self.gen or self.proc is None:
-                continue  # an old publisher's
-            if line is None:
-                self.reap()
-            else:
-                self.line(line)
 
     def line(self, line):
         line = line.rstrip("\r")
@@ -238,14 +193,11 @@ class Announcer:
         p = self.proc
         if p is None:
             return
-        if self.sel is not None:
-            try:
-                self.sel.unregister(p.stdout)
-            except (KeyError, ValueError):
-                pass
-        # The reader thread closes stdout itself, at its end: closing it
-        # under a read in another thread can hang.
-        for f in (p.stdin, p.stdout) if self.sel is not None else (p.stdin,):
+        try:
+            self.sel.unregister(p.stdout)
+        except (KeyError, ValueError):
+            pass
+        for f in (p.stdin, p.stdout):
             try:
                 f.close()
             except OSError:
@@ -257,7 +209,6 @@ class Announcer:
         p = self.proc
         if p is None:
             return
-        self.gen += 1  # what its reader says from here is stale
         try:
             p.stdin.close()
         except OSError:

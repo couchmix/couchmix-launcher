@@ -402,7 +402,6 @@ class SupervisorHardeningTests(unittest.TestCase):
             "probe.cmx", None, "default", "probe",
             os.path.join(self.saves, "default", "dev-probe"),
             os.path.join(self.library, "caches", "dev-probe"),
-            {"cart": "probe.cmx", "game": None, "profile": "default"},
         )
         g.proc = types.SimpleNamespace(pid=5001, returncode=0, poll=lambda: 0)
         g.pid = 5001
@@ -512,9 +511,7 @@ class SupervisorHardeningTests(unittest.TestCase):
 
         g = self.sup.new_game(
             "rapid.cmx", None, "default", "rapid", save_dir, None,
-            {"cart": "rapid.cmx", "game": None, "profile": "default"},
         )
-        g.save_dir = save_dir
         g.saves = sup_mod.SaveWatch(save_dir, 1024)  # 1 KiB quota; slot1.dat is settled at launch!
 
         # Simulate cart writing a 10 KiB burst + symlink and exiting BEFORE the first 250ms tick!
@@ -550,9 +547,6 @@ class SupervisorHardeningTests(unittest.TestCase):
         for bad in ("", ".", "..", "../outside-cart", "a/b.cmx", "bad\x00.cmx", "linked_dir", "linked.cmx"):
             with self.subTest(bad=bad):
                 self.assertIsNone(self.sup.dev_cart_path(bad))
-                _, tree, problem = self.sup.check_dev_cart(bad)
-                self.assertIsNone(tree)
-                self.assertIsNotNone(problem)
                 launch_res = self.sup.launch(cart=bad)
                 self.assertFalse(launch_res["ok"])
 
@@ -586,7 +580,7 @@ class SupervisorHardeningTests(unittest.TestCase):
                 self.assertFalse(r["ok"])
                 self.assertEqual(r["error"], "bad_pads")
 
-        self.assertTrue(self.sup.handle(None, {"cmd": "set_pads", "pads": {0: "pad-0", "1": {"key": "pad-1"}}})["ok"])
+        self.assertTrue(self.sup.handle(None, {"cmd": "set_pads", "pads": {0: "pad-0", "1": "pad-1"}})["ok"])
         self.assertEqual(self.sup.slots, {
             "0": {"key": "pad-0", "connected": True},
             "1": {"key": "pad-1", "connected": True},
@@ -616,7 +610,7 @@ class SupervisorHardeningTests(unittest.TestCase):
         cache_dir = os.path.join(self.library, "caches", "dev-spawntree")
         os.makedirs(save_dir, exist_ok=True)
         os.makedirs(cache_dir, exist_ok=True)
-        g = self.sup.new_game("spawntree", None, "default", "spawntree", save_dir, cache_dir, {}, man, tree)
+        g = self.sup.new_game("spawntree", None, "default", "spawntree", save_dir, cache_dir, man, tree)
 
         fake_jail = mock.MagicMock()
         fake_jail.build.return_value = (["/bin/false"], ())
@@ -759,7 +753,9 @@ class SupervisorHardeningTests(unittest.TestCase):
         for path in (root, root + "/", root + "/."):
             with self.subTest(path=path):
                 self.assertEqual(sup_mod.tree_manifest(path)["exec"], ["bin/checked"])
-        self.assertEqual(cartrun.read_manifest(root).exec, ["bin/checked"])
+        Path(root, "bin").mkdir()
+        Path(root, "bin/checked").write_bytes(elf())
+        self.assertEqual(cartrun.check_tree(root).exec, ["bin/checked"])
         alias = os.path.join(game_dir, "alias")
         os.symlink(root, alias)
         with self.assertRaises(OSError):

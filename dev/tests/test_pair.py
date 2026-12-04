@@ -65,7 +65,6 @@ class FakeConsole:
         self.tv_key, self.error, self.reply2, self.for_s = tv_key, error, reply2 or {}, for_s
         self.srv = socket.create_server(("127.0.0.1", 0))
         self.port = self.srv.getsockname()[1]
-        self.allow_fields = {}
         self.shown = []        # the codes the TV showed
         self.added = []        # the keys it took
         self.received = []     # every message, in order
@@ -135,7 +134,7 @@ class FakeConsole:
                 if answer == "allow":
                     self.added.append(s["key"])
                     s["outcome"] = {"ok": True, "added": True, "user": self.user, "host": "couchmix",
-                                    "id": self.cid, "fingerprint": fingerprint(s["key"]), **self.allow_fields}
+                                    "id": self.cid, "fingerprint": fingerprint(s["key"])}
                 else:
                     s["outcome"] = {"ok": False, "error": "declined" if answer == "decline" else "expired"}
             self.cv.notify_all()
@@ -258,47 +257,6 @@ class Pair(State):
         for name in ("consoles.json", "known_hosts"):
             self.assertEqual(os.stat(os.path.join(self.state, name)).st_mode & 0o777, 0o600)
 
-    def test_a_simulator_isnt_paired(self):
-        # An older kit's simulator, shared on the LAN, says so in its replies.
-        self.con.reply2 = {"sim": True, "ssh_port": 7922}
-        rc, out, _ = self.start("--json")
-        self.assertEqual(rc, 1)
-        self.assertIn("is a simulator: the simulator was removed", json.loads(out)["error"])
-        self.assertFalse(self.there("pairing.json"))
-
-    def test_a_simulator_that_says_so_when_allowing_isnt_paired(self):
-        self.con.allow_fields = {"sim": True}
-        self.assertEqual(self.start()[0], 0)
-        rc, out, _ = self.pair("--code", self.con.code, "--json")
-        self.assertEqual(rc, 1)
-        self.assertIn("is a simulator", json.loads(out)["error"])
-        self.assertFalse(cd.read_pins())
-        self.assertFalse(self.there("consoles.json"))
-
-    def test_a_simulator_paired_by_an_older_kit_is_left_out_until_forgotten(self):
-        sim = "bbbbbbbbbbbb"
-        self.remember()
-        store = json.loads(self.read("consoles.json"))
-        store["consoles"][sim] = dict(store["consoles"][ID], name="Laptop sim", sim=True, ssh_port=7922)
-        store["default"] = sim
-        cd.write_private(cd.state_path("consoles.json"), json.dumps(store))
-        cd.SKIPPED_SIMS.clear()
-        self.addCleanup(cd.SKIPPED_SIMS.clear)
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            loaded = cd.load_consoles()
-            cd.load_consoles()
-        self.assertEqual((list(loaded["consoles"]), loaded["default"]), ([ID], None))
-        self.assertEqual(err.getvalue().count("\n"), 1, "said once")
-        self.assertIn(f"skipping Laptop sim ({sim}), a paired simulator", err.getvalue())
-        self.assertIn(f"forget {sim} removes it", err.getvalue())
-        cd.save_consoles(loaded)
-        self.assertIn(sim, json.loads(self.read("consoles.json"))["consoles"], "kept until forgotten")
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(cd.main(["forget", sim]), 0)
-        self.assertIn("forgot the simulator Laptop sim", out.getvalue())
-        self.assertEqual(list(json.loads(self.read("consoles.json"))["consoles"]), [ID])
-
     def test_invalid_pairing_ports_fail_before_key_creation_or_network_io(self):
         with mock.patch.object(cd, "pair_key", side_effect=AssertionError("prepared a key")):
             for port in ("0", "-1", "65536", "70000"):
@@ -306,13 +264,6 @@ class Pair(State):
                     rc, out, _ = self.pair("--console", "127.0.0.1", "--port", port, "--json")
                     self.assertEqual(rc, 1)
                     self.assertIn("--port must be a port between 1 and 65535", json.loads(out)["error"])
-
-    def test_invalid_simulator_flags_arent_paired(self):
-        for fields in ({"sim": 1}, {"sim": "no"}):
-            with self.subTest(fields=fields):
-                self.con.reply2 = fields
-                self.assertEqual(self.start("--json")[0], 1)
-                self.assertFalse(self.there("pairing.json"))
 
     def test_the_code_is_never_printed(self):
         rc, out, err = self.start()
@@ -416,7 +367,7 @@ class Pair(State):
         self.assertIn("--code", err)
 
     def test_the_console_says_no(self):
-        for error, said in (("busy", "already asking about another computer"), ("in_setup", "first-time setup"),
+        for error, said in (("busy", "already asking about another computer"),
                             ("slow_down", "wait a moment"), ("not_on", "Developer mode is off"),
                             ("no_host_key", "no SSH host key"), ("bad_key", "didn't take that key"),
                             ("\x1b[2Jodd", "the console said '[2Jodd'")):
@@ -454,8 +405,7 @@ class Pair(State):
         self.assertIn("private key", err)
         rc, _, err = self.pair("--console", "127.0.0.1", "--key", os.path.join(self.tmp, "none.pub"))
         self.assertIn("can't read", err)
-        with mock.patch.object(cd, "DEFAULT_KEYS", (os.path.join(self.tmp, "nope.pub"), self.pub)):
-            rc, out, err = self.pair("--console", "127.0.0.1", "--port", str(self.con.port))
+        rc, out, err = self.pair("--console", "127.0.0.1", "--port", str(self.con.port), "--key", self.pub)
         self.assertEqual(rc, 0, err)
         self.assertEqual(json.loads(self.read("pairing.json"))["key"], self.priv)
         os.unlink(self.priv)  # the private half in an agent only: ssh -i takes the .pub

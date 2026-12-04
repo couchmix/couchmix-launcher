@@ -14,7 +14,6 @@ sfdisk -d "$IMG"
 if [ "$(part_label)" = gpt ]; then
   sgdisk -v "$IMG"
 fi
-nparts=$(part_count)
 cpart=$(card_part)
 card_dir=
 card_partuuid=
@@ -32,28 +31,16 @@ if [ -n "$cpart" ]; then
   boot_dir=/mnt/root/boot
   card_dir=/mnt/card
   df -h /mnt/root /mnt/card
-elif [ "$nparts" -ge 2 ]; then
+else
   read -r s n < <(part 2)
   loop root "$s" "$n" -r
   read -r s n < <(part 1)
   loop boot "$s" "$n" -r
   mkdir -p /mnt/root /mnt/boot
   mnt -o ro,noload "$root" /mnt/root
-  boot_fs=$(blkid -s TYPE -o value "$boot" 2> /dev/null || true)
-  if [ "$boot_fs" = ext4 ] || [ "$boot_fs" = ext3 ] || [ "$boot_fs" = ext2 ]; then
-    mnt -o ro,noload "$boot" /mnt/boot
-  else
-    mnt -o ro "$boot" /mnt/boot
-  fi
+  mnt -t vfat -o ro "$boot" /mnt/boot
   boot_dir=/mnt/boot
   df -h /mnt/root /mnt/boot
-else
-  read -r s n < <(part 1)
-  loop root "$s" "$n" -r
-  mkdir -p /mnt/root
-  mnt -o ro,noload "$root" /mnt/root
-  boot_dir=/mnt/root/boot
-  df -h /mnt/root
 fi
 # For running the image's ldd and python3 in a chroot; nothing in it is
 # written (the mounts go over its directories).

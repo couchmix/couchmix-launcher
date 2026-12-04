@@ -125,25 +125,6 @@ mod.main()
         self.assertEqual(len(replies), 2, "one accepted request and one refused concurrent request")
         self.assertEqual(len(self.starts()), 1)
 
-    def test_dev_session_cleanup_matches_only_its_launch(self):
-        self.dev_cart()
-        old, new = "a" * 32, "b" * 32
-        gate = self.hold()
-        mark = self.c.mark()
-        self.c.call("launch", cart="probe.cmx", dev_session=old)
-        self.entered()
-        self.assertTrue(self.c.call("quit_dev_session", dev_session=old)["cancelled"])
-        self.assertEqual(self.ended(mark)["reason"], "cancelled")
-        gate.unlink()
-        mark = self.c.mark()
-        reply = self.c.call("launch", cart="probe.cmx", dev_session=new)
-        self.assertTrue(reply["ok"], reply)
-        self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="running"), self.c.msgs[mark:])
-        self.assertFalse(self.c.call("quit_dev_session", dev_session=old)["stopping"])
-        self.assertEqual(self.c.call("status")["state"], "running")
-        self.assertTrue(self.c.call("quit_dev_session", dev_session=new)["stopping"])
-        self.assertEqual(self.ended(mark)["reason"], "quit")
-
     def test_cancel_detaches_a_blocked_worker_and_it_cannot_affect_a_new_launch(self):
         self.dev_cart(data=cart(files=[("payload/version", b"old")]))
         gate = self.hold()

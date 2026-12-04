@@ -1,7 +1,7 @@
 """Native project, pairing and terminal behavior that can be checked offline."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import errno
 import hashlib
 import io
@@ -97,7 +97,6 @@ class NativeCLI(unittest.TestCase):
         self.assertIn("next: couchmix dev", created.stdout)
         cfg = json.loads((project / "couchmix-dev.json").read_text())
         self.assertEqual(cfg["cart"], "build/cart")
-        self.assertNotIn("toolchain", cfg)
         agents_text = (project / "AGENTS.md").read_text()
         self.assertFalse((project / "CLAUDE.md").exists())
         steps = ("run\n", "input --pad", "screenshot -o", "check --json\n", "find --json", "pair --console")
@@ -197,35 +196,6 @@ class NativeCLI(unittest.TestCase):
         with self.assertRaisesRegex(artifacts.urllib.error.URLError, "non-HTTPS"):
             handler.redirect_request(req, None, 302, "Found", {}, "http://example.com/b")
 
-    def test_completion_silent_and_forget_by_name_with_paired_simulator(self):
-        config = self.root / "couchmix-dev"
-        config.mkdir()
-        store = config / "consoles.json"
-        store.write_text(json.dumps({
-            "default": "111111111111",
-            "consoles": {
-                "111111111111": {"name": "Old Sim", "user": "couch", "addrs": ["127.0.0.1"], "port": 7979, "sim": True},
-                "222222222222": {"name": "Living Room", "user": "couchmix", "addrs": ["192.168.1.5"], "port": 7979},
-            },
-        }))
-        self.cli.SKIPPED_SIMS.clear()
-        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)):
-            out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                self.cli.main(["completion", "--consoles"])
-            self.assertEqual(err.getvalue(), "", "tab completion must not warn on stderr")
-            self.assertIn("222222222222", out.getvalue())
-            self.assertNotIn("111111111111", out.getvalue())
-            out = io.StringIO()
-            with redirect_stdout(out):
-                self.cli.main(["forget", "old sim"])
-            self.assertIn("forgot the simulator Old Sim", out.getvalue())
-            # Saving consoles afterward must not resurrect the forgotten simulator.
-            loaded = self.cli.load_consoles(quiet=True)
-            self.cli.save_consoles(loaded)
-            raw = json.loads(store.read_text())
-            self.assertNotIn("111111111111", raw["consoles"])
-
     def test_check_runtime_does_not_swallow_dev_quit_when_agent_closed(self):
         agent = Mock(closed=False, poll_keys=lambda: None)
 
@@ -273,7 +243,7 @@ class NativeCLI(unittest.TestCase):
                                                  cwd=self.root, text=True)
                 for word in ("couchmix", "uninstall", "bundle-from", "static", "board", "2GB", "4GB"):
                     self.assertIn(word, script)
-                for hidden in ("--seconds", "--template", "--toolchain"):
+                for hidden in ("--seconds", "--template"):
                     self.assertNotIn(hidden, script)
 
     def test_grouped_help_and_first_dev_hint(self):
@@ -282,8 +252,6 @@ class NativeCLI(unittest.TestCase):
         help_text = output.getvalue()
         for heading in ("Develop", "Playtest & inspect on the TV", "Pair a TV & publish"):
             self.assertIn(heading, help_text)
-        for gone in ("  up ", "  down ", "  doctor ", "--target", "simulator"):
-            self.assertNotIn(gone, help_text)
         self.assertIn("upgrade", help_text)
         self.assertIn("uninstall", help_text)
         self.assertIn("  new ", help_text)
@@ -336,7 +304,7 @@ class NativeCLI(unittest.TestCase):
         with patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
                 patch.object(cli, "discover", side_effect=AssertionError("looked for a TV")):
             from argparse import Namespace
-            self.assertIsInstance(cli.make_target(Namespace(target="console", console="devbox"), {}), cli.Console)
+            self.assertIsInstance(cli.make_target(Namespace(console="devbox"), {}), cli.Console)
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
     def test_first_pair_creates_its_own_key_and_recovers_missing_public_file(self):
@@ -581,7 +549,7 @@ class NativeCLI(unittest.TestCase):
         portable.parent.mkdir()
         subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", portable], check=True)
         env = dict(os.environ, HOME=str(self.root / "home"), XDG_DATA_HOME="", XDG_CONFIG_HOME="",
-                   XDG_CACHE_HOME="", XDG_STATE_HOME="", MSB_HOME="")
+                   XDG_STATE_HOME="")
         (self.root / "home").mkdir()
         res = subprocess.run([sys.executable, "-I", portable, "uninstall", "--yes"], cwd=self.root,
                              env=env, capture_output=True, text=True)
@@ -620,8 +588,7 @@ class NativeCLI(unittest.TestCase):
         wrapper.write_text(f"#!/bin/sh\nCOUCHMIX_APP='{app}'\nexec python3 -I \"$COUCHMIX_APP\" \"$@\"\n")
         wrapper.chmod(0o755)
 
-        cache_dir = home / ".cache/couchmix"
-        readonly_dir = cache_dir / "microsandbox/readonly"
+        readonly_dir = install_dir / "runtime/readonly"
         readonly_dir.mkdir(parents=True)
         readonly_file = readonly_dir / "runtime.bin"
         readonly_file.write_text("/* locked */")
@@ -630,7 +597,7 @@ class NativeCLI(unittest.TestCase):
         self.addCleanup(lambda: readonly_dir.exists() and readonly_dir.chmod(0o755))
 
         # Mode-000 unreadable nested directory must also be removed cleanly (no os.open TypeError on 3.12+).
-        unreadable_dir = cache_dir / "microsandbox/unreadable"
+        unreadable_dir = install_dir / "runtime/unreadable"
         unreadable_nested = unreadable_dir / "nested"
         unreadable_nested.mkdir(parents=True)
         (unreadable_nested / "locked.o").write_text("obj")
@@ -668,17 +635,9 @@ class NativeCLI(unittest.TestCase):
         zshrc_link = home / ".zshrc"
         zshrc_link.symlink_to(real_zshrc)
 
-        # Kits up to 0.1.x cached msb under COUCHMIX_CACHE_DIR. Uninstall no
-        # longer reads it, so a folder it points at stays as it is.
-        custom_cache = self.root / "custom-kit-cache"
-        custom_msb = custom_cache / "microsandbox" / ("1" * 64)
-        custom_msb.mkdir(parents=True)
-        (custom_msb / "msb").touch()
-
         env = {
             "HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
-            "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "", "ZDOTDIR": "",
-            "COUCHMIX_CACHE_DIR": str(custom_cache), "MSB_HOME": str(home / ".microsandbox"),
+            "XDG_STATE_HOME": "", "ZDOTDIR": "",
         }
         fake_tty = Mock(isatty=Mock(return_value=True))
         with patch.dict(os.environ, env), patch.object(self.cli, "ARCHIVE", str(app)), \
@@ -701,8 +660,6 @@ class NativeCLI(unittest.TestCase):
 
         self.assertFalse(wrapper.exists())
         self.assertFalse(install_dir.exists())
-        self.assertFalse(cache_dir.exists())
-        self.assertTrue((custom_msb / "msb").is_file())
         self.assertFalse(config_dir.exists())
         self.assertFalse((home / ".local/state/couchmix").exists())
         self.assertFalse(fish_file.exists())
@@ -712,7 +669,7 @@ class NativeCLI(unittest.TestCase):
         self.assertEqual(real_zshrc.read_bytes(), zshrc_before)
 
     @unittest.skipUnless(os.name == "posix", "POSIX safety checks")
-    def test_uninstall_preserves_foreign_wrapper_and_ignores_custom_cache(self):
+    def test_uninstall_preserves_foreign_wrapper(self):
         from kit import uninstall as kit_uninstall
         home = self.root / "home"
         app = home / ".local/share/couchmix/couchmix.pyz"
@@ -723,53 +680,13 @@ class NativeCLI(unittest.TestCase):
         foreign.parent.mkdir(parents=True)
         foreign.write_text("#!/bin/sh\necho not couchmix\n")
         with patch.dict(os.environ, HOME=str(home), XDG_DATA_HOME="", XDG_CONFIG_HOME="",
-                        XDG_CACHE_HOME="", XDG_STATE_HOME="", COUCHMIX_CACHE_DIR=str(home),
-                        MSB_HOME=str(home / ".microsandbox")):
+                        XDG_STATE_HOME=""):
             plan = kit_uninstall.plan_uninstall(app)
             self.assertIsNone(plan.wrapper)
-            self.assertEqual(plan.cache_dirs, [])
             kit_uninstall.execute_uninstall(plan)
         self.assertTrue(foreign.is_file())
         self.assertTrue(home.is_dir())
         self.assertFalse(app.parent.exists())
-
-    @unittest.skipUnless(os.name == "posix", "POSIX cache layout")
-    def test_uninstall_leaves_old_simulator_state_with_a_note(self):
-        from kit import uninstall as kit_uninstall
-        home = self.root / "home"
-        app = home / ".local/share/couchmix/couchmix.pyz"
-        app.parent.mkdir(parents=True)
-        with zipfile.ZipFile(app, "w") as archive:
-            archive.writestr("kit/version.txt", "1.0.0")
-        cache_dir = home / ".cache/couchmix"
-        (cache_dir / "microsandbox/deadbeef").mkdir(parents=True)
-        (cache_dir / "microsandbox/deadbeef/msb").touch(mode=0o755)
-        msb_home = home / ".microsandbox"
-        (msb_home / "db").mkdir(parents=True)
-
-        env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "", "XDG_CACHE_HOME": "",
-               "XDG_STATE_HOME": "", "MSB_HOME": str(msb_home)}
-        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
-                patch.object(subprocess, "run", side_effect=AssertionError("ran a tool")):
-            plan = kit_uninstall.plan_uninstall(app)
-            self.assertEqual(plan.cache_dirs, [cache_dir])
-            text = kit_uninstall.format_plan(plan)
-            self.assertNotIn("Simulator", text)
-            self.assertIn(f"Note:             {msb_home} (microsandbox", text)
-
-            # A simulator an older kit left running can hold its cached msb
-            # open (Windows won't delete it): warn, and finish the rest.
-            real_rmtree = kit_uninstall._rmtree
-
-            def busy_cache(path):
-                if kit_uninstall._same_path(path, cache_dir):
-                    raise PermissionError("in use")
-                return real_rmtree(path)
-            with patch.object(kit_uninstall, "_rmtree", side_effect=busy_cache):
-                result = kit_uninstall.execute_uninstall(plan)
-        self.assertEqual(result.warnings, [f"Could not remove cache {cache_dir}: in use"])
-        self.assertFalse(app.parent.exists())
-        self.assertTrue((msb_home / "db").is_dir())
 
     def test_uninstall_windows_path_and_deferred_self_delete(self):
         from kit import uninstall as kit_uninstall
@@ -779,9 +696,6 @@ class NativeCLI(unittest.TestCase):
         install_dir.mkdir(parents=True)
         with zipfile.ZipFile(app, "w") as archive:
             archive.writestr("kit/version.txt", "1.0.0")
-        cache_dir = localappdata / "Couchmix/Cache"
-        (cache_dir / "microsandbox").mkdir(parents=True)
-        (cache_dir / "microsandbox/msb.exe").touch()
         (install_dir / "build-locks").mkdir()
         (install_dir / "build-locks/lock").touch()
         config_dir = self.root / "home/.config/couchmix-dev"
@@ -814,7 +728,6 @@ class NativeCLI(unittest.TestCase):
             "LOCALAPPDATA": str(localappdata),
             "XDG_CONFIG_HOME": "",
             "XDG_STATE_HOME": "",
-            "MSB_HOME": str(self.root / "missing-msb"),
             "SystemRoot": str(self.root / "Windows"),
         }
         with patch.dict(os.environ, env), patch.object(sys, "platform", "win32"), \
@@ -829,7 +742,6 @@ class NativeCLI(unittest.TestCase):
         self.assertTrue(result.removed_path)
         self.assertEqual(reg_state["Path"], ("%USERPROFILE%\\bin", 2))
         fake_user32.SendMessageTimeoutW.assert_called_once()
-        self.assertFalse(cache_dir.exists())
         self.assertFalse((install_dir / "build-locks").exists())
         self.assertFalse(config_dir.exists())
         # install_dir itself is handed to the detached PowerShell helper, never interpolated into the script.
@@ -866,8 +778,7 @@ class NativeCLI(unittest.TestCase):
         zshrc.write_bytes(b"# zsh\n\n" + kit_uninstall.PROFILE_PATH_LINE.encode("ascii") + b"\n")
 
         env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
-               "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "", "ZDOTDIR": "",
-               "MSB_HOME": str(home / ".microsandbox")}
+               "XDG_STATE_HOME": "", "ZDOTDIR": ""}
         with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"):
             plan = kit_uninstall.plan_uninstall(app)
             self.assertEqual(plan.wrapper, wrapper_link)

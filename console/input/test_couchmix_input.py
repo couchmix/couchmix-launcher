@@ -555,7 +555,7 @@ class FakeSupervisor:
         if cmd == "status":
             r.update(state=self.state, slots=self.slots, later_slots=self.later)
         elif cmd == "set_pads" and msg.get("later"):
-            self.later = msg["pads"]
+            self.later = {s: {"key": k, "connected": True} for s, k in msg["pads"].items()}
         elif cmd == "set_pads":
             self.slots = {s: {"key": k, "connected": True} for s, k in msg["pads"].items()}
             self.later = None
@@ -567,7 +567,7 @@ class FakeSupervisor:
 
     def set_state(self, state):
         if state == "idle" and self.later is not None:
-            self.slots = {s: {"key": k, "connected": True} for s, k in self.later.items()}
+            self.slots = self.later
             self.later = None
         self.state = state
         self.send({"event": "state", "state": state, "cart": "x.cmx", "game": None})
@@ -890,7 +890,8 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual((r["ok"], r["later"]), (True, True))
             self.assertEqual(sorted(shown), [0, 1], "each pad's LEDs show its new number")
             self.until(lambda: self.sup.later)
-            self.assertEqual(self.sup.later, {"0": "pad-b", "1": "pad-a"}, "kept for after the game")
+            self.assertEqual(self.sup.later, {"0": {"key": "pad-b", "connected": True},
+                                              "1": {"key": "pad-a", "connected": True}}, "kept for after the game")
             self.assertEqual([c["pads"] for c in self.sup.sent("set_pads") if not c.get("later")][-1],
                              {"0": "pad-a", "1": "pad-b"}, "the game's numbering isn't touched")
             self.assertEqual({p["key"]: p["slot"] for p in self.ui.events("pads")[-1]["pads"]},
@@ -1164,7 +1165,7 @@ class ServiceTest(unittest.TestCase):
             self.svc.send_states(time.monotonic())
         if p.state_due:  # the trailing one is a timer
             self.svc.pumped = time.monotonic() + 60
-            self.assertAlmostEqual(self.svc.timers(time.monotonic()), p.state_sent + ci.TEST_EVERY_S)
+            self.assertAlmostEqual(self.svc.timers(), p.state_sent + ci.TEST_EVERY_S)
             self.svc.pumped = time.monotonic()
         self.until(lambda: self.states()[-1]["axes"]["lx"] == 20000)
         sent = self.states()[n - 1:]

@@ -55,7 +55,7 @@ else
     sed -i 's/^ENABLED=.*/ENABLED=false/' /etc/default/armbian-ramlog
   fi
   systemctl disable armbian-firstrun.service armbian-firstrun-config.service \
-    armbian-ramlog.service rsetup-config-firstboot.service 2> /dev/null || true
+    armbian-ramlog.service 2> /dev/null || true
   systemctl mask armbian-firstrun.service armbian-ramlog.service
   old_user=$(awk -F: '$3 == 1000 { print $1 }' /etc/passwd)
   if [ -n "$old_user" ] && [ "$old_user" != "$CM_USER" ]; then
@@ -65,7 +65,7 @@ else
     useradd -m -u 1000 -s /bin/bash "$CM_USER"
   fi
   usermod -p '!' -s /bin/bash "$CM_USER"
-  rm -f /etc/sudoers.d/radxa /etc/sudoers.d/90-armbian-user
+  rm -f /etc/sudoers.d/90-armbian-user
 fi
 # No sudo: the steps below run as root here, and on the console root work
 # goes through polkit, a capability or a narrow root helper. Developer mode's

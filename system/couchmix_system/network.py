@@ -550,8 +550,7 @@ class Network:
             here = next((n for n in nets if n["in_use"]), None)
             wifi.update(connected=wifi["state"].startswith("connected"), ssid=up["ssid"] if up else None,
                         uuid=up["uuid"] if up else None, signal=here["signal"] if here else None,
-                        security=here["security"] if here else None,
-                        enabled=wifi["state"] not in ("unavailable", "unmanaged"))
+                        security=here["security"] if here else None)
             del wifi["connection"]
         # Ethernet shows only when it's plugged in.
         eth = eth if eth and eth["state"] not in ("unavailable", "unmanaged") else None

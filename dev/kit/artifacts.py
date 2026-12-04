@@ -26,10 +26,6 @@ _REAL_URLOPEN = urllib.request.urlopen
 _HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
 
 
-class _StreamFailed(OSError):
-    """The subprocess producing this stream could not run to completion."""
-
-
 def _stderr_tail(errors):
     end = errors.seek(0, os.SEEK_END)
     errors.seek(max(0, end - 8192))
@@ -37,13 +33,13 @@ def _stderr_tail(errors):
 
 
 @contextmanager
-def _command_stream(command, stdin, description):
+def _command_stream(command, description):
     # A file drains stderr even when a consumer is blocked reading stdout.
     with tempfile.TemporaryFile() as errors:
         try:
-            process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, stderr=errors)
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
         except OSError as error:
-            raise _StreamFailed(f"{description}: {error}") from error
+            raise OSError(f"{description}: {error}") from error
         with process as child:
             try:
                 with child.stdout as stream:
@@ -56,7 +52,7 @@ def _command_stream(command, stdin, description):
                 raise
             if code:
                 detail = _stderr_tail(errors)
-                raise _StreamFailed(f"{description} with exit code {code}\n{detail}".rstrip())
+                raise OSError(f"{description} with exit code {code}\n{detail}".rstrip())
 
 
 def _system_curl():
@@ -96,5 +92,5 @@ def _release_stream(url):
     command = [curl, "-q", "--fail", "--silent", "--show-error", "--location",
                "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "60",
                "--speed-limit", "1", "--speed-time", "60", url]
-    with _command_stream(command, subprocess.DEVNULL, "HTTPS download failed (curl)") as stream:
+    with _command_stream(command, "HTTPS download failed (curl)") as stream:
         yield stream

@@ -19,11 +19,10 @@ import json
 import os
 import pwd
 import select
-import stat
 import threading
 import time
 
-from runner import manifest, pack, wayland
+from runner import wayland
 
 try:
     import seccomp
@@ -124,81 +123,6 @@ CLONE_NEWUSER = 0x10000000
 TIOCSTI = 0x5412
 TIOCLINUX = 0x541C
 FALLOC_FL_KEEP_SIZE = 0x01
-
-
-def _open_in_tree(root, rel, what):
-    """An O_RDONLY fd on root/rel, refusing a symlink anywhere on the way."""
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        parts = rel.split("/")
-        for part in parts[:-1]:
-            try:
-                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            except OSError:
-                raise manifest.Refused("bad_exec", f"{what} isn't in the cart") from None
-            os.close(fd)
-            fd = nfd
-        try:
-            return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-        except OSError:
-            raise manifest.Refused("bad_exec", f"{what} isn't in the cart") from None
-    finally:
-        os.close(fd)
-
-
-def check_program(root, man):
-    """The tree's program checked as the validator does: a regular file in
-    the tree (no symlink on the way), a dynamically linked aarch64 ELF
-    with the console's loader and 16 KiB-aligned segments, and every
-    lib/*.so* an aarch64 library aligned the same way."""
-    man.check_files((rel, os.path.getsize(full)) for rel, full, _ in pack.entries(root))
-    what = f"the program {man.exec[0]}"
-    pfd = _open_in_tree(root, man.exec[0], what)
-    try:
-        st = os.fstat(pfd)
-        if not stat.S_ISREG(st.st_mode):
-            raise manifest.Refused("bad_exec", f"{what} isn't a file")
-        info = manifest.elf_info(lambda off, n: os.pread(pfd, n, off), st.st_size, what)
-    finally:
-        os.close(pfd)
-    manifest.check_interp(info, what)
-    check_bundled_libs(root, man)
-    return {"runtime": man.runtime, "exec": man.exec, "bytes": st.st_size, **info}
-
-
-def check_bundled_libs(root, man):
-    """Every lib/*.so* a native cart bundles, checked with
-    manifest.check_shared_lib: aarch64, aligned for 16 KiB pages. lib/ and
-    what's in it are regular files and directories, no symlink."""
-    lib_root = os.path.join(root, "lib")
-    try:
-        st_lib = os.lstat(lib_root)
-    except FileNotFoundError:
-        return
-    if stat.S_ISLNK(st_lib.st_mode) or not stat.S_ISDIR(st_lib.st_mode):
-        raise manifest.Refused("bad_tree", "lib isn't a directory")
-    for dirpath, dirnames, filenames in os.walk(lib_root, followlinks=False):
-        for d in list(dirnames):
-            full_d = os.path.join(dirpath, d)
-            if os.path.islink(full_d):
-                rel_d = os.path.relpath(full_d, root).replace(os.sep, "/")
-                raise manifest.Refused("bad_tree", f"{rel_d} is a symlink")
-        dirnames.sort()
-        for fn in sorted(filenames):
-            full = os.path.join(dirpath, fn)
-            rel = os.path.relpath(full, root).replace(os.sep, "/")
-            st = os.lstat(full)
-            if stat.S_ISLNK(st.st_mode):
-                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
-            if not stat.S_ISREG(st.st_mode):
-                raise manifest.Refused("bad_tree", f"{rel} isn't a regular file")
-            if rel != man.exec[0] and manifest.is_bundled_lib(rel):
-                fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-                try:
-                    manifest.check_shared_lib(lambda off, n, _fd=fd: os.pread(_fd, n, off),
-                                              os.fstat(fd).st_size, f"the library {rel}")
-                finally:
-                    os.close(fd)
 
 
 def find_shim(environ=None):

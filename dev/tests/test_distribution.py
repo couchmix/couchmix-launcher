@@ -118,7 +118,7 @@ class Distribution(unittest.TestCase):
         blocked = threading.Event()
         staged = distribution._stage
         thread = threading.Thread(target=lambda: dev_project.build(profile="dev", tick=blocked.set))
-        def build(project, bundle_from, tick, build_profile, command):
+        def build(project, bundle_from, tick, build_profile):
             profile.write_text(build_profile)
             return True, "", 0
         def stage(*args):

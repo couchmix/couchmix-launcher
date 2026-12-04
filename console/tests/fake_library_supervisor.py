@@ -491,7 +491,7 @@ class Fake:
         if g:
             self.mine(g)["last_played"] = time.time()
             self.mine(g)["save"] = {"state": "saved", "last_saved": time.time(), "bytes": 4096}
-            self.broadcast({"event": "saved", "game": gid, "cart": gid, "frame": None})
+            self.broadcast({"event": "saved", "game": gid, "cart": gid})
         detail = None
         if g and g.get("_launch") == "save_too_large":
             # Its saves outgrew its manifest's save space: the supervisor
@@ -672,11 +672,12 @@ class Fake:
         if cmd == "remove":
             if gid in self.cancels:
                 self.cancels[gid].set()
-            if (g.get("save") or {}).get("state") == "saved":
+            saved = (g.get("save") or {}).get("state") == "saved"
+            if saved:
                 self.kept_saves[gid] = g["save"]
             del self.games[gid]
             self.changed()
-            return {"ok": True}
+            return {"ok": True, "save_kept": saved}
         if cmd == "clear_save":
             self.mine(g)["save"] = {"state": "cleared"}
             self.changed()

@@ -15,16 +15,16 @@ Fader {
     readonly property var info: backend.devmode
     readonly property var rows: info.rows || []
     readonly property var buttons: info.buttons || []
-    readonly property var status: info.status || ({})
-    readonly property bool hasStatus: (status.text || "") !== ""
+    readonly property string status: info.status || ""
+    readonly property bool hasStatus: status !== ""
     readonly property bool hasCommand: (info.command || "") !== ""
-    readonly property bool turning: status.icon === "busy" && dev.active && root.live
+    readonly property bool turning: hasStatus && dev.active && root.live
     readonly property string track: "M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16z"
     readonly property string arcPath: "M12 4a8 8 0 0 1 8 8"
 
     // On a raised panel: muted, and coral as fitted against it.
     function ink(tone) {
-        return tone === "coral" || tone === "bad" ? Theme.coralOnPanel : tone === "muted" ? Theme.muted : Theme.text
+        return tone === "coral" ? Theme.coralOnPanel : tone === "muted" ? Theme.muted : Theme.text
     }
 
     TaskPane {
@@ -101,9 +101,9 @@ Fader {
             }
         }
 
-        Item { width: 1; height: 24 * dev.u; visible: dev.hasCommand && (dev.hasStatus || dev.rows.length > 0) }
+        Item { width: 1; height: 24 * dev.u; visible: dev.hasCommand && dev.rows.length > 0 }
 
-        // How something went: on its way, done, or not.
+        // Turning developer mode on or off.
         Rectangle {
             objectName: "devStatus"
             visible: dev.hasStatus
@@ -120,14 +120,12 @@ Fader {
                 height: width
                 Icon {
                     anchors.fill: parent
-                    visible: dev.status.icon === "busy"
                     path: dev.track
                     color: Theme.raised2
                     stroke: 2.2
                 }
                 Icon {
                     anchors.fill: parent
-                    visible: dev.status.icon === "busy"
                     path: dev.arcPath
                     color: Theme.muted
                     stroke: 2.2
@@ -140,46 +138,23 @@ Fader {
                         onRunningChanged: backend.anim("devmode", running)
                     }
                 }
-                Icon {
-                    anchors.fill: parent
-                    visible: dev.status.icon === "check" || dev.status.icon === "bad"
-                    path: dev.status.icon === "bad" ? Theme.icons.bad : Theme.icons.check
-                    color: dev.status.icon === "bad" ? Theme.coralOnPanel : Theme.text
-                    stroke: 2
-                }
             }
-            Column {
+            Text {
                 id: words
+                objectName: "devStatusText"
                 x: mark.x + mark.width + 20 * dev.u
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - x - 32 * dev.u
-                Text {
-                    objectName: "devStatusText"
-                    width: parent.width
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                    text: dev.status.text || ""
-                    color: dev.ink(dev.status.tone === "busy" ? "muted" : dev.status.tone)
-                    font.family: Theme.sans
-                    font.weight: Theme.semibold
-                    font.pixelSize: 30 * dev.u
-                    lineHeight: 1.2
-                }
-                Text {
-                    visible: text !== ""
-                    width: parent.width
-                    elide: Text.ElideMiddle
-                    textFormat: Text.PlainText
-                    text: dev.status.detail || ""
-                    color: Theme.muted
-                    font.family: Theme.sans
-                    font.weight: Theme.medium
-                    font.pixelSize: 26 * dev.u
-                }
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: dev.status
+                color: Theme.muted
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 30 * dev.u
+                lineHeight: 1.2
             }
         }
-
-        Item { width: 1; height: 24 * dev.u; visible: dev.hasStatus && dev.rows.length > 0 }
 
         // What's on, as Settings' rows: 72 px, 2 px of ground between them.
         Item {
@@ -261,7 +236,7 @@ Fader {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: dev.info.note || ""
-                color: dev.info.tone === "bad" ? Theme.coral : Theme.muted
+                color: Theme.coral
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 28 * dev.u

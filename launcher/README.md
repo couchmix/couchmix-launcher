@@ -210,11 +210,9 @@ installed. The Developer mode screen, laid out as the pairing screen:
   screen's spinner.
 - **On:** "Ready. On a computer on this network, run:" and
   `couchmix pair`, big; SSH (`couchmix@couchmix.local`), the keys, how
-  the last pairing went, and System access: "On, from the card" (or "On,
-  kept from before the update", a console that had sudo from developer
-  mode before system access was its own), or "Off: couchmix prepare-card
-  --system", the command that gets it; Done, and Turn off, which asks
-  first, on Cancel, and says system access goes too.
+  the last pairing went, and System access ("On, from the card" or
+  "Off: couchmix prepare-card --system"). Turn off asks for confirmation,
+  with Cancel focused, and says system access goes too.
 - **Set up by setup.sh** (the dev Pi, or a console whose user is in the
   sudo group): "On, set up by setup.sh", and no Turn off, as before
   (couchmix-system says system access is on there). Computers pair with

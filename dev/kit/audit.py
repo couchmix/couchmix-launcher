@@ -57,7 +57,7 @@ def _same_contents(left, right):
         return not b.read(1)
 
 
-def audit_tree(path, *, manifest_path=None, bundle_from=()):
+def audit_tree(path, *, bundle_from=()):
     """Validate every shipped ELF and collect its transitive dependencies.
 
     For DT_NEEDED entries outside couchmix-1, explicit bundle directories
@@ -67,7 +67,7 @@ def audit_tree(path, *, manifest_path=None, bundle_from=()):
     from runner import manifest, pack
     root = Path(path)
     entries = pack.entries(root)
-    cart = pack.check(root, manifest_path=manifest_path)
+    cart = pack.check(root)
     program = _elf(root / cart.program, program=True)
     libraries = {rel: Path(full) for rel, full, _ in entries if manifest.is_bundled_lib(rel)}
     present = {Path(rel).name: full for rel, full in libraries.items() if Path(rel).parent == Path("lib")}

@@ -26,7 +26,7 @@ class AuditAndArtifacts(unittest.TestCase):
     def test_stream_diagnostics_and_cancellation(self):
         command = [sys.executable, "-c", "import sys; print('missing dylib', file=sys.stderr); sys.exit(1)"]
         with self.assertRaisesRegex(OSError, "exit code 1\nmissing dylib"), \
-                artifacts._command_stream(command, subprocess.DEVNULL, "download failed") as stream:
+                artifacts._command_stream(command, "download failed") as stream:
             self.assertEqual(stream.read(), b"")
 
         command = [sys.executable, "-c",
@@ -39,7 +39,7 @@ class AuditAndArtifacts(unittest.TestCase):
             return children[-1]
 
         with mock.patch.object(subprocess, "Popen", side_effect=observe), self.assertRaises(KeyboardInterrupt):
-            with artifacts._command_stream(command, subprocess.DEVNULL, "test download") as stream:
+            with artifacts._command_stream(command, "test download") as stream:
                 self.assertEqual(stream.readline().strip(), b"ready")
                 raise KeyboardInterrupt
         self.assertNotIn(children[0].returncode, (None, 0))

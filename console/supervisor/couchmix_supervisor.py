@@ -55,15 +55,6 @@ Commands (client -> supervisor):
                                        a plain set_pads.
   {"cmd": "home", "t": <monotonic>}    pause the game and raise the launcher
   {"cmd": "resume", "t": <monotonic>}  raise the game and continue it
-  {"cmd": "quit_dev_session", "dev_session": "<32 hex digits>"}
-                                       quit only the game tagged with this
-                                       session by its dev-cart launch request;
-                                       stopping: false if it was replaced.
-  {"cmd": "reset_dev_save", "launch_id": ...}
-                                       quit that active dev cart, keep its final
-                                       save in a numbered backup and restart it.
-                                       dev_save_reset with the original launch_id
-                                       reports the result after save sync.
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
                                        after --quit-grace, or later for a load
                                        under way (see Hangs) -> {within_s: the
@@ -183,7 +174,7 @@ Events (supervisor -> every client):
                                        dev-cart validation/unpacking progress
   {"event": "display_loss_pause", "cart": ..., "game": ..., "disconnected_s": ...}
                                        running game auto-paused on DRM display loss
-  {"event": "saved", "game": ..., "cart": ..., "frame": null}   a change in the
+  {"event": "saved", "game": ..., "cart": ...}   a change in the
       game's save directory has settled
   {"event": "game_pid", "cart": ..., "pid": ..., "unit": ..., ...}
                                        the game's pids, once it has started
@@ -685,8 +676,8 @@ def panthor_kernel_bytes(pid, proc_root="/proc"):
 
 def heartbeat_deadline(s):
     seconds = float(s)
-    if not math.isfinite(seconds) or seconds < 2e-9 or seconds * 1e9 >= 1 << 64:
-        raise argparse.ArgumentTypeError("heartbeat deadline must fit two or more uint64 nanoseconds")
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("heartbeat deadline must be positive and finite")
     return seconds
 
 
@@ -834,15 +825,12 @@ class Game:
     start(): until then (a launch waiting for its pads) proc is None, and
     nothing but a kill's reason is sent its way."""
 
-    def __init__(self, cart, log_path, frames_path, game_id=None, save_path=None, spec=None,
+    def __init__(self, cart, log_path, frames_path, game_id=None, save_path=None,
                  frames_max=16 << 20, profile=None, man=None, tree=None, stem=None, cache_path=None):
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
         self.profile = profile      # the profile it was launched for: its save, playtime and plays
-        self.spec = spec or {}      # launch()'s arguments, for the launch after its preparation
         self.save_path = save_path
-        self.reset_save_on_quit = False
-        self.dev_session_ended = False
         self.cache_path = cache_path  # its shader cache, the jail's /var/cache/mesa
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.stem = stem  # its run's files in runs/, <stem>.log and .frames
@@ -895,7 +883,7 @@ class Game:
         self.drawn_us = None
         self.drawn_written = None
         self.drawn_logged = 0.0
-        # The last sign of life from between frames (F, H, S, R or P), from
+        # The last sign of life from between frames (F, H, S or R), from
         # which --load-deadline counts; when a pause's SIGSTOP fallback began; when the
         # game was sent SIGTERM.
         self.frame_beat = None
@@ -930,7 +918,6 @@ class Game:
         self.game_pid = None
         self.game_start_ticks = None
         self.jail_start_ticks = None
-        self.save_dir = None
         self.saves = None  # SaveWatch
         self.save_thread = None  # watch_saves'; joined before terminated
         self.sync_thread = None  # sync_loop's, which syncs the saves; joined before terminated too
@@ -1009,19 +996,16 @@ class Supervisor:
         self.vram_budget = resolve_vram_budget(getattr(args, "vram_budget", "auto"), self.mem_max)
         if self.thread_sampler.identity.get("gpu_render_error"):
             self.events.write("gpu_render_error", detail=self.thread_sampler.identity["gpu_render_error"])
-        self.max_cart = parse_bytes(args.max_cart_bytes) if args.max_cart_bytes else validate.CAPS["cart_bytes"]
         max_entry = parse_bytes(args.max_entry_bytes) if args.max_entry_bytes else validate.CAPS["entry_bytes"]
         # One set of caps for every check of a cart: the download's, a cart
         # adopted after a crash, a dev cart.
-        self.caps = {**validate.CAPS, "cart_bytes": self.max_cart, "entry_bytes": max_entry}
+        self.caps = {**validate.CAPS, "entry_bytes": max_entry}
         args.download_reserve = (parse_bytes(args.download_reserve)
                                  if isinstance(args.download_reserve, str) else args.download_reserve)
-        if args.dev_trees is None:
-            args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
+        self.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
         self.library = store.Library(self)
-        self.dev_checks = {}  # dev cart path -> (source stat identity, validation, unpacked tree)
         self.dev_prepares = {}  # dev cart name -> active background prepare_dev_cart state
-        dev_install.set_retirement(args.dev_trees, self.retire_dev_install,
+        dev_install.set_retirement(self.dev_trees, self.retire_dev_install,
                                    lambda **fields: self.events.write("dev_install_retirement", **fields))
         # Wakes the serve loop when a client has output waiting.
         self.stopping = False
@@ -1277,25 +1261,6 @@ class Supervisor:
                 covers[c] = cover
         return covers
 
-    def check_dev_cart(self, cart, path=None):
-        """Read a prepared archive's cached validation and installed tree."""
-        info = {"bytes": None}
-        if path is None:
-            path = self.dev_cart_path(cart)
-        if path is None:
-            return info, None, ("bad_tree", f"{cart!r}: invalid dev cart")
-        key = self.dev_cart_key(path)
-        cached = self.dev_checks.get(path)
-        if cached and cached[0] == key:
-            res, tree = cached[1], cached[2]
-        else:
-            raise RuntimeError("uncached dev cart must be prepared off the supervisor loop")
-        info = {"bytes": res["size"], "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
-        if not res["ok"]:
-            reason = self._dev_refusal_reason(res["reason"])
-            return info, None, (reason, res["detail"])
-        return info, tree, None
-
     @staticmethod
     def dev_cart_key(path, manifest_path=None):
         return dev_install.source_key(path, manifest_path=manifest_path)
@@ -1320,9 +1285,9 @@ class Supervisor:
 
     def remove_dev_preparations(self, paths, recovery_paths):
         dev_install.remove_preparations(paths)
-        dev_install.retire_pending(self.args.dev_trees, recover=True, recovery_paths=recovery_paths)
+        dev_install.retire_pending(self.dev_trees, recover=True, recovery_paths=recovery_paths)
 
-    def new_game(self, key, gid, profile, label, save_dir, cache_dir, spec, man=None, tree=None):
+    def new_game(self, key, gid, profile, label, save_dir, cache_dir, man=None, tree=None):
         self.display_lost_since = None
         self.display_resumed_at = None
         self.launch_seq += 1
@@ -1330,7 +1295,7 @@ class Supervisor:
         stem = f"{self.launch_seq:06d}-{label}"
         return Game(key, os.path.join(self.run_dir, stem + ".log"),
                     os.path.join(self.run_dir, stem + ".frames"), game_id=gid, save_path=save_dir,
-                    cache_path=cache_dir, spec=spec, frames_max=self.frames_max,
+                    cache_path=cache_dir, frames_max=self.frames_max,
                     profile=profile, man=man, tree=tree, stem=stem)
 
     @staticmethod
@@ -1422,7 +1387,7 @@ class Supervisor:
         cart, conn, cancel = prep["cart"], prep["conn"], prep["cancel"]
         started = time.monotonic()
         deadline = started + DEV_PREPARE_SECONDS
-        borrower = dev_install.Borrower(self.args.dev_trees)
+        borrower = dev_install.Borrower(self.dev_trees)
         promoted = False
         final_key = None
         last_report = {}
@@ -1463,7 +1428,7 @@ class Supervisor:
                 if not prep["plan_only"]:
                     stack.callback(dev_install.remove_preparations, [stage])
                 delta = dev_delta.prepare(
-                    stack, self.args.dev_trees, target_path, stage, expected_sha256, self.caps,
+                    stack, self.dev_trees, target_path, stage, expected_sha256, self.caps,
                     self.args.download_reserve, borrower, progress, prep["plan_only"])
                 if prep["plan_only"]:
                     finish({"ok": True, "missing": delta})
@@ -1488,7 +1453,7 @@ class Supervisor:
                     if expected_size is not None and source_key[2] != expected_size:
                         finish({"ok": True, "ready": False, "need_upload": True})
                         return
-                    rec = dev_install.locator_record(self.args.dev_trees, target_path)
+                    rec = dev_install.locator_record(self.dev_trees, target_path)
                     if rec is not None and rec["source"] == list(source_key):
                         if rec["sha256"] != expected_sha256:
                             finish({"ok": True, "ready": False, "need_upload": True})
@@ -1511,7 +1476,7 @@ class Supervisor:
                         operation()
 
                 res, tree = dev_install.prepare(
-                    self.args.dev_trees, target_path, source_key, self.caps,
+                    self.dev_trees, target_path, source_key, self.caps,
                     self.args.download_reserve, progress, publish, report,
                     borrower=borrower, can_replace=self._can_replace_dev_install,
                     expected_sha256=expected_sha256)
@@ -1545,7 +1510,7 @@ class Supervisor:
                     return final_key
 
                 res, tree = dev_install.prepare(
-                    self.args.dev_trees, staged_path, staged_key, self.caps,
+                    self.dev_trees, staged_path, staged_key, self.caps,
                     self.args.download_reserve, progress, publish, report,
                     borrower=borrower, target_path=target_path, promote=promote,
                     rollback=self._rollback_dev_promote,
@@ -1568,7 +1533,6 @@ class Supervisor:
                     return
                 if self.dev_cart_key(target_path) != final_key:
                     raise OSError("the cart changed while it was being prepared; push it again")
-                self.dev_checks[target_path] = (final_key, res, tree)
                 self.dev_build(cart)
                 if promoted:
                     self.broadcast({"event": "carts_changed"})
@@ -1610,7 +1574,7 @@ class Supervisor:
         in fsync. Late workers can only remove their own staging directory.
         """
         deadline = game.prepare_deadline
-        borrower = dev_install.Borrower(self.args.dev_trees)
+        borrower = dev_install.Borrower(self.dev_trees)
 
         def progress(*_):
             if game.prepare_cancel.is_set():
@@ -1647,7 +1611,7 @@ class Supervisor:
                 )
 
             res, tree = dev_install.prepare(
-                self.args.dev_trees, path, source_key, self.caps,
+                self.dev_trees, path, source_key, self.caps,
                 self.args.download_reserve, progress, publish, report,
                 borrower=borrower, can_replace=self._can_replace_dev_install)
             progress()
@@ -1660,8 +1624,7 @@ class Supervisor:
                     return
                 if self.dev_cart_key(path) != source_key:
                     raise OSError("the cart changed while it was being prepared; launch it again")
-                self.dev_checks[path] = (source_key, res, tree)
-                r = self.launch(**game.spec, preparing=game)
+                r = self.launch(cart=game.cart, profile=game.profile, preparing=game, prepared=(res, tree))
                 if r is not None and not r.get("ok"):
                     if not r.get("reason"):
                         self.reject(game.cart, None, r.get("error", "internal_error"),
@@ -1699,7 +1662,7 @@ class Supervisor:
             return rec, None, problem
         return rec, {"bytes": rec["size"]}, None
 
-    def precheck_limits(self, key, info):
+    def precheck_limits(self, key):
         """The checks that depend on this supervisor's history."""
         if self.failures.get(key, 0) >= self.args.max_failures:
             return ("repeated_failures",
@@ -1715,7 +1678,7 @@ class Supervisor:
         return {"ok": False, "reason": reason, "detail": detail}
 
     def launch(self, cart=None, game=None, profile=None, conn=None,
-               preparing=None, dev_session=None):
+               preparing=None, prepared=None):
         """profile: the active one's, but for a dev cart's launch after its
         preparation, which is the game's. A launch that waits for its pads (pads_wait) says
         launching and returns None: conn, the client that asked, is answered
@@ -1740,7 +1703,6 @@ class Supervisor:
                 save_dir = self.game_save_dir(game, profile)
                 cache_dir = self.library.cache_dir(game)
                 label = game
-                problem = problem or self.precheck_limits(key, info)
             else:
                 path = self.dev_cart_path(cart)
                 if path is None:
@@ -1750,16 +1712,12 @@ class Supervisor:
                 save_dir = os.path.join(self.library.profile_dir(profile), f"dev-{label}")
                 cache_dir = self.library.dev_cache_dir(label)
                 self.dev_build(cart)
-                try:
-                    source_key = self.dev_cart_key(path)
-                except OSError as e:
-                    return self.reject(key, None, "manifest_damaged", f"{cart}: {e}")
-                cached = self.dev_checks.get(path) if preparing is not None else None
-                if not cached or cached[0] != source_key:
-                    if preparing is not None:
-                        return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
-                    spec = {"cart": cart, "game": None, "profile": profile, "dev_session": dev_session}
-                    g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir, spec)
+                if preparing is None:
+                    try:
+                        source_key = self.dev_cart_key(path)
+                    except OSError as e:
+                        return self.reject(key, None, "manifest_damaged", f"{cart}: {e}")
+                    g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir)
                     g.preparing = True
                     g.prepare_deadline = time.monotonic() + DEV_PREPARE_SECONDS
                     self.set_state("launching")
@@ -1768,8 +1726,10 @@ class Supervisor:
                     g.prepare_thread.start()
                     return {"ok": True, "pid": None, "unit": None, "preparing": True,
                             "prepare_within_s": DEV_PREPARE_SECONDS}
-                info, tree, problem = self.check_dev_cart(cart, path)
-                problem = problem or self.precheck_limits(key, info)
+                res, tree = prepared
+                info = {"bytes": res["size"], "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
+                problem = None if res["ok"] else (self._dev_refusal_reason(res["reason"]), res["detail"])
+            problem = problem or self.precheck_limits(key)
             man = None
             if not problem:
                 try:
@@ -1786,8 +1746,7 @@ class Supervisor:
             if save_dir is not None:
                 os.makedirs(save_dir, exist_ok=True)
 
-            spec = {"cart": cart, "game": game, "profile": profile, "dev_session": dev_session}
-            g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, spec, man, tree)
+            g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
             wait = self.pads_wait()
             if not wait:
@@ -1934,7 +1893,7 @@ class Supervisor:
         jail_kwargs = {
             "heartbeat_fd": w,
             "control_fd": ctl_r,
-            "fullscreen": "--fullscreen" in self.args.runner_arg,
+            "fullscreen": self.args.fullscreen,
             "environ": env,
             "extra_env": extra_env,
             "bwrap": self.args.bwrap,
@@ -1968,7 +1927,7 @@ class Supervisor:
                    "-p", f"MemoryMax={self.mem_max}",
                    "-p", "MemorySwapMax=0",
                    "-p", f"TasksMax={self.args.tasks_max}",
-                   "-p", f"CPUWeight={self.args.game_cpu_weight}",
+                   "-p", "CPUWeight=50",
                    # A stale scope's stop (reap_stale): SIGTERM, then
                    # SIGKILL this long after, not systemd's 90 s.
                    "-p", f"TimeoutStopSec={max(1, round(self.args.quit_grace))}s",
@@ -2005,7 +1964,7 @@ class Supervisor:
         if oom_adj != 0:
             set_oom_score_adj(proc.pid, oom_adj, getattr(self, "proc_root", "/proc"))
         g.start(proc, r, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
-        g.jail, g.ctl_w, g.save_dir = j, ctl_w, save_dir
+        g.jail, g.ctl_w = j, ctl_w
         self.thread_sampler.watch(g)
         g.saves = None if save_dir is None else SaveWatch(save_dir, man.save_max)
         self.write_pidfile()
@@ -2140,8 +2099,7 @@ class Supervisor:
             with self.lock:
                 if saved:
                     self.events.write("saved", cart=game.cart, game=game.game_id, bytes=game.saves.total)
-                    self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id,
-                                    "id": game.game_id, "frame": None})
+                    self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id})
                 if over and self.game is game and not game.kill_reason:
                     if gone:
                         game.kill_reason, game.kill_detail = "save_too_large", over
@@ -2176,12 +2134,12 @@ class Supervisor:
     def clean_over_quota_saves(self, game):
         """Remove uncommitted over-quota save bursts while keeping settled
         within-quota saves intact. Never follows symlinks."""
-        if not game.save_dir or not game.saves:
+        if not game.save_path or not game.saves:
             return
         settled = {}
         keep_dirs = set()
         for entry in game.saves.reported or ():
-            rel = os.path.relpath(entry[0], game.save_dir)
+            rel = os.path.relpath(entry[0], game.save_path)
             if rel == "." or rel.startswith(".."):
                 continue
             settled[rel] = entry[1:]
@@ -2231,7 +2189,7 @@ class Supervisor:
                 os.close(dfd)
 
         try:
-            root_fd = os.open(game.save_dir, dir_flags)
+            root_fd = os.open(game.save_path, dir_flags)
         except OSError:
             return
         walk_clean(root_fd, "")
@@ -2241,7 +2199,7 @@ class Supervisor:
             for sz, rel in modified:
                 if remaining_bytes <= game.saves.max_bytes:
                     break
-                if self._unlink_save_rel_nofollow(game.save_dir, rel, dir_flags):
+                if self._unlink_save_rel_nofollow(game.save_path, rel, dir_flags):
                     remaining_bytes -= sz
                     removed += 1
         if removed:
@@ -2533,9 +2491,6 @@ class Supervisor:
         # The launcher clears its window on this, while it's still in
         # front: the game's window is about to cover it.
         self.broadcast({"event": "loaded", "cart": game.cart, "game": game.game_id})
-        if game.game_id:
-            with self.lock:
-                self.library.record_info(game.game_id, save_size)
 
     def drawn_line(self, game, width, height, us):
         """The shim's D line: the size of the game's buffers, which a 4K TV
@@ -2796,8 +2751,7 @@ class Supervisor:
         why, and what came after is in the detail. Not over an OOM kill,
         the player's quit or cancel, or the runner's refusal of the cart.
         -> (reason, detail, what it would have been)."""
-        if (not game.tasks_refused or reason in ("tasks_max", "oom", "quit", "cancelled")
-                or reason in store.UNPLAYABLE_REASONS):
+        if not game.tasks_refused or reason in ("tasks_max", "oom", "quit", "cancelled", "missing_library"):
             return reason, detail, None
         return ("tasks_max", f"{self.tasks_detail(game)}; then {reason}" + (f" ({detail})" if detail else ""),
                 reason)
@@ -2948,7 +2902,7 @@ class Supervisor:
             # isn't a failure to count: it's unplayable, with the reason.
             # Nor is a jail bwrap couldn't build: that's the console's
             # trouble, and the same game plays once it's put right.
-            unplayable = reason in store.UNPLAYABLE_REASONS
+            unplayable = reason == "missing_library"
             if normal and game.first_frame is not None:
                 self.failures.pop(game.cart, None)  # a launch that worked
             elif (not normal and not unplayable
@@ -2987,37 +2941,10 @@ class Supervisor:
             if game.game_id is None and not self.library.closing:
                 threading.Thread(
                     target=dev_install.retire_pending,
-                    args=(self.args.dev_trees,),
+                    args=(self.dev_trees,),
                     daemon=True,
                 ).start()
             self.back_to_idle()
-
-            if game.reset_save_on_quit:
-                self.finish_dev_save_reset(game, normal and rc == 0)
-
-    def finish_dev_save_reset(self, game, normal):
-        """Only this launch's own save, after its exit, while newer launches
-        still wait on the supervisor lock. Keep the previous save as Clear Save does."""
-        result = {"ok": False, "error": "The game did not finish saving cleanly."}
-        if (normal and not self.stopping and not self.library.closing
-                and not any(t and t.is_alive() for t in (game.save_thread, game.sync_thread))
-                and (game.saves is None or game.saves.reported == game.saves.synced)):
-            try:
-                backup = self.library.move_save_aside(game.save_path)
-                result = {"ok": True, "had_save": backup is not None}
-            except OSError as error:
-                self.events.write("dev_save_reset_failed", cart=game.cart, detail=str(error))
-                result = {"ok": False, "error": "Could not move the game's save aside."}
-            if result["ok"] and self.library.active == game.profile and not game.dev_session_ended:
-                try:
-                    launch = self.launch(cart=game.cart, profile=game.profile,
-                                         dev_session=game.spec.get("dev_session"))
-                except OSError as error:
-                    self.events.write("dev_save_restart_failed", cart=game.cart, detail=str(error))
-                    launch = {"ok": False}
-                if launch is not None and not launch.get("ok"):
-                    result.update(ok=False, error="Save reset. The game could not restart.")
-        self.broadcast({"event": "dev_save_reset", "launch_id": game.launch_id, **result})
 
     def back_to_idle(self):
         """No game, and none coming: the library's again. Under the lock."""
@@ -3320,8 +3247,7 @@ class Supervisor:
                 "sample_status": "observer_failed",
                 "sampler_error": str(error)[:160],
             }
-        return {"diagnostics": captured,
-                "threads": captured.get("threads") if captured else None}
+        return {"diagnostics": captured}
 
     def close_window(self, game):
         """A quit (Close game, a cancel) for a game with no
@@ -3681,13 +3607,11 @@ class Supervisor:
             # bwrap's pid, its unit, the game's pid, the jail's first
             # process, and their start_ticks (see write_pidfile).
             with open(self.pidfile()) as pf:
-                f = pf.read().split()
-            pid = int(f[0])
-            game_pid = int(f[2]) if len(f) > 2 else 0
-            jail_pid = int(f[3]) if len(f) > 3 else 0
-            pid_ticks = int(f[4]) if len(f) > 4 else 0
-            game_ticks = int(f[5]) if len(f) > 5 else 0
-            jail_ticks = int(f[6]) if len(f) > 6 else 0
+                wrapper, _, game, jail, wrapper_start, game_start, jail_start = pf.read().split()
+            pid, game_pid, jail_pid = int(wrapper), int(game), int(jail)
+            pid_ticks, game_ticks, jail_ticks = int(wrapper_start), int(game_start), int(jail_start)
+            if pid <= 0 or min(game_pid, jail_pid, pid_ticks, game_ticks, jail_ticks) < 0:
+                raise ValueError("invalid pidfile")
 
             pgrp_ok = not self._pgrp_reused(pid, pid_ticks)
             game_ok = self._stale_pid_alive(game_pid, game_ticks) if game_pid else False
@@ -3758,17 +3682,9 @@ class Supervisor:
             slot_key = str(idx)
             if slot_key in slots:
                 return None, f"duplicate slot key: {k!r}"
-            if isinstance(v, str):
-                if not v or "\0" in v or len(v) > 256:
-                    return None, "pad key must be a non-empty string"
-                slots[slot_key] = {"key": v, "connected": True}
-            elif isinstance(v, dict):
-                pkey = v.get("key")
-                if not isinstance(pkey, str) or not pkey or "\0" in pkey or len(pkey) > 256:
-                    return None, "pad key must be a non-empty string"
-                slots[slot_key] = {"key": pkey, "connected": bool(v.get("connected", True))}
-            else:
-                return None, "pad entry must be a key string or object"
+            if not isinstance(v, str) or not v or "\0" in v or len(v) > 256:
+                return None, "pad key must be a non-empty string"
+            slots[slot_key] = {"key": v, "connected": True}
         return slots, None
 
     # ── main loop ──
@@ -3800,12 +3716,7 @@ class Supervisor:
                 staged_delta=msg.get("staged_delta"),
             )
         if cmd == "launch":
-            session = msg.get("dev_session")
-            if session is not None and (msg.get("game") or not isinstance(session, str)
-                                        or not re.fullmatch(r"[0-9a-f]{32}", session)):
-                return {"ok": False, "error": "invalid dev session"}
-            return self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
-                               dev_session=session)
+            return self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn)
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
@@ -3820,25 +3731,8 @@ class Supervisor:
             return self.home(msg.get("t"))
         if cmd == "resume":
             return self.resume(msg.get("t"))
-        if cmd == "reset_dev_save":
-            g = self.game
-            if (self.state not in ("running", "paused") or not g or g.game_id is not None
-                    or g.launch_id != msg.get("launch_id") or g.kill_reason or g.closed
-                    or g.exited.is_set() or g.reset_save_on_quit or self.library.closing):
-                return {"ok": False, "error": "An active dev cart is required."}
-            g.reset_save_on_quit = True
-            return self.quit()
         if cmd == "quit":
             return self.quit()
-        if cmd == "quit_dev_session":
-            # Check ownership and quit under one lock. Another terminal can
-            # relaunch even the same cart before its previous session exits.
-            with self.lock:
-                g = self.game
-                if not g or not msg.get("dev_session") or g.spec.get("dev_session") != msg["dev_session"]:
-                    return {"ok": True, "stopping": False}
-                g.dev_session_ended = True
-                return {**self.quit(), "stopping": True}
         if cmd == "hold_raise":
             return self.hold_raise()
         if cmd == "cleared":
@@ -3854,7 +3748,7 @@ class Supervisor:
             return {
                 "ok": True,
                 "state": self.state,
-                "dev_delta_max_bytes": self.max_cart,
+                "dev_delta_max_bytes": self.caps["cart_bytes"],
                 "cart": g.cart if g else None,
                 "game": g.game_id if g else None,
                 "pid": g.pid if g else None,
@@ -3924,13 +3818,13 @@ class Supervisor:
             self.reap_stale()
             # Restore all three source names before recovery tickets can retire
             # the prior install or a client can play a partially promoted cart.
-            dev_install.recover_publications(self.args.dev_trees, self.args.carts)
+            dev_install.recover_publications(self.dev_trees, self.args.carts)
             # Snapshot before accepting commands, so no current preparation can
             # enter this list. Cleaning a crashed worker's large tree stays off
             # the loop just like cleaning a retired tree after a successful swap.
-            stale = dev_install.stale_preparations(self.args.dev_trees, carts_dir=self.args.carts)
-            recoveries = dev_install.retirement_snapshot(self.args.dev_trees)
-            if stale or os.path.isdir(self.args.dev_trees):
+            stale = dev_install.stale_preparations(self.dev_trees, carts_dir=self.args.carts)
+            recoveries = dev_install.retirement_snapshot(self.dev_trees)
+            if stale or os.path.isdir(self.dev_trees):
                 threading.Thread(target=self.remove_dev_preparations, args=(stale, recoveries), daemon=True).start()
             with self.lock:
                 self.library.reap_stale_worker()
@@ -4091,17 +3985,12 @@ def arg_parser():
     p.add_argument("--profiles", default=None,
                    help="the profiles and the active one (default: profiles.json beside --saves)")
     p.add_argument("--fetch-python", default=sys.executable or "python3")
-    p.add_argument("--fetch-cpu-weight", type=int, default=20)
-    p.add_argument("--fetch-memory-max", default="512M")
     p.add_argument("--download-stall", type=float, default=30.0,
                    help="seconds without progress (DNS included) before a download gives up")
     p.add_argument("--download-reserve", default="256M",
                    help="free space a download must leave for saves and logs")
     p.add_argument("--bwrap", default="bwrap", help="bubblewrap, which builds each game's jail")
-    p.add_argument("--dev-trees", default=None,
-                   help="where dev carts are unpacked to run (default: dev-trees beside --carts)")
-    p.add_argument("--runner-arg", action="append", default=[], choices=["--fullscreen"],
-                   help="--runner-arg=--fullscreen: games' SDL2 windows fullscreen")
+    p.add_argument("--fullscreen", action="store_true", help="make SDL game windows fullscreen")
     p.add_argument("--dev-backtraces", action="store_true",
                    help="symbolize developer carts' crashes (no game id) for couchmix dev")
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")
@@ -4126,16 +4015,12 @@ def arg_parser():
     p.add_argument("--oom-score-adj", type=int, default=300,
                    help="oom_score_adj written to /proc/<pid>/oom_score_adj for game processes (0 leaves "
                         "unchanged)")
-    p.add_argument("--max-cart-bytes", default=None,
-                   help="the largest cart to download or launch (default: the validator's, "
-                        f"{validate.CAPS['cart_bytes'] >> 30}G)")
     p.add_argument("--max-entry-bytes", default=None,
                    help="the largest file in a cart (default: the validator's, "
                         f"{validate.CAPS['entry_bytes'] >> 20}M)")
     p.add_argument("--tasks-max", type=int, default=64,
                    help="each game scope's TasksMax, bwrap and its jail included: room for several "
                         "times what a game uses")
-    p.add_argument("--game-cpu-weight", type=int, default=50)
     p.add_argument("--heartbeat-deadline", type=heartbeat_deadline, default=2.0)
     p.add_argument("--launch-deadline", type=float, default=15.0)
     p.add_argument("--quit-grace", type=float, default=3.0)

@@ -215,8 +215,7 @@ int main(int argc, char **argv)
           "fading out: %g .. %g", stream[0], stream[127]);
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 2 && stream[0] == 0.0f, "muted: the game's callback isn't called");
-    l = line(1500);
-    CHECK(strncmp(l, "P 4 ", 4) == 0, "alive while paused %s", l);
+    usleep(250000);
     CHECK(stub_pumps > 0, "events pumped while paused");
 
     write(ctl, "R", 1);
@@ -247,8 +246,6 @@ int main(int argc, char **argv)
     pthread_create(&t, NULL, poll_thread, NULL);
     l = line(1000);
     CHECK(strncmp(l, "S 4 ", 4) == 0, "paused in the pump: %s", l);
-    l = line(1500);
-    CHECK(strncmp(l, "P 4 ", 4) == 0, "alive while paused: %s", l);
     write(ctl, "R", 1);
     pthread_join(t, NULL);
     l = line(1000);
@@ -312,7 +309,7 @@ int main(int argc, char **argv)
     write(ctl, "Q", 1);
     pthread_join(t, NULL);
     l = line(300);
-    CHECK(l[0] == 0 || l[0] == 'P', "no R after a quit: %s", l);
+    CHECK(l[0] == 0, "no R after a quit: %s", l);
     /* Its sound let go silent: the game's callback called (it may wait for
      * its sound to drain), nothing heard behind the Home menu. */
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);

@@ -182,6 +182,9 @@ class Driver:
             os.makedirs(self.shots, exist_ok=True)
             img.save(os.path.join(self.shots, name + ".png"))
 
+    def shelf_index(self):
+        return self.backend.views["home"]["browse"]["rows"][0]["index"]
+
     def shelf_cards(self):
         return self.backend.views["home"]["browse"]["rows"][0]["cards"]
 

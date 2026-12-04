@@ -147,7 +147,7 @@ def theme(mode, pal=GRAPHITE):
 
     return {"light": light, "ground": ground, "accent": fill, "onAccent": on_accent,
             "ring": ring, "raised": raised, "raised2": raised2, "text": text, "muted": muted, "sky": sky,
-            "focusTint": focus_tint, "coral": coral, "mutedOnFocus": muted_on_focus, "coralOnPanel": coral_on_panel,
+            "focusTint": focus_tint, "coral": coral, "focusDetail": muted_on_focus, "coralOnPanel": coral_on_panel,
             "scrim": alpha(pal["dark"], 0.18 if light else 0.40)}
 
 
@@ -166,4 +166,4 @@ def room_theme(scene):
     # The two bright fills take dark ink even when the surrounding room is dark.
     ink = THEMES["light"] if scene in BRIGHT_FOCUS_TINTS else palette
     return {**palette, "scene": scene, "focusTint": BRIGHT_FOCUS_TINTS.get(scene, palette["focusTint"]),
-            "focusText": ink["text"], "focusDetail": ink["mutedOnFocus"], "focusWarning": ink["coralOnPanel"]}
+            "focusText": ink["text"], "focusDetail": ink["focusDetail"], "focusWarning": ink["coralOnPanel"]}

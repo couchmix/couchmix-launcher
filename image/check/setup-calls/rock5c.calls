@@ -1,5 +1,5 @@
 sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
-sudo apt-get -o DPkg::Lock::Timeout=600 install -y -qq --no-install-recommends curl ca-certificates rsync iproute2 labwc xwayland wlrctl wlr-randr wlopm grim python3 python3-evdev python3-dbus-fast fonts-dejavu-core pipewire pipewire-pulse wireplumber pipewire-bin bluez bubblewrap python3-seccomp binutils libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0 libsdl3-0 libsdl3-image0 libsdl3-ttf0 libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers libgl1 libopengl0 libglu1-mesa libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0 libxkbcommon0 libx11-6 libxext6 libxi6 libgles1 firmware-misc-nonfree gdisk cloud-guest-utils dosfstools network-manager avahi-daemon libnss-mdns iw sudo polkitd make gcc libc6-dev
+sudo apt-get -o DPkg::Lock::Timeout=600 install -y -qq --no-install-recommends ca-certificates rsync iproute2 labwc xwayland wlrctl wlr-randr wlopm grim python3 python3-evdev python3-dbus-fast fonts-dejavu-core pipewire pipewire-pulse wireplumber pipewire-bin bluez bubblewrap python3-seccomp binutils libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0 libsdl3-0 libsdl3-image0 libsdl3-ttf0 libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers libgl1 libopengl0 libglu1-mesa libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0 libxkbcommon0 libx11-6 libxext6 libxi6 libgles1 firmware-misc-nonfree gdisk cloud-guest-utils dosfstools network-manager avahi-daemon libnss-mdns iw sudo polkitd make gcc libc6-dev
 sudo install -D -m 644 ~/couchmix-console/pi/boot/couchmix-no-hdmi-cec.dtbo /boot/overlay-user/couchmix-no-hdmi-cec.dtbo <3c661cb6c19a>
 sudo install -D -m 644 ~/couchmix-console/pi/boot/getty-tty1.conf /etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf <df2015e88029>
 sudo install -m 644 TMP /etc/systemd/system/systemd-user-sessions.service <aee43dadd6e2>
@@ -40,7 +40,7 @@ systemctl --user try-restart wireplumber.service pipewire-pulse.service
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-network.rules <0b59ed6e4d57>
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-timedate.rules <ad3e20e1d2d7>
 sudo sh ~/couchmix-system/root/install.sh couchmix <a6efff3b7a15>
-sudo sh ~/couchmix-system/devmode/install.sh couchmix --setup-sh <876b3fbe0f03>
+sudo sh ~/couchmix-system/devmode/install.sh couchmix --setup-sh <1697007e1f1f>
 sudo install -o root -g root -m 644 TMP /etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf <76f970ee4c20>
 sudo nmcli general reload conf
 gcc -O2 -Wall -Wextra -o TMP ~/couchmix-console/bt/couchmix_lsto.c

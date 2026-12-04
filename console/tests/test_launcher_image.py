@@ -97,6 +97,14 @@ class LauncherPackages(unittest.TestCase):
             package = "qml6-module-" + mod.lower().replace(".", "-")
             self.assertIn(package, have, f"{path} imports {mod}; launcher/packages.txt doesn't install {package}")
 
+    def test_console_sim_copies_from_its_build_context(self):
+        context = os.path.join(REPO, "console")
+        with open(os.path.join(context, "sim", "Dockerfile")) as dockerfile:
+            copies = re.findall(r"^COPY\s+(.+)\s+\S+$", dockerfile.read(), re.M)
+        self.assertTrue(copies)
+        for src in " ".join(copies).split():
+            self.assertTrue(os.path.exists(os.path.join(context, src)), src)
+
     def test_the_test_image_is_the_sim_image_plus_packages_txt(self):
         with open(DOCKERFILE) as f:
             lines = [l.strip() for l in f.read().replace("\\\n", " ").splitlines()]

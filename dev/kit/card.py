@@ -61,7 +61,7 @@ CARD_DAYS = 30
 CARD_S = CARD_DAYS * 86400
 CARDS_MAX = 8  # cards remembered at once: the newest
 LINE_MAX = 16384
-CARD_ID_RE, HEX64 = re.compile(r"[0-9a-f]{16}"), re.compile(r"[0-9a-f]{64}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
 ID_RE = re.compile(r"[0-9a-f]{12}")  # a console's id, as couchmix-dev's
 USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 FAT = ("vfat", "msdos", "exfat", "fuseblk", "fat")
@@ -242,11 +242,6 @@ def is_boot(path):
     return head.split(b"\n", 1)[0].rstrip(b"\r") == MARKER_LINE
 
 
-def boot_dir(path):
-    """path, when it's a Couchmix boot folder, else None."""
-    return path if is_boot(path) else None
-
-
 def _unescape(field):
     # /proc/mounts writes a space, tab, newline and backslash as octal.
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
@@ -304,10 +299,9 @@ def find_boot(points=None):
     """The mounted cards' Couchmix boot folders."""
     seen, found = set(), []
     for p in mount_points() if points is None else points:
-        d = boot_dir(p) if os.path.isdir(p) else None
-        if d and os.path.realpath(d) not in seen:
-            seen.add(os.path.realpath(d))
-            found.append(d)
+        if is_boot(p) and os.path.realpath(p) not in seen:
+            seen.add(os.path.realpath(p))
+            found.append(p)
     return found
 
 
@@ -423,16 +417,14 @@ def choose_boot(arg, command):
     if arg:
         if not os.path.isdir(arg):
             raise Fail(f"{arg} isn't a folder: give the card's boot partition, as this computer mounted it")
-        found = boot_dir(arg)
-        return found or arg, found is not None
+        return arg, is_boot(arg)
     found = find_boot()
     if not found:
         raise Fail("No Couchmix boot partition is mounted on this computer. Flash a Couchmix image to the card "
                    "(with Raspberry Pi Imager, balenaEtcher or dd), take it out and put it back in so its boot "
                    f"partition shows up, then run {command} prepare-card again (or give its folder: "
                    f"{command} prepare-card BOOT_DIR). A ROCK 5C card's is the small partition labelled "
-                   "COUCHMIX; a ROCK 5C card flashed before it existed has none: flash it again, or pair "
-                   f"with the code on the TV ({command} pair)")
+                   "COUCHMIX.")
     if len(found) > 1:
         raise Fail("More than one Couchmix boot partition is mounted: say which, "
                    f"{command} prepare-card BOOT_DIR\n" + "\n".join(f"  {p}" for p in found))

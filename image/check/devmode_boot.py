@@ -30,7 +30,7 @@ Checked, in order:
   - system access's extras: the reboot fallback in dry run, the user in
     systemd-journal and reading the journal;
   - setup.sh run on it over ssh, as deploy.sh does (with the image's own
-    cmdline.txt and config.txt standing in for the boot partition): it
+    cmdline.txt standing in for the boot partition): it
     works and doesn't mark the console, so
     developer mode can still be turned off;
   - off, from couchmix-system: no SSH, no keys, no card secret, no sudo
@@ -251,7 +251,6 @@ def run(con):
     check("not root", r.returncode != 0, r.stderr)
 
     print("== pairing a computer, through couchmix-system", flush=True)
-    con.x(f"rm -f {HOME}/couchmix/first-setup")  # the first-time setup done: it pairs only after
     r = con.user("systemctl --user start couchmix-system.service")
     check("couchmix-system's user unit started", r.returncode == 0, r.stderr)
     for _ in range(60):

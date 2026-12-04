@@ -216,7 +216,7 @@ class Tree(unittest.TestCase):
         self.assertTrue(validate.validate(out)["ok"])
         root = os.path.join(self.tmp.name, "root")
         validate.extract(out, root)
-        self.assertEqual(run.read_manifest(root, manifest_path=sidecar).exec, ["bin/game"])
+        self.assertEqual(run.check_tree(root, manifest_path=sidecar).exec, ["bin/game"])
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, "bin", "game")).st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, "data.bin")).st_mode), 0o644)
 
@@ -225,22 +225,6 @@ class Tree(unittest.TestCase):
         with self.assertRaises(manifest.Refused) as cm:
             pack.pack(self.src, os.path.join(self.tmp.name, "game.cmx"))
         self.assertEqual(cm.exception.reason, "bad_elf")
-
-    def test_check_program(self):
-        info = jail.check_program(self.src, man())
-        self.assertEqual((info["runtime"], info["interp"]), (manifest.NATIVE, manifest.INTERP))
-        write(os.path.join(self.src, "lib", "libengine.so"), elf(machine=EM_X86_64, interp=None))
-        with self.assertRaises(manifest.Refused) as cm:
-            jail.check_program(self.src, man())
-        self.assertEqual(cm.exception.reason, "bad_elf")
-
-    def test_check_program_refuses_a_symlinked_program(self):
-        os.replace(os.path.join(self.src, "bin", "game"), os.path.join(self.src, "real"))
-        os.symlink("../real", os.path.join(self.src, "bin", "game"))
-        with self.assertRaises(manifest.Refused) as cm:
-            jail.check_program(self.src, man())
-        self.assertIn(cm.exception.reason, ("bad_exec", "bad_tree"))
-
 
 class Jail(unittest.TestCase):
     def setUp(self):

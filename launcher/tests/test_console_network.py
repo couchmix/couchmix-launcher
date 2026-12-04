@@ -36,7 +36,7 @@ def nets(in_use=HOME, saved=(HOME,)):
 def network(in_use=HOME, connectivity="full", saved=(HOME,), ethernet=None, job=None, scanned=True, **kw):
     return {"available": True, "error": None, "ethernet": ethernet,
             "wifi": {"device": "wlan0", "state": "connected" if in_use else "disconnected",
-                     "connected": bool(in_use), "enabled": True, "ssid": in_use, "uuid": "u-" + (in_use or ""),
+                     "connected": bool(in_use), "ssid": in_use, "uuid": "u-" + (in_use or ""),
                      "signal": 78 if in_use else None, "security": "WPA2" if in_use else None},
             "connectivity": connectivity if in_use or ethernet else "none",
             "networks": nets(in_use, saved), "saved": list(saved), "scanning": False, "scanned": scanned,
@@ -486,7 +486,7 @@ class Review(NetBase):
     def test_net_job_disconnect_clears_when_unnumbered_or_off_join_screen(self):
         c = self.connect()
         c.on_system({"event": "network", "network": {
-            "wifi": {"available": True, "enabled": True, "connected": False, "ssid": None,
+            "wifi": {"available": True, "connected": False, "ssid": None,
                      "networks": [{"ssid": "Cafe", "signal": 80, "secure": False, "saved": False}]},
             "ethernet": {"connected": False},
             "connectivity": "none",
@@ -506,7 +506,7 @@ class Review(NetBase):
 
         # Also test forget job disconnecting before reply arrives.
         c.on_system({"event": "network", "network": {
-            "wifi": {"available": True, "enabled": True, "connected": False, "ssid": None,
+            "wifi": {"available": True, "connected": False, "ssid": None,
                      "networks": [{"ssid": "OldNet", "signal": 70, "secure": True, "saved": True}]},
             "ethernet": {"connected": False},
             "connectivity": "none",
@@ -847,7 +847,7 @@ class Setup(NetBase):
         c = self.start()
         self.assertEqual((c.screen, c.header_view()["step"]), ("pairing", "Step 1 of 3"))
         v = c.pairing_view()
-        self.assertEqual((v["done"], v["step"]), ("Next", "Step 1 of 3"))
+        self.assertEqual(v["done"], "Next")
         self.press("back")
         c.press("home", "keyboard")
         self.assertEqual(c.screen, "pairing", "B and Home do nothing here")
@@ -861,7 +861,7 @@ class Setup(NetBase):
                          "later always in view, last")
         self.assertEqual(v["more"], "1–4 of 5 networks")
         self.press("down", "confirm")  # Upstairs
-        self.assertEqual((c.screen, c.wifipass_view()["step"]), ("wifipass", "Step 2 of 3"))
+        self.assertEqual((c.screen, c.header_view()["step"]), ("wifipass", "Step 2 of 3"))
         c.type_text("up the stairs")
         self.press("start")
         c.on_system({"reply_to": "wifi_join", "ok": True, "n": 1})
@@ -902,7 +902,8 @@ class Setup(NetBase):
         self.press("confirm")
         self.settle()
         self.press("up")
-        self.assertTrue(c.setupwifi_view()["rows"][-1]["later"] and c.setupwifi_view()["rows"][-1]["focused"])
+        later = c.setupwifi_view()["rows"][-1]
+        self.assertEqual((later["label"], later["focused"]), ("Set up Wi-Fi later", True))
         self.press("confirm")
         self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 3"))
         self.press("back")
@@ -930,7 +931,7 @@ class Setup(NetBase):
         self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 4"))
         self.assertEqual(self.kinds("setup_tv_press_early")[-1]["button"], "Keep")
         v = c.setuptv_view()
-        self.assertEqual((v["title"], v["line"], v["buttons"], v["focus"], v["step"]),
+        self.assertEqual((v["title"], v["line"], v["buttons"], v["focus"], c.header_view()["step"]),
                          ("Does this look right?", "The TV is showing 1280 × 720 at 60 Hz, picked automatically.",
                           ["Keep", "Choose another"], 0, "Step 2 of 4"))
         self.assertNotIn("zone", v)
@@ -1267,14 +1268,14 @@ class Country(NetBase):
         """Finding, then the access points' country is set: the networks."""
         c = self.start("finding")
         v = c.setupwifi_view()
-        self.assertEqual((v["title"], v["status"], v["tone"], v["mode"]),
-                         ("Connect to Wi-Fi", "Finding Wi-Fi...", "busy", "finding"))
+        self.assertEqual((v["title"], v["status"], v["tone"]),
+                         ("Connect to Wi-Fi", "Finding Wi-Fi...", "busy"))
         self.assertEqual(self.labels(), ["Set up Wi-Fi later"], "later, in view all along")
         self.state("setting")
         self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...")
         self.state("set", "US", "announced")
         v = c.setupwifi_view()
-        self.assertEqual((v["mode"], v["status"]), ("list", ""))
+        self.assertEqual(v["status"], "")
         self.assertEqual(self.labels(), [HOME, UP, NEIGH, CAFE, "Set up Wi-Fi later"])
         self.assertEqual(self.focused(), HOME, "the focus starts afresh on the networks")
         self.assertIsNone(self.system.last("wifi_country"), "no list asked for")
@@ -1288,8 +1289,8 @@ class Country(NetBase):
         c.on_system({"reply_to": "wifi_country", "ok": True, "wifi_country": country("pick"),
                      "countries": COUNTRIES})
         v = c.setupwifi_view()
-        self.assertEqual((v["title"], v["mode"], v["status"], v["more"]),
-                         ("Choose your country", "pick", "", "1–4 of 13 countries"))
+        self.assertEqual((v["title"], v["status"], v["more"]),
+                         ("Choose your country", "", "1–4 of 13 countries"))
         self.assertEqual(v["line"], "Wi-Fi uses the channels your country allows, and no network nearby says "
                                     "which it is.")
         self.assertEqual(self.labels(), ["United States", "Åland Islands", "Albania", "Argentina",
@@ -1323,7 +1324,7 @@ class Country(NetBase):
         self.assertEqual(self.kinds("country_pick")[-1]["country"], "DE")
         self.state("setting")
         self.state("set", "DE", "picked")
-        self.assertEqual((c.setupwifi_view()["mode"], self.focused()), ("list", HOME))
+        self.assertEqual((c.setupwifi_view()["title"], self.focused()), ("Connect to Wi-Fi", HOME))
 
     def test_later_from_the_countries(self):
         c = self.start("pick")
@@ -1333,7 +1334,8 @@ class Country(NetBase):
         self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 3"))
         self.assertIsNone(self.system.last("wifi_country").get("set"), "no country set")
         self.press("back")
-        self.assertEqual((c.screen, c.setupwifi_view()["mode"]), ("setupwifi", "pick"), "back to the countries")
+        self.assertEqual((c.screen, c.setupwifi_view()["title"]), ("setupwifi", "Choose your country"),
+                         "back to the countries")
 
     def test_an_a_meant_for_later_as_the_countries_come(self):
         """Finding Wi-Fi...: Set up Wi-Fi later is the only row. The
@@ -1344,8 +1346,8 @@ class Country(NetBase):
         c.on_system({"reply_to": "wifi_country", "ok": True, "countries": COUNTRIES})
         self.press("confirm")
         self.assertIsNone(self.system.last("wifi_country").get("set"), "no country chosen")
-        self.assertEqual((c.screen, c.setupwifi_view()["mode"], self.focused()),
-                         ("setupwifi", "pick", "Set up Wi-Fi later"))
+        self.assertEqual((c.screen, c.setupwifi_view()["title"], self.focused()),
+                         ("setupwifi", "Choose your country", "Set up Wi-Fi later"))
 
     def test_a_pick_can_be_chosen_again(self):
         """Picked in this setup: the networks, with the Wi-Fi country above
@@ -1355,16 +1357,17 @@ class Country(NetBase):
         self.press("down", "confirm")  # the United States
         self.state("setting")
         self.state("set", "US", "picked")
-        self.assertEqual(c.setupwifi_view()["mode"], "list")
+        self.assertEqual(c.setupwifi_view()["title"], "Connect to Wi-Fi")
         self.assertEqual(self.labels(), [HOME, UP, NEIGH, "Wi-Fi country", "Set up Wi-Fi later"])
         row = c.setupwifi_view()["rows"][-2]
         self.assertEqual((row["detail"], row["plain"]), ("United States", True))
         self.settle()
         self.press("up", "up", "confirm")
-        v = c.setupwifi_view()
-        self.assertEqual((v["mode"], self.focused()), ("pick", "United States"), "on the one chosen")
+        self.assertEqual((c.setupwifi_view()["title"], self.focused()), ("Choose your country", "United States"),
+                         "on the one chosen")
         self.press("back")
-        self.assertEqual((c.screen, c.setupwifi_view()["mode"], self.focused()), ("setupwifi", "list", "Wi-Fi country"))
+        self.assertEqual((c.screen, c.setupwifi_view()["title"], self.focused()),
+                         ("setupwifi", "Connect to Wi-Fi", "Wi-Fi country"))
         self.settle()
         self.press("confirm")
         self.settle()
@@ -1373,12 +1376,13 @@ class Country(NetBase):
             self.press("down")
         self.press("confirm")
         self.assertEqual(self.system.last("wifi_country"), {"cmd": "wifi_country", "set": "DE"})
-        self.assertEqual(c.setupwifi_view()["mode"], "finding", "until couchmix-system has it")
+        self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...", "until couchmix-system has it")
         self.state("set", "US", "picked")  # the state from before it
-        self.assertEqual(c.setupwifi_view()["mode"], "finding")
+        self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...")
         self.state("setting")
         self.state("set", "DE", "picked")
-        self.assertEqual((c.setupwifi_view()["mode"], c.setupwifi_view()["rows"][-2]["detail"]), ("list", "Germany"))
+        v = c.setupwifi_view()
+        self.assertEqual((v["title"], v["rows"][-2]["detail"]), ("Connect to Wi-Fi", "Germany"))
 
     def test_an_announced_country_isnt_offered_again(self):
         self.start("finding")
@@ -1390,9 +1394,9 @@ class Country(NetBase):
         they are, rather than "Finding Wi-Fi..." for ever."""
         c = self.start("finding")
         self.advance(59)
-        self.assertEqual(c.setupwifi_view()["mode"], "finding")
+        self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...")
         self.advance(1.1)
-        self.assertEqual(c.setupwifi_view()["mode"], "list")
+        self.assertEqual(c.setupwifi_view()["title"], "Connect to Wi-Fi")
         self.assertEqual(self.labels()[0], HOME)
 
     def test_a_country_that_couldnt_be_set(self):
@@ -1404,7 +1408,7 @@ class Country(NetBase):
         self.state("setting")
         self.state("failed", error="no_helper")
         self.assertIn("The console couldn't set its Wi-Fi country.", c.toasts_said)
-        self.assertEqual(c.setupwifi_view()["mode"], "list")
+        self.assertEqual(c.setupwifi_view()["title"], "Connect to Wi-Fi")
         self.assertIsNone(c.country_picked)
         # No networks (Wi-Fi blocked still): said there, not "Looking...".
         self.sys(dict(network(in_use=None), networks=[]), setup=True, country=country("failed", error="no_helper"))
@@ -1416,17 +1420,17 @@ class Country(NetBase):
         c = self.start("pick")
         self.countries()
         self.press("down", "confirm")
-        self.assertEqual(c.setupwifi_view()["mode"], "finding")
+        self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...")
         c.on_system({"reply_to": "wifi_country", "ok": False, "error": "busy"})
         self.assertIn("The console couldn't set its Wi-Fi country.", c.toasts_said)
-        self.assertEqual(c.setupwifi_view()["mode"], "pick", "it can be chosen again")
+        self.assertEqual(c.setupwifi_view()["title"], "Choose your country", "it can be chosen again")
         # Set meanwhile, by an access point heard at the last moment: no word.
         self.settle()
         self.press("confirm")
         n = len(c.toasts_said)
         c.on_system({"reply_to": "wifi_country", "ok": False, "error": "set_already"})
         self.state("set", "CA", "announced")
-        self.assertEqual((len(c.toasts_said), c.setupwifi_view()["mode"]), (n, "list"))
+        self.assertEqual((len(c.toasts_said), c.setupwifi_view()["title"]), (n, "Connect to Wi-Fi"))
 
     def test_heard_while_choosing(self):
         """Choosing, and a scan hears a country: the networks."""
@@ -1434,7 +1438,7 @@ class Country(NetBase):
         self.countries()
         self.press("down", "down")
         self.state("set", "FR", "announced")
-        self.assertEqual((c.setupwifi_view()["mode"], self.focused()), ("list", HOME))
+        self.assertEqual((c.setupwifi_view()["title"], self.focused()), ("Connect to Wi-Fi", HOME))
 
     def test_the_list_is_asked_for_again(self):
         c = self.start("pick")
@@ -1444,7 +1448,7 @@ class Country(NetBase):
         c.on_system({"reply_to": "wifi_country", "ok": True, "countries": COUNTRIES})
         self.advance(5.1)
         self.assertEqual(self.system.cmds().count("wifi_country"), n + 1)
-        self.assertEqual(c.setupwifi_view()["mode"], "pick")
+        self.assertEqual(c.setupwifi_view()["title"], "Choose your country")
 
     def test_nothing_to_wait_for(self):
         """A country set already (a console from a computer), no Wi-Fi to
@@ -1456,7 +1460,7 @@ class Country(NetBase):
             c.on_sup(profiles_msg(ONE))
             self.sys(network(in_use=None), setup=True, country=st)
             self.press("confirm")
-            self.assertEqual((c.setupwifi_view()["mode"], self.labels()[0]), ("list", HOME), st)
+            self.assertEqual((c.setupwifi_view()["title"], self.labels()[0]), ("Connect to Wi-Fi", HOME), st)
             self.assertIsNone(self.system.last("wifi_country"))
 
     def test_not_in_settings(self):

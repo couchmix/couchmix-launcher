@@ -22,7 +22,6 @@ PROFILE_PATH_LINE = 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH
 class UninstallPlan:
     install_dir: Path
     wrapper: Path = None
-    cache_dirs: list = field(default_factory=list)
     config_dir: Path = None
     state_dirs: list = field(default_factory=list)
     shell_profiles: list = field(default_factory=list)
@@ -65,8 +64,6 @@ def _wrapper_target(wrapper):
         resolved = wrapper.resolve()
     except OSError:
         return None
-    if wrapper.is_symlink() and zipfile.is_zipfile(resolved):
-        return resolved
     if not resolved.is_file() or zipfile.is_zipfile(resolved):
         return None
     try:
@@ -118,20 +115,6 @@ def _locate_managed_install(app):
 
     wrapper = wrapper_path if (wrapper_target is not None and _same_path(wrapper_target, resolved)) else None
     return install_dir, wrapper
-
-
-def _default_cache_root():
-    if _is_windows():
-        localappdata = os.environ.get("LOCALAPPDATA")
-        return Path(localappdata) / "Couchmix" / "Cache" if localappdata else None
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "couchmix"
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "couchmix"
-
-
-def _discover_cache_dirs():
-    root = _default_cache_root()
-    return [root] if root is not None and _exists_or_symlink(root) else []
 
 
 def _discover_state_dirs():
@@ -237,7 +220,6 @@ def plan_uninstall(app):
     plan = UninstallPlan(
         install_dir=install_dir,
         wrapper=wrapper,
-        cache_dirs=_discover_cache_dirs(),
         config_dir=config if _exists_or_symlink(config) else None,
         state_dirs=_discover_state_dirs(),
     )
@@ -246,14 +228,6 @@ def plan_uninstall(app):
     else:
         plan.shell_profiles, plan.fish_path_file = _discover_unix_shell_paths()
     plan.completion_files, plan.completion_hooks = completion.discover_installed_completions(plan.warnings)
-    # Kits up to 0.1.x ran a simulator in microsandbox. Its VMs, volumes and
-    # images stay: removing them needs msb, which the kit no longer manages.
-    msb_home = Path(os.environ.get("MSB_HOME") or Path.home() / ".microsandbox")
-    if msb_home.is_dir():
-        plan.warnings.append(
-            f"{msb_home} (microsandbox, which the simulator in older kits used) stays. "
-            f"Remove it yourself if nothing else uses it."
-        )
     return plan
 
 
@@ -276,8 +250,6 @@ def format_plan(plan):
     if plan.wrapper:
         lines.append(f"  CLI:              {plan.wrapper}")
     lines.append(f"  Installation:     {plan.install_dir}")
-    for path in plan.cache_dirs:
-        lines.append(f"  Cache:            {path}")
     if plan.config_dir:
         lines.append(f"  Paired consoles:  {plan.config_dir}")
         if _has_pending_cards(plan.config_dir):
@@ -419,16 +391,8 @@ def execute_uninstall(plan):
     """Execute a previously built uninstall plan."""
     result = UninstallResult()
 
-    # 1. Remove caches, paired console config, and lock/publish state.
+    # 1. Remove paired console config and lock/publish state.
     # Never delete install_dir before step 3 (while we are still running from it).
-    for cache in plan.cache_dirs:
-        if not _same_path(cache, plan.install_dir) and not _is_within(plan.install_dir, cache):
-            # An older kit's simulator may still be running from its cached
-            # msb, which Windows won't delete. Leave it and say so.
-            try:
-                _rmtree(cache)
-            except OSError as error:
-                result.warnings.append(f"Could not remove cache {cache}: {error}")
     if plan.config_dir:
         # Pending cards hold pairing secrets: gone even where the folder
         # itself stays (a link to it, or the install inside it).

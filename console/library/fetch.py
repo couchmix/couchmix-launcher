@@ -459,8 +459,6 @@ class Fetch:
         self.manifest_file = os.path.join(self.dest_dir, "manifest.json")
         self.installed = os.path.join(self.dest_dir, "installed.json")
         self.caps = {**validate.CAPS, **(getattr(a, "caps", None) or {})}
-        if getattr(a, "max_bytes", None) is not None:
-            self.caps["cart_bytes"] = a.max_bytes
         self.max_bytes = self.caps["cart_bytes"]
         self.got = 0
         self.total = None
@@ -1604,8 +1602,6 @@ def main():
     p.add_argument("--downloads", required=True)
     p.add_argument("--stall", type=float, default=30.0,
                    help="give up after this many seconds without progress, DNS included")
-    p.add_argument("--max-bytes", type=int, default=None,
-                   help="the largest cart to download (default: --caps' cart_bytes)")
     p.add_argument("--caps", type=_parse_caps, default={},
                    help="the validator's caps, as JSON: validate.CAPS's keys, any of them")
     p.add_argument("--reserve", type=int, default=256 * MiB,

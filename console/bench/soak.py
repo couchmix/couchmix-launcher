@@ -1114,7 +1114,7 @@ class Soak:
 
     def write_run(self, **extra):
         a = self.a
-        info = {"args": {k: v for k, v in vars(a).items() if k != "func"}, "t0": self.t0, "wall0": self.wall0,
+        info = {"args": vars(a), "t0": self.t0, "wall0": self.wall0,
                 "seed": a.seed, "host": platform.node(), "machine": platform.machine(),
                 "kernel": platform.release(), "python": platform.python_version(),
                 "model": self.model(), "systemd": self.systemd, "every_s": self.every,

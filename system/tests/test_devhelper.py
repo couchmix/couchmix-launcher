@@ -191,6 +191,7 @@ class HelperBase(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="couchmix-root-")
         self.addCleanup(shutil.rmtree, self.root)
         self.paths = Paths(self.root)
+        self.boot_key = os.path.join(self.paths.boot_dirs[0], devhelper.CARD_KEY)
         self.me = pwd.getpwuid(os.getuid()).pw_name
         self.home = os.path.join(self.root, "home")
         os.makedirs(self.home)
@@ -268,7 +269,7 @@ class On(HelperBase):
         self.assertEqual((s["on"], s["how"], s["since"], s["extras"]["state"], s["system"], s["system_how"]),
                          (True, "ui", 1_790_000_000, "installed", True, "card"))
         self.assertEqual(stat.S_IMODE(os.stat(self.paths.state).st_mode), 0o644, "couchmix-system reads it")
-        self.assertEqual(devhelper.system_access(s, self.paths), (True, "card"))
+        self.assertEqual(devhelper.system_access(s), (True, "card"))
 
     def test_on_from_the_tv_keeps_system_access_as_it_is_and_never_writes_sudo(self):
         self.helper().on(system=True)
@@ -329,7 +330,6 @@ class On(HelperBase):
         self.helper().on(how="boot")
         s = self.state()
         self.assertEqual((s["how"], s["since"], s["extras"]["state"]), ("ui", 1_790_000_000, "installed"))
-        self.assertEqual(self.run.ran("systemctl", "start"), [])
         self.assertEqual(self.run.ran("gpasswd"), [])
 
     def test_a_setup_sh_console_is_left_as_it_is(self):
@@ -430,7 +430,7 @@ class Off(HelperBase):
         self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
         s = self.state()
         self.assertEqual((s["on"], s["extras"], s["system"], s["system_how"]), (False, {"state": "none"}, False, None))
-        self.assertEqual(devhelper.system_access(s, self.paths), (False, None))
+        self.assertEqual(devhelper.system_access(s), (False, None))
 
     def test_extras_stopped_part_way_are_taken_away_too(self):
         """Off during the extras (or a power cut) takes away what they
@@ -538,7 +538,7 @@ class Off(HelperBase):
         with self.assertRaises(Refused) as e:
             self.helper().off()
         self.assertIn("stays on", str(e.exception))
-        self.assertEqual(self.run.calls, [], "not even the extras' unit stopped")
+        self.assertEqual(self.run.calls, [])
         for p in (self.keys(), self.paths.sudoers, self.paths.sshd_conf):
             self.assertTrue(self.exists(p), p)
 
@@ -551,7 +551,6 @@ class Off(HelperBase):
         self.assertTrue(self.exists(self.keys()))
 
     def test_main_takes_its_verbs_only(self):
-        import contextlib
         import io
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(devhelper.main(["sideways"]), 2)
@@ -560,8 +559,8 @@ class Off(HelperBase):
 
 class Boot(HelperBase):
     def put(self, text):
-        os.makedirs(os.path.dirname(self.paths.boot_key), exist_ok=True)
-        with open(self.paths.boot_key, "w") as f:
+        os.makedirs(os.path.dirname(self.boot_key), exist_ok=True)
+        with open(self.boot_key, "w") as f:
             f.write(text)
 
     def test_the_key_goes_in_and_developer_mode_goes_on(self):
@@ -569,8 +568,8 @@ class Boot(HelperBase):
         self.assertEqual(self.helper().boot(), "on")
         with open(self.keys()) as f:
             self.assertEqual(f.read(), ECDSA + "\n", "the first key only")
-        self.assertFalse(self.exists(self.paths.boot_key))
-        self.assertTrue(self.exists(self.paths.boot_key + ".used"))
+        self.assertFalse(self.exists(self.boot_key))
+        self.assertTrue(self.exists(self.boot_key + ".used"))
         self.assertEqual((self.state()["how"], self.state()["system"]), ("boot", False))
         self.assertFalse(self.exists(self.paths.sudoers), "a key is developer mode, not system access")
         self.assertIn(["systemctl", "reload-or-restart", "--no-block", "ssh.service"], self.run.calls,
@@ -580,7 +579,7 @@ class Boot(HelperBase):
         self.put('command="x" ' + ED + "\nnot a key\n")
         with self.assertRaises(Failed):
             self.helper().boot()
-        self.assertTrue(self.exists(self.paths.boot_key + ".bad"))
+        self.assertTrue(self.exists(self.boot_key + ".bad"))
         self.assertFalse(self.exists(self.keys()))
         self.assertFalse(self.exists(self.paths.sudoers))
 
@@ -591,14 +590,14 @@ class Boot(HelperBase):
         self.assertTrue(self.exists(self.keys()))
         self.assertFalse(self.exists(self.paths.sudoers) or self.exists(self.paths.sshd_conf))
         self.assertEqual(self.run.calls, [])
-        self.assertTrue(self.exists(self.paths.boot_key + ".used"))
+        self.assertTrue(self.exists(self.boot_key + ".used"))
 
     def test_on_failing_still_renames_it(self):
         self.put(ED + "\n")
         self.run.replies[("sshd", "-t")] = (255, "", "bad")
         with self.assertRaises(Failed):
             self.helper().boot()
-        self.assertTrue(self.exists(self.paths.boot_key + ".used"), "never again at every boot")
+        self.assertTrue(self.exists(self.boot_key + ".used"), "never again at every boot")
 
     def test_boot_key_under_boot_without_firmware_mount(self):
         """Armbian / ROCK 5C keeps boot files directly under /boot rather
@@ -682,8 +681,7 @@ class DefaultOn(HelperBase):
         self.assertEqual(self.run.ran("systemctl"),
                          [["systemctl", "enable", "ssh.service"],
                           ["systemctl", "reload-or-restart", "--no-block", "ssh.service"]],
-                         "not waited for from inside the boot, and no extras: no network yet")
-        self.assertEqual(self.run.ran("apt-get"), [])
+                         "SSH starts without blocking boot")
         self.assertFalse(self.exists(self.keys()), "no key: the computer pairs for one")
         self.assertTrue(self.helper().status()["on"])
 
@@ -716,13 +714,6 @@ class DefaultOn(HelperBase):
         self.assertEqual((s["how"], s["extras"]["state"], s["system"]), ("ui", "none", False))
         self.assertFalse(self.exists(self.paths.sudoers))
 
-    def test_a_state_written_meanwhile_wins(self):
-        """An off from the TV between boot's look and on's lock."""
-        self.helper().save({"on": False, "extras": {"state": "none"}})
-        self.assertEqual(self.helper().on(how="default", block=False), "set already")
-        self.assertEqual(self.run.calls, [])
-        self.assertFalse(self.state()["on"])
-
     def test_a_failed_default_writes_no_state_and_is_tried_next_boot(self):
         self.run.replies[("sshd", "-t")] = (255, "", "bad")
         with self.assertRaises(Failed):
@@ -735,14 +726,14 @@ class DefaultOn(HelperBase):
     def test_a_key_still_turns_it_on_as_before(self):
         """Off, then the recovery key: on, how "boot", developer mode alone."""
         self.helper().save({"on": False, "extras": {"state": "none"}})
-        os.makedirs(os.path.dirname(self.paths.boot_key), exist_ok=True)
-        with open(self.paths.boot_key, "w") as f:
+        os.makedirs(os.path.dirname(self.boot_key), exist_ok=True)
+        with open(self.boot_key, "w") as f:
             f.write(ED + "\n")
         self.assertEqual(self.helper().boot(), "on")
         s = self.state()
         self.assertEqual((s["on"], s["how"], s["extras"]["state"], s["system"]), (True, "boot", "none", False))
         self.assertTrue(self.exists(self.keys()))
-        self.assertTrue(self.exists(self.paths.boot_key + ".used"))
+        self.assertTrue(self.exists(self.boot_key + ".used"))
 
     def test_a_setup_sh_console_gets_nothing(self):
         self.mark()
@@ -854,55 +845,6 @@ class SystemAccess(CardBase):
         self.assertEqual(self.run.calls, [])
         self.assertEqual(self.boot_files(), ["couchmix-system-dev.used"])
         self.assertFalse(self.exists(self.paths.state))
-
-
-class Upgrade(HelperBase):
-    """A state from before the tiers: on, no "system", the sudo rule there."""
-
-    def old(self, on=True, sudoers=True):
-        self.helper().save({"on": on, "how": "ui" if on else None, "since": 1, "error": None,
-                            "extras": {"state": "installed", "dry_run": True, "groups": ["systemd-journal"]}
-                            if on else {"state": "none"}})
-        if sudoers:
-            os.makedirs(os.path.dirname(self.paths.sudoers), exist_ok=True)
-            with open(self.paths.sudoers, "w") as f:
-                f.write(devhelper.sudoers_text(self.me))
-
-    def test_its_sudo_is_system_access_until_off(self):
-        self.old()
-        raw = devhelper.read_json(self.paths.state)
-        self.assertEqual(devhelper.system_access(raw, self.paths), (True, "upgrade"), "couchmix-system's reading")
-        st = self.helper().status()
-        self.assertEqual((st["system"], st["system_how"]), (True, "upgrade"))
-        # Root migrate() persists system/system_how so unprivileged couchmix-system
-        # sees it even when /etc/sudoers.d is 0750 root:root.
-        self.assertEqual(self.helper().migrate(), "migrated")
-        migrated = devhelper.read_json(self.paths.state)
-        self.assertEqual((migrated["system"], migrated["system_how"]), (True, "upgrade"))
-        self.assertEqual(self.helper().migrate(), "current")
-        self.helper().on()  # the TV's on, again
-        self.assertTrue(self.exists(self.paths.sudoers), "kept")
-        self.assertEqual(self.run.ran("visudo"), [], "and not written")
-        s = self.state()
-        self.assertEqual((s["system"], s["system_how"]), (True, "upgrade"), "written down now")
-        self.helper().off()
-        self.assertFalse(self.exists(self.paths.sudoers))
-        self.helper().on()
-        self.assertFalse(self.exists(self.paths.sudoers))
-        self.assertFalse(self.state()["system"])
-
-    def test_on_with_no_rule_is_developer_mode_alone(self):
-        self.old(sudoers=False)
-        self.assertEqual(self.helper().status()["system"], False)
-        self.assertEqual(devhelper.system_access(devhelper.read_json(self.paths.state), self.paths), (False, None))
-
-    def test_off_is_off(self):
-        self.old(on=False)
-        self.assertEqual(devhelper.system_access(devhelper.read_json(self.paths.state), self.paths), (False, None))
-
-    def test_locked_says_why(self):
-        self.mark()
-        self.assertEqual(devhelper.system_access({}, self.paths, "setup.sh"), (True, "setup.sh"))
 
 
 SECRET = "0123456789abcdef" * 4

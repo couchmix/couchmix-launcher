@@ -2,8 +2,7 @@
 """The console's mDNS record: announce.py's Announcer, with a pretend
 publisher (a Python process that writes down its arguments and every line
 it's sent, and prints the published line mdns.py would), read through a
-real selector and through its thread; its death and the backoff, the TXT
-sent only when it changes, close. And mdns.py's own handling of avahi's
+real selector. Tests cover death and backoff, TXT updates and close. And mdns.py's own handling of avahi's
 states (Record, serve, its stdin), against a pretend avahi: no D-Bus.
 
 Standard library only:
@@ -28,7 +27,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from couchmix_system import announce, mdns  # noqa: E402
+from couchmix_system import mdns  # noqa: E402
 from couchmix_system.announce import Announcer, instance_name, record_txt  # noqa: E402
 
 ID = "21a43c32dcb2"
@@ -58,9 +57,7 @@ def wait_for(pred, timeout=5.0, what="it"):
     raise AssertionError(f"waited {timeout} s for {what}")
 
 
-class Base(unittest.TestCase):
-    threaded = False
-
+class Record(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="announce-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -68,7 +65,8 @@ class Base(unittest.TestCase):
         self.timers = []
         self.logged = []
         self.news = threading.Event()
-        self.sel = None if self.threaded else selectors.DefaultSelector()
+        self.sel = selectors.DefaultSelector()
+        self.addCleanup(self.sel.close)
 
     def make(self, script=PUBLISHER, **kw):
         a = Announcer(lambda kind, **f: self.logged.append({"kind": kind, **f}),
@@ -78,21 +76,15 @@ class Base(unittest.TestCase):
         return a
 
     def pump(self, a, pred, what="it"):
-        """The loop's turns until pred(): the selector's, or the thread's
-        news taken in by wire()."""
+        """Dispatch publisher output until pred() holds."""
         deadline = time.monotonic() + 5
         while not pred():
             if time.monotonic() > deadline:
                 raise AssertionError(f"waited for {what}; wire {a.wire()}")
-            if self.sel is not None:
-                for key, mask in self.sel.select(0.05):
-                    kind, fn = key.data
-                    self.assertEqual(kind, "dev")
-                    fn(mask)
-            else:
-                self.news.wait(0.05)
-                self.news.clear()
-                a.wire()
+            for key, mask in self.sel.select(0.05):
+                kind, fn = key.data
+                self.assertEqual(kind, "dev")
+                fn(mask)
 
     def got(self):
         """What the publishers were started with and sent, in order."""
@@ -107,8 +99,6 @@ class Base(unittest.TestCase):
         fn()
         return s
 
-
-class Record(Base):
     def test_names_and_txt(self):
         self.assertEqual(instance_name(ID), "Couchmix 21a4")
         self.assertEqual(instance_name(None), "Couchmix")
@@ -123,7 +113,7 @@ class Record(Base):
         self.pump(a, lambda: a.wire()["advertised"], "published")
         self.assertEqual(a.wire(), {"advertised": True, "name": "Couchmix 21a4", "host": "couchmix-2.local",
                                     "error": None})
-        self.assertTrue(self.news.is_set() or self.threaded, "changed() told")
+        self.assertTrue(self.news.is_set(), "changed() told")
         self.assertEqual(self.got()[0]["argv"], ["--stdin", "-s", "Couchmix 21a4", "_couchmix._tcp", "7979",
                                                  "txtvers=1", f"id={ID}", "state=dev"])
         self.assertEqual([e for e in self.logged if e["kind"] == "announce"],
@@ -213,11 +203,6 @@ class Record(Base):
         self.assertEqual(len(self.logged), 1)
 
 
-class Threaded(Record):
-    """The same, read by a thread rather than the service's selector."""
-    threaded = True
-
-
 class FakeAvahi:
     """avahi's D-Bus API, as Record calls it."""
 
@@ -260,7 +245,7 @@ class Clock:
 class Mdns(unittest.TestCase):
     TXT = ["txtvers=1", f"id={ID}", "state=dev"]
 
-    def run_events(self, avahi, events, clock=None, between=None):
+    def run_events(self, avahi, events, clock=None):
         """serve() over events (each a (kind, value), or a callable run
         there, on the loop); the lines it printed, and how it ended
         (None for a stop, else the error)."""

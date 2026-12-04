@@ -42,11 +42,11 @@ class Theme(unittest.TestCase):
         for mode in ("light", "dark"):
             t = theme.THEMES[mode]
             for bg in ("ground", "raised", "raised2", "focusTint"):
-                for k in ("mutedOnFocus", "coralOnPanel"):
+                for k in ("focusDetail", "coralOnPanel"):
                     self.assertGreaterEqual(theme.contrast(t[k], t[bg]), 4.5, f"{mode} {k} on {bg}")
         light, dark = theme.THEMES["light"], theme.THEMES["dark"]
-        self.assertEqual((light["mutedOnFocus"], light["coralOnPanel"]), ("#5A5A54", "#7D5002"))
-        self.assertEqual((dark["mutedOnFocus"], dark["coralOnPanel"]), (dark["muted"], dark["coral"]))
+        self.assertEqual((light["focusDetail"], light["coralOnPanel"]), ("#5A5A54", "#7D5002"))
+        self.assertEqual((dark["focusDetail"], dark["coralOnPanel"]), (dark["muted"], dark["coral"]))
 
 
 class Covers(unittest.TestCase):
@@ -59,14 +59,16 @@ class Covers(unittest.TestCase):
             for key in ("x", "y", "w", "h", "clip", "rx", "ry", "rw", "rh", "radius", "rot", "border", "color", "fill"):
                 self.assertIn(key, shape)
 
-    def test_every_family_and_hero_turns_up(self):
-        seen, heroes = set(), set()
-        for i in range(400):
-            c = covers.cover(f"game-{i}")
-            seen.add(c["bg"])
-            heroes.add(len([s for s in c["shapes"] if s["box"][2] == 200]))
-        self.assertEqual(len(seen), len(covers.FAMILIES))
-        self.assertEqual(heroes, {1, 2, 3}, "one-, two- and three-part big shapes")
+    def test_every_family_turns_up(self):
+        seen = {covers.cover(f"game-{i}")["bg"] for i in range(400)}
+        self.assertEqual(seen, {f["bg"] for f in covers.FAMILIES})
+
+    def test_hero_motifs(self):
+        parts = {"circle": 1, "rainbow": 3, "sunrise": 2, "target": 3, "eclipse": 2, "quarter": 1}
+        for kind in covers.HEROES:
+            shapes = covers.Shapes()
+            shapes.motif(kind, 0, 0, 200, 90, "black", "white", "gray")
+            self.assertEqual(len(shapes.out), parts[kind], kind)
 
     def test_everything_stays_on_the_cover(self):
         for i in range(200):

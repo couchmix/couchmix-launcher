@@ -31,10 +31,10 @@ def host_git(root):
     return None
 
 
-def project_git_env(root, environ=None):
+def project_git_env(root):
     # A home-directory dotfiles repository describes the home checkout, not
     # every fresh game underneath it. Nested repositories keep their own rules.
-    env = (os.environ if environ is None else environ).copy()
+    env = os.environ.copy()
     home = Path.home().resolve()
     if home in Path(root).resolve().parents:
         ceilings = env.get("GIT_CEILING_DIRECTORIES", "")

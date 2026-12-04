@@ -105,7 +105,7 @@ class SettingsScreen(SystemBase):
         c = self.settings()
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000})
         v = c.settings_view()
-        self.assertEqual((v["title"], v["focus"], v["pane"]), ("Settings", 0, False))
+        self.assertEqual((v["focus"], v["pane"]), (0, False))
         self.assertEqual([(s["label"], s["detail"]) for s in v["sections"]],
                          [("Display", ""), ("Sound", ""), ("Controllers", ""), ("Network", ""),
                           ("Storage", "41.2 GB free"), ("Time zone", ""), ("About", ""),
@@ -811,7 +811,7 @@ class Place(Base):
 
     def console(self):
         self.timers = []
-        return Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, place_path=self.path)
+        return LauncherMenus(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, place_path=self.path)
 
     def many(self, n=11):
         return [game(f"g{i:02}", f"Game {i}", last_played=1000 - i) for i in range(n)]
@@ -839,7 +839,7 @@ class Place(Base):
             game("g1", "One", last_played=90),
             game("g2", "Two", last_played=80),
         ]})
-        self.assertEqual(c1.home_view()["focus"], 2)
+        self.assertEqual(c1.row_index(), 2)
 
         # Case 2: Active profile switched from p1 -> p2 BEFORE on_library arrives!
         with open(self.path, "w", encoding="utf-8") as f:
@@ -863,7 +863,7 @@ class Place(Base):
             game("g2", "Two", last_played=80),
         ]})
         # p2's focus stays at 0, NOT p1's fallback index 2!
-        self.assertEqual(c2.home_view()["focus"], 0)
+        self.assertEqual(c2.row_index(), 0)
         self.assertEqual(c2.places["p1"]["index"], 2)
 
     def test_kept_across_a_restart(self):
@@ -991,7 +991,7 @@ class Place(Base):
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ["launcher-state.json"])
 
     def test_without_a_path_nothing_is_written(self):
-        c = Console(Sock(), Sock(), Sock(), self.log, self.timer, clock=Clock())
+        c = LauncherMenus(Sock(), Sock(), Sock(), self.log, self.timer, clock=Clock())
         c.on_sup({"reply_to": "library", "ok": True, "games": GAMES})
         c.home_view()
         c.set_background("late-night")

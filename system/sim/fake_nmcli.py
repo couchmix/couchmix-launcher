@@ -224,8 +224,6 @@ class Fake:
                 fields, values = args.pop(0).split(","), True
             elif a in ("-w", "--wait"):
                 wait = float(args.pop(0))
-            elif a == "--version":
-                return 0, "nmcli tool, version 1.52.1 (fake)\n", ""
             else:
                 return 2, "", f"Error: Option '{a}' is unknown.\n"
         if not args:
@@ -238,8 +236,6 @@ class Fake:
         if cmd in ("n", "networking"):
             if args[1:2] == ["connectivity"]:
                 return 0, self.connectivity() + "\n", ""
-        if cmd == "monitor":
-            return 0, "", ""
         return 2, "", f"Error: argument '{cmd}' not understood.\n"
 
     def table(self, rows, fields):
@@ -307,8 +303,6 @@ class Fake:
                     p["id"] = v
                 elif k in ("connection.autoconnect", "autoconnect"):
                     p["autoconnect"] = v == "yes"
-                elif k in ("wifi-sec.psk", "802-11-wireless-security.psk"):
-                    p["psk"] = v
             return 0, "", ""
         if sub in ("delete", "del"):
             p, _ = self.find(args[1:])

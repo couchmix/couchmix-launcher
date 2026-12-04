@@ -201,7 +201,7 @@ class Screen(DevBase):
         self.assertEqual(self.sent("devmode")[-1], {"cmd": "devmode", "on": True})
         self.state(busy="on")
         v = self.view()
-        self.assertEqual((v["status"]["text"], v["status"]["icon"], v["buttons"]), ("Turning on...", "busy", []))
+        self.assertEqual((v["status"], v["buttons"]), ("Turning on...", []))
         self.press("confirm")  # nothing to press
         self.state(on=True, keys=0)
         v = self.view()
@@ -223,7 +223,7 @@ class Screen(DevBase):
         self.assertEqual([(r["label"], r["detail"]) for r in v["rows"]],
                          [("SSH", "couchmix@couchmix.local"), ("Keys", "2"),
                           ("Last pairing", "Allowed me@mac"), ("System access", "On, from the card")])
-        self.assertEqual((v["note"], v["status"]), ("", {}))
+        self.assertEqual((v["note"], v["status"]), ("", ""))
         for words in ("code", "Add a key", "New code"):
             self.assertNotIn(words, str(v["buttons"]))
         self.press("confirm")  # Done
@@ -244,8 +244,7 @@ class Screen(DevBase):
         self.assertEqual(self.view()["rows"][-1], {"label": "System access", "tone": "muted",
                                                    "detail": "Off: couchmix prepare-card --system"})
         self.assertEqual([label for label in self.view()["buttons"]], ["Done", "Turn off"])
-        for how, words in (("card", "On, from the card"), ("upgrade", "On, kept from before the update"),
-                           ("later", "On"), (None, "On")):
+        for how, words in (("card", "On, from the card"), ("later", "On"), (None, "On")):
             self.state(on=True, system=True, system_how=how, extras="installed")
             v = self.view()
             self.assertEqual(v["rows"][-1], {"label": "System access", "detail": words, "tone": ""}, how)
@@ -288,7 +287,7 @@ class Screen(DevBase):
     def test_the_port_taken(self):
         self.to_screen(on=True, pair=listening(error="port_busy"))
         v = self.view()
-        self.assertEqual((v["note"], v["tone"]), (devmode.ERRORS["port_busy"], "bad"))
+        self.assertEqual(v["note"], devmode.ERRORS["port_busy"])
 
     def test_turn_off_asks_first_on_cancel(self):
         c = self.to_screen(on=True, keys=1, extras="installed", system=True, system_how="card")
@@ -307,7 +306,7 @@ class Screen(DevBase):
         self.press("left", "confirm")
         self.assertEqual(self.sent("devmode")[-1], {"cmd": "devmode", "on": False})
         self.state(busy="off")
-        self.assertEqual(self.view()["status"]["text"], "Turning off...")
+        self.assertEqual(self.view()["status"], "Turning off...")
         self.state()
         self.assertEqual((c.screen, self.view()["buttons"]), ("devmode", ["Turn on", "Cancel"]))
 
@@ -339,7 +338,7 @@ class Screen(DevBase):
         self.press("left", "confirm")
         self.c.on_system({"reply_to": "devmode", "ok": False, "error": "not_allowed"})
         v = self.view()
-        self.assertEqual((v["note"], v["tone"]), (devmode.ERRORS["not_allowed"], "bad"))
+        self.assertEqual(v["note"], devmode.ERRORS["not_allowed"])
         self.press("confirm")  # again
         self.state(busy="on")
         self.state(error="failed")
@@ -531,12 +530,10 @@ class PairingPrompt(DevBase):
         for pair in ("on", None, [1]):
             c.on_system({**system_state(), "devmode": {**dev(on=True), "pair": pair}})
             self.assertEqual(self.dialog(), {}, pair)
-        self.asking(name="M" * 300 + "\x00\x1b]0;x\x07", comment="‮evil\r\nme", peer="1.2.3.4\x00" + "9" * 100,
-                    for_s="lots")
+        self.asking(name="M" * 300 + "\x00\x1b]0;x\x07", comment="‮evil\r\nme", peer="1.2.3.4\x00" + "9" * 100)
         d = self.dialog()
         self.assertEqual(d["who"], "M" * 40)
         self.assertEqual(d["from"], "evil  me, from 1.2.3.4" + "9" * 56)
-        self.assertEqual(c.dev["pair"]["pending"]["for_s"], 0)
         self.assertTrue(all(ch.isprintable() for v in d.values() for ch in v))
 
     def test_hostile_state_is_cleaned(self):
@@ -553,8 +550,8 @@ class PairingPrompt(DevBase):
                           d["busy"], d["error"], d["system"]),
                          (False, False, 0, "u" * 32, "couchmix", "none", None, None, "e" * 30, False))
         self.assertTrue(all(ch.isprintable() for ch in d["system_how"]) and len(d["system_how"]) <= 20)
-        self.assertEqual(d["pair"], {"listening": False, "port": None, "error": None, "pending": None,
-                                     "last": {"result": "added", "fingerprint": "", "comment": "c" * 100,
+        self.assertEqual(d["pair"], {"error": None, "pending": None,
+                                     "last": {"result": "added", "comment": "c" * 100,
                                               "name": "", "added": True, "n": None}})
         self.assertEqual(devmode.clean_devmode("on", safe), {})
         self.assertEqual(devmode.clean_devmode({}, safe)["pair"], None)

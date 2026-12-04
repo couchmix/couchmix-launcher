@@ -349,10 +349,10 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual((self.backend.look_, la.screen), ("content", "home"))
         tile = self.shelf_cards()[0]
         self.assertEqual((tile["name"], tile["badge"]), ("Hello GL", "Suspended"))
-        self.assertEqual(self.backend.views["home"]["focus"], 0)
+        self.assertEqual(self.shelf_index(), 0)
         self.shot("home-suspended")
         self.tap("right")
-        self.assertEqual(self.backend.views["home"]["focus"], 1)
+        self.assertEqual(self.shelf_index(), 1)
         self.tap("left")
         self.tap("a")  # Resume
         self.assertTrue(self.pump(lambda: la.state == "running"))
@@ -870,7 +870,7 @@ class Headless(Driver, unittest.TestCase):
         self.tap("b")
         self.assertTrue(self.pump(lambda: la.screen == "home" and self.backend.look_ == "content"))
         self.assertTrue(self.pump(lambda: bt.session is None))
-        self.assertEqual(self.backend.views["home"]["focus"], 0)
+        self.assertEqual(self.shelf_index(), 0)
         self.tap("a")  # Resume
         self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
         self.assertEqual(self.logged("hidden_frame"), [])
@@ -1025,9 +1025,9 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual([e["where"] for e in self.logged("error")], ["handler"])
         la.all_tiles = lambda: 1 / 0
         self.tap("right")
-        self.assertEqual(self.backend.views["home"]["focus"], 1)
+        self.assertEqual(self.shelf_index(), 1)
         self.tap("right")
-        self.assertEqual(self.backend.views["home"]["focus"], 2)
+        self.assertEqual(self.shelf_index(), 2)
         self.assertEqual([e["where"] for e in self.logged("error")], ["handler", "all_tiles"])
 
     def test_the_power_button_is_watched_from_the_first_frame(self):

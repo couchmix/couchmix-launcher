@@ -427,7 +427,6 @@ def check_code(img):
                 "print('PySide6 on Qt', QtCore.qVersion())")
     check("the launcher's and services' Python modules import", r.returncode == 0,
           (r.stdout.strip().splitlines() or [""])[-1] + r.stderr.strip()[-300:])
-    check("SDL2 for couchmix-input", bool(glob.glob(img.p("/usr/lib/aarch64-linux-gnu/libSDL2-2.0.so.0"))))
     r = img.run("python3", "-c", f"import sys; sys.path.insert(0, '{HOME}/couchmix-system'); "
                 "import couchmix_system.service, couchmix_system.devmode, couchmix_system.wificountry, "
                 "couchmix_system.mdns")

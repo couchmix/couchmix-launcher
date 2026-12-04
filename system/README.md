@@ -21,7 +21,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, system access (the sudo rule and the bench's extras, only from the card), off, and the card's files on the boot partition (a key, system access, the pairing secret, a Wi-Fi network). Also the public key checks and `system_access` that `devmode.py` uses. |
 | `couchmix_system/announce.py` | The console's own `_couchmix._tcp` mDNS record, always out from couchmix-system's start (port 7979; TXT `txtvers`, `id`, `state` = `setup`/`off`/`dev` and nothing else): runs `mdns.py --stdin`, sends it the TXT when the state changes, reads back avahi's host name, and starts it again with a backoff (1 s up to 60 s) when it ends. |
 | `couchmix_system/mdns.py` | Publishes one service through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). `--stdin` takes TXT updates as JSON lines and withdraws at stdin's end; prints `published`, the name and avahi's host once the record is established; takes the next name on a collision, puts the record in again after a host name change, and exits 1 if avahi leaves the bus. |
-| `devmode/` | `install.sh USER [--setup-sh] [--root DIR]`, the helper's units and the polkit rule: what an image (and `console/pi/setup.sh`) installs. |
+| `devmode/` | `install.sh USER [--setup-sh]`, the helper's units and the polkit rule: what an image (and `console/pi/setup.sh`) installs. |
 | `couchmix_system/wificountry.py` | The Wi-Fi country: on a console with none, the one the access points nearby announce, else the household's pick in the setup, set through the root helper. |
 | `couchmix_system/timezone.py` | The time zone: looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
 | `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
@@ -176,8 +176,8 @@ sudo. Developer mode comes in two tiers:
   `couchmix-system-dev` on the card's boot partition (`couchmix
   prepare-card --system` writes one); nothing the TV starts can install
   sudo. Off takes it away with the rest, and on again from the TV is
-  developer mode alone. The helper's state says which (`"system"`, and
-  `"system_how"`: `card`, or `upgrade`, below).
+  developer mode alone. When the card enables system access, the helper
+  records `"system": true` and `"system_how": "card"` in its state.
 
 How it works:
 
@@ -198,9 +198,7 @@ How it works:
   (`~/.config/couchmix/reboot-dry-run`) and the user in `systemd-journal`
   (the bench reads the journal), only what wasn't there, each written
   down before it's made, so an install stopped part way leaves nothing off
-  doesn't take. A console upgraded from before the tiers (its state on,
-  no `"system"` in it, and the sudo rule there) keeps its sudo as system
-  access, how `upgrade`, until developer mode goes off.
+  doesn't take.
 - **Finding it:** couchmix-system keeps an mDNS record up from start to
   stop, whatever the network (`announce.py` over `mdns.py`, through
   avahi): `_couchmix._tcp` on port 7979, TXT `txtvers=1`, `id=` (a hash
@@ -224,8 +222,7 @@ How it works:
   is kept 10 minutes after). One prompt at a time, one new request a
   second from anyone, and after 5 prompts declined or run out in 10
   minutes none for 10 minutes. The first-time setup doesn't hold it up:
-  the launcher puts the prompt over its screens (older consoles refused
-  with `in_setup`). The code is never logged and never sent over the
+  the launcher puts the prompt over its screens. The code is never logged and never sent over the
   network. devmode.py's docstring has every message and error.
 - **Pairing from the card:** `couchmix prepare-card` writes the kit's key
   (`couchmix-dev.pub`) and a fresh secret (`couchmix-dev.secret`) on the
@@ -293,7 +290,7 @@ How it works:
   needs sudo) leaves it as it was, and off still takes its SSH, keys,
   sudo and extras away.
 
-An image needs: `install.sh USER` (run in its chroot, or `--root DIR`),
+An image needs: `install.sh USER` (run in its chroot),
 openssh-server installed and disabled (its host keys are made at first
 boot, before developer mode goes on, and pairing hands out the ed25519
 one), avahi-daemon and python3-dbus-fast (for the mDNS record), a
@@ -347,9 +344,10 @@ docker run --rm -v "$PWD/system":/system:ro couchmix-edid-test python3 /system/s
 ```
 
 Developer mode: `tests/test_devhelper.py` (the keys it takes, the sudo
-rule through visudo, on, off, the two tiers, the extras, an upgraded
-console's sudo, and the card's files over a pretend root: the key, system
-access, the secret and the Wi-Fi keyfile, each wiped from the card) and `tests/test_devmode.py` (over the socket, with pairing over
+rule through visudo, on, off, the two tiers, the extras, and the card's
+files over a pretend root: the key, system access, the secret and the
+Wi-Fi keyfile, each wiped from the card) and `tests/test_devmode.py`
+(over the socket, with pairing over
 real TCP: the spec's test vector for the code, every message and error,
 the limits, the listener and the record following developer mode, system
 access as the helper's state has it, and pairing from the card: both

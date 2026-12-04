@@ -76,11 +76,8 @@ Nothing here may cost the dev Pi its SSH or its sudo.
 
 The state is /var/lib/couchmix-devmode/state.json, readable by everyone:
 couchmix-system shows it. on, off and boot hold a lock while they work.
-Its "system" says whether system access is on, and "system_how" how:
-"card", or "upgrade" for a console whose state is from before the tiers
-(on, no "system" in it, and the sudo rule there), which keeps its sudo
-until developer mode goes off. system_access() reads it as couchmix-system
-should. The card's secret goes when developer mode goes off, and
+Its "system" says whether the card enabled system access. In that case,
+"system_how" is "card". The card's secret goes when developer mode goes off, and
 couchmix-system removes it once a computer has paired with it, or once
 it's 30 days old by the network's clock (dev-card-secret.since, its own,
 which off removes too).
@@ -332,8 +329,6 @@ class Paths:
         # /boot/couchmix-card (image/card-part.sh). /boot itself last, for
         # a console set up by setup.sh on Armbian's own image.
         self.boot_dirs = (j("boot", "firmware"), j("boot", "couchmix-card"), j("boot"))
-        self.boot_key = os.path.join(self.boot_dirs[0], CARD_KEY)
-        self.boot_keys = tuple(os.path.join(d, CARD_KEY) for d in self.boot_dirs)
         self.nm_connections = j("etc", "NetworkManager", "system-connections")
         # sshd -t wants its privilege separation directory, which ssh.service
         # makes only as it starts: on a console where SSH never ran, it's not there.
@@ -403,20 +398,12 @@ def locked_why(user, paths, groups=None):
     return None
 
 
-def system_access(s, paths, why=None):
-    """(on, how) for system access, from the state s as read from its file
-    and locked_why's why: the lock's reason on a dev console, the state's
-    "system" and "system_how" ("card", "upgrade") while developer mode is
-    on, and, for a state from before the tiers (on, and no "system" in
-    it), "upgrade" if the sudo rule is there."""
+def system_access(s, why=None):
+    """System access comes from a locked console or the card's boot flag."""
     if why:
         return True, why
-    if not s.get("on"):
-        return False, None
-    if "system" in s:
-        return (True, s.get("system_how") or "card") if s.get("system") else (False, None)
-    if os.path.exists(paths.sudoers):
-        return True, "upgrade"
+    if s.get("on") and s.get("system"):
+        return True, s.get("system_how")
     return False, None
 
 
@@ -616,15 +603,10 @@ class Helper:
         return res.get("result")
 
     def state(self):
-        """The state, with "system" and "system_how" for one from before
-        the tiers (system_access's upgrade), so the next save keeps them."""
         s = read_json(self.paths.state)
         s.setdefault("on", False)
         if not isinstance(s.get("extras"), dict):
             s["extras"] = {"state": "none"}
-        if "system" not in s:
-            system, how = system_access(s, self.paths)
-            s["system"], s["system_how"] = system, how
         return s
 
     def save(self, s):
@@ -658,7 +640,7 @@ class Helper:
     def status(self):
         s = self.state()
         why = self.why_locked()
-        system, system_how = system_access(s, self.paths, why)
+        system, system_how = system_access(s, why)
         return {**s, "on": bool(s.get("on")) or bool(why), "locked": why, "user": self.user,
                 "system": system, "system_how": system_how,
                 "sudoers": os.path.exists(self.paths.sudoers), "sshd_conf": os.path.exists(self.paths.sshd_conf)}
@@ -684,8 +666,6 @@ class Helper:
             # The dev Pi: SSH and sudo are setup.sh's, and stay as they are.
             self.say(f"developer mode is on here already ({why}): nothing to change")
             return "locked"
-        if how == "default" and os.path.lexists(self.paths.state):
-            return "set already"
         s = self.state()
         keep = bool(s.get("on") and s.get("system") and not s.get("turning_off"))
         try:
@@ -1054,13 +1034,6 @@ class Helper:
         with contextlib.suppress(Failed, OSError):
             self.as_user(remove)
 
-    def default_on(self):
-        """On, the console's default, where nothing has said otherwise: no
-        state yet. Developer mode alone, no system access. A setup.sh
-        console is on for good already, and nothing is written there."""
-        with self.locked():
-            return self._default_on()
-
     def _default_on(self):
         if os.path.lexists(self.paths.state):
             return "left as it is"
@@ -1068,26 +1041,11 @@ class Helper:
             return "locked"
         return self._on(how="default", block=False)
 
-    def migrate(self):
-        """Record system/system_how in a pre-tier state.json (written before
-        developer mode and system access were split), while running as root
-        where /etc/sudoers.d is readable so couchmix-system sees it too."""
-        with self.locked():
-            if not os.path.lexists(self.paths.state):
-                return "no state"
-            raw = read_json(self.paths.state)
-            if "system" in raw:
-                return "current"
-            s = self.state()
-            self.save(s)
-            self.say(f"migrated state: system={s['system']} ({s['system_how']})")
-            return "migrated"
-
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 1 or argv[0] not in ("on", "off", "boot", "status", "migrate"):
-        print("usage: couchmix-devmode on|off|boot|status|migrate", file=sys.stderr)
+    if len(argv) != 1 or argv[0] not in ("on", "off", "boot", "status"):
+        print("usage: couchmix-devmode on|off|boot|status", file=sys.stderr)
         return 2
     verb = argv[0]
     h = Helper()

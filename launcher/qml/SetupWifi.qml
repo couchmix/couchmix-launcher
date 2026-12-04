@@ -107,7 +107,7 @@ Fader {
                         required property int index
                         required property var modelData
                         // No signal or lock: Set up Wi-Fi later, and a country.
-                        readonly property bool plain: modelData.later === true || modelData.plain === true
+                        readonly property bool plain: modelData.plain === true
                         objectName: "setupWifiRow"
                         width: list.width
                         height: sw.rowH

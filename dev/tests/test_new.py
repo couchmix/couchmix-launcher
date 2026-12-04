@@ -62,10 +62,6 @@ class Starter(unittest.TestCase):
         for key in ("SPACE", "RETURN", "UP", "W", "A", "S", "D"):
             self.assertIn(f"SDL_SCANCODE_{key}", source)
 
-    def test_it_promises_no_simulator(self):
-        for name in ("README.md", "build.py", "src/main.c"):
-            self.assertNotIn("simulator", (STARTER / name).read_text().lower(), name)
-
 
 class New(unittest.TestCase):
     def setUp(self):

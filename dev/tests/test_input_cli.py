@@ -18,8 +18,6 @@ CLI = runpy.run_path(str(Path(__file__).resolve().parents[1] / "couchmix-dev"))
 
 
 class LocalTarget:
-    name = "console"
-
     def ready(self):
         pass
 

@@ -48,7 +48,7 @@ class HardwareDelta(unittest.TestCase):
 
     def command(self, *args):
         tool = Path(CONSOLE).parent / "dev/couchmix-dev"
-        return [sys.executable, tool, "--target", "console", "--console", "local", *args]
+        return [sys.executable, tool, "--console", "local", *args]
 
     def cli(self, *args):
         result = subprocess.run(self.command(*args),

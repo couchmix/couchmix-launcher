@@ -114,8 +114,8 @@ class WhosPlaying(ProfileBase):
         self.assertEqual(c.screen, "whos")
         v = c.whos_view()
         self.assertEqual((v["title"], v["focus"]), ("Who's playing?", 1))
-        self.assertEqual([(p["name"], p["art"], p["active"]) for p in v["profiles"]],
-                         [("Player 1", "Fox", False), ("Sam", "Robot", True)])
+        self.assertEqual([(p["name"], p["art"]) for p in v["profiles"]],
+                         [("Player 1", "Fox"), ("Sam", "Robot")])
         self.press("back", "up", "down", "start")
         self.assertEqual(c.screen, "whos", "someone has to say")
         self.press("confirm")  # one A carries on
@@ -318,7 +318,7 @@ class Form(ProfileBase):
         c = self.open_add()
         v = c.pform_view()
         self.assertEqual((v["title"], v["text"], v["area"]), ("Add profile", "", "keys"))
-        self.assertTrue(v["shift"], "a name starts with a capital")
+        self.assertEqual(v["shiftMode"], osk.SHIFT_ONCE, "a name starts with a capital")
         self.type_name("Sam")
         self.assertEqual(c.pform.kb.text, "Sam", "a capital, then small letters")
         while c.pform.area not in ("field", "avatar"):

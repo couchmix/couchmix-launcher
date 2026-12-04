@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 
 from test_find import ID
 from test_pair import FakeConsole
-from test_tool import TOOL, FakeSupervisor, Here, HereWithSup, load_tool
+from test_tool import FakeSupervisor, Here, HereWithSup, load_tool
 
 
 def drive():
@@ -162,7 +162,6 @@ while not (state / "finish").exists():
             wait(lambda: b"\x1b[1;28r" in data and b"\x1b[30;1H\x1b[2K\x1b[2mq quit" in data)
             self.assertRegex(bytes(data), rb"\x1b\[29;1H\x1b\[2K[^\r\n\x1b]*"
                                           rb"\x1b\[30;1H\x1b\[2K\x1b\[2mq quit[^\r\n\x1b]*c check\x1b\[0m")
-            self.assertNotIn(b"t target", data)
             (root / "bad-build").touch()
             key(b"r")
             wait(lambda: b"test compiler error" in data and b"(exit 1)\x1b[0m" in data)
@@ -336,44 +335,17 @@ time.sleep(30)
         with patch.object(cli, "find_project", return_value=None), \
                 patch.object(cli, "make_target", side_effect=KeyboardInterrupt), \
                 patch.object(cli, "say") as say, self.assertRaises(SystemExit) as stopped:
-            cli.main(["run", "--target", "console"])
+            cli.main(["run"])
         self.assertEqual(stopped.exception.code, 130)
         self.assertFalse(any("still running" in str(c.args[0]) for c in say.call_args_list), say.call_args_list)
         # Once there is a TV, the game keeps running on it.
         with patch.object(cli, "find_project", return_value=None), \
-                patch.object(cli, "make_target", return_value=Mock(name="tv")) as made, \
+                patch.object(cli, "make_target", return_value=cli.Console("tv.local")), \
                 patch.object(cli, "cmd_run", side_effect=KeyboardInterrupt), \
                 patch.object(cli, "say") as say, self.assertRaises(SystemExit) as stopped:
-            made.return_value.name = "console Living room"
             cli.main(["run"])
         self.assertEqual(stopped.exception.code, 130)
-        self.assertIn("still running on the console Living room", say.call_args.args[0])
-
-    def test_target_sim_is_gone(self):
-        cli = load_tool()
-        with patch.object(cli, "say") as say, self.assertRaises(SystemExit) as stopped:
-            cli.main(["run", "--target", "sim"])
-        self.assertEqual(stopped.exception.code, 1)
-        self.assertIn("the simulator was removed", say.call_args.args[0])
-        for gone in (["up"], ["down"], ["doctor"], ["dev", "--no-open"], ["dev", "--ephemeral"]):
-            with self.subTest(gone=gone), contextlib.redirect_stderr(io.StringIO()), \
-                    self.assertRaises(SystemExit) as stopped:
-                cli.main(gone)
-            self.assertEqual(stopped.exception.code, 2)
-
-    def test_a_project_that_targets_the_sim_is_warned_about_once(self):
-        cli = load_tool()
-        entry = {"name": "Living room", "user": "couchmix", "addrs": ["192.168.1.10"], "port": 7979,
-                 "key": "/tmp/id_ed25519", "paired_at": 1}
-        store = {"default": ID, "consoles": {ID: entry}}
-        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), patch.object(cli, "load_consoles", return_value=store), \
-                patch.object(cli, "read_pins", return_value={ID: "ssh-ed25519 AAAA"}), \
-                patch.object(cli, "say") as say:
-            for _ in range(2):
-                target = cli.make_target(argparse.Namespace(console=None), {"target": "sim"})
-                self.assertEqual(target.id, ID)
-        self.assertEqual(say.call_count, 1)
-        self.assertIn('"target": "sim", which is ignored', say.call_args.args[0])
+        self.assertIn("still running on the console (tv.local)", say.call_args.args[0])
 
     def test_paired_default_console_skips_lan_discovery(self):
         cli = load_tool()

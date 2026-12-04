@@ -94,8 +94,7 @@ zpty -d z
     def test_fish(self):
         matches = self.run_shell("fish", """
 for line in 'couchmix-dev ch' 'couchmix-dev --console 010203040506 ru' 'couchmix-dev run --console 010' \
-            'couchmix-dev forget Play' 'couchmix-dev completion bash ' 'couchmix-dev run --target ' \
-            'couchmix-dev dev --mo' 'couchmix-dev do'
+            'couchmix-dev forget Play' 'couchmix-dev completion bash '
     complete -C "$line"
 end
 """)

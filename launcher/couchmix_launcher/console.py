@@ -162,7 +162,6 @@ REASONS = {
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
-    "cancelled": "was cancelled",
 }
 # How a game ended that needs no toast: the player chose it.
 QUIET_ENDS = ("quit", "exited", "cancelled")
@@ -1427,8 +1426,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.download(key[1])
             elif cmd == "update":
                 self.update_game(key[1])
-            elif cmd == "check_update":
-                self.check_update(key[1])
             elif cmd == "cancel_download":
                 self.log("cancel_press", id=key[1])
                 if not self.send_game_cmd("cancel_download", key[1]):
@@ -2057,11 +2054,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             elif rt == "delete_profile":
                 self.profile_deleting = None
             return
-        if rt == "add_profile" and f and self.screen == "profile" and f.setup:
-            self.log("profile_form_close", why="added", setup=True)
-            self.pform = None
-            self.setup_profile_saved()
-        elif rt == "add_profile":
+        if rt == "add_profile":
             pid = string(msg.get("id"))
             if f and self.screen == "profile":
                 self.close_pform("added")
@@ -2782,7 +2775,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
         name, player = safe(p.get("name") or "Controller", 60), self.player(slot_of(p.get("slot")))
         labels = PAD_LABELS[layout]
-        return {"title": TEST_TITLE, "name": name, "player": player,
+        return {"title": TEST_TITLE,
                 "line": f"{name} · {player}" if player else name,
                 # The triggers drive the motors.
                 "motors": f"Pull {labels['lt']} and {labels['rt']} to feel each motor.",
@@ -2792,8 +2785,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "lt": trigger("lt"), "rt": trigger("rt"),
                 # Hold B to leave: the ring fills while B is held.
                 "hold": {"before": "Hold", "button": self.glyph("B", layout), "after": "to leave",
-                         "held": self.test.get("hold_since") is not None, "ms": int(TEST_HOLD_S * 1000)},
-                "live": st != {}}
+                         "held": self.test.get("hold_since") is not None, "ms": int(TEST_HOLD_S * 1000)}}
 
     # No controller connected.
     def note_no_pad(self):
@@ -2855,7 +2847,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Whether the supervisor's slots ({"0": {"key", "connected"}, ...})
         name a pad."""
         return isinstance(slots, dict) and any(
-            string(v.get("key") if isinstance(v, dict) else v) for v in slots.values())
+            isinstance(v, dict) and string(v.get("key")) for v in slots.values())
 
     def check_no_pad(self):
         """The pairing screen, if no controller has been connected for
@@ -3229,9 +3221,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         rec = self.game_rec(gid) if gid else None
         name = lib.display_name(rec) if rec else "the game"
-        saved = msg["save_kept"] if "save_kept" in msg else rec and lib.has_save(rec)
-        kept = " Its save data is kept." if saved else ""
         if cmd == "remove":
+            kept = " Its save data is kept." if msg.get("save_kept") else ""
             self.games = [g for g in self.games if g.get("id") != gid]
             if self.page == gid:
                 self.close_game()
@@ -3369,15 +3360,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def all_tiles(self):
         return [self.tile(k, rec) for k, rec in self.all_items()]
 
-    def home_view(self):
-        """Home's focus: the selected place in the first shelf. Worked out
-        on every refresh, which is also when a moved place is booked to be
-        saved (once a restored one has met the library)."""
-        focus = self.row_index()
-        if self.place_pending is None:
-            self.keep_place()
-        return {"focus": focus}
-
     def all_view(self):
         active = self.screen == "all"
         return {"focus": self.all_index(), "row": self.all_first_row() if active else self.all_row,
@@ -3446,7 +3428,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "keyCol": k.col if k else -1,
                 "before": kb.before() if kb else "", "after": kb.after() if kb else "",
                 "note": (form.error or ("Saving…" if form.pending is not None else "")) if form else "",
-                "shift": kb.shift if kb else False, "shiftMode": kb.shift_mode if kb else osk.SHIFT_OFF,
+                "shiftMode": kb.shift_mode if kb else osk.SHIFT_OFF,
                 "deletable": self.profile_deletable(),
                 "rows": rows, "focus": self.pmenu["idx"], "section": self.pmenu["section"],
                 "inside": self.pmenu["inside"], "player": self.profile_name(self.profile)}
@@ -3456,7 +3438,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen != "whos" or not self.whos:
             return {}
         return {"title": WHOS_TITLE, "focus": max(0, min(self.whos["idx"], len(self.profiles) - 1)),
-                "profiles": [{**prof.avatar(p), "active": p["id"] == self.profile} for p in self.profiles]}
+                "profiles": [prof.avatar(p) for p in self.profiles]}
 
     def pform_view(self):
         """Add profile, or the setup's Who's playing: the name (as kb_view
@@ -3475,8 +3457,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "line": "Choose a name and avatar.",
                 "avatars": list(prof.AVATARS) if f.area == "avatars" else [],
                 "avatarCursor": f.avatar_cursor, "avatarColumns": prof.AVATAR_COLUMNS,
-                "text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "shift": kb.shift, "shiftMode": kb.shift_mode, "area": f.area,
+                "text": kb.text, "before": kb.before(),
+                "shiftMode": kb.shift_mode, "area": f.area,
                 "row": k.row if k else -1, "col": k.col if k else 0,
                 "note": note, "tone": tone, "hints": self.kb_hints("Done"),
                 "avatar": {"art": prof.AVATARS[f.avatar]}}
@@ -3541,8 +3523,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = "This is what you typed last time. Clear starts over.", "dim"
         else:
             note, tone = "", "dim"
-        return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "catalog": self.typing_catalog, "shift": kb.shift, "shiftMode": kb.shift_mode,
+        return {"text": kb.text, "before": kb.before(),
+                "catalog": self.typing_catalog, "shiftMode": kb.shift_mode,
                 "row": -1 if k is None else k.row, "col": 0 if k is None else k.col,
                 "note": note, "tone": tone, "hints": self.kb_hints("Follow catalog" if self.typing_catalog else "Add game")}
 
@@ -3580,8 +3562,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         else:
             status, tone = "Looking for controllers", "busy"
         return {"title": PAIR_TITLE, "line": PAIR_LINE, "pads": rows[:PAIR_ROWS], "status": status, "tone": tone,
-                "active": self.pair_session is not None, "done": "Next" if self.setup_first_step() else "Done",
-                "step": self.step_text()}
+                "active": self.pair_session is not None, "done": "Next" if self.setup_first_step() else "Done"}
 
     def dialog_view(self):
         """The dialog on screen: its question, a line on what it means,
@@ -3926,7 +3907,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 outs.append({"name": safe(name, 40), "display": safe(o.get("display") or name, 120),
                              "mode": mode_of(o.get("mode")), "auto": mode_of(o.get("auto")),
                              "rule": string(o.get("rule")), "override": mode_of(o.get("override")),
-                             "preferred": mode_of(o.get("preferred")),
                              "modes": [m for m in map(mode_of, dicts(o.get("modes"))[:200]) if m]})
         t = d.get("trial") if isinstance(d.get("trial"), dict) else {}
         mode = mode_of(t.get("mode"))
@@ -4619,11 +4599,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             n, w = len(g["rows"]), g.pop("window")
             g["more"] = ""
             if w and n > w:
-                # The focused row in view; with the focus back on the
-                # sections, the one ticked.
-                at = next((k for k, r in enumerate(g["rows"]) if r["focused"]), None)
-                if at is None and not pane:
-                    at = next((k for k, r in enumerate(g["rows"]) if r["check"]), 0)
+                # Return to the first row when focus moves back to the sections.
+                at = next((k for k, r in enumerate(g["rows"]) if r["focused"]), None if pane else 0)
                 first = max(0, min(self.rows_first, n - w))
                 if at is not None:
                     first = at if at < first else at - w + 1 if at >= first + w else first
@@ -4634,7 +4611,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # Developer mode on says so beside About.
         detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
                   "about": "Developer mode on" if self.dev.get("on") else ""}
-        return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
+        return {"focus": self.set_sel, "pane": pane, "groups": groups,
                 "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}
 
     @staticmethod

@@ -330,13 +330,13 @@ class Headless(Driver, unittest.TestCase):
         la = self.ready(state=state, system=False)
         self.tap("right", 3)
         index = la.row_index()
-        self.assertEqual(self.backend.views["home"]["focus"], 3)
+        self.assertEqual(self.shelf_index(), 3)
         self.assertTrue(self.pump(lambda: (read_place(state) or {}).get("index") == index, timeout=2))
         self.shot("place-before-restart")
         self.close_launcher()
         la = self.launcher(state=state)
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
-        self.assertEqual((la.row_index(), self.backend.views["home"]["focus"]), (index, index))
+        self.assertEqual((la.row_index(), self.shelf_index()), (index, index))
         self.shot("place-after-restart")
 
     def test_other_screen_sizes(self):

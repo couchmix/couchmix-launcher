@@ -61,7 +61,7 @@ def _index(raw, caps):
         info = pack.stored_info(name, item["size"], item["mode"])
         info.header_offset = 0
         infos.append(info)
-    _, total = validate._check_entries(infos, caps)
+    total = validate._check_entries(infos, caps)
     _, dirs = validate._check_tree(infos)
     if total > caps["cart_bytes"]:
         raise ValueError("stored files exceed cartridge size bound")

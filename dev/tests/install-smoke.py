@@ -57,9 +57,9 @@ def drop_windows_file_privileges():
     return list(names)
 
 
-def verify_windows_pair_key(installed, root, env):
+def verify_windows_pair_key(installed, root):
     config = root / "pair config"
-    env = dict(env, XDG_CONFIG_HOME=str(config))
+    env = dict(os.environ, XDG_CONFIG_HOME=str(config))
     key = config / "couchmix-dev" / "id_ed25519"
     pub = key.with_suffix(".pub")
     # A bound, non-listening loopback port causes pair to stop after key setup.
@@ -134,17 +134,16 @@ def verify(kit, arch, cart=None):
 
     with tempfile.TemporaryDirectory() as staging:
         root = Path(staging)
-        env = dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(kit))
 
         if system == "Windows":
             import ctypes
             receipt["administrator_group_enabled"] = bool(ctypes.windll.shell32.IsUserAnAdmin())
             receipt["removed_token_privileges"] = drop_windows_file_privileges()
-            verify_windows_pair_key(installed, root, env)
+            verify_windows_pair_key(installed, root)
             receipt["managed_key_acl"] = "current-user read only"
 
         def cli(*args, capture=False):
-            return subprocess.run([installed, *args], cwd=root, env=env, check=True,
+            return subprocess.run([installed, *args], cwd=root, check=True,
                                   stdout=subprocess.PIPE if capture else None)
 
         reported = cli("--version", capture=True).stdout.decode("utf-8", "replace").strip()

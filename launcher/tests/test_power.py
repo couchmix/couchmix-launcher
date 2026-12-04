@@ -40,9 +40,6 @@ class FakeDev:
     def capabilities(self):
         return {EV_KEY: self.keys}
 
-    def read_one(self):
-        return None
-
     def close(self):
         if self.fd is not None:
             self.world.closed.append(self.path)

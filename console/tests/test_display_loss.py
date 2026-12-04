@@ -150,7 +150,6 @@ class SupervisorDisplayLossBase(unittest.TestCase):
             label="testcart",
             save_dir=os.path.join(self.root, "saves", "default", "testcart"),
             cache_dir=os.path.join(self.root, "saves", "cache"),
-            spec={"cart": cart},
         )
         ctl_r, ctl_w = os.pipe()
         os.set_blocking(ctl_r, False)
@@ -587,7 +586,6 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             label="livecart",
             save_dir=os.path.join(self.root, "saves", "default", "livecart"),
             cache_dir=os.path.join(self.root, "saves", "cache"),
-            spec={"cart": "live-cart.cmx"},
         )
         # game.start takes ownership of hb_r via os.fdopen
         self.pipes.remove(hb_r)
