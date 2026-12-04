@@ -117,20 +117,46 @@ def serve_local(token, port):
         def log_message(self, *args):
             pass
 
-    with tempfile.TemporaryDirectory(dir=Path.home() / "couchmix", prefix=".publisher-") as tmp:
-        root = Path(tmp) / "cmx" / token
+    base = Path.home() / "couchmix"
+    base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=base, prefix=".publisher-") as tmp:
+        root = (Path(tmp) / "cmx" / token)
         root.mkdir(parents=True)
+        root = root.resolve()
         handler = functools.partial(Handler, directory=tmp)
         with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as httpd:
             print("upload", flush=True)
-            stream = sys.stdin.buffer
+            # Read unbuffered so bytes sent after null\n stay on fd 0 for _hold().
+            stream = getattr(sys.stdin.buffer, "raw", sys.stdin.buffer)
+
+            def read_line(limit=8192):
+                buf = bytearray()
+                while len(buf) < limit:
+                    ch = stream.read(1)
+                    if not ch:
+                        break
+                    buf += ch
+                    if ch == b"\n":
+                        break
+                return bytes(buf)
+
             while True:
-                entry = json.loads(stream.readline(8192))
+                line = read_line(8192)
+                if not line:
+                    raise EOFError("incomplete staged file list")
+                entry = json.loads(line)
                 if entry is None:
                     break
+                if (not isinstance(entry, list) or len(entry) != 2
+                        or not isinstance(entry[0], str) or type(entry[1]) is not int):
+                    raise ValueError("invalid staged file")
                 name, size = entry
-                dest = root / name
-                if dest.resolve() != dest or root not in dest.parents or size < 0:
+                parts = name.split("/")
+                if (not name or name.startswith("/") or "\\" in name or "\x00" in name
+                        or any(part in ("", ".", "..") for part in parts) or size < 0):
+                    raise ValueError("invalid staged file")
+                dest = root.joinpath(*parts)
+                if dest.resolve() != dest or root not in dest.parents:
                     raise ValueError("invalid staged file")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with dest.open("xb") as output:

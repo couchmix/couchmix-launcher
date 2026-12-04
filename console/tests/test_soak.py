@@ -5,8 +5,8 @@ save check, and the summary. On Linux also the real sampler against a
 process that leaks and one that doesn't.
 
 Standard library only:  python3 tests/test_soak.py   (from console/)
-The sampler tests need /proc: in the sim,
-  docker run --rm -v "$PWD":/console couchmix-sim python3 /console/tests/test_soak.py
+The sampler tests need /proc: in the sim (from the repo root),
+  docker run --rm -v "$PWD":/repo:ro couchmix-sim python3 /repo/console/tests/test_soak.py
 """
 
 import hashlib

@@ -363,12 +363,14 @@ the player-facing label and defaults to the ID. Pack URLs resolve against
 the published manifest URL and follow the same HTTPS rules as the cart.
 
 For a relative URL such as `chapters/two.pck`, you can put the file at
-that path in the source game tree. `couchmix-pack` verifies it, leaves
+that path in the source game tree. `couchmix pack` verifies it, leaves
 it out of the base cart, and copies it to the corresponding path beside
-the output manifest. To test the full workflow, publish the output directory
-on a publicly reachable HTTPS server and use **Add a game** with the
-`.cmx.json` URL. Direct developer-mode cart launches use local files and
-have no pack catalog endpoint.
+the output manifest. To test the full workflow on a paired TV without a
+public server, run `couchmix serve` (which serves the cart, cover, packs,
+and `catalog.json` over your LAN); for players, publish the output
+directory on a publicly reachable HTTPS server and use **Add a game** with
+the `.cmx.json` URL. Direct developer-mode cart launches use local files
+and have no pack catalog endpoint.
 
 | Delivery | When the pack downloads |
 |---|---|

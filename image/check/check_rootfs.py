@@ -67,12 +67,13 @@ def check(name, ok, detail=""):
 
 
 class Image:
-    def __init__(self, root, boot, card=None):
+    def __init__(self, root, boot, card=None, card_partuuid=None):
         self.root = root
         self.boot = boot
         # The partition the card's files go on: the boot partition, or the
         # image's own FAT one (armbian-rk3588).
         self.card = card or boot
+        self.card_partuuid = card_partuuid.lower() if card_partuuid else None
 
     def p(self, path):
         return os.path.join(self.root, path.lstrip("/"))
@@ -285,9 +286,9 @@ def check_devmode_boot(img):
     after = next((ln.split("=", 1)[1].split() for ln in unit.splitlines() if ln.startswith("After=")), [])
     check("couchmix-devmode-boot after the SSH host keys are made",
           {"regenerate_ssh_host_keys.service", "couchmix-firstboot.service"} <= set(after), " ".join(after))
-    before = next((ln.split("=", 1)[1].split() for ln in unit.splitlines() if ln.startswith("Before=")), [])
-    check("couchmix-devmode-boot before NetworkManager (the card's Wi-Fi network)",
-          "NetworkManager.service" in before, " ".join(before))
+    before = [w for ln in unit.splitlines() if ln.startswith("Before=") for w in ln.split("=", 1)[1].split()]
+    check("couchmix-devmode-boot before NetworkManager (the card's Wi-Fi network) and ssh",
+          {"NetworkManager.service", "ssh.service"} <= set(before), " ".join(before))
 
 
 def check_boot_marker(img):
@@ -315,10 +316,16 @@ def check_card_mount(img):
              if ln.strip() and not ln.lstrip().startswith("#")]
     mine = [f for f in lines if len(f) >= 4 and f[1] == "/boot/couchmix-card"]
     opts = mine[0][3].split(",") if len(mine) == 1 else []
+    want_opts = {
+        "nofail", "umask=0077",
+        "x-systemd.before=couchmix-firstboot.service",
+        "x-systemd.before=couchmix-devmode-boot.service",
+    }
+    partuuid_ok = (len(mine) == 1 and re.fullmatch(r"PARTUUID=[0-9a-f-]{36}", mine[0][0]) is not None
+                   and (img.card_partuuid is None or mine[0][0].lower() == f"partuuid={img.card_partuuid}"))
     check("fstab: the card's partition at /boot/couchmix-card",
-          len(mine) == 1 and re.fullmatch(r"PARTUUID=[0-9a-f-]{36}", mine[0][0]) is not None
-          and mine[0][2] == "vfat" and {"nofail", "umask=0077", "x-systemd.before=couchmix-devmode-boot.service"}
-          <= set(opts), " | ".join(" ".join(f) for f in mine) or "none")
+          partuuid_ok and mine[0][2] == "vfat" and want_opts <= set(opts),
+          " | ".join(" ".join(f) for f in mine) or "none")
     check("/boot/couchmix-card there to mount it on", os.path.isdir(img.p("/boot/couchmix-card")))
 
 
@@ -675,13 +682,14 @@ def main():
     ap.add_argument("--root")
     ap.add_argument("--boot")
     ap.add_argument("--card", help="the card's own partition (armbian-rk3588), if not --boot")
+    ap.add_argument("--card-partuuid", help="the card partition's GPT PARTUUID, verified against /etc/fstab")
     ap.add_argument("--repo")
     ap.add_argument("--records")
     ap.add_argument("--git-files")
     a = ap.parse_args()
     if not (a.root and a.boot and a.repo):
         ap.error("--root, --boot and --repo")
-    img = Image(a.root, a.boot, a.card)
+    img = Image(a.root, a.boot, a.card, a.card_partuuid)
     boards = load_boards(a.repo)
     board = image_board(img)
     family = image_family(img)

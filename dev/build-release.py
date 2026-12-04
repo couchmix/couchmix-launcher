@@ -15,6 +15,7 @@ from kit_source import DEFAULT_REPOSITORY as REPO, INSTALLERS, installer_bytes, 
 DEV = Path(__file__).resolve().parent
 # couchmix new's starter: its sources, and the cart built from them.
 STARTER = {"kit/starter/src/main.c", "kit/starter/build.py", "kit/starter/.build-stamp",
+           "kit/starter/README.md", "kit/starter/gitignore",
            "kit/starter/cart/manifest.json", "kit/starter/cart/bin/game"}
 
 

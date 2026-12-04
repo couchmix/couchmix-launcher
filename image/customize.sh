@@ -232,7 +232,7 @@ if [ -n "$CARD_PARTUUID" ]; then
   mountpoint -q "$CARD_MNT" || { echo "the card's partition isn't mounted at $CARD_MNT" >&2; exit 1; }
   sed -i "\\|[[:space:]]$CARD_MNT[[:space:]]|d" /etc/fstab
   printf 'PARTUUID=%s %s vfat %s 0 2\n' "${CARD_PARTUUID,,}" "$CARD_MNT" \
-    defaults,nofail,noatime,umask=0077,x-systemd.device-timeout=10s,x-systemd.before=couchmix-devmode-boot.service \
+    defaults,nofail,noatime,umask=0077,x-systemd.device-timeout=10s,x-systemd.before=couchmix-firstboot.service,x-systemd.before=couchmix-devmode-boot.service \
     >> /etc/fstab
   grep "[[:space:]]$CARD_MNT[[:space:]]" /etc/fstab
 fi

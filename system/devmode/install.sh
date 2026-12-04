@@ -76,6 +76,9 @@ mv -f "$rules.new" "$rules"
 if [ -n "$ROOT" ]; then
   systemctl --root="$ROOT" enable couchmix-devmode-boot.service
 else
+  if [ -f /var/lib/couchmix-devmode/state.json ]; then
+    /usr/local/libexec/couchmix-devmode migrate
+  fi
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
   fi

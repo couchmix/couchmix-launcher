@@ -283,7 +283,7 @@ Fader {
                     objectName: "devButton"
                     width: 380 * dev.u
                     height: 84 * dev.u
-                    focused: index === dev.info.focus
+                    focused: !root.modalOpen && index === dev.info.focus
                     fill: focused ? Theme.focusTint : Theme.raised
                     Text {
                         anchors.centerIn: parent

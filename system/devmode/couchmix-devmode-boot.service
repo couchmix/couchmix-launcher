@@ -35,7 +35,7 @@ ConditionPathExists=|!/var/lib/couchmix-devmode/state.json
 # couchmix-firstboot where it doesn't. Before NetworkManager, which reads
 # the card's Wi-Fi network as it starts.
 After=local-fs.target regenerate_ssh_host_keys.service couchmix-firstboot.service
-Before=NetworkManager.service
+Before=NetworkManager.service ssh.service
 
 [Service]
 Type=oneshot

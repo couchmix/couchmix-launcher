@@ -134,7 +134,7 @@ couchmix_standalone_python() {
         return 1
     fi
     printf '%s' "$py_sha" > "$stage/py-extract/python/.couchmix-archive-sha256" || return 1
-    if [ -e "$runtime_dir" ]; then
+    if [ -e "$runtime_dir" ] || [ -L "$runtime_dir" ]; then
         mv "$runtime_dir" "$stage/old-runtime" || return 1
     fi
     mv "$stage/py-extract/python" "$runtime_dir" || return 1
@@ -145,8 +145,9 @@ couchmix_add_profile_line() {
     profile=$1
     line=$2
     if [ -n "$profile" ]; then
-        mkdir -p "$(dirname "$profile")"
-        grep -Fqx "$line" "$profile" 2>/dev/null || printf '\n%s\n' "$line" >> "$profile"
+        if ! (mkdir -p "$(dirname "$profile")" && (grep -Fqx "$line" "$profile" 2>/dev/null || printf '\n%s\n' "$line" >> "$profile")); then
+            echo "Warning: could not update shell profile $profile. Add \$HOME/.local/bin to PATH manually." >&2
+        fi
     fi
 }
 
@@ -256,6 +257,9 @@ install_couchmix() {
         comp_shells=$(printf '%s\n' "$comp_out" | awk '/^Installed [^ ]+ completions in / { if (s != "") s = s ", "; s = s $2 } END { print s }')
     else
         echo 'Shell completion setup did not finish. Run couchmix completion --install to retry.' >&2
+        if [ -n "$comp_out" ]; then
+            printf '%s\n' "$comp_out" >&2
+        fi
     fi
 
     c_reset=''

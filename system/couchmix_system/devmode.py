@@ -113,6 +113,7 @@ In the state ("devmode"):
 """
 
 import base64
+import ctypes
 import errno
 import hashlib
 import hmac
@@ -156,9 +157,30 @@ HEX16 = re.compile(r"[0-9a-f]{16}")
 CARD_SECRET = os.path.join("~", ".config", "couchmix", "dev-card-secret")
 CARD_MAX_S = 30 * 86400.0  # a card secret's life, counted from when it was first seen with the network's time
 CARD_CHECK_S = 3600.0  # how often a secret that's waiting is looked at for its age
-SYNCED = "/run/systemd/timesync/synchronized"  # systemd-timesyncd's: the clock is the network's
+STATE_CHECK_S = 2.0  # how often state.json/marker are stat'd so late boot updates are noticed
+_DEFAULT_SYNCED = "/run/systemd/timesync/synchronized"
+SYNCED = _DEFAULT_SYNCED  # systemd-timesyncd's: the clock is the network's
 CARD_MAC = b"couchmix-card-v1\n"
 CARD_ACK = b"couchmix-card-ack-v1\n"
+
+
+def _kernel_clock_synced():
+    """Whether the kernel clock is NTP-synchronized (adjtimex != TIME_ERROR).
+    Works with both systemd-timesyncd (Pi 5) and chrony (ROCK 5C / Armbian)."""
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=False)
+        rc = libc.adjtimex(ctypes.create_string_buffer(256))
+        return 0 <= rc <= 4
+    except (OSError, AttributeError):
+        return False
+
+
+def clock_synced():
+    if os.path.exists(SYNCED):
+        return True
+    if SYNCED == _DEFAULT_SYNCED:
+        return _kernel_clock_synced()
+    return False
 
 
 class Locked(Exception):
@@ -267,7 +289,7 @@ class Card:
     def __init__(self, path, log, wall=time.time, synced=None):
         self.path, self.since_path, self.log = path, path + ".since", log
         self.wall = wall
-        self.synced = synced or (lambda: os.path.exists(SYNCED))
+        self.synced = synced or clock_synced
 
     def secret(self):
         """The 32 bytes, while there's a sound secret in date; else None. One
@@ -373,6 +395,7 @@ class Pairer:
         self.error = None
         self.retry_s = LISTEN_RETRY_S[0]
         self.retrying = False
+        self.retry_gen = 0
         # socket -> {"buf", "peer", "n", "stage": first|reveal|after|wait|card_ack, "hello", "session"}
         self.conns = {}
         self.conn_n = 0
@@ -386,6 +409,7 @@ class Pairer:
         self.sessions = {}  # session -> the reply pair_wait gets, or None while it's on the TV
         self.last = None
         self.last_n = 0
+        self.spent_cards = []  # recent secrets spent by card_done (prevents duplicate concurrent acks)
 
     def outcome(self, result, key=None, name="", added=False):
         """How the last pairing went, as the state has it: n counts up, so
@@ -425,7 +449,8 @@ class Pairer:
             self.error = "port_busy" if e.errno == errno.EADDRINUSE else str(e)[:200]
             self.log("devmode_pair_listen", ok=False, error=self.error, retry_s=self.retry_s)
             self.retrying = True
-            self.after(self.retry_s, self.retry)
+            gen = self.retry_gen
+            self.after(self.retry_s, lambda gen=gen: self.retry(gen))
             self.retry_s = min(LISTEN_RETRY_S[1], self.retry_s * 2)
             return
         self.error = None
@@ -434,7 +459,9 @@ class Pairer:
         self.sel.register(self.listener, selectors.EVENT_READ, ("dev", self.accept))
         self.log("devmode_pair_listen", ok=True, port=self.port)
 
-    def retry(self):
+    def retry(self, gen=None):
+        if gen is not None and gen != self.retry_gen:
+            return
         self.retrying = False
         if self.wanted and self.listener is None:
             self.open()
@@ -476,6 +503,9 @@ class Pairer:
         for s in list(self.conns):
             self.finish(s, {"ok": False, "error": "not_on"})
         self.error = None
+        self.retry_gen += 1
+        self.retrying = False
+        self.retry_s = LISTEN_RETRY_S[0]
 
     # ── connections ──
     def accept(self, mask):
@@ -493,7 +523,8 @@ class Pairer:
             self.log("devmode_pair_try", peer=addr, result="not_nearby")
             self.reply_and_close(s, {"ok": False, "error": "not_nearby"})
             return
-        if len(self.conns) >= CONNS_MAX:
+        active = sum(1 for c in self.conns.values() if c["stage"] != "wait")
+        if active >= CONNS_MAX or len(self.conns) >= CONNS_MAX * 2:
             self.reply_and_close(s, {"ok": False, "error": "busy"})
             return
         self.conns[s] = {"buf": b"", "peer": addr, "n": None, "stage": "first", "hello": None, "session": None}
@@ -696,13 +727,17 @@ class Pairer:
         pinned the host key. The secret is spent, and the TV says so."""
         h, peer = c["hello"], c["peer"]
         ack = msg.get("card_ack")
-        if not isinstance(ack, str) or not hmac.compare_digest(ack.encode(), card_ack(h["secret"], h["ns"]).encode()):
+        if not isinstance(ack, str) or not HEX64.fullmatch(ack) or not hmac.compare_digest(ack, card_ack(h["secret"], h["ns"])):
             self.log("devmode_card_try", peer=peer, result="bad_ack")
             return {"ok": False, "error": "bad_ack"}
         if self.refusal():  # off meanwhile: its secret went with it
             return {"ok": False, "error": "not_on"}
+        if h["secret"] in self.spent_cards:
+            self.log("devmode_card_try", peer=peer, result="no_card")
+            return {"ok": False, "error": "no_card"}
         if self.card.holds(h["secret"]):
             self.card.remove("used")
+        self.spent_cards = (self.spent_cards + [h["secret"]])[-8:]
         self.log("devmode_card_try", peer=peer, result="paired", name=h["name"])
         self.outcome("card", name=h["name"], added=True)
         self.changed()
@@ -853,16 +888,30 @@ class DevMode:
             card_path = os.path.join(os.path.dirname(keys_dir), CARD_SECRET.removeprefix("~" + os.sep))
         self.card = Card(card_path, log)
         self.card_checking = False  # check_card's round started (by the first sync)
+        self.state_checking = False  # check_state's round started (catches late boot updates)
+        self._state_sig = None
         self.pairer = Pairer(sel, after, self.add_key, changed, log, self.user, self.host, self.refusal, console_id,
                              port, host_key, clock, bind, nonce, card=self.card)
         self.thread = None
 
     # ── the state ──
+    def _stat_state(self):
+        out = []
+        for p in (self.paths.state, self.paths.marker):
+            try:
+                st = os.stat(p)
+                out.append((st.st_mtime_ns, st.st_size, st.st_ino))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
     def read(self):
         """Read the current SSH service state and authorized key count."""
+        sig = self._stat_state()
         st = self.read_hardware()
         with self.lock:
             self.status = st
+            self._state_sig = sig
         return st
 
     def read_hardware(self):
@@ -901,6 +950,19 @@ class DevMode:
         if not self.card_checking:
             self.card_checking = True
             self.check_card()
+        if not self.state_checking:
+            self.state_checking = True
+            self.after(STATE_CHECK_S, self.check_state)
+
+    def check_state(self):
+        """Notice when couchmix-devmode-boot (or another root helper run)
+        writes state.json or marker after couchmix-system already started."""
+        with self.lock:
+            busy, prev_sig, prev = self.busy, self._state_sig, dict(self.status)
+        if not busy and self._stat_state() != prev_sig:
+            if self.read() != prev:
+                self.changed()
+        self.after(STATE_CHECK_S, self.check_state)
 
     def check_card(self):
         """Every CARD_CHECK_S, on the loop: a card nobody paired with goes

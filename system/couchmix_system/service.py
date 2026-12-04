@@ -1149,7 +1149,10 @@ class Service:
             elif kind == "wake":
                 self.woken()
             elif kind == "dev":
-                obj(mask)  # pairing's listener and connections, and the mDNS publisher's output
+                try:
+                    obj(mask)  # pairing's listener and connections, and the mDNS publisher's output
+                except Exception as e:  # noqa: BLE001
+                    self.log("error", error=repr(e), trace=traceback.format_exc()[-2000:])
         now = time.monotonic()
         while self.timers and self.timers[0][0] <= now:
             _, _, fn = heapq.heappop(self.timers)

@@ -174,6 +174,16 @@ def verify(kit, arch, cart=None):
         packed = project / "dist/game.cmx"
         cli("pack", str(tree), "-o", str(packed))
         receipt["static_check"] = dict(audit, packed_sha256=hashlib.sha256(packed.read_bytes()).hexdigest())
+
+        starter = root / "starter smoke"
+        cli("new", str(starter))
+        starter_report = json.loads(cli("-C", str(starter), "check", "--static", "--json", capture=True).stdout)
+        starter_audit = starter_report["static"]
+        if (starter_report["ok"] is not True or starter_audit["machine"] != 183
+                or starter_audit["interp"] != "/lib/ld-linux-aarch64.so.1"
+                or not {"libSDL3.so.0", "libc.so.6"} <= set(starter_audit["needed"])):
+            raise RuntimeError(f"static check failed on starter project: {starter_report}")
+        receipt["starter_check"] = starter_audit
     return receipt
 
 

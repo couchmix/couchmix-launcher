@@ -247,9 +247,10 @@ class DevModeScreen:
         if why == "confirm" and self.clock() - (self.devpair_since or 0) < CONFIRM_SETTLE_S:
             self.log("devmode_pair_early", accept=yes)
             return
-        self.devpair_answered = key
         self.log("devmode_pair_answer", accept=yes, why=why, fingerprint=key[0])
-        if not self.system.send(cmd="devmode_pair", accept=yes):
+        if self.system.send(cmd="devmode_pair", accept=yes):
+            self.devpair_answered = key
+        else:
             self.say(self.NO_SYSTEM)
 
     # ── the screen ──

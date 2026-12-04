@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import hashlib
 import os
 import re
+import signal
 import stat
 import subprocess
 import tempfile
@@ -59,24 +60,32 @@ def symbolize_crash(game, bwrap):
                 return frames
             policy = stack.enter_context(os.fdopen(seccomp_filter_fd(), "rb"))
             output = stack.enter_context(tempfile.TemporaryFile())
-            command = [bwrap, "--unshare-all", "--unshare-user", "--die-with-parent", "--disable-userns", "--clearenv",
+            command = [bwrap, "--unshare-all", "--unshare-user", "--die-with-parent",
+                       "--disable-userns", "--assert-userns-disabled", "--clearenv",
                        "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib"]
             if os.path.isdir("/usr/lib64"):
                 command += ["--symlink", "usr/lib64", "/lib64"]
             command += ["--ro-bind", f"/proc/self/fd/{binary}", "/game",
                         "--remount-ro", "/", "--seccomp", str(policy.fileno()), "--",
-                        "/usr/bin/prlimit", "--as=536870912", "--cpu=2", "--fsize=65536", "--",
+                        "/usr/bin/prlimit", "--as=536870912", "--cpu=2", "--fsize=1048576", "--",
                         "/usr/bin/addr2line", "-f", "-C", "-e", "/game", *addresses]
-            subprocess.run(command, pass_fds=(policy.fileno(), binary), stdin=subprocess.DEVNULL,
-                           stdout=output, stderr=subprocess.DEVNULL, timeout=3, check=True)
+            result = subprocess.run(command, pass_fds=(policy.fileno(), binary), stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=subprocess.DEVNULL, timeout=3)
+            if result.returncode not in (0, -signal.SIGXFSZ, 128 + signal.SIGXFSZ):
+                return frames
             output.seek(0)
-            lines = output.read(65536).decode("utf-8", "replace").splitlines()
+            lines = output.read(1048576).decode("utf-8", "replace").splitlines()
+            clean = lambda s, limit: "".join(ch for ch in s if ch.isprintable())[:limit]
             for frame, function, location in zip(frames, lines[::2], lines[1::2]):
                 if function != "??":
-                    frame["function"] = function[:160]
+                    fn = clean(function, 160)
+                    if fn:
+                        frame["function"] = fn
                 match = re.fullmatch(r"(.+):([1-9][0-9]{0,8})(?: \(discriminator [0-9]+\))?", location)
                 if match:
-                    frame.update(file=match[1][:512], line=int(match[2]))
+                    path = clean(match[1], 512)
+                    if path:
+                        frame.update(file=path, line=int(match[2]))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         pass  # A stripped executable, old image or decoder failure still has PCs.
     return frames

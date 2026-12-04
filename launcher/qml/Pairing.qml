@@ -274,7 +274,7 @@ Fader {
             anchors.horizontalCenter: parent.horizontalCenter
             width: 300 * pair.u
             height: 84 * pair.u
-            focused: true
+            focused: !root.modalOpen
             fill: focused ? Theme.focusTint : Theme.raised
             Text {
                 anchors.centerIn: parent

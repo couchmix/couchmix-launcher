@@ -598,6 +598,59 @@ class FirstRun(CardState):
         self.assertEqual(t.id, ID)
         self.assertTrue(f.acked)
 
+    def test_non_ascii_mac_is_forged_not_type_error(self):
+        secret, entry = self.new_card()
+        f = self.fake(secret, reply2={"mac": "é" * 64})
+        with self.assertRaises(card.CardForged):
+            card.exchange("127.0.0.1", f.port, entry, "laptop")
+        c = {"id": ID, "name": "Living room", "addrs": ["127.0.0.1"], "port": f.port, "state": "dev"}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertIsNone(cd.try_cards([entry], [c], "laptop", set(), {}))
+        self.assertIn("without knowing its secret", err.getvalue())
+
+    def test_unwaited_card_pairs_even_when_default_console_exists(self):
+        old_id = "bbbbbbbbbbbb"
+        self.remember(old_id, addrs=["127.0.0.2"], default=True, name="Old TV")
+        secret, _ = self.new_card(waited=False)
+        f = self.fake(secret)
+        self.responder(console(addr="127.0.0.1", port=f.port, name="Reflashed\x1b[2J TV"))
+        t = self.target()
+        self.assertEqual(t.id, ID)
+        self.assertEqual(cd.load_consoles()["default"], ID)
+        self.assertNotIn("\x1b", self.out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "cards.json")))
+
+    def test_conflict_falls_through_spoofed_ip_and_saves_only_verified_ip(self):
+        secret, entry = self.new_card()
+        real = self.fake(secret)
+        # First address is an unreachable/wrong IP (port not matching or wrong secret).
+        # Use a forged responder on the same port? Simulate by pointing first addr to a closed/refusing peer
+        # via a second fake with forged MAC by patching card.exchange for the spoofed IP.
+        spoof_ip = "192.0.2.9"
+        real_exchange = card.exchange
+
+        def routed(addr, port, e, name, accept=lambda r: None, timeout=10.0):
+            if addr == spoof_ip:
+                raise card.CardForged("spoofed")
+            return real_exchange(addr, port, e, name, accept, timeout)
+
+        c = {"id": ID, "name": "Living room", "addrs": [spoof_ip, "127.0.0.1"], "port": real.port,
+             "state": "dev", "conflict": True}
+        with mock.patch.object(card, "exchange", routed), contextlib.redirect_stdout(io.StringIO()):
+            t = cd.card_pair(c, entry, "laptop")
+        self.assertEqual(t.id, ID)
+        self.assertEqual(cd.load_consoles()["consoles"][ID]["addrs"], ["127.0.0.1"])
+
+    def test_wifi_psk_stdin_eof_is_rejected(self):
+        out = io.StringIO()
+        args = argparse.Namespace(boot_dir=self.boot, wifi="Home", wifi_hidden=False,
+                                  wifi_psk_stdin=True, system=False, yes=True)
+        with contextlib.redirect_stdout(out), mock.patch.object(sys, "stdin", io.StringIO("")), \
+                self.assertRaisesRegex(cd.Fail, "no Wi-Fi password given"):
+            card.prepare_card(args, "couchmix", lambda: (CLIENT_KEY, self.key))
+        self.assertFalse(os.path.exists(os.path.join(self.boot, card.WIFI)))
+
 
 if __name__ == "__main__":
     unittest.main()

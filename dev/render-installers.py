@@ -8,7 +8,7 @@ from kit_source import DEFAULT_REPOSITORY, INSTALLERS, installer_bytes
 
 
 def render(tag, dist, repository=DEFAULT_REPOSITORY):
-    if not re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)+(?:[-+][A-Za-z0-9.-]+)?", tag):
+    if not re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)+(?:-[A-Za-z0-9.-]+)?", tag):
         raise ValueError("expected a versioned release tag such as v1.2.3")
     digest = hashlib.sha256((dist / "couchmix.pyz").read_bytes()).hexdigest()
     for name in INSTALLERS:

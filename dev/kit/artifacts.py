@@ -8,9 +8,22 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .host import diagnostic
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        if urllib.parse.urlsplit(resolved).scheme.lower() != "https":
+            raise urllib.error.URLError(f"refused non-HTTPS redirect to {resolved!r}")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+_REAL_URLOPEN = urllib.request.urlopen
+_HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
 
 
 class _StreamFailed(OSError):
@@ -48,7 +61,10 @@ def _command_stream(command, stdin, description):
 
 def _system_curl():
     if sys.platform == "win32":
-        return str(Path(os.environ["SystemRoot"]) / "System32" / "curl.exe")
+        system_root = os.environ.get("SystemRoot")
+        if system_root:
+            return str(Path(system_root) / "System32" / "curl.exe")
+        return shutil.which("curl.exe") or shutil.which("curl")
     if sys.platform == "darwin" and Path("/usr/bin/curl").is_file():
         return "/usr/bin/curl"
     return shutil.which("curl")
@@ -56,8 +72,13 @@ def _system_curl():
 
 @contextmanager
 def _release_stream(url):
+    if urllib.parse.urlsplit(url).scheme.lower() != "https":
+        raise ValueError(f"release URL must use HTTPS: {url!r}")
     try:
-        source = urllib.request.urlopen(url, timeout=60)
+        if urllib.request.urlopen is _REAL_URLOPEN:
+            source = _HTTPS_OPENER.open(url, timeout=60)
+        else:
+            source = urllib.request.urlopen(url, timeout=60)
     except urllib.error.URLError as error:
         if not isinstance(error.reason, ssl.SSLCertVerificationError):
             raise

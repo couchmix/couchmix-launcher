@@ -1,6 +1,7 @@
 """Publisher URL stability and the lifetime of the SSH child process."""
 import concurrent.futures
 from contextlib import nullcontext
+import json
 import os
 import socket
 import subprocess
@@ -188,3 +189,37 @@ class LANServe(unittest.TestCase):
             while active() and time.monotonic() < end:
                 time.sleep(.03)
             self.assertFalse(active())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "uses the Linux console's abstract Unix sockets")
+    def test_serve_local_handles_symlinked_home_missing_couchmix_dir_and_bad_entries(self):
+        with tempfile.TemporaryDirectory() as root:
+            real_home = Path(root) / "real-home"
+            real_home.mkdir()
+            link_home = Path(root) / "link-home"
+            os.symlink(real_home, link_home)
+            # Notice ~/couchmix does NOT exist yet under link_home/real_home.
+            env = dict(os.environ, HOME=str(link_home))
+            out_dir = Path(root) / "out"
+            out_dir.mkdir()
+            (out_dir / "catalog.json").write_text('{"ok": true}')
+
+            class EnvTarget:
+                def python(self, code, *args):
+                    return [sys.executable, "-c", code, *args]
+
+            console_dir = str(DEV.parent / "console")
+            with mock.patch.dict(os.environ, env):
+                with lan_serve.local_server(EnvTarget(), out_dir, "22" * 16, 0,
+                                            console_dir=console_dir) as (url, _):
+                    with urllib.request.urlopen(url, timeout=2) as f:
+                        self.assertEqual(json.loads(f.read()), {"ok": True})
+            # Malformed entry types raise ValueError (mapped to error invalid-upload), not unhandled TypeError.
+            proc = subprocess.run(
+                [sys.executable, "-c",
+                 f"import sys; sys.path.insert(0, {console_dir!r}); "
+                 "from library.dev_publisher import serve_local\n"
+                 "try:\n    serve_local('33'*16, 0)\nexcept ValueError:\n    print('value-error')\n"],
+                input=b'[123, "bad"]\n', env=env, capture_output=True, timeout=5,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(b"value-error", proc.stdout)

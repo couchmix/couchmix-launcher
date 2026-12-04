@@ -65,7 +65,7 @@ CARD_ID_RE, HEX64 = re.compile(r"[0-9a-f]{16}"), re.compile(r"[0-9a-f]{64}")
 ID_RE = re.compile(r"[0-9a-f]{12}")  # a console's id, as couchmix-dev's
 USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 FAT = ("vfat", "msdos", "exfat", "fuseblk", "fat")
-NOT_CARDS = ("/", "/boot", "/boot/efi", "/boot/firmware", "/efi")
+NOT_CARDS = ("/", "/boot", "/boot/efi", "/boot/firmware", "/boot/couchmix-card", "/efi")
 
 
 # ─── The proof ────────────────────────────────────────────────────────────
@@ -148,12 +148,13 @@ def exchange(addr, port, card, name, accept=lambda r: None, timeout=10.0):
                 and isinstance(user, str) and USER_RE.fullmatch(user) and isinstance(mac, str)
                 and isinstance(host_key, str) and host_key.isascii() and len(host_key) < 4096):
             raise Fail(f"{where} answered the card with something that isn't a card's answer")
-        if not hmac.compare_digest(card_mac(secret, nc, ns, cid, host_key, user), mac):
+        if not hmac.compare_digest(card_mac(secret, nc, ns, cid, host_key, user).encode("ascii"),
+                                   mac.encode("utf-8", "surrogatepass")):
             raise CardForged(f"something at {addr} answered for your card without knowing its secret: "
                              "it isn't your console, so nothing was paired with it")
         accept(r)
-        _send(s, {"card_ack": ack_mac(secret, ns)})
         try:
+            _send(s, {"card_ack": ack_mac(secret, ns)})
             acked = _reply(f, where).get("ok") is True
         except (Fail, OSError):
             acked = False
@@ -198,8 +199,14 @@ def pending(now=None):
 
 
 def _save(cards):
-    if cards or os.path.exists(state_path(CARDS)):
-        write_private(state_path(CARDS), json.dumps({"cards": cards}, indent=2) + "\n")
+    path = state_path(CARDS)
+    if cards:
+        write_private(path, json.dumps({"cards": cards}, indent=2) + "\n")
+    else:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
 
 
 def remember(card):
@@ -252,9 +259,24 @@ def mount_points(platform=None, proc_mounts="/proc/mounts", user=None):
         return sorted(glob.glob("/Volumes/*"))
     if platform == "win32":
         import ctypes
+        from ctypes import wintypes
         import string
-        mask = ctypes.windll.kernel32.GetLogicalDrives()
-        return [f"{d}:\\" for i, d in enumerate(string.ascii_uppercase) if mask >> i & 1 and d not in "AB"]
+        k32 = ctypes.windll.kernel32
+        k32.GetLogicalDrives.argtypes = []
+        k32.GetLogicalDrives.restype = wintypes.DWORD
+        k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+        k32.GetDriveTypeW.restype = wintypes.UINT
+        mask = k32.GetLogicalDrives()
+        sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\").upper()
+        drives = []
+        for i, d in enumerate(string.ascii_uppercase):
+            if not (mask >> i & 1) or d in "AB" or f"{d}:" == sys_drive:
+                continue
+            root = f"{d}:\\"
+            # Skip DRIVE_REMOTE (4) / CDROM (5): probing offline network drives stalls for tens of seconds.
+            if k32.GetDriveTypeW(root) in (2, 3):  # DRIVE_REMOVABLE, DRIVE_FIXED
+                drives.append(root)
+        return drives
     try:
         user = user or getpass.getuser()
     except (KeyError, OSError):
@@ -380,11 +402,16 @@ def write_card(directory, key_line, key_path, wifi=None, system=False, now=None)
     if system:
         write_file(directory, SYSTEM, b"")
     # Remembered before the secret reaches the card: a card that has it is
-    # always one this computer can pair with.
-    if old:
-        forget(card_id(old))
+    # always one this computer can pair with. Keep any prior secret remembered
+    # until the new one is on the card; drop the new entry if writing fails.
     remember(entry)
-    write_file(directory, SECRET, (secret.hex() + "\n").encode("ascii"))
+    try:
+        write_file(directory, SECRET, (secret.hex() + "\n").encode("ascii"))
+    except BaseException:
+        forget(entry["card_id"])
+        raise
+    if old and card_id(old) != entry["card_id"]:
+        forget(card_id(old))
     sync_dir(directory)
     return entry
 
@@ -414,7 +441,10 @@ def choose_boot(arg, command):
 
 def ask_wifi_psk(args):
     if args.wifi_psk_stdin:
-        return sys.stdin.readline().rstrip("\r\n")
+        line = sys.stdin.readline()
+        if not line:
+            raise Fail("no Wi-Fi password given")
+        return line.rstrip("\r\n")
     if not sys.stdin.isatty():
         raise Fail("give the Wi-Fi password on standard input with --wifi-psk-stdin (it never goes on the "
                    "command line)")

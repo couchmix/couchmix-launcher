@@ -30,10 +30,14 @@ gap=$((MIB * 2048))
 truncate -s +"${MIB}M" "$IMG"
 sgdisk -e "$IMG" > /dev/null
 echo "+$gap," | sfdisk -q --no-reread --no-tell-kernel --move-data=/dev/null -N 1 "$IMG"
+# Zero the vacated sectors before formatting: sfdisk --move-data leaves the
+# old rootfs blocks behind, and mkfs.fat only overwrites its headers.
+dd if=/dev/zero of="$IMG" bs=512 seek="$start" count="$gap" conv=notrunc status=none
 sgdisk -n "2:$start:$((start + gap - 1))" -t 2:0700 -c 2:COUCHMIX "$IMG" > /dev/null
 # mkfs.fat takes the image's size for the filesystem's and says so; the
 # block count (KiB) is the partition's.
-out=$(mkfs.fat -F 16 -n COUCHMIX --offset "$start" "$IMG" $((gap / 2)) 2>&1)
+out=$(mkfs.fat -F 16 -n COUCHMIX --offset "$start" "$IMG" $((gap / 2)) 2>&1) \
+  || { printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" | grep -v '^Warning: block count mismatch' || true
 sgdisk -v "$IMG"
 echo "card-part.sh: COUCHMIX (p2) at sectors $start+$gap, the root filesystem (p1) moved to $((start + gap))+$size"

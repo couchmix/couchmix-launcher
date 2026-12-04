@@ -132,7 +132,7 @@ class Steps(unittest.TestCase):
         self.assertIn("devmode/install.sh couchmix --setup-sh", rock5c)
         self.assertNotIn("--setup-sh", image)
         self.assertIn("devmode/install.sh couchmix ", image)
-        self.assertIn("firmware-misc-nonfree gdisk cloud-guest-utils", rock5c)
+        self.assertIn("firmware-misc-nonfree gdisk cloud-guest-utils dosfstools", rock5c)
         self.assertNotIn("firmware-misc-nonfree", devpi)
         self.assertNotIn("firmware-misc-nonfree", image)
         for g in ("input", "video", "render", "audio", "netdev"):
@@ -382,7 +382,9 @@ class CardPartition(unittest.TestCase):
         m = re.search(r"printf 'PARTUUID=%s %s vfat %s 0 2\\n' \"\$\{CARD_PARTUUID,,\}\" \"\$CARD_MNT\" \\\n\s+(\S+)", custom)
         self.assertIsNotNone(m, "customize.sh mounts it by its partition GUID")
         opts = m.group(1).split(",")
-        for want in ("nofail", "umask=0077", "x-systemd.before=couchmix-devmode-boot.service"):
+        for want in ("nofail", "umask=0077",
+                     "x-systemd.before=couchmix-firstboot.service",
+                     "x-systemd.before=couchmix-devmode-boot.service"):
             self.assertIn(want, opts)
         for script in ("inside-check.sh", "rootfs-tar.sh"):
             self.assertIn("card_part", read("image", "check", script), f"{script} knows the layout")
@@ -438,8 +440,12 @@ class CardPartition(unittest.TestCase):
             self.assertTrue(f.read(8192 * 512) == data, "the root filesystem's data moved with it")
             f.seek(32768 * 512)
             boot = f.read(512)
+            # Past FAT headers/root dir: vacated rootfs sectors must be zeroed.
+            f.seek((32768 + 1024) * 512)
+            tail = f.read(4096 * 512)
         self.assertEqual(boot[510:512], b"\x55\xaa")
         self.assertEqual((boot[43:54], boot[54:62]), (b"COUCHMIX   ", b"FAT16   "))
+        self.assertEqual(tail, bytes(len(tail)), "vacated rootfs data inside COUCHMIX is wiped")
         self.assertTrue(r.stdout.count("No problems found"), r.stdout)
         env = dict(os.environ, IMG=img)
         got = subprocess.run(["bash", "-c", f'. "{REPO}/image/loop.sh"; card_part'], env=env,
@@ -686,7 +692,7 @@ class DeveloperModeByDefault(unittest.TestCase):
 
     def test_a_unit_after_networkmanager_fails(self):
         text = read("system", "devmode", "couchmix-devmode-boot.service")
-        self.put(self.UNIT, text.replace("Before=NetworkManager.service\n", ""))
+        self.put(self.UNIT, re.sub(r"^Before=.*$", "", text, flags=re.M))
         got, out = self.results(self.cr.check_devmode_boot)
         self.assertEqual(got.count("FAIL"), 1, out)
 
@@ -723,11 +729,20 @@ class DeveloperModeByDefault(unittest.TestCase):
         self.assertEqual(got.count("FAIL"), 2, out)
         line = ("PARTUUID=0b6f4c1e-8d2a-4c8e-9a51-3f2b7c9d1e40 /boot/couchmix-card vfat "
                 "defaults,nofail,noatime,umask=0077,x-systemd.device-timeout=10s,"
+                "x-systemd.before=couchmix-firstboot.service,"
                 "x-systemd.before=couchmix-devmode-boot.service 0 2\n")
         self.put("/etc/fstab", "UUID=1234 / ext4 defaults 0 1\n" + line)
         os.makedirs(self.img.p("/boot/couchmix-card"))
         got, out = self.results(self.cr.check_card_mount)
         self.assertEqual(set(got), {"PASS"}, out)
+        # Matching PARTUUID passes, mismatched PARTUUID fails.
+        self.img.card_partuuid = "0b6f4c1e-8d2a-4c8e-9a51-3f2b7c9d1e40"
+        got, out = self.results(self.cr.check_card_mount)
+        self.assertEqual(set(got), {"PASS"}, out)
+        self.img.card_partuuid = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        got, out = self.results(self.cr.check_card_mount)
+        self.assertEqual(got.count("FAIL"), 1, out)
+        self.img.card_partuuid = None
         self.put("/etc/fstab", line.replace("umask=0077,", ""))
         got, out = self.results(self.cr.check_card_mount)
         self.assertEqual(got.count("FAIL"), 1, "root's alone: a pairing secret passes through it")

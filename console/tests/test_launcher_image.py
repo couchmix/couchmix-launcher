@@ -43,8 +43,11 @@ def python_imports():
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
-                elif isinstance(node, ast.ImportFrom) and node.level == 0:
-                    names = [node.module]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    if node.module == "PySide6":
+                        names = [f"PySide6.{alias.name}" for alias in node.names]
+                    else:
+                        names = [node.module]
                 else:
                     continue
                 for mod in names:

@@ -112,7 +112,7 @@ Fader {
                         width: list.width
                         height: sw.rowH
                         z: focused ? 1 : 0
-                        focused: modelData.focused === true
+                        focused: !root.modalOpen && modelData.focused === true
                         fill: focused ? Theme.focusTint : "transparent"
 
                         Rectangle {

@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from project_files import host_git, visible_files
+from project_files import host_git, project_git_env, visible_files
 
 
 def run_build(command, tick, *, timeout=None, interrupt_grace=1, **options):
@@ -198,7 +198,7 @@ class LiveLog:
     def close(self):
         try:
             self.proc.stdin.close()
-        except BrokenPipeError:
+        except OSError:
             pass
         try:
             self.proc.wait(timeout=3)
@@ -240,9 +240,11 @@ class WatchFilter:
         git = host_git(root)
         if git:
             configured = subprocess.run([git, "-C", str(root), "config", "--path", "--get", "core.excludesFile"],
-                                        capture_output=True)
+                                        capture_output=True, env=project_git_env(root))
             if configured.returncode == 0:
-                self.git_metadata.add(self.root / os.fsdecode(configured.stdout.rstrip(b"\r\n")))
+                excludes = os.fsdecode(configured.stdout.rstrip(b"\r\n"))
+                if excludes:
+                    self.git_metadata.add(self.root / excludes)
 
     def apply(self, snapshot):
         names = snapshot.keys()

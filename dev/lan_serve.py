@@ -66,9 +66,9 @@ hold(sys.argv[1])
 
 
 @contextmanager
-def local_server(target, output, token, port, *, console_dir="/home/couch/couchmix-console"):
-    remote = """import errno, sys
-sys.path.insert(0, sys.argv[3])
+def local_server(target, output, token, port, *, console_dir=None):
+    remote = """import errno, os, sys
+sys.path.insert(0, sys.argv[3] or os.path.expanduser('~/couchmix-console'))
 from library.dev_publisher import serve_local
 try:
     serve_local(sys.argv[1], int(sys.argv[2]))
@@ -109,7 +109,7 @@ except (ValueError, EOFError):
             raise ValueError("the console disconnected while receiving the project") from None
         return reply(read_line)
 
-    with _session(target.python(remote, token, str(port), console_dir), upload) as (line, proc):
+    with _session(target.python(remote, token, str(port), console_dir or ""), upload) as (line, proc):
         if not line.strip().isdigit() or not 0 < int(line) <= 65535:
             raise ValueError("the console could not start the publisher; check its software version and port")
         yield f"http://127.0.0.1:{int(line)}/cmx/{token}/catalog.json", proc
@@ -120,9 +120,11 @@ def _session(command, handshake=None):
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     done = threading.Event()
     ready = queue.Queue()
+    readers = []
 
     def read_line():
         reader = threading.Thread(target=lambda: ready.put(proc.stdout.readline(64)), daemon=True)
+        readers.append(reader)
         reader.start()
         try:
             return ready.get(timeout=20)
@@ -157,4 +159,7 @@ def _session(command, handshake=None):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+        for reader in readers:
+            if reader.is_alive():
+                reader.join(1)
         proc.stdout.close()

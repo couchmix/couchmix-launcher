@@ -1,7 +1,7 @@
 """Native project, pairing and terminal behavior that can be checked offline."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import errno
 import hashlib
 import io
@@ -165,10 +165,81 @@ class NativeCLI(unittest.TestCase):
         script = b'#!/bin/sh\nprintf installed > "$XDG_DATA_HOME/wrapper"\n'
         release = {"tag_name": "v1.1.0", "assets": [
             {"name": "install.sh", "digest": "sha256:" + hashlib.sha256(script).hexdigest()}]}
-        with patch.dict(os.environ, XDG_DATA_HOME=str(data)), patch.object(
+        with patch.dict(os.environ, XDG_DATA_HOME=str(data), COUCHMIX_ARTIFACT_DIR="/stale/dir"), patch.object(
                 upgrade, "_release_stream", side_effect=[io.BytesIO(json.dumps(release).encode()), io.BytesIO(script)]):
             self.assertIn("1.0.0 to 1.1.0", upgrade.upgrade(installed))
         self.assertEqual((data / "wrapper").read_text(), "installed")
+
+    def test_upgrade_surfaces_stream_error_instead_of_json_decode_error(self):
+        from contextlib import contextmanager
+        from kit import upgrade
+        installed = self.root / "couchmix.pyz"
+        with zipfile.ZipFile(installed, "w") as archive:
+            archive.writestr("kit/version.txt", "1.0.0")
+            archive.writestr("kit/repository.txt", "example/kit")
+
+        @contextmanager
+        def failing_curl(_url):
+            yield io.BytesIO(b"")
+            raise OSError("HTTPS download failed (curl) with exit code 22")
+
+        with patch.object(upgrade, "_release_stream", side_effect=failing_curl):
+            with self.assertRaisesRegex(OSError, "exit code 22"):
+                upgrade.upgrade(installed)
+
+    def test_artifacts_rejects_http_and_http_redirects(self):
+        from kit import artifacts
+        with self.assertRaisesRegex(ValueError, "HTTPS"):
+            with artifacts._release_stream("http://example.com/release"):
+                pass
+        handler = artifacts._HttpsOnlyRedirectHandler()
+        req = artifacts.urllib.request.Request("https://example.com/a")
+        with self.assertRaisesRegex(artifacts.urllib.error.URLError, "non-HTTPS"):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://example.com/b")
+
+    def test_completion_silent_and_forget_by_name_with_paired_simulator(self):
+        config = self.root / "couchmix-dev"
+        config.mkdir()
+        store = config / "consoles.json"
+        store.write_text(json.dumps({
+            "default": "111111111111",
+            "consoles": {
+                "111111111111": {"name": "Old Sim", "user": "couch", "addrs": ["127.0.0.1"], "port": 7979, "sim": True},
+                "222222222222": {"name": "Living Room", "user": "couchmix", "addrs": ["192.168.1.5"], "port": 7979},
+            },
+        }))
+        self.cli.SKIPPED_SIMS.clear()
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.cli.main(["completion", "--consoles"])
+            self.assertEqual(err.getvalue(), "", "tab completion must not warn on stderr")
+            self.assertIn("222222222222", out.getvalue())
+            self.assertNotIn("111111111111", out.getvalue())
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.cli.main(["forget", "old sim"])
+            self.assertIn("forgot the simulator Old Sim", out.getvalue())
+            # Saving consoles afterward must not resurrect the forgotten simulator.
+            loaded = self.cli.load_consoles(quiet=True)
+            self.cli.save_consoles(loaded)
+            raw = json.loads(store.read_text())
+            self.assertNotIn("111111111111", raw["consoles"])
+
+    def test_check_runtime_does_not_swallow_dev_quit_when_agent_closed(self):
+        agent = Mock(closed=False, poll_keys=lambda: None)
+
+        def fail_upload(*_args, **_kwargs):
+            agent.closed = True
+            raise self.cli.DevQuit()
+
+        agent.sup.side_effect = AssertionError("must not call sup() on a closed agent")
+        project = Mock(name="p", dir=str(self.root), console_cart="game.cmx", tree=False, cart="game.cmx",
+                       packed=lambda *a, **kw: ("game.cmx", None))
+        with patch.object(self.cli, "delta_pack_options", return_value={}), \
+                patch.object(self.cli, "install_cart", side_effect=fail_upload), \
+                self.assertRaises(self.cli.DevQuit):
+            self.cli.check_runtime(agent, project, {})
 
     def test_completion_reads_paired_ids_and_unique_names(self):
         config = self.root / "couchmix-dev"

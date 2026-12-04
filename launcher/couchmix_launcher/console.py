@@ -1138,7 +1138,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         focused. Not over the system's own questions (a BlueZ prompt, the
         power menu, a display mode on trial), which want an answer."""
         if (self.powering or self.look() not in SCREENS or self.prompt or self.power_menu or self.power_ask
-                or self.trial_shown() or self.setup):
+                or self.trial_shown() or self.devpair_shown() or self.setup):
             return
         self.log("go_home", source=source, screen=self.screen)
         self.to_home()
@@ -3856,6 +3856,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_system_down(self):
         self.sys = {}
         self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
+        self.devpair_answered = None
+        self.devpair_since = None
         self.identity = {}
         self.tz = {}
         self.trial_until = self.trial_id = None
@@ -4391,7 +4393,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def picker_view(self):
         """{title, rows: [{label, detail, check, focused}], more: "1-7 of
         44"}, the rows cut to PICKER_SHOWN around the focus, or {}."""
-        if not self.picker or not self.picker_on_screen() or not self.at_screens():
+        if not self.picker or not self.picker_on_screen() or not self.at_screens() or self.prompt or self.devpair_shown():
             return {}
         items = self.picker_items()
         if not items:

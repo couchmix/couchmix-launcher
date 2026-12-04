@@ -1,6 +1,7 @@
 """Uninstall a managed Couchmix CLI installation and its local data."""
 import ctypes
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import shlex
@@ -216,10 +217,15 @@ def _remove_windows_user_path(install_dir):
         if len(kept) == len(entries):
             return False
         winreg.SetValueEx(key, "Path", 0, kind, ";".join(kept))
+    from ctypes import wintypes
+    send = ctypes.windll.user32.SendMessageTimeoutW
+    send.argtypes = [
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR,
+        wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    send.restype = ctypes.c_ssize_t
     result = ctypes.c_size_t()
-    ctypes.windll.user32.SendMessageTimeoutW(
-        0xFFFF, 0x001A, 0, "Environment", 0x0002, 1000, ctypes.byref(result)
-    )
+    send(0xFFFF, 0x001A, 0, "Environment", 0x0002, 1000, ctypes.byref(result))
     return True
 
 
@@ -251,6 +257,19 @@ def plan_uninstall(app):
     return plan
 
 
+def _has_pending_cards(config_dir):
+    cards_file = config_dir / "cards.json"
+    if not _exists_or_symlink(cards_file):
+        return False
+    if cards_file.is_symlink():
+        return True
+    try:
+        data = json.loads(cards_file.read_text(encoding="utf-8"))
+        return bool(data.get("cards")) if isinstance(data, dict) else True
+    except (OSError, ValueError):
+        return True
+
+
 def format_plan(plan):
     """Format the planned uninstall actions for interactive confirmation."""
     lines = ["This will remove Couchmix and all of its local data:"]
@@ -261,7 +280,7 @@ def format_plan(plan):
         lines.append(f"  Cache:            {path}")
     if plan.config_dir:
         lines.append(f"  Paired consoles:  {plan.config_dir}")
-        if _exists_or_symlink(plan.config_dir / "cards.json"):
+        if _has_pending_cards(plan.config_dir):
             lines.append("  Pending cards:    prepared with prepare-card, not yet paired (in the folder above)")
     for path in plan.state_dirs:
         if not _same_path(path, plan.install_dir):

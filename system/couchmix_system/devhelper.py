@@ -93,6 +93,7 @@ directories (python3 -I).
 
 import base64
 import contextlib
+import errno
 import grp
 import hashlib
 import json
@@ -100,6 +101,7 @@ import os
 import pwd
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -258,10 +260,19 @@ def add_key(path, key):
     d = os.path.dirname(path)
     os.makedirs(d, mode=0o700, exist_ok=True)
     try:
-        with open(path, "rb") as f:
-            old = f.read()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         old = b""
+    else:
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, f"{path} is not a regular file")
+            with os.fdopen(fd, "rb") as f:
+                fd = -1
+                old = f.read()
+        finally:
+            if fd >= 0:
+                os.close(fd)
     for have in key_lines(old.decode("utf-8", "replace")):
         if have.blob == key.blob:
             return False
@@ -412,25 +423,42 @@ def system_access(s, paths, why=None):
 # ── the card's files ──
 
 def read_card_file(path, limit=CARD_FILE_MAX):
-    """Up to limit bytes of a file on the card, and whether there was more."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as f:
-        data = f.read(limit + 1)
+    """Up to limit bytes of a regular file on the card, and whether there
+    was more. Never follows symlinks or blocks on a FIFO."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, f"{path} is not a regular file")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            data = f.read(limit + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
     return data[:limit], len(data) > limit
 
 
 def wipe(path):
     """A file on the card overwritten with zeros where it lies, flushed to
     the card, and removed: what was in it isn't left in its clusters."""
-    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
     try:
-        left = os.fstat(fd).st_size
-        zeros = bytes(65536)
-        while left > 0:
-            left -= os.write(fd, zeros[:min(left, len(zeros))])
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        fd = -1
+    if fd >= 0:
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode):
+                left = st.st_size
+                zeros = bytes(65536)
+                while left > 0:
+                    written = os.write(fd, zeros[:min(left, len(zeros))])
+                    if written <= 0:
+                        break
+                    left -= written
+                os.fsync(fd)
+        finally:
+            os.close(fd)
     os.remove(path)
     with contextlib.suppress(OSError):
         dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY | os.O_DIRECTORY)
@@ -647,40 +675,45 @@ class Helper:
         there's no sudo rule: nothing the TV starts writes one."""
         self.check_user()
         with self.locked():
-            why = self.why_locked()
-            if why:
-                # The dev Pi: SSH and sudo are setup.sh's, and stay as they are.
-                self.say(f"developer mode is on here already ({why}): nothing to change")
-                return "locked"
-            if how == "default" and os.path.lexists(self.paths.state):
-                return "set already"
-            s = self.state()
-            keep = bool(s.get("on") and s.get("system"))
-            try:
-                self.ssh_on(block)
-                if system:
-                    self.sudo_on()
-                elif not keep:
-                    with contextlib.suppress(FileNotFoundError):
-                        os.remove(self.paths.sudoers)
-            except BaseException:
-                if not s.get("on"):
-                    # Half on is worse than off: nothing shows it, and
-                    # nothing would turn it off.
-                    with contextlib.suppress(FileNotFoundError):
-                        os.remove(self.paths.sudoers)
-                    self.ssh_off()
-                raise
-            if not s.get("on"):
-                s.update(on=True, how=how, since=int(self.clock()))
+            return self._on(how=how, block=block, system=system)
+
+    def _on(self, how="ui", block=True, system=False):
+        self.check_user()
+        why = self.why_locked()
+        if why:
+            # The dev Pi: SSH and sudo are setup.sh's, and stay as they are.
+            self.say(f"developer mode is on here already ({why}): nothing to change")
+            return "locked"
+        if how == "default" and os.path.lexists(self.paths.state):
+            return "set already"
+        s = self.state()
+        keep = bool(s.get("on") and s.get("system") and not s.get("turning_off"))
+        try:
+            self.ssh_on(block)
             if system:
-                s.update(system=True, system_how="card")
+                self.sudo_on()
             elif not keep:
-                s.update(system=False, system_how=None)
-            s["error"] = None
-            if s["system"] and s["extras"].get("state") != "installed":
-                self.install_extras(s)
-            self.save(s)
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(self.paths.sudoers)
+        except BaseException:
+            if not s.get("on"):
+                # Half on is worse than off: nothing shows it, and
+                # nothing would turn it off.
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(self.paths.sudoers)
+                self.ssh_off()
+            raise
+        if not s.get("on"):
+            s.update(on=True, how=how, since=int(self.clock()))
+        if system:
+            s.update(system=True, system_how="card")
+        elif not keep:
+            s.update(system=False, system_how=None)
+        s["turning_off"] = False
+        s["error"] = None
+        if s["system"] and s["extras"].get("state") != "installed":
+            self.install_extras(s)
+        self.save(s)
         self.say(f"on ({how}): SSH for {self.user}'s keys"
                  + (", sudo without a password" if s["system"] else ", no sudo"))
         return "on"
@@ -854,58 +887,70 @@ class Helper:
         developer mode is on. With no key and no couchmix-system-dev:
         developer mode on by default, if it never was on or off. What
         failed is said, after the rest is done."""
-        errors = []
-        wifi = self.paths.boot_file(CARD_WIFI)
-        if wifi:
+        with self.locked():
+            errors = []
+            wifi = self.paths.boot_file(CARD_WIFI)
+            if wifi:
+                try:
+                    self.take_wifi(wifi)
+                except (Failed, OSError, subprocess.TimeoutExpired) as e:
+                    errors.append(f"{CARD_WIFI}: {e}")
+            self.check_user()
+            key_path = self.paths.boot_file(CARD_KEY)
+            system_path = self.paths.boot_file(CARD_SYSTEM)
+            key = None
+            if key_path:
+                try:
+                    raw_key, _ = read_card_file(key_path, BOOT_KEY_MAX)
+                except OSError as e:
+                    errors.append(f"{CARD_KEY}: {e}")
+                else:
+                    keys = key_lines(raw_key.decode("utf-8", "replace"))
+                    if keys:
+                        key = keys[0]
+                    else:
+                        with contextlib.suppress(OSError):
+                            os.replace(key_path, key_path + ".bad")
+                        errors.append(f"no public key in {key_path}: renamed {CARD_KEY}.bad")
+            result, failure = None, None
             try:
-                self.take_wifi(wifi)
+                if key:
+                    line, keys_path = key.line(), self.keys_path()
+                    added = self.as_user(lambda: add_key(keys_path, parse_key(line)))
+                    self.say(f"{'added' if added else 'already had'} {key.fingerprint()} from {key_path}")
+                if key or system_path:
+                    if system_path:
+                        self.say(f"system access asked for by {system_path}")
+                    result = self._on(how="boot", block=False, system=bool(system_path))
+                elif not key_path:
+                    result = self._default_on()
             except (Failed, OSError, subprocess.TimeoutExpired) as e:
-                errors.append(f"{CARD_WIFI}: {e}")
-        self.check_user()
-        key_path = self.paths.boot_file(CARD_KEY)
-        system_path = self.paths.boot_file(CARD_SYSTEM)
-        key = None
-        if key_path:
-            with open(key_path, "rb") as f:
-                keys = key_lines(f.read(BOOT_KEY_MAX).decode("utf-8", "replace"))
-            if keys:
-                key = keys[0]
-            else:
-                os.replace(key_path, key_path + ".bad")
-                errors.append(f"no public key in {key_path}: renamed {CARD_KEY}.bad")
-        result, failure = None, None
-        try:
-            if key:
-                line, keys_path = key.line(), self.keys_path()
-                added = self.as_user(lambda: add_key(keys_path, parse_key(line)))
-                self.say(f"{'added' if added else 'already had'} {key.fingerprint()} from {key_path}")
-            if key or system_path:
+                failure = e
+            finally:
+                # Taken once, whatever came of it: never again at every boot.
+                if key:
+                    try:
+                        os.replace(key_path, key_path + ".used")
+                    except OSError as e:
+                        errors.append(f"{CARD_KEY}: {e}")
                 if system_path:
-                    self.say(f"system access asked for by {system_path}")
-                result = self.on(how="boot", block=False, system=bool(system_path))
-            elif not key_path:
-                result = self.default_on()
-        except (Failed, OSError, subprocess.TimeoutExpired) as e:
-            failure = e
-        finally:
-            # Taken once, whatever came of it: never again at every boot.
-            if key:
-                os.replace(key_path, key_path + ".used")
-            if system_path:
-                os.replace(system_path, system_path + ".used")
-        secret = self.paths.boot_file(CARD_SECRET)
-        if secret:
-            try:
-                self.take_secret(secret)
-            except (Failed, OSError) as e:
-                errors.append(f"{CARD_SECRET}: {e}")
-        if failure is not None:
+                    try:
+                        os.replace(system_path, system_path + ".used")
+                    except OSError as e:
+                        errors.append(f"{CARD_SYSTEM}: {e}")
+            secret = self.paths.boot_file(CARD_SECRET)
+            if secret:
+                try:
+                    self.take_secret(secret)
+                except (Failed, OSError) as e:
+                    errors.append(f"{CARD_SECRET}: {e}")
+            if failure is not None:
+                if errors:
+                    self.say("and: " + "; ".join(errors))
+                raise failure
             if errors:
-                self.say("and: " + "; ".join(errors))
-            raise failure
-        if errors:
-            raise Failed("; ".join(errors))
-        return result
+                raise Failed("; ".join(errors))
+            return result
 
     # ── the card's Wi-Fi network ──
     def take_wifi(self, path):
@@ -953,16 +998,20 @@ class Helper:
     def take_secret(self, path):
         """couchmix-dev.secret, the console's user's while developer mode is
         on (written as the user, 0600, nothing followed), and the card's
-        copy overwritten and removed. One that isn't a secret is renamed
-        .bad; with developer mode off it's removed, not taken."""
-        data, more = read_card_file(path, 256)
+        copy overwritten and removed. One that isn't a secret is wiped and
+        leaves a .bad note saying why; with developer mode off it's removed,
+        not taken."""
         try:
+            data, more = read_card_file(path, 256)
             if more:
                 raise ValueError("too long")
             secret = parse_secret(data)
         except ValueError as e:
-            os.replace(path, path + ".bad")
-            raise Failed(f"not a card secret ({e}): renamed {CARD_SECRET}.bad")
+            wipe(path)
+            with contextlib.suppress(OSError):
+                with open(path + ".bad", "w") as f:
+                    f.write(f"couchmix-devmode: {CARD_SECRET} wasn't taken: {e}. It was removed.\n")
+            raise Failed(f"not a card secret ({e}): wrote {CARD_SECRET}.bad")
         try:
             if not self.status()["on"]:
                 self.say(f"developer mode is off: {path} removed, not taken")
@@ -1009,17 +1058,36 @@ class Helper:
         """On, the console's default, where nothing has said otherwise: no
         state yet. Developer mode alone, no system access. A setup.sh
         console is on for good already, and nothing is written there."""
+        with self.locked():
+            return self._default_on()
+
+    def _default_on(self):
         if os.path.lexists(self.paths.state):
             return "left as it is"
         if self.why_locked():
             return "locked"
-        return self.on(how="default", block=False)
+        return self._on(how="default", block=False)
+
+    def migrate(self):
+        """Record system/system_how in a pre-tier state.json (written before
+        developer mode and system access were split), while running as root
+        where /etc/sudoers.d is readable so couchmix-system sees it too."""
+        with self.locked():
+            if not os.path.lexists(self.paths.state):
+                return "no state"
+            raw = read_json(self.paths.state)
+            if "system" in raw:
+                return "current"
+            s = self.state()
+            self.save(s)
+            self.say(f"migrated state: system={s['system']} ({s['system_how']})")
+            return "migrated"
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 1 or argv[0] not in ("on", "off", "boot", "status"):
-        print("usage: couchmix-devmode on|off|boot|status", file=sys.stderr)
+    if len(argv) != 1 or argv[0] not in ("on", "off", "boot", "status", "migrate"):
+        print("usage: couchmix-devmode on|off|boot|status|migrate", file=sys.stderr)
         return 2
     verb = argv[0]
     h = Helper()

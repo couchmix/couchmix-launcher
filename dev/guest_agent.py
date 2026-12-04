@@ -62,17 +62,36 @@ class Sup:
             s.connect(sock_path())
             self.s = s
             threading.Thread(target=self.read, args=(s,), daemon=True).start()
-        self.s.sendall((json.dumps(msg) + "\n").encode())
+        s = self.s
+        try:
+            s.sendall((json.dumps(msg) + "\n").encode())
+        except OSError:
+            if self.s is s:
+                self.s = None
+            try:
+                s.close()
+            except OSError:
+                pass
+            raise
 
     def read(self, s):
-        for line in s.makefile("rb"):
+        try:
+            with s.makefile("rb") as f:
+                for line in f:
+                    try:
+                        emit({"sup": json.loads(line)})
+                    except ValueError:
+                        pass
+        except OSError:
+            pass
+        finally:
+            if self.s is s:
+                self.s = None
             try:
-                emit({"sup": json.loads(line)})
-            except ValueError:
+                s.close()
+            except OSError:
                 pass
-        if self.s is s:
-            self.s = None
-        emit({"sup": {"event": "disconnected"}})
+            emit({"sup": {"event": "disconnected"}})
 
 
 def newest_run(kind):

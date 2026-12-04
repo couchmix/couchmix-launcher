@@ -211,7 +211,7 @@ fi
 if [ -n "$CARD_PART" ]; then
   read -r card_start card_size < <(part "$CARD_PART")
   loop card "$card_start" "$card_size"
-  fsck.vfat -n "$card" || echo "WARNING: fsck.vfat -n on the card's partition exited $?"
+  fsck.vfat -n "$card"
 fi
 detach_all
 

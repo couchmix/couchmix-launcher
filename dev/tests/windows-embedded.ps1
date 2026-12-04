@@ -43,7 +43,7 @@ Assert-NoSystemPython
 
 $shim = (Get-Command couchmix.cmd -CommandType Application).Source
 if ($shim -ne (Join-Path $dest 'couchmix.cmd')) { throw "Unexpected shim $shim" }
-$interpreter = [regex]::Match((Get-Content -Raw $shim), '(?m)^"%~dp0(python-[\d.]+-amd64\\python\.exe)" "%~dp0couchmix\.pyz" %\*\r?$')
+$interpreter = [regex]::Match((Get-Content -Raw $shim), '(?m)^"%~dp0(python-[\d.]+-amd64\\python\.exe)" -I "%~dp0couchmix\.pyz" %\*\r?$')
 if (!$interpreter.Success) { throw 'The installed shim did not select its private x64 Python' }
 $python = Join-Path $dest $interpreter.Groups[1].Value
 $info = @'

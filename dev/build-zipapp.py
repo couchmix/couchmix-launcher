@@ -26,9 +26,12 @@ def build(output, version="development", repository=DEFAULT_REPOSITORY):
         if source.suffix in (".py", ".json"):
             files["kit/" + source.name] = source
     # couchmix new's starter project, with its prebuilt cart (not what
-    # build.py --desktop left in build/).
+    # build.py --desktop left in build/ or build leftovers).
     for source in (DEV / "kit/starter").rglob("*"):
-        if (source.is_file() and "__pycache__" not in source.parts and source.name != ".DS_Store"
+        if (source.is_file() and not source.is_symlink()
+                and "__pycache__" not in source.parts
+                and source.name not in (".DS_Store", ".game.new")
+                and not source.name.endswith(".pyc")
                 and source.relative_to(DEV / "kit/starter").parts[0] != "build"):
             files["kit/" + source.relative_to(DEV / "kit").as_posix()] = source
 

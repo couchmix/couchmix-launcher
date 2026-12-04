@@ -347,7 +347,7 @@ finally {
         self.assertIn("couchmix --help", result.stdout)
         self.assertNotIn("simulator", result.stdout)
         dst = Path(env["LOCALAPPDATA"]) / "couchmix"
-        self.assertIn(f'"{sys._base_executable}" "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
+        self.assertIn(f'"{sys._base_executable}" -I "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
         env["NO_PYTHON"] = env["CORRUPT"] = "1"
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
@@ -418,7 +418,6 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         env = dict(os.environ, HOME=str(home), SHELL="/bin/bash",
                    COUCHMIX_ARTIFACT_DIR=str(real_dist),
                    XDG_DATA_HOME="", XDG_CONFIG_HOME="", XDG_CACHE_HOME="", XDG_STATE_HOME="", ZDOTDIR="",
-                   COUCHMIX_CACHE_DIR="",
                    PATH=os.pathsep.join([str(Path(sys.executable).parent), os.defpath]))
 
         installer = ["sh", str(real_dist / "install.sh")]

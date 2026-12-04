@@ -27,6 +27,7 @@ import io
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -56,7 +57,7 @@ RUN set -eu; apt="apt-get -o APT::Sandbox::User=root"; \\
         pkgs="gcc libc6-dev libsdl3-dev pkgconf"; \\
     else \\
         dpkg --add-architecture arm64; \\
-        pkgs="gcc-aarch64-linux-gnu libc6-dev-arm64-cross libsdl3-dev:arm64 pkgconf"; \\
+        pkgs="gcc-aarch64-linux-gnu libc6-dev-arm64-cross libsdl3-dev:arm64 pkgconf:arm64 pkgconf"; \\
     fi; \\
     $apt update; $apt install -y --no-install-recommends $pkgs; rm -rf /var/lib/apt/lists/*
 """
@@ -110,7 +111,7 @@ def pkg_config(command, env=None):
     if not shutil.which(command[0]):
         return None
     r = run([*command, "--cflags", "--libs", "sdl3"], env=env, capture_output=True, text=True)
-    return r.stdout.split() if r.returncode == 0 else None
+    return shlex.split(r.stdout) if r.returncode == 0 else None
 
 
 def native():

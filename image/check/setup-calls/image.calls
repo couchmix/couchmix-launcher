@@ -34,7 +34,7 @@ systemctl --user try-restart wireplumber.service pipewire-pulse.service
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-network.rules <0b59ed6e4d57>
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-timedate.rules <ad3e20e1d2d7>
 sudo sh ~/couchmix-system/root/install.sh couchmix <a6efff3b7a15>
-sudo sh ~/couchmix-system/devmode/install.sh couchmix <d9b4eb81b867>
+sudo sh ~/couchmix-system/devmode/install.sh couchmix <876b3fbe0f03>
 sudo install -o root -g root -m 644 TMP /etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf <76f970ee4c20>
 sudo nmcli general reload conf
 gcc -O2 -Wall -Wextra -o TMP ~/couchmix-console/bt/couchmix_lsto.c

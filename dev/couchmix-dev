@@ -342,6 +342,11 @@ NO_TV = (f"No Couchmix TV is paired. Playtest in your engine on the desktop; to 
 SIM_REMOVED = "the simulator was removed: playtest in your engine on the desktop, or pair a TV"
 
 
+def explicit_console(args, cfg):
+    """A console named explicitly: --console, else COUCHMIX_CONSOLE, else the project's."""
+    return args.console or os.environ.get("COUCHMIX_CONSOLE") or cfg.get("console")
+
+
 def chosen_console(args, cfg, store):
     """Which console: --console, else COUCHMIX_CONSOLE, else the project's,
     else the default one; or None. A project that still says "target":
@@ -350,17 +355,22 @@ def chosen_console(args, cfg, store):
         chosen_console.warned = True
         say(f"{COMMAND}: {PROJECT_FILE} says \"target\": \"sim\", which is ignored now ({SIM_REMOVED})",
             sys.stderr)
-    return args.console or os.environ.get("COUCHMIX_CONSOLE") or cfg.get("console") or store["default"]
+    return explicit_console(args, cfg) or store["default"]
 
 
 def make_target(args, cfg):
     """The console to use (chosen_console): a paired one by its id or name
     (pinned ssh), else USER@HOST over the user's own ssh. With none
-    chosen, couchmix dev's first run (first_target)."""
+    chosen, couchmix dev's first run (first_target); if a newly prepared
+    card is waiting and no console was named explicitly, try it first."""
     store = load_consoles()
     which = chosen_console(args, cfg, store)
     if not which:
         return first_target(store)
+    if not explicit_console(args, cfg):
+        tv = try_new_cards(store)
+        if tv:
+            return tv
     return console_for(which, store)
 
 
@@ -468,6 +478,14 @@ class Agent:
                         raise Fail(f"{self.target} didn't answer ({name})")
                     self.wait_for_io(left)
         except OSError as e:
+            # A Desync reply from the console (e.g., disk reserve) may already
+            # be arriving on stdout as the pipe closes.
+            with self.cv:
+                end = time.monotonic() + 0.5
+                while not reply and not self.closed and proc is self.p and time.monotonic() < end:
+                    self.cv.wait(max(0.0, end - time.monotonic()))
+            if reply and not reply.get("ok") and reply.get("error"):
+                raise Fail(f"{self.target}: {reply.get('error')}") from None
             raise Fail(f"lost touch with {self.target}: {e}") from e
         finally:
             with self.cv:
@@ -723,7 +741,7 @@ def play(agent, cart):
     t0, mark = time.monotonic(), agent.mark()
     r = agent.sup("launch", cart=cart)
     if not r.get("ok"):
-        raise Fail(f"{cart} was refused: {refusal(r)}")
+        raise Fail(f"{cart} was refused: {clean_text(refusal(r), 512)}")
 
     def done(m):
         ev = m.get("event")
@@ -737,12 +755,12 @@ def play(agent, cart):
     if e.get("event") == "disconnected":
         raise Fail("the supervisor went away")
     if e.get("event") == "rejected":
-        raise Fail(f"{cart} was refused: {refusal(e)}")
+        raise Fail(f"{cart} was refused: {clean_text(refusal(e), 512)}")
     if e.get("event") == "terminated":
         log = crash_log_tail(agent, e)
         agent.reported_termination = e
-        raise GameEnded(f"{cart} ended before its first frame: {refusal(e)}" + ("\n" + log if log else ""),
-                        e.get("backtrace"))
+        raise GameEnded(f"{cart} ended before its first frame: {clean_text(refusal(e), 512)}"
+                        + ("\n" + log if log else ""), e.get("backtrace"))
     return "restarted" if restarted else "launched", e["t_recv"] - t0
 
 
@@ -1118,7 +1136,7 @@ def cmd_completion(args, parser, commands):
         if args.shell:
             parser.error("the console lookup takes no shell name")
         try:
-            store = load_consoles()
+            store = load_consoles(quiet=True)
         except Fail:
             store = {"default": None, "consoles": {}}
         candidates = list(completion.console_candidates(store))
@@ -1216,6 +1234,10 @@ def dev_target(args, project):
     which = chosen_console(args, project.cfg, store)
     if not which:
         return first_target(store)
+    if not explicit_console(args, project.cfg):
+        tv = try_new_cards(store)
+        if tv:
+            return tv
     if not ID_RE.fullmatch(which) or which in store["consoles"]:
         return console_for(which, store)
     consoles, _, report = discover(want=which, store=store)
@@ -1227,9 +1249,17 @@ def choose_console(consoles, report, which, store):
     paired first when it isn't yet (the code on the TV)."""
     candidates = [c for c in consoles if c["next"] in ("pair", "ready") and (not which or c["id"] == which)]
     if not candidates:
-        hint = find_hint(consoles, report, send_errors(report), store)
-        if which and not any(c["id"] == which for c in consoles):
+        matched = [c for c in consoles if c["id"] == which] if which else consoles
+        if which and not matched:
             hint = f"Console {which} didn't answer on this network."
+        elif len(matched) > 1:
+            lines = [f"{len(matched)} consoles answered, but none is ready to pair:"]
+            for c in matched:
+                nxt = NEXT_SAY[c["next"]].format(id=c["id"], console="" if c["default"] else f" --console {c['id']}")
+                lines.append(f"  {clean_text(c['name'])} ({c['id']}): {nxt}")
+            hint = "\n".join(lines)
+        else:
+            hint = find_hint(matched, report, send_errors(report), store)
         raise Fail(hint)
     if len(candidates) > 1:
         if not sys.stdin.isatty():
@@ -1247,7 +1277,7 @@ def choose_console(consoles, report, which, store):
         c = candidates[0]
     if c["next"] == "pair":
         if not sys.stdin.isatty():
-            raise Fail(f"pair the TV first with couchmix pair --console {c['id']}")
+            raise Fail(f"pair the TV first with {COMMAND} pair --console {c['id']}")
         pair_found(c)
     return console_for(c["id"], load_consoles())
 
@@ -1267,23 +1297,38 @@ def pair_found(c):
 # found is paired with the code it shows, or one of several is chosen first.
 # With nobody at the keyboard, or nothing found, it fails at once: NO_TV.
 
-FIRST_LOOK_S = 2.0  # the look around: mDNS only, no sweep
+FIRST_LOOK_S = 2.0  # the look around: mDNS first, then /24 sweep when empty
 CARD_WAIT_S = 120.0  # how long a new card's console may take to come up
+
+
+def look_for_cards(cards, store):
+    """Search the network for any console holding one of cards, and pair it."""
+    name = clean_text(socket.gethostname(), 40) or "a computer"
+    try:
+        consoles, _, _ = discover(seconds=FIRST_LOOK_S, store=store,
+                                  until=lambda found: any(c["state"] != "off" and not c["paired"]
+                                                          for c in found))
+    except (Fail, OSError):
+        consoles = []
+    tv, _ = card_target(cards, consoles, store, name)
+    return tv
+
+
+def try_new_cards(store):
+    """When a developer already has a default console and just ran
+    prepare-card (re-flashing or adding a second TV), pair the unwaited card."""
+    from kit import card
+    unwaited = [c for c in card.pending() if not c.get("waited")]
+    if not unwaited:
+        return None
+    return look_for_cards(unwaited, store)
 
 
 def first_target(store):
     from kit import card
     cards = card.pending()
     if cards:
-        # The look ends at the first console not yet paired that could hold one.
-        name = clean_text(socket.gethostname(), 40) or "a computer"
-        try:
-            consoles, _, _ = discover(seconds=FIRST_LOOK_S, store=store, auto=False,
-                                      until=lambda found: any(c["state"] != "off" and not c["paired"]
-                                                              for c in found))
-        except (Fail, OSError):
-            consoles = []
-        tv, _ = card_target(cards, consoles, store, name)
+        tv = look_for_cards(cards, store)
         if tv:
             return tv
     paired = sorted(store["consoles"])
@@ -1323,7 +1368,7 @@ def card_target(cards, consoles, store, name):
         return tv, consoles
     for c in new:
         card.mark_waited(c["card_id"])
-    say(f"Waiting for the console with the card you prepared ({clean_text(new[0]['label'], 40) or 'its card'}) "
+    say(f"Waiting for the console with the card you prepared ({clean_text(new[0].get('label', ''), 40) or 'its card'}) "
         "to come up on this network: turn it on if it isn't. Ctrl-C stops waiting.")
     deadline = time.monotonic() + CARD_WAIT_S
 
@@ -1332,7 +1377,10 @@ def card_target(cards, consoles, store, name):
     try:
         while time.monotonic() < deadline:
             began = time.monotonic()
-            consoles, _, _ = discover(seconds=FIRST_LOOK_S, store=store, auto=False, until=untried)
+            try:
+                consoles, _, _ = discover(seconds=FIRST_LOOK_S, store=store, until=untried)
+            except (Fail, OSError):
+                consoles = []
             tv = try_cards(cards, consoles, name, tried, errors)
             if tv:
                 return tv, consoles
@@ -1375,7 +1423,7 @@ def try_cards(cards, consoles, name, tried, errors):
                 say(f"{COMMAND}: {e}", sys.stderr)
             except card.CardRefused as e:
                 why = f"{who} didn't take the card: {card_refused(e)}"
-                if e.error == "slow_down":
+                if e.error in ("slow_down", "busy", "no_host_key"):
                     errors[c["id"]] = [why, False]
                     continue
                 tried.add((entry["card_id"], c["id"]))
@@ -1400,22 +1448,31 @@ def card_pair(c, entry, name):
     the ack, after which the console forgets the secret: anything here
     that fails, fails while the card still works."""
     from kit import card
+    cname = clean_text(c["name"]) or c["id"]
 
     def accepting(addr):
         def accept(r):
-            where = f"{c['name']} ({c['id']})"
+            where = f"{cname} ({c['id']})"
             if r["id"] != c["id"]:
                 raise Fail(f"{where} answered as console {r['id']}")
             host_key = check_host_key(r["host_key"])
             not_a_sim(r, where)
             store = load_consoles()
-            store["consoles"][c["id"]] = {"name": clean_text(c["name"]) or c["id"], "user": r["user"],
-                                          "addrs": clean_addrs([addr] + list(c["addrs"])), "port": int(c["port"]),
+            addrs = [addr] if c.get("conflict") else [addr] + list(c["addrs"])
+            store["consoles"][c["id"]] = {"name": cname, "user": r["user"],
+                                          "addrs": clean_addrs(addrs), "port": int(c["port"]),
                                           "key": entry["key"], "paired_at": int(time.time())}
             store["default"] = c["id"]
             pin(c["id"], host_key)
             save_consoles(store)
         return accept
+
+    def better(prev, exc):
+        # Preserve the strongest signal when trying multiple addresses:
+        # CardForged > CardRefused > Fail/OSError > CardMiss.
+        rank = lambda e: (4 if isinstance(e, card.CardForged) else 3 if isinstance(e, card.CardRefused)
+                          else 1 if isinstance(e, card.CardMiss) else 2)
+        return exc if prev is None or rank(exc) >= rank(prev) else prev
 
     err = None
     for addr in c["addrs"]:
@@ -1428,16 +1485,16 @@ def card_pair(c, entry, name):
                 try:
                     card.exchange(addr, c["port"], entry, name, accepting(addr))
                     break
-                except (card.CardRefused, OSError) as again:
-                    err = again
+                except (card.CardMiss, card.CardForged, card.CardRefused, Fail, OSError) as again:
+                    err = better(err, again)
                     continue
-            err = e
-        except OSError as e:
-            err = e
+            err = better(err, e)
+        except (card.CardMiss, card.CardForged, Fail, OSError) as e:
+            err = better(err, e)
     else:
-        raise err or Fail(f"no address for {c['name']}")
+        raise err or Fail(f"no address for {cname}")
     card.forget(entry["card_id"])
-    say(f"Paired with {c['name']} ({c['id']}) by the card you prepared: it's your default console now.")
+    say(f"Paired with {cname} ({c['id']}) by the card you prepared: it's your default console now.")
     return console_for(c["id"], load_consoles())
 
 
@@ -1646,7 +1703,9 @@ def dev_session(args, project, target, captures):
                     play(agent, project.console_cart)
             except (Fail, RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, runner_modules()[0].Refused) as e:
                 label = {"c": "Check", "p": "Screenshot", "h": "Home"}[key]
-                say(f"{label} failed: {clean_text(e, 1024)}")
+                detail = "\n".join(clean_text(line, 1024) for line in str(e).splitlines())
+                trace = crash_trace(e.backtrace, project.dir) if isinstance(e, GameEnded) else ""
+                say(f"{label} failed: {detail}" + ("\n" + trace if trace else ""))
             watcher.wait(min(POLL, 0.05) if terminal.tty else POLL)
 
 
@@ -2360,10 +2419,18 @@ print(time.monotonic() - start)
         if not any(report["fits_memory_budget"].values()) or report.get("fits_scope_budget") is False:
             raise Fail("peak memory exceeds the available game memory budget")
     finally:
-        state = agent.sup("status")
-        if (state.get("cart") == cart and state.get("state") in ("running", "paused", "launching")
-                and (launch_id is None or state.get("launch_id") == launch_id)):
-            stop_game(agent)
+        if not agent.closed:
+            poll = agent.poll_keys
+            agent.poll_keys = None
+            try:
+                state = agent.sup("status")
+                if (state.get("cart") == cart and state.get("state") in ("running", "paused", "launching")
+                        and (launch_id is None or state.get("launch_id") == launch_id)):
+                    stop_game(agent)
+            except (Fail, OSError):
+                pass
+            finally:
+                agent.poll_keys = poll
 
 
 def cmd_check(args):
@@ -2389,6 +2456,8 @@ def cmd_check(args):
         report["ok"] = True
     except (Fail, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired, runner_modules()[0].Refused) as e:
         report["error"] = str(e)
+        if isinstance(e, GameEnded) and e.backtrace:
+            report["backtrace"] = e.backtrace
     say(json.dumps(report, indent=None if args.json else 2))
     return 0 if report["ok"] else 1
 
@@ -2558,36 +2627,48 @@ def is_ipv4(a):
 # ─── What's remembered ────────────────────────────────────────────────────
 
 
-SKIPPED_SIMS = {}  # paired simulators load_consoles left out, by id, for forget
+SKIPPED_SIMS = set()  # paired simulator ids already warned about in this process
 
 
-def load_consoles():
-    """consoles.json, with anything that isn't a console under an id left
-    out: {"default": id or None, "consoles": {id: {...}}}. A simulator an
-    older kit paired with is left out too, and said so once."""
+def _read_consoles_raw():
     path = state_path("consoles.json")
     try:
         with open(path) as f:
             data = json.load(f)
     except FileNotFoundError:
-        data = {}
+        return {}
     except (OSError, ValueError) as e:
         raise Fail(f"{path}: {e}")
-    raw = data.get("consoles") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def load_consoles(quiet=False, include_sims=False):
+    """consoles.json, with anything that isn't a console under an id left
+    out: {"default": id or None, "consoles": {id: {...}}}. A simulator an
+    older kit paired with is left out too (unless include_sims), and said so once."""
+    data = _read_consoles_raw()
+    raw = data.get("consoles")
     out = {k: v for k, v in (raw or {}).items() if ID_RE.fullmatch(str(k)) and isinstance(v, dict)} \
         if isinstance(raw, dict) else {}
-    for cid in [k for k, v in out.items() if v.get("sim") is True]:
-        entry = out.pop(cid)
-        if cid not in SKIPPED_SIMS:
-            SKIPPED_SIMS[cid] = entry
-            say(f"{COMMAND}: skipping {clean_text(entry.get('name') or cid)} ({cid}), a paired simulator: "
-                f"{SIM_REMOVED}. {COMMAND} forget {cid} removes it.", sys.stderr)
-    default = data.get("default") if isinstance(data, dict) else None
+    if not include_sims:
+        for cid in [k for k, v in out.items() if v.get("sim") is True]:
+            entry = out.pop(cid)
+            if not quiet and cid not in SKIPPED_SIMS:
+                SKIPPED_SIMS.add(cid)
+                say(f"{COMMAND}: skipping {clean_text(entry.get('name') or cid)} ({cid}), a paired simulator: "
+                    f"{SIM_REMOVED}. {COMMAND} forget {cid} removes it.", sys.stderr)
+    default = data.get("default")
     return {"default": default if isinstance(default, str) and default in out else None, "consoles": out}
 
 
-def save_consoles(store):
-    data = dict(store, consoles={**SKIPPED_SIMS, **store["consoles"]})  # those are forget's to remove
+def save_consoles(store, drop=()):
+    """Persist consoles.json, keeping any simulator entries still on disk
+    (except drop) so forget removes them without a concurrent save resurrecting them."""
+    existing = _read_consoles_raw().get("consoles")
+    sims = ({k: v for k, v in existing.items()
+             if ID_RE.fullmatch(str(k)) and isinstance(v, dict) and v.get("sim") is True and k not in drop}
+            if isinstance(existing, dict) else {})
+    data = dict(store, consoles={**sims, **store["consoles"]})
     write_private(state_path("consoles.json"), json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
@@ -3567,20 +3648,23 @@ def cmd_use(args):
 
 
 def cmd_forget(args):
-    store = load_consoles()
-    cid = remembered(args.which, store) or (args.which if ID_RE.fullmatch(args.which) else None)
-    sim = SKIPPED_SIMS.pop(cid, None)
-    if not cid or (cid not in store["consoles"] and cid not in read_pins() and sim is None):
+    all_store = load_consoles(quiet=True, include_sims=True)
+    cid = remembered(args.which, all_store) or (args.which if ID_RE.fullmatch(args.which) else None)
+    entry = all_store["consoles"].get(cid) if cid else None
+    is_sim = isinstance(entry, dict) and entry.get("sim") is True
+    if not cid or (entry is None and cid not in read_pins()):
         raise Fail(f"no paired console {args.which!r}")
-    gone = store["consoles"].pop(cid, None) or sim or {}
+    store = load_consoles(quiet=True)
+    gone = store["consoles"].pop(cid, None) or entry or {}
     if store["default"] == cid:
         store["default"] = None
-    save_consoles(store)
+    SKIPPED_SIMS.discard(cid)
+    save_consoles(store, drop=(cid,))
     unpin(cid)
-    if sim is not None:
-        say(f"forgot the simulator {gone.get('name') or cid} ({cid})")
+    if is_sim:
+        say(f"forgot the simulator {clean_text(gone.get('name') or cid)} ({cid})")
     else:
-        say(f"forgot {gone.get('name') or cid} ({cid}); on the console, turning developer mode off and on "
+        say(f"forgot {clean_text(gone.get('name') or cid)} ({cid}); on the console, turning developer mode off and on "
             "takes this computer's key away")
     return 0
 
@@ -3671,8 +3755,8 @@ couchmix" (the console, the TV):
      plays it.
    - `run --watch` builds and plays again on every change, until stopped;
      `--reset-save` moves the active save aside first.
-   - `{command} pack <cart dir> -o dist/game.cmx` packs a cart and sibling
-     `.cmx.json` manifest for distribution.
+   - `{command} pack <cart dir> --build -o dist/game.cmx` (or `--no-build` if
+     already built) packs a cart and sibling `.cmx.json` manifest for distribution.
    - `{command} serve` serves the game, cover, content packs and `catalog.json`
      locally (with a QR code) to test **Add a game** and updates.
    - `{command} publish --repo OWNER/REPO` publishes a versioned release and
@@ -3906,7 +3990,7 @@ def main(argv=None):
     # Terminal close and service shutdown must unwind worker and
     # session contexts just as an interactive interrupt does.
     import signal
-    handlers, target = {}, None
+    handlers, target, project = {}, None, None
     try:
         if threading.current_thread() is threading.main_thread():
             for sig in (getattr(signal, "SIGHUP", None), signal.SIGTERM):
@@ -3947,7 +4031,8 @@ def main(argv=None):
         args.target = target.name
         return args.fn(args, target, project)
     except Fail as e:
-        say(f"{COMMAND}: {e}", sys.stderr)
+        trace = crash_trace(e.backtrace, project.dir if project else None) if isinstance(e, GameEnded) else ""
+        say(f"{COMMAND}: {e}" + ("\n" + trace if trace else ""), sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         if args.command == "run" and target is not None:  # not while the first run was still choosing a TV

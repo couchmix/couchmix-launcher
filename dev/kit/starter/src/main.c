@@ -70,6 +70,8 @@ static void colour(SDL_Renderer *r, Colour c, float alpha)
 /* A filled ellipse, one row of pixels at a time. */
 static void ellipse(SDL_Renderer *r, float cx, float cy, float rx, float ry)
 {
+    if (rx <= 0 || ry <= 0)
+        return;
     SDL_FRect rows[128];
     int n = 0;
     for (float dy = -ry; dy <= ry && n < 128; dy += 1.0f) {
@@ -169,7 +171,8 @@ static void join(SDL_JoystickID id)
     }
     p->pad = pad;
     p->id = id;
-    printf("game: player %d joined (%s)\n", (int)(p - players) + 1, SDL_GetGamepadName(pad));
+    const char *pad_name = SDL_GetGamepadName(pad);
+    printf("game: player %d joined (%s)\n", (int)(p - players) + 1, pad_name ? pad_name : "controller");
 }
 
 static void leave(SDL_JoystickID id)

@@ -648,7 +648,8 @@ class Boot(HelperBase):
         for name in ("couchmix-dev.pub", "couchmix-system-dev", "couchmix-dev.secret", "couchmix-wifi.json"):
             for d in ("/boot/firmware", "/boot/couchmix-card", "/boot"):
                 self.assertIn(f"ConditionPathExists=|{d}/{name}\n", text)
-        self.assertIn("Before=NetworkManager.service\n", text, "it reads the card's Wi-Fi network as it starts")
+        self.assertIn("Before=NetworkManager.service ssh.service\n", text,
+                      "it reads the card's Wi-Fi network and sets up SSH before either starts")
         self.assertIn("After=local-fs.target", text)
         self.assertNotIn("RequiresMountsFor=/boot/firmware", text)
         self.assertNotIn("RequiresMountsFor=/boot/couchmix-card", text,
@@ -873,6 +874,12 @@ class Upgrade(HelperBase):
         self.assertEqual(devhelper.system_access(raw, self.paths), (True, "upgrade"), "couchmix-system's reading")
         st = self.helper().status()
         self.assertEqual((st["system"], st["system_how"]), (True, "upgrade"))
+        # Root migrate() persists system/system_how so unprivileged couchmix-system
+        # sees it even when /etc/sudoers.d is 0750 root:root.
+        self.assertEqual(self.helper().migrate(), "migrated")
+        migrated = devhelper.read_json(self.paths.state)
+        self.assertEqual((migrated["system"], migrated["system_how"]), (True, "upgrade"))
+        self.assertEqual(self.helper().migrate(), "current")
         self.helper().on()  # the TV's on, again
         self.assertTrue(self.exists(self.paths.sudoers), "kept")
         self.assertEqual(self.run.ran("visudo"), [], "and not written")
@@ -957,8 +964,22 @@ class CardSecret(CardBase):
                     self.helper().boot()
                 self.assertIn("couchmix-dev.secret", str(e.exception))
                 self.assertEqual(self.boot_files(), ["couchmix-dev.secret.bad"])
+                with open(os.path.join(self.root, "boot", "firmware", "couchmix-dev.secret.bad")) as f:
+                    note = f.read()
+                self.assertNotIn(SECRET, note)
+                self.assertNotIn(SECRET.upper(), note)
                 self.assertFalse(self.exists(self.dest()))
                 self.assertTrue(self.state()["on"], "the default went on all the same")
+
+    def test_bad_pub_symlink_still_wipes_secret(self):
+        os.makedirs(os.path.join(self.root, "boot", "firmware"), exist_ok=True)
+        os.symlink("/etc/passwd", os.path.join(self.root, "boot", "firmware", "couchmix-dev.pub"))
+        _, peek = self.card("couchmix-dev.secret", SECRET.encode())
+        with self.assertRaises(Failed) as e:
+            self.helper().boot()
+        self.assertIn("couchmix-dev.pub", str(e.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "boot", "firmware", "couchmix-dev.secret")))
+        self.assertTrue(self.zeroed(peek, 64))
 
     def test_written_as_the_user_without_following_a_link(self):
         victim = os.path.join(self.root, "victim")

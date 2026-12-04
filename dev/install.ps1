@@ -94,19 +94,23 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
             }
             $launcher = '"%~dp0' + $runtime + '\python.exe"'
         }
-        $shim = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nset NoDefaultCurrentDirectoryInExePath=1`r`n$launcher `"%~dp0couchmix.pyz`" %*`r`nexit /b %errorlevel%`r`n"
+        # Wrap invocation + exit in a parenthesized block so cmd.exe parses
+        # both lines into memory before running Python (safe when `couchmix
+        # upgrade` replaces couchmix.cmd with a file of different length).
+        $preamble = ''
+        $invoke = $launcher
         if ($launcher -match '[^\x00-\x7f]') {
             # cmd parses each top-level line under the active code page. Read
             # the UTF-8 literal, then restore the caller's code page before exec.
-            $setPython = @(
-                'for /f "tokens=2 delims=:" %%p in (''chcp'') do set "_cmx_cp=%%p"'
+            $preamble = (@(
+                'for /f "tokens=2 delims=:. " %%p in (''chcp'') do set "_cmx_cp=%%p"'
                 'chcp 65001 >nul'
                 ('set "_cmx_python=' + $base.Replace('%', '%%') + '"')
                 'if defined _cmx_cp chcp %_cmx_cp% >nul'
-                '"%_cmx_python%"'
-            ) -join "`r`n"
-            $shim = $shim.Replace($launcher, $setPython)
+            ) -join "`r`n") + "`r`n"
+            $invoke = '"%_cmx_python%"'
         }
+        $shim = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nset NoDefaultCurrentDirectoryInExePath=1`r`n$preamble(`r`n$invoke -I `"%~dp0couchmix.pyz`" %*`r`nexit /b`r`n)`r`n"
         [IO.File]::WriteAllText((Join-Path $stage 'couchmix.cmd'), $shim, [Text.UTF8Encoding]::new($false))
         Install-File 'couchmix.pyz'
         Install-File 'couchmix.cmd'
@@ -133,7 +137,10 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
             } finally { $key.Dispose() }
             try {
                 $compOut = & (Join-Path $dest 'couchmix.cmd') completion --install powershell 2>&1
-                if ($LASTEXITCODE -ne 0) { throw "Exit code $LASTEXITCODE" }
+                if ($LASTEXITCODE -ne 0) {
+                    $detail = ($compOut | Out-String).Trim()
+                    throw $(if ($detail) { $detail } else { "Exit code $LASTEXITCODE" })
+                }
                 if (($compOut | Out-String) -match 'Installed (\S+) completions in ') {
                     $compShell = $Matches[1]
                 }

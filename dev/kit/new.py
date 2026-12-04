@@ -56,11 +56,14 @@ def game_title(directory):
 def create(directory):
     """Write the starter project into directory (new, or empty): its path."""
     path = os.path.abspath(directory)
-    if os.path.lexists(path) and not os.path.isdir(path):
-        raise Fail(f"{directory} is there already, and isn't a directory")
-    if os.path.isdir(path) and os.listdir(path):
-        raise Fail(f"{directory} isn't empty: name a new directory (for a game that's in it already, "
-                   "init makes it a project)")
+    try:
+        if os.path.lexists(path) and not os.path.isdir(path):
+            raise Fail(f"{directory} is there already, and isn't a directory")
+        if os.path.isdir(path) and os.listdir(path):
+            raise Fail(f"{directory} isn't empty: name a new directory (for a game that's in it already, "
+                       "init makes it a project)")
+    except OSError as e:
+        raise Fail(f"can't inspect {directory}: {e.strerror or e}") from None
     files = template()
     title = game_title(os.path.basename(path))
     manifest = json.loads(files["cart/manifest.json"])

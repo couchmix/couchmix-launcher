@@ -36,7 +36,7 @@ PKGS_BUILD=(make gcc libc6-dev)
 # Mali-G610 CSF firmware comes from armbian-firmware on Armbian or
 # firmware-misc-nonfree on plain Debian trixie.
 PKGS_ARMBIAN_RK3588=(
-  gdisk cloud-guest-utils
+  gdisk cloud-guest-utils dosfstools
   network-manager avahi-daemon libnss-mdns iw sudo polkitd
 )
 

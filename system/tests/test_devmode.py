@@ -579,6 +579,45 @@ class CardPairing(DevBase):
             with open(card.since_path) as f:
                 self.assertAlmostEqual(json.load(f)["since"], time.time(), delta=5)
 
+    def test_surrogate_card_ack_is_bad_ack_and_keeps_service_alive(self):
+        self.put_card()
+        self.start()
+        self.turn_on()
+        pc, r = self.card()
+        self.assertTrue(r["ok"])
+        self.assertEqual(pc.ask(None, raw=b'{"card_ack": "\\ud800"}\n'), {"ok": False, "error": "bad_ack"})
+        pc.close()
+        # Service is still alive and the card secret is still intact.
+        pc, r = self.card()
+        self.assertTrue(r["ok"])
+        self.assertEqual(pc.ask({"card_ack": their_ack(SECRET, NS.hex())}), {"ok": True})
+        pc.close()
+
+    def test_concurrent_card_ack_emits_only_one_toast(self):
+        self.put_card()
+        self.start()
+        self.turn_on()
+        pc1, r1 = self.card(name="Mac 1")
+        pc2, r2 = self.card(name="Mac 2")
+        self.assertTrue(r1["ok"] and r2["ok"])
+        self.assertEqual(pc1.ask({"card_ack": their_ack(SECRET, NS.hex())}), {"ok": True})
+        self.assertEqual(pc2.ask({"card_ack": their_ack(SECRET, NS.hex())}), {"ok": False, "error": "no_card"})
+        pc1.close()
+        pc2.close()
+        d = self.c.call("devmode")["devmode"]
+        self.assertEqual(d["pair"]["last"]["n"], 1)
+        self.assertEqual(d["pair"]["last"]["name"], "Mac 1")
+
+    def test_late_boot_state_file_is_picked_up(self):
+        self.patch(devmode, "STATE_CHECK_S", 0.05)
+        self.start()
+        self.assertFalse(self.svc.devmode.listening)
+        os.makedirs(os.path.dirname(self.paths.state), exist_ok=True)
+        with open(self.paths.state, "w") as f:
+            json.dump({"on": True, "how": "default", "system": False, "extras": {"state": "none"}}, f)
+        self.assertTrue(self.eventually(lambda: self.svc.devmode.listening))
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+
 
 class Listening(DevBase):
     """The listener (and the record's dev) follows developer mode."""

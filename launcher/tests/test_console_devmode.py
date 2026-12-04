@@ -617,6 +617,37 @@ class DuringSetup(DevBase):
         self.assertEqual(self.kinds("screen_wake")[-1]["source"], "devmode_pair")
         self.assertEqual(self.dialog()["kind"], "devpair")
 
+    def test_picker_hides_under_devpair_and_home_does_not_close_screen(self):
+        c = self.setup()
+        self.sys()
+        c.screen = "setuptv"
+        c.open_picker("modes")
+        self.assertTrue(c.picker_view())
+        self.sys(pending=ask(code="222333"))
+        self.assertEqual(self.dialog()["kind"], "devpair")
+        self.assertEqual(c.picker_view(), {}, "picker hides while devpair modal is up")
+        # Also outside setup: Home must not tear down Settings behind devpair.
+        self.c.setup = None
+        self.c.screen = "settings"
+        self.c.go_home("test")
+        self.assertEqual(self.c.screen, "settings")
+
+    def test_failed_send_and_system_down_do_not_hide_devpair_forever(self):
+        c = self.setup()
+        self.sys(pending=ask(code="444555"))
+        self.settle()
+        orig_send = c.system.send
+        c.system.send = lambda **kw: False
+        try:
+            self.press("confirm")
+        finally:
+            c.system.send = orig_send
+        self.assertEqual(self.dialog()["kind"], "devpair", "failed send must not permanently dismiss prompt")
+        c.devpair_answered = ("fp", "444555")
+        c.on_system_down()
+        self.assertIsNone(c.devpair_answered)
+        self.assertIsNone(c.devpair_since)
+
 
 class FromTheCard(DevBase):
     """couchmix prepare-card's pairing: nothing to answer, only a toast."""
