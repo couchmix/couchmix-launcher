@@ -1,0 +1,100 @@
+name: Couchmix SD card images
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: Board profile to build and verify
+        type: choice
+        options:
+          - all
+          - pi5
+          - rock5c
+        default: all
+        required: true
+      run_firstboot:
+        description: Run container first-boot and developer mode verification (image/test-firstboot.sh)
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ inputs.board == 'all' && fromJSON('["pi5", "rock5c"]') || fromJSON(format('["{0}"]', inputs.board)) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check and free runner disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /usr/local/share/boost
+          df -h
+
+      - uses: actions/cache@v4
+        with:
+          path: image/cache
+          key: image-base-${{ matrix.board }}-${{ hashFiles(format('image/boards/{0}.conf', matrix.board)) }}
+
+      - name: Build ${{ matrix.board }} image
+        run: image/build.sh --board "${{ matrix.board }}"
+
+      - name: Verify image rootfs
+        run: |
+          shopt -s nullglob
+          imgs=(image/out/couchmix-launcher-${{ matrix.board }}-*.img.xz)
+          if [ "${#imgs[@]}" -ne 1 ]; then
+            echo "expected 1 image for ${{ matrix.board }}, found ${#imgs[@]}: ${imgs[*]}" >&2
+            exit 1
+          fi
+          IMG="${imgs[0]}"
+          echo "IMG=$IMG" >> "$GITHUB_ENV"
+          image/check-rootfs.sh "$IMG"
+
+      - name: Verify first boot and developer mode
+        if: ${{ inputs.run_firstboot }}
+        run: image/test-firstboot.sh "$IMG"
+
+      - name: Write build and check summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          {
+            echo "## ${{ matrix.board }}"
+            for f in image/out/*.info; do
+              echo "### $(basename "$f")"
+              echo '```text'
+              cat "$f"
+              echo '```'
+            done
+            for f in image/out/*.check.txt; do
+              echo "### $(basename "$f")"
+              echo '```text'
+              cat "$f"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: couchmix-image-${{ matrix.board }}
+          path: image/out/*
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: warn
