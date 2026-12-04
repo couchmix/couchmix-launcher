@@ -816,9 +816,9 @@ class ShimIdle(unittest.TestCase):
         """Under _FORTIFY_SOURCE, poll() lowers to __poll_chk() and must still
         trigger idle checkpoints and cooperative pauses."""
         self._run_shim_idle(
-            ["-O1", "-D_FORTIFY_SOURCE=2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
-             "-Werror", "-fPIC", "-fno-omit-frame-pointer", "-fsanitize=undefined",
-             "-fno-sanitize-recover=all"],
+            ["-O1", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=2", "-g", "-Wall", "-Wextra",
+             "-Wno-unused-parameter", "-Werror", "-fPIC", "-fno-omit-frame-pointer",
+             "-fsanitize=undefined", "-fno-sanitize-recover=all"],
             check_poll_chk=True,
         )
 
@@ -883,7 +883,7 @@ class ShimAuditFixes(unittest.TestCase):
             shim_test = os.path.join(build, "shim_test")
             shim3_test = os.path.join(build, "shim3_test")
             shim_local_test = os.path.join(build, "shim_local_test")
-            cflags = ["-O2", "-D_FORTIFY_SOURCE=3", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-fPIC"]
+            cflags = ["-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-fPIC"]
 
             def cc(*args):
                 r = subprocess.run(["cc", *cflags, *args], capture_output=True, text=True)

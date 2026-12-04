@@ -37,7 +37,8 @@ jobs:
               dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap \
             && rm -rf /var/lib/apt/lists/*
           RUN (getent group "$CI_GID" >/dev/null || groupadd -g "$CI_GID" ci) \
-            && (getent passwd "$CI_UID" >/dev/null || useradd -m -d /home/ci -u "$CI_UID" -g "$CI_GID" -s /bin/bash ci)
+            && (getent passwd "$CI_UID" >/dev/null || useradd -m -d /home/ci -u "$CI_UID" -g "$CI_GID" -s /bin/bash ci) \
+            && mkdir -p /home/ci && chown "$CI_UID:$CI_GID" /home/ci
           EOF
       - name: Verify Trixie toolchain and run test suites with sanitizers
         run: |
