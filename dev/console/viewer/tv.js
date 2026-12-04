@@ -108,8 +108,8 @@ function setViewer(token, standby) {
     toolbar.inert = !token;
     toolbar.hidden = standby;
     el("standby").hidden = !standby;
-    el("glance").hidden = standby;
     if (!token) {
+        el("glance").hidden = standby;
         releaseFrame();
         input.setActive(false, !standby);
         el("glance").textContent = "Connecting…";
@@ -124,6 +124,7 @@ function setViewer(token, standby) {
     rfb = null;
     previous?.disconnect();
     if (token) {
+        el("glance").hidden = true;
         input.setActive(true);
         showToolbar();
         connectVideo();
@@ -393,7 +394,9 @@ async function refreshStats() {
         const fps = s.fps == null ? null : Math.round(s.fps);
         const memory = s.memory?.current;
         const glance = [fps === null ? null : fps + " fps", memory == null ? null : Math.round(memory / 1e6) + " MB"];
-        el("glance").textContent = glance.filter(Boolean).join(" · ") || s.state || "Console ready";
+        const idle = s.state === "idle";
+        el("glance").hidden = idle;
+        el("glance").textContent = idle ? "" : (glance.filter(Boolean).join(" · ") || s.state || "Console ready");
         el("glance").classList.toggle("live", s.state === "running");
         el("metrics").textContent = [s.state, fps === null ? null : fps + " FPS",
             s.p99_ms == null ? null : s.p99_ms.toFixed(1) + " ms p99",
@@ -401,6 +404,7 @@ async function refreshStats() {
         if (!changingMode) displayMode(s.screen?.mode);
     } catch {
         if (owner !== viewerToken) return;
+        el("glance").hidden = false;
         el("glance").textContent = "Stats unavailable";
         el("glance").classList.remove("live");
         el("metrics").textContent = "Game statistics unavailable";
