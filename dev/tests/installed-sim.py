@@ -288,6 +288,11 @@ def verify(cli, browser_url, browser_binary, work, cart_path=None):
             )
     except BaseException:
         try:
+            # The probe's slot and edge lines show which pad or press the game missed.
+            print(cart("logs", "--no-follow", "-n", "80"), file=sys.stderr)
+        except Exception as error:
+            print(f"Could not read the game's log: {error}", file=sys.stderr)
+        try:
             run("down", "--target", "sim")
         except Exception as cleanup:
             print(f"Simulator cleanup also failed: {cleanup}", file=sys.stderr)
