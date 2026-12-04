@@ -140,6 +140,11 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
         }
         if (($env:Path -split ';') -notcontains $dest) { $env:Path = "${dest};$env:Path" }
         Write-Output "Installed Couchmix $tag at $dest"
+        Write-Output ''
+        Write-Output 'Next steps:'
+        Write-Output '  couchmix doctor           # check local simulator readiness'
+        Write-Output '  couchmix up --target sim  # start the local Browser TV simulator'
+        Write-Output '  couchmix --help           # see project commands (init, dev, pack, publish)'
     } finally {
         Remove-Item -LiteralPath $stage -Recurse -Force
     }

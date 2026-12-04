@@ -86,7 +86,10 @@ class Installers(unittest.TestCase):
         for _ in range(2):
             run = subprocess.run(installer, env=env, check=True, capture_output=True, text=True)
             self.assertIn('export PATH="$HOME/.local/bin:$PATH"', run.stdout)
-            self.assertIn("cd my-game && couchmix init && couchmix dev", run.stdout)
+            self.assertIn("couchmix doctor", run.stdout)
+            self.assertIn("couchmix up --target sim", run.stdout)
+            self.assertIn("couchmix --help", run.stdout)
+            self.assertNotIn("cd my-game", run.stdout)
         cli = self.root / ".local/bin/couchmix"
         stored = self.root / ".local/share/couchmix/couchmix.pyz"
         self.assertEqual(stored.read_bytes(), self.app.read_bytes())
@@ -338,6 +341,9 @@ finally {
         cmd = [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", harness]
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couchmix doctor", result.stdout)
+        self.assertIn("couchmix up --target sim", result.stdout)
+        self.assertIn("couchmix --help", result.stdout)
         dst = Path(env["LOCALAPPDATA"]) / "couchmix"
         self.assertIn(f'"{sys._base_executable}" "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
         env["NO_PYTHON"] = env["CORRUPT"] = "1"
@@ -360,6 +366,9 @@ finally {
         env.update(STORE_BASE=str(store), STORE_LAUNCHER=str(launcher))
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couchmix doctor", result.stdout)
+        self.assertIn("couchmix up --target sim", result.stdout)
+        self.assertIn("couchmix --help", result.stdout)
         runtime = "python-3.13.17-amd64"
         self.assertIn(runtime, (dst / "couchmix.cmd").read_text())
         self.assertEqual((dst / runtime / "python.exe").read_text(), "fixture embedded runtime")

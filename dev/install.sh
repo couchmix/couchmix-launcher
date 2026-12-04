@@ -264,6 +264,10 @@ install_couchmix() {
         fi
         echo 'New terminals will find couchmix automatically.'
     fi
-    echo '  cd my-game && couchmix init && couchmix dev'
+    echo ''
+    echo 'Next steps:'
+    echo '  couchmix doctor           # check local simulator readiness'
+    echo '  couchmix up --target sim  # start the local Browser TV simulator'
+    echo '  couchmix --help           # see project commands (init, dev, pack, publish)'
 }
 install_couchmix
