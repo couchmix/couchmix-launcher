@@ -419,7 +419,10 @@ function Invoke-WebRequest { throw 'Unexpected download' }
                    PATH=os.pathsep.join([str(Path(sys.executable).parent), os.defpath]))
 
         installer = ["sh", str(real_dist / "install.sh")]
-        subprocess.run(installer, env=env, check=True, capture_output=True)
+        first = subprocess.run(installer, env=env, check=True, capture_output=True, text=True)
+        self.assertIn("Completions  bash, zsh, fish", first.stdout)
+        self.assertNotIn("Installed bash completions in ", first.stdout)
+        self.assertNotIn("\x1b[", first.stdout)
         profiles = {p: p.read_bytes() for p in (bashrc, zshrc, home / ".profile")}
         subprocess.run(installer, env=env, check=True, capture_output=True)
         self.assertEqual({p: p.read_bytes() for p in profiles}, profiles)

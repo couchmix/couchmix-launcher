@@ -251,26 +251,55 @@ install_couchmix() {
             ;;
     esac
 
-    if ! "$bin/couchmix" completion --install; then
+    comp_shells=''
+    if comp_out=$("$bin/couchmix" completion --install 2>&1); then
+        comp_shells=$(printf '%s\n' "$comp_out" | awk '/^Installed [^ ]+ completions in / { if (s != "") s = s ", "; s = s $2 } END { print s }')
+    else
         echo 'Shell completion setup did not finish. Run couchmix completion --install to retry.' >&2
     fi
-    echo "Installed Couchmix $tag at $bin/couchmix"
-    if [ "$need_path" = "1" ]; then
-        echo 'To use couchmix in this terminal right now, run:'
-        if [ "$shell_name" = "fish" ]; then
-            echo '  set -gx PATH "$HOME/.local/bin" $PATH'
-        else
-            echo '  export PATH="$HOME/.local/bin:$PATH"'
-        fi
-        echo 'New terminals will find couchmix automatically.'
+
+    c_reset=''
+    c_bold=''
+    c_dim=''
+    c_green=''
+    c_cyan=''
+    mark=''
+    if [ -t 1 ] && [ "${TERM:-}" != 'dumb' ] && [ -z "${NO_COLOR:-}" ]; then
+        esc=$(printf '\033')
+        c_reset="${esc}[0m"
+        c_bold="${esc}[1m"
+        c_dim="${esc}[2m"
+        c_green="${esc}[1;32m"
+        c_cyan="${esc}[36m"
+        case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+            *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) mark="${c_green}✓${c_reset} " ;;
+        esac
     fi
-    echo ''
-    echo 'Next steps:'
-    echo '  Check local simulator readiness:'
-    echo '    couchmix doctor'
-    echo '  Start the local Browser TV simulator:'
-    echo '    couchmix up --target sim'
-    echo '  See project commands (init, dev, pack, publish):'
-    echo '    couchmix --help'
+
+    bin_display="$bin/couchmix"
+    case "$bin_display" in
+        "$HOME"/*) bin_display="~/${bin_display#"$HOME"/}" ;;
+    esac
+
+    printf '\n%s%sInstalled Couchmix %s%s\n' "$mark" "$c_bold" "$tag" "$c_reset"
+    printf '  %sBinary%s       %s\n' "$c_dim" "$c_reset" "$bin_display"
+    if [ -n "$comp_shells" ]; then
+        printf '  %sCompletions%s  %s\n' "$c_dim" "$c_reset" "$comp_shells"
+    fi
+    if [ "$need_path" = "1" ]; then
+        printf '\n%sAdd Couchmix to PATH for this session%s %s(new terminals pick it up automatically)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+        if [ "$shell_name" = "fish" ]; then
+            printf '    %sset -gx PATH "$HOME/.local/bin" $PATH%s\n' "$c_cyan" "$c_reset"
+        else
+            printf '    %sexport PATH="$HOME/.local/bin:$PATH"%s\n' "$c_cyan" "$c_reset"
+        fi
+    fi
+    printf '\n%sNext steps%s\n' "$c_bold" "$c_reset"
+    printf '  %sCheck local simulator readiness%s\n' "$c_dim" "$c_reset"
+    printf '    %scouchmix doctor%s\n\n' "$c_cyan" "$c_reset"
+    printf '  %sStart the Browser TV simulator%s\n' "$c_dim" "$c_reset"
+    printf '    %scouchmix up --target sim%s\n\n' "$c_cyan" "$c_reset"
+    printf '  %sSee project commands (init, dev, pack, publish)%s\n' "$c_dim" "$c_reset"
+    printf '    %scouchmix --help%s\n\n' "$c_cyan" "$c_reset"
 }
 install_couchmix

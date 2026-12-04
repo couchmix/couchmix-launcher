@@ -110,6 +110,7 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
         [IO.File]::WriteAllText((Join-Path $stage 'couchmix.cmd'), $shim, [Text.UTF8Encoding]::new($false))
         Install-File 'couchmix.pyz'
         Install-File 'couchmix.cmd'
+        $compShell = $null
         if ([Environment]::OSVersion.Platform -eq 'Win32NT') {
             # Preserve unexpanded %VAR% entries and REG_EXPAND_SZ.
             $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
@@ -131,23 +132,42 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
                 }
             } finally { $key.Dispose() }
             try {
-                & (Join-Path $dest 'couchmix.cmd') completion --install powershell
+                $compOut = & (Join-Path $dest 'couchmix.cmd') completion --install powershell 2>&1
                 if ($LASTEXITCODE -ne 0) { throw "Exit code $LASTEXITCODE" }
+                if (($compOut | Out-String) -match 'Installed (\S+) completions in ') {
+                    $compShell = $Matches[1]
+                }
             } catch {
                 $global:LASTEXITCODE = 0
                 Write-Warning "PowerShell completion setup failed ($_). Run couchmix completion --install powershell to retry."
             }
         }
         if (($env:Path -split ';') -notcontains $dest) { $env:Path = "${dest};$env:Path" }
-        Write-Output "Installed Couchmix $tag at $dest"
+        $useAnsi = (![Console]::IsOutputRedirected -and !$env:NO_COLOR -and
+            ($PSVersionTable.PSVersion.Major -ge 7 -or $env:WT_SESSION -or $env:TERM_PROGRAM))
+        $esc = [char]27
+        $cReset = if ($useAnsi) { "$esc[0m" } else { '' }
+        $cBold = if ($useAnsi) { "$esc[1m" } else { '' }
+        $cDim = if ($useAnsi) { "$esc[2m" } else { '' }
+        $cCyan = if ($useAnsi) { "$esc[36m" } else { '' }
+        $mark = if ($useAnsi -and [Console]::OutputEncoding.CodePage -eq 65001) { "$esc[1;32m$([char]0x2713)$cReset " } else { '' }
         Write-Output ''
-        Write-Output 'Next steps:'
-        Write-Output '  Check local simulator readiness:'
-        Write-Output '    couchmix doctor'
-        Write-Output '  Start the local Browser TV simulator:'
-        Write-Output '    couchmix up --target sim'
-        Write-Output '  See project commands (init, dev, pack, publish):'
-        Write-Output '    couchmix --help'
+        Write-Output "${mark}${cBold}Installed Couchmix ${tag}${cReset}"
+        Write-Output "  ${cDim}Binary${cReset}       $dest"
+        if ($compShell) {
+            Write-Output "  ${cDim}Completions${cReset}  $compShell"
+        }
+        Write-Output ''
+        Write-Output "${cBold}Next steps${cReset}"
+        Write-Output "  ${cDim}Check local simulator readiness${cReset}"
+        Write-Output "    ${cCyan}couchmix doctor${cReset}"
+        Write-Output ''
+        Write-Output "  ${cDim}Start the Browser TV simulator${cReset}"
+        Write-Output "    ${cCyan}couchmix up --target sim${cReset}"
+        Write-Output ''
+        Write-Output "  ${cDim}See project commands (init, dev, pack, publish)${cReset}"
+        Write-Output "    ${cCyan}couchmix --help${cReset}"
+        Write-Output ''
     } finally {
         Remove-Item -LiteralPath $stage -Recurse -Force
     }
