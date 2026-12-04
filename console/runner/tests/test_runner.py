@@ -16,6 +16,7 @@ import os
 import re
 import select
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -299,6 +300,69 @@ class Saves(unittest.TestCase):
         self.assertEqual(saves.cache_over(self.save, 1 << 20, max_files=3),
                          "its shader cache is over 3 files and directories")
         self.assertIsNone(saves.cache_over(self.save, 1 << 20, max_files=4))
+
+    def test_unreadable_directories_caught_by_quota_checks(self):
+        for mode in (0o000, 0o400, 0o200):
+            with self.subTest(mode=oct(mode)):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                save_dir = os.path.join(tmp.name, "save")
+                hidden = os.path.join(save_dir, "hidden")
+                os.makedirs(hidden)
+                with open(os.path.join(hidden, "secret.bin"), "wb") as f:
+                    f.write(b"x" * 1024)
+                w = saves.SaveWatch(save_dir, 1 << 20, max_files=10)
+                os.chmod(hidden, mode)
+                self.addCleanup(os.chmod, hidden, 0o700)
+                self.assertEqual(saves.scan(save_dir, max_files=10), (0, 11, None))
+                self.assertEqual(saves._scan(save_dir, max_files=10), (0, 1, None, True))
+                self.assertEqual(w.poll(), (False, "its saves contain an unreadable directory or file"))
+                self.assertEqual(saves.cache_over(save_dir, 1 << 20, max_files=10),
+                                 "its shader cache contains an unreadable directory or file")
+
+        root_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(root_tmp.cleanup)
+        save_root = os.path.join(root_tmp.name, "save")
+        os.makedirs(save_root)
+        w = saves.SaveWatch(save_root, 1 << 20, max_files=10)
+        os.chmod(save_root, 0o000)
+        self.addCleanup(os.chmod, save_root, 0o700)
+        self.assertEqual(saves.scan(save_root, max_files=10), (0, 11, None))
+        self.assertEqual(saves._scan(save_root, max_files=10), (0, 0, None, True))
+        self.assertEqual(w.poll(), (False, "its saves contain an unreadable directory or file"))
+        self.assertEqual(saves.cache_over(save_root, 1 << 20, max_files=10),
+                         "its shader cache contains an unreadable directory or file")
+
+    def test_chmod_dirs_nofollow_restores_nested_and_skips_symlinks(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        outside = os.path.join(tmp.name, "outside")
+        os.makedirs(outside)
+        os.chmod(outside, 0o000)
+        self.addCleanup(os.chmod, outside, 0o700)
+
+        root = os.path.join(tmp.name, "save")
+        a = os.path.join(root, "a")
+        b = os.path.join(a, "b")
+        c = os.path.join(b, "c")
+        os.makedirs(c)
+        with open(os.path.join(c, "file.bin"), "wb") as f:
+            f.write(b"ok")
+        os.symlink(outside, os.path.join(root, "link_out"))
+        os.symlink(outside, os.path.join(a, "link_nested"))
+
+        self.addCleanup(saves.chmod_dirs_nofollow, root)
+        os.chmod(c, 0o000)
+        os.chmod(b, 0o200)
+        os.chmod(a, 0o400)
+        os.chmod(root, 0o000)
+
+        saves.chmod_dirs_nofollow(root)
+
+        for d in (root, a, b, c):
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode) & 0o700, 0o700, d)
+        self.assertEqual(os.listdir(c), ["file.bin"])
+        self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o000)
 
 
 class SaveProgress(unittest.TestCase):

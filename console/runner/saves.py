@@ -92,38 +92,217 @@ class SyncProgress:
                 "recent": [dict(record) for record in published["recent"]]}
 
 
+def _scan(path, max_files=SAVE_FILES_CAP):
+    """(total bytes, files, fingerprint, unreadable) of the tree under path.
+    Uses dir_fd-based traversal so symlinks can never be followed during races.
+    unreadable is True when path or an entry cannot be opened/stated or an
+    owned directory lacks owner r+x (0o500)."""
+    total, files, dirs, fp = 0, 0, 0, []
+    euid = os.geteuid()
+    try:
+        root_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EPERM):
+            return 0, 0, None, True
+        return 0, 0, (), False
+    stack = [(root_fd, path)]
+    try:
+        try:
+            st = os.fstat(root_fd)
+        except OSError:
+            return 0, 0, None, True
+        if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o500) != 0o500:
+            return 0, 0, None, True
+        while stack:
+            dfd, cur_path = stack.pop()
+            try:
+                try:
+                    names = os.listdir(dfd)
+                except OSError as e:
+                    if e.errno in (errno.EACCES, errno.EPERM):
+                        return total, files + dirs, None, True
+                    continue
+                for name in names:
+                    try:
+                        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    except OSError as e:
+                        if e.errno in (errno.EACCES, errno.EPERM):
+                            return total, files + dirs, None, True
+                        if e.errno == errno.ENOENT:
+                            continue
+                        return total, files + dirs, None, True
+                    if stat.S_ISDIR(st.st_mode):
+                        dirs += 1
+                        if files + dirs > max_files:
+                            return total, files + dirs, None, False
+                        if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o500) != 0o500:
+                            return total, files + dirs, None, True
+                        try:
+                            sub_fd = os.open(
+                                name,
+                                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                dir_fd=dfd,
+                            )
+                        except OSError as e:
+                            if e.errno in (errno.EACCES, errno.EPERM):
+                                return total, files + dirs, None, True
+                            if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                                continue
+                            return total, files + dirs, None, True
+                        stack.append((sub_fd, os.path.join(cur_path, name)))
+                    else:
+                        files += 1
+                        total += st.st_size
+                        fp.append((os.path.join(cur_path, name), st.st_size,
+                                   st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
+                        if files + dirs > max_files:
+                            return total, files + dirs, None, False
+            finally:
+                os.close(dfd)
+    finally:
+        for dfd, _ in stack:
+            try:
+                os.close(dfd)
+            except OSError:
+                pass
+    return total, files, tuple(sorted(fp)), False
+
+
 def scan(path, max_files=SAVE_FILES_CAP):
     """(total bytes, files, fingerprint) of the tree under path. Symlinks
     count as files and aren't followed. Directories count toward max_files
     too: each takes the card's space and has no size here, and a game could
     make empty ones without end. Once files and directories together are
     past it the scan stops, with that count as files and no fingerprint."""
-    total, files, dirs, fp = 0, 0, 0, []
-    stack = [path]
-    while stack:
-        d = stack.pop()
+    total, files, fp, unreadable = _scan(path, max_files)
+    if unreadable:
+        return total, max_files + 1, None
+    return total, files, fp
+
+
+def _chmod_dir_fd(fd, mode, fallback, dir_fd=None):
+    """chmod the directory referenced by fd via /proc/self/fd, with a safe
+    no-follow fallback when procfs is unavailable."""
+    try:
+        os.chmod(f"/proc/self/fd/{fd}", mode)
+        return
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+            return
+    if os.chmod in os.supports_follow_symlinks:
         try:
-            it = os.scandir(d)
+            if dir_fd is None:
+                os.chmod(fallback, mode, follow_symlinks=False)
+            else:
+                os.chmod(fallback, mode, dir_fd=dir_fd, follow_symlinks=False)
         except OSError:
-            continue
-        with it:
-            for e in it:
+            pass
+        return
+    try:
+        st_fd = os.fstat(fd)
+        if dir_fd is None:
+            st_path = os.lstat(fallback)
+            if (st_path.st_dev, st_path.st_ino) == (st_fd.st_dev, st_fd.st_ino) and stat.S_ISDIR(st_path.st_mode):
+                os.chmod(fallback, mode)
+        else:
+            st_path = os.stat(fallback, dir_fd=dir_fd, follow_symlinks=False)
+            if (st_path.st_dev, st_path.st_ino) == (st_fd.st_dev, st_fd.st_ino) and stat.S_ISDIR(st_path.st_mode):
+                os.chmod(fallback, mode, dir_fd=dir_fd)
+    except OSError:
+        pass
+
+
+def chmod_dirs_nofollow(root):
+    """Restore owner rwx (0o700) on root and any owned subdirectories under it
+    without ever following symlinks."""
+    o_path = getattr(os, "O_PATH", 0)
+    euid = os.geteuid()
+    try:
+        pfd = os.open(root, o_path | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as e:
+        if o_path or e.errno not in (errno.EACCES, errno.EPERM):
+            return
+        try:
+            st = os.lstat(root)
+        except OSError:
+            return
+        if not stat.S_ISDIR(st.st_mode):
+            return
+        if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o700) != 0o700:
+            try:
+                if os.chmod in os.supports_follow_symlinks:
+                    os.chmod(root, stat.S_IMODE(st.st_mode) | 0o700, follow_symlinks=False)
+                else:
+                    os.chmod(root, stat.S_IMODE(st.st_mode) | 0o700)
+            except OSError:
+                return
+    else:
+        try:
+            st = os.fstat(pfd)
+            if not stat.S_ISDIR(st.st_mode):
+                return
+            if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o700) != 0o700:
+                _chmod_dir_fd(pfd, stat.S_IMODE(st.st_mode) | 0o700, root)
+        except OSError:
+            return
+        finally:
+            os.close(pfd)
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return
+    stack = [root_fd]
+    try:
+        while stack:
+            dfd = stack.pop()
+            try:
                 try:
-                    if e.is_dir(follow_symlinks=False):
-                        stack.append(e.path)
-                        dirs += 1
-                        if files + dirs > max_files:
-                            return total, files + dirs, None
-                        continue
-                    st = e.stat(follow_symlinks=False)
+                    names = os.listdir(dfd)
                 except OSError:
                     continue
-                files += 1
-                total += st.st_size
-                fp.append((e.path, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
-                if files + dirs > max_files:
-                    return total, files + dirs, None
-    return total, files, tuple(sorted(fp))
+                for name in names:
+                    try:
+                        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not stat.S_ISDIR(st.st_mode):
+                        continue
+                    if o_path:
+                        try:
+                            cfd = os.open(name, o_path | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=dfd)
+                        except OSError:
+                            continue
+                        try:
+                            cst = os.fstat(cfd)
+                            if (stat.S_ISDIR(cst.st_mode) and cst.st_uid == euid
+                                    and (stat.S_IMODE(cst.st_mode) & 0o700) != 0o700):
+                                _chmod_dir_fd(cfd, stat.S_IMODE(cst.st_mode) | 0o700, name, dir_fd=dfd)
+                        except OSError:
+                            continue
+                        finally:
+                            os.close(cfd)
+                    elif st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o700) != 0o700:
+                        try:
+                            if os.chmod in os.supports_follow_symlinks:
+                                os.chmod(name, stat.S_IMODE(st.st_mode) | 0o700, dir_fd=dfd, follow_symlinks=False)
+                            else:
+                                os.chmod(name, stat.S_IMODE(st.st_mode) | 0o700, dir_fd=dfd)
+                        except OSError:
+                            continue
+                    try:
+                        sub_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                         dir_fd=dfd)
+                    except OSError:
+                        continue
+                    stack.append(sub_fd)
+            finally:
+                os.close(dfd)
+    finally:
+        for dfd in stack:
+            try:
+                os.close(dfd)
+            except OSError:
+                pass
 
 
 def size(n):
@@ -188,7 +367,9 @@ def cache_over(path, max_bytes, max_files=SAVE_FILES_CAP):
     """A sentence if the game's shader cache holds more than max_bytes or
     max_files files, else None. Mesa keeps its own under the size it's
     given; more is the game's own doing, and it's ended for it."""
-    total, files, _ = scan(path, max_files)
+    total, files, _, unreadable = _scan(path, max_files)
+    if unreadable:
+        return "its shader cache contains an unreadable directory or file"
     if files > max_files:
         return f"its shader cache is over {max_files} files and directories"
     if total > max_bytes:
@@ -209,8 +390,10 @@ class SaveWatch:
         self.progress = SyncProgress()
 
     def poll(self):
-        total, files, fp = scan(self.path, self.max_files)
+        total, files, fp, unreadable = _scan(self.path, self.max_files)
         self.total = total
+        if unreadable:
+            return False, "its saves contain an unreadable directory or file"
         if files > self.max_files:
             return False, f"its saves are over {self.max_files} files and directories"
         if total > self.max_bytes:
