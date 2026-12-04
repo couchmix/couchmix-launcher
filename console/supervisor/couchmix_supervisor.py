@@ -893,6 +893,9 @@ class Game:
         self.paused = False
         self.paused_at = None
         self.sigstop_fallback = False
+        self.cgroup_frozen = False
+        self.rumble_muted = False
+        self.log_lock = threading.Lock()
         self.suspended = False  # this coop pause's S has come: the game has stopped (read_heartbeat)
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
@@ -2356,6 +2359,25 @@ class Supervisor:
                 self.events.write("runs_pruned", runs=len(gone), oldest=min(gone), newest=max(gone),
                                   kept=kept, kept_bytes=total)
 
+    def _cut_run_log_locked(self, game):
+        max_bytes = getattr(self, "run_log_max", None)
+        log_path = getattr(game, "log_path", None)
+        if max_bytes is None or not log_path:
+            return
+        try:
+            size = os.path.getsize(log_path)
+            if size <= max_bytes:
+                return
+            head = min(size, RUN_LOG_HEAD)
+            with open(log_path, "ab") as f:
+                f.truncate(head)
+                f.write(f"\ncouchmix-supervisor: log cut back to its first {head} bytes "
+                        f"at {max_bytes} bytes\n".encode())
+            self.events.write("run_log_cut", cart=getattr(game, "cart", None),
+                              game=getattr(game, "game_id", None), log=log_path)
+        except OSError:
+            pass
+
     def cut_run_log(self, game):
         """A cart that logs every frame would fill the card. Past
         --run-log-max the run's log is cut back to its first RUN_LOG_HEAD
@@ -2366,23 +2388,16 @@ class Supervisor:
         is, not emptied and written again: a line the game appended in
         between went to the empty file's start, before the head (a chatty
         cart's log began "chatty 111" in the library tests)."""
-        try:
-            size = os.path.getsize(game.log_path)
-            if size <= self.run_log_max:
-                return
-            head = min(size, RUN_LOG_HEAD)
-            with open(game.log_path, "ab") as f:
-                f.truncate(head)
-                f.write(f"\ncouchmix-supervisor: log cut back to its first {head} bytes "
-                        f"at {self.run_log_max} bytes\n".encode())
-            self.events.write("run_log_cut", cart=game.cart, game=game.game_id, log=game.log_path)
-        except OSError:
-            pass
+        with (getattr(game, "log_lock", None) or contextlib.nullcontext()):
+            self._cut_run_log_locked(game)
 
     def check_log(self, game, now):
-        if now - game.log_checked > 1.0:  # a stat a second, off the loop
-            game.log_checked = now
-            self.cut_run_log(game)
+        if not getattr(game, "log_path", None):
+            return
+        with (getattr(game, "log_lock", None) or contextlib.nullcontext()):
+            if now - getattr(game, "log_checked", 0.0) > 1.0:  # a stat a second, off the loop
+                game.log_checked = now
+                self._cut_run_log_locked(game)
 
     def heartbeat_lines(self, game):
         """The heartbeat's lines as they come. The game holds this fd too
@@ -2682,6 +2697,44 @@ class Supervisor:
             return None
         return path
 
+    def _eligible_game_cgroup(self, game):
+        """True only when game has a dedicated scope cgroup distinct from the supervisor's."""
+        unit = getattr(game, "unit", None)
+        cg = getattr(game, "cgroup", None)
+        if not unit or not cg:
+            return False
+        if os.path.basename(cg) not in (unit, unit + ".scope"):
+            return False
+        return cg != self.cgroup_of(os.getpid())
+
+    def _freeze_game_cgroup(self, game) -> bool:
+        """Freeze the game's dedicated cgroup v2 scope, never the supervisor's own cgroup."""
+        if not getattr(game, "unit", None):
+            return False
+        if game.cgroup is None:
+            game.cgroup = self.game_cgroup(game)
+        if not self._eligible_game_cgroup(game):
+            return False
+        try:
+            with open(os.path.join(game.cgroup, "cgroup.freeze"), "w") as f:
+                f.write("1")
+            return True
+        except OSError:
+            return False
+
+    def _thaw_game_cgroup(self, game) -> bool:
+        """Best-effort thaw of a frozen game scope; always clears game.cgroup_frozen."""
+        thawed = False
+        if self._eligible_game_cgroup(game):
+            try:
+                with open(os.path.join(game.cgroup, "cgroup.freeze"), "w") as f:
+                    f.write("0")
+                thawed = True
+            except OSError:
+                pass
+        game.cgroup_frozen = False
+        return thawed
+
     def read_mem_peak(self, game):
         """The game scope's memory high-water mark, to calibrate the memory
         caps. Only with a scope: without one the cgroup is the supervisor's."""
@@ -2761,55 +2814,104 @@ class Supervisor:
         return f"a new thread was refused at TasksMax={limit or 'max'}"
 
     def wait_game(self, game):
-        rc = game.proc.wait()
-        game.exited.set()
-        # bwrap killed by itself leaves its jail running: the rest of its
-        # process group, which the jail is in. Empty when the game ended.
-        try:
-            os.killpg(game.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        game.jail.release()  # its Wayland socket goes with it
-        # The control pipe: to_game and close_window write it under the
-        # lock, so it's taken from them under the lock, and closed after.
-        # Closed while one of them had it, the S, R or Q would go to a
-        # closed fd, or to whatever reused its number.
-        with self.lock:
-            ctl_w, game.ctl_w = game.ctl_w, None
-        if ctl_w is not None:
+        def log_err(phase, exc):
+            events = getattr(self, "events", None)
+            if events is not None:
+                events.write("wait_game_error", cart=getattr(game, "cart", None),
+                             game=getattr(game, "game_id", None), phase=phase, error=str(exc)[:300])
+
+        def step(phase, fn):
             try:
-                os.close(ctl_w)
+                fn()
+            except Exception as exc:
+                log_err(phase, exc)
+
+        def close_ctl():
+            with self.lock:
+                ctl_w, game.ctl_w = getattr(game, "ctl_w", None), None
+            if ctl_w is not None:
+                try:
+                    os.close(ctl_w)
+                except OSError:
+                    pass
+
+        rc = None
+        jail_released = False
+        try:
+            try:
+                rc = game.proc.wait()
+            except Exception as exc:
+                log_err("proc_wait", exc)
+            game.exited.set()
+            # bwrap killed by itself leaves its jail running: the rest of its
+            # process group, which the jail is in. Empty when the game ended.
+            try:
+                os.killpg(game.pid, signal.SIGKILL)
             except OSError:
                 pass
-        # Its last lines read, and its frames in .frames, before terminated
-        # goes out: the jail has gone, so the heartbeat's end is moments away.
-        if game.hb_thread is not None:
-            game.hb_thread.join(1.0)
-        # Its playtime ends with it, not after the sync below.
-        with self.lock:
-            self.add_playtime(game, self.behind(game))
-        # What it saved as it quit, synced before terminated says it's over. A card
-        # that takes longer than --save-sync-wait doesn't hold the console:
-        # the sync goes on, and the game is over. Meanwhile it's still
-        # self.game, but gone (game.exited): the watchdog, a quit's timer
-        # and kill_game leave it be, so a Close game it obeyed isn't a
-        # quit_timeout.
-        t0 = time.monotonic()
-        for t in (game.save_thread, game.sync_thread):
-            if t is not None:
-                t.join(max(0.0, self.args.save_sync_wait - (time.monotonic() - t0)))
-        pending = [t for t in (game.save_thread, game.sync_thread) if t is not None and t.is_alive()]
-        if pending:
-            self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
-                              waited=round(time.monotonic() - t0, 3),
-                              progress=game.saves.sync_progress() if game.saves else None)
-        self.read_oom_kills(game)
-        self.read_mem_peak(game)
-        self.read_tasks(game, ended=True)
-        if (getattr(self.args, "dev_backtraces", False) and not game.game_id
-                and not game.kill_reason and cartjail.exit_reason(rc)[0]):
-            game.crash_frames = symbolize_crash(game, self.args.bwrap)
-        self.finish_game_scope(game, rc)
+            except Exception as exc:
+                log_err("killpg", exc)
+            if getattr(game, "jail", None) is not None:
+                jail_released = True
+                try:
+                    game.jail.release()  # its Wayland socket goes with it
+                except Exception as exc:
+                    log_err("jail_release", exc)
+            # The control pipe: to_game and close_window write it under the
+            # lock, so it's taken from them under the lock, and closed after.
+            # Closed while one of them had it, the S, R or Q would go to a
+            # closed fd, or to whatever reused its number.
+            step("close_ctl", close_ctl)
+            # Its last lines read, and its frames in .frames, before terminated
+            # goes out: the jail has gone, so the heartbeat's end is moments away.
+            if getattr(game, "hb_thread", None) is not None:
+                step("hb_join", lambda: game.hb_thread.join(1.0))
+            # Its playtime ends with it, not after the sync below.
+            def _add_pt():
+                with self.lock:
+                    self.add_playtime(game, self.behind(game))
+            step("add_playtime", _add_pt)
+            # What it saved as it quit, synced before terminated says it's over. A card
+            # that takes longer than --save-sync-wait doesn't hold the console:
+            # the sync goes on, and the game is over. Meanwhile it's still
+            # self.game, but gone (game.exited): the watchdog, a quit's timer
+            # and kill_game leave it be, so a Close game it obeyed isn't a
+            # quit_timeout.
+            def _join_saves():
+                t0 = time.monotonic()
+                for t in (getattr(game, "save_thread", None), getattr(game, "sync_thread", None)):
+                    if t is not None:
+                        t.join(max(0.0, self.args.save_sync_wait - (time.monotonic() - t0)))
+                pending = [t for t in (getattr(game, "save_thread", None), getattr(game, "sync_thread", None))
+                           if t is not None and t.is_alive()]
+                if pending:
+                    self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
+                                      waited=round(time.monotonic() - t0, 3),
+                                      progress=game.saves.sync_progress() if game.saves else None)
+            step("save_sync_join", _join_saves)
+            step("read_oom_kills", lambda: self.read_oom_kills(game))
+            step("read_mem_peak", lambda: self.read_mem_peak(game))
+            step("read_tasks", lambda: self.read_tasks(game, ended=True))
+            def _symbolize():
+                if (getattr(self.args, "dev_backtraces", False) and not game.game_id
+                        and not game.kill_reason and cartjail.exit_reason(rc)[0]):
+                    game.crash_frames = symbolize_crash(game, self.args.bwrap)
+            step("symbolize_crash", _symbolize)
+        finally:
+            game.exited.set()
+            if getattr(game, "jail", None) is not None and not jail_released:
+                jail_released = True
+                try:
+                    game.jail.release()
+                except Exception as exc:
+                    log_err("jail_release", exc)
+            step("close_ctl", close_ctl)
+            try:
+                self.finish_game_scope(game, rc)
+            except Exception as exc:
+                log_err("finish_game_scope", exc)
+                if not getattr(game, "reaped", False):
+                    self.game_ended(game, rc)
 
     def finish_game_scope(self, game, rc):
         with self.lock:
@@ -2849,6 +2951,7 @@ class Supervisor:
         """Confirm this launch's scope stopped before reporting its end. Off the lock."""
         unit = game.unit + ".scope"
         try:
+            self._thaw_game_cgroup(game)
             # Cancellation can kill systemd-run before the scope gets a process.
             # Its exit does not prove that the named scope became inactive.
             if getattr(game, "scope_result", None) is None:
@@ -2929,8 +3032,11 @@ class Supervisor:
                                         game.mem_peak, tasks_peak=game.tasks_peak)
             if self.game is game:
                 self.game = None
-            if game.paused and game.sigstop_fallback:
+            if getattr(game, "cgroup_frozen", False):
+                self._thaw_game_cgroup(game)
+            if getattr(game, "rumble_muted", False) or (game.paused and game.sigstop_fallback):
                 self.mute_rumble(False)
+                game.rumble_muted = False
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
                             "reason": reason, "detail": detail, "launch_id": game.launch_id,
@@ -3172,6 +3278,9 @@ class Supervisor:
         capture = reason in ("quit_timeout", "launch_timeout", "tasks_max") or (
             reason in ("cancelled", "quit") and sig == signal.SIGKILL
         )
+        if getattr(game, "cgroup_frozen", False):
+            self._thaw_game_cgroup(game)
+            self.continued(game)
         if sig == signal.SIGTERM and game.term_at is None:
             game.term_at = time.monotonic()
             if game.suspended and not game.sigstop_fallback:
@@ -3299,6 +3408,8 @@ class Supervisor:
             t0 = time.monotonic()
             game.suspended = False
             game.sigstop_fallback = False
+            game.cgroup_frozen = False
+            game.rumble_muted = False
             self.to_game(game, signal.SIGUSR1)
             game.paused = True
             game.paused_at = time.monotonic()
@@ -3326,19 +3437,25 @@ class Supervisor:
                 return {"ok": False, "error": f"the game is closing ({game.kill_reason})"}
             self.focus("couchmix-game")
             was_fallback = game.sigstop_fallback
+            was_frozen = game.cgroup_frozen
+            was_muted = game.rumble_muted
+            if was_frozen:
+                self._thaw_game_cgroup(game)
             self.to_game(game, signal.SIGUSR2)
             if was_fallback:
                 self.to_game(game, signal.SIGCONT)
             self.continued(game)
             game.paused = False
             game.paused_at = None
+            game.cgroup_frozen = False
+            game.rumble_muted = False
             game.sigstop_fallback = False
             game.suspended = False
             self.display_lost_since = None
             self.events.write("resume", t_press=t_press)
             self.set_state("running")
             self.front(game)
-            if was_fallback:
+            if was_muted or was_fallback:
                 self.mute_rumble(False)
             return {"ok": True}
 
@@ -3455,6 +3572,8 @@ class Supervisor:
         # many open files /proc can be slow, and commands wait on the lock.
         g, kernel_gpu = self.game, 0
         t = time.monotonic() if now is None else now
+        if g and g.proc is not None and not g.exited.is_set():
+            self.check_log(g, t)
         if g and g.unit and g.game_pid and t >= g.gpu_check_at:
             g.gpu_check_at = t + 1.0
             kernel_gpu = panthor_kernel_bytes(g.game_pid, self.proc_root)
@@ -3527,15 +3646,30 @@ class Supervisor:
                 elif not display_lost and now - effective_started > limit:
                     detail = f"no frame within {limit}s"
                     self.kill_game("launch_timeout", self.load_stopped(game, detail))
-            elif (self.state == "paused" and not game.suspended
-                  and not game.sigstop_fallback and not game.kill_reason
+            elif (self.state == "paused" and not game.kill_reason
                   and game.paused_at is not None and now - game.paused_at >= a.coop_pause_fallback):
-                self.to_game(game, signal.SIGSTOP)
-                game.sigstop_fallback = True
-                game.stopped_at = now
-                pads = self.mute_rumble(True)
-                self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
-                                  mode="sigstop", waited=round(now - game.paused_at, 4), pads=pads)
+                if not game.suspended and not game.sigstop_fallback and not game.cgroup_frozen:
+                    if self._freeze_game_cgroup(game):
+                        game.cgroup_frozen = True
+                        game.stopped_at = now
+                        pads = self.mute_rumble(True)
+                        game.rumble_muted = True
+                        self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
+                                          mode="cgroup_freeze", waited=round(now - game.paused_at, 4), pads=pads)
+                    else:
+                        self.to_game(game, signal.SIGSTOP)
+                        game.sigstop_fallback = True
+                        game.stopped_at = now
+                        pads = self.mute_rumble(True)
+                        game.rumble_muted = True
+                        self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
+                                          mode="sigstop", waited=round(now - game.paused_at, 4), pads=pads)
+                elif game.suspended and not game.cgroup_frozen and not game.sigstop_fallback:
+                    if self._freeze_game_cgroup(game):
+                        game.cgroup_frozen = True
+                        game.stopped_at = game.stopped_at or now
+                        self.events.write("pause_freeze", cart=game.cart, game=game.game_id,
+                                          waited=round(now - game.paused_at, 4))
 
     # ── stale games from a previous supervisor ──
     def pidfile(self):
