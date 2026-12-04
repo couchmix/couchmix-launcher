@@ -62,6 +62,7 @@ from library import link_drop, urls, validate
 from library.catalog_store import CatalogStore
 from library.packs import PackManager
 from runner import manifest as mf
+from runner.saves import chmod_dirs_nofollow
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
@@ -299,6 +300,7 @@ class Writer:
 
     def remove_tree(self, path):
         self.sync_dir(os.path.dirname(path))
+        chmod_dirs_nofollow(path)
         shutil.rmtree(path, ignore_errors=True)
 
 

@@ -777,8 +777,12 @@ class HardeningAndAudioTest(unittest.TestCase):
 
         pw_pulse = read("console", "pi", "pipewire", "50-couchmix-no-record.conf")
         for needle in ("pulse.rules", "quirks = [ block-record-stream ]",
+                       '{ pulse.server.type = "~.*" }', '{ pulse.server.type = null }',
                        "pulse.properties", "pulse.allow-module-loading = false"):
             self.assertIn(needle, pw_pulse)
+        for line in pw_pulse.splitlines():
+            stripped = line.split("#", 1)[0]
+            self.assertNotIn("{ }", stripped)
 
         devices = read("console", "pi", "steps", "devices.sh")
         self.assertIn("step_no_audio_capture() {", devices)

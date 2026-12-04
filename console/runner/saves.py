@@ -92,42 +92,75 @@ class SyncProgress:
                 "recent": [dict(record) for record in published["recent"]]}
 
 
+def _normalize_root(path):
+    root = os.fsdecode(path)
+    if len(root) > 1:
+        root = root.rstrip(os.sep) or os.sep
+    return root
+
+
+def _open_rel_dir(root_fd, rel_parts, flags):
+    """Open rel_parts relative to root_fd one component at a time with flags,
+    closing intermediate descriptors immediately."""
+    fd = os.dup(root_fd)
+    try:
+        for part in rel_parts:
+            nfd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def _scan(path, max_files=SAVE_FILES_CAP):
     """(total bytes, files, fingerprint, unreadable) of the tree under path.
-    Uses dir_fd-based traversal so symlinks can never be followed during races.
-    unreadable is True when path or an entry cannot be opened/stated or an
-    owned directory lacks owner r+x (0o500)."""
+    Uses dir_fd-based traversal with O(1) open fds so symlinks can never be
+    followed during races and wide/deep trees cannot exhaust RLIMIT_NOFILE.
+    unreadable is True when path or an entry cannot be opened/stated, is a
+    symlinked root, or an owned directory lacks owner r+x (0o500)."""
     total, files, dirs, fp = 0, 0, 0, []
     euid = os.geteuid()
+    root = _normalize_root(path)
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
-        root_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        root_fd = os.open(root, dir_flags)
     except OSError as e:
-        if e.errno in (errno.EACCES, errno.EPERM):
-            return 0, 0, None, True
-        return 0, 0, (), False
-    stack = [(root_fd, path)]
+        if e.errno == errno.ENOENT:
+            return 0, 0, (), False
+        return 0, 0, None, True
+    stack = [((), root)]
     try:
-        try:
-            st = os.fstat(root_fd)
-        except OSError:
-            return 0, 0, None, True
-        if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o500) != 0o500:
-            return 0, 0, None, True
         while stack:
-            dfd, cur_path = stack.pop()
+            rel_parts, cur_path = stack.pop()
             try:
+                dfd = _open_rel_dir(root_fd, rel_parts, dir_flags)
+            except OSError as e:
+                if rel_parts and e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    continue
+                return total, files + dirs, None, True
+            try:
+                try:
+                    st = os.fstat(dfd)
+                except OSError:
+                    return total, files + dirs, None, True
+                if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o500) != 0o500:
+                    return total, files + dirs, None, True
                 try:
                     names = os.listdir(dfd)
                 except OSError as e:
-                    if e.errno in (errno.EACCES, errno.EPERM):
-                        return total, files + dirs, None, True
-                    continue
+                    if e.errno == errno.ENOENT:
+                        continue
+                    return total, files + dirs, None, True
                 for name in names:
+                    child_path = os.path.join(cur_path, name)
                     try:
                         st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
                     except OSError as e:
-                        if e.errno in (errno.EACCES, errno.EPERM):
-                            return total, files + dirs, None, True
                         if e.errno == errno.ENOENT:
                             continue
                         return total, files + dirs, None, True
@@ -137,34 +170,24 @@ def _scan(path, max_files=SAVE_FILES_CAP):
                             return total, files + dirs, None, False
                         if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o500) != 0o500:
                             return total, files + dirs, None, True
-                        try:
-                            sub_fd = os.open(
-                                name,
-                                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                                dir_fd=dfd,
-                            )
-                        except OSError as e:
-                            if e.errno in (errno.EACCES, errno.EPERM):
-                                return total, files + dirs, None, True
-                            if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                                continue
-                            return total, files + dirs, None, True
-                        stack.append((sub_fd, os.path.join(cur_path, name)))
+                        stack.append(((*rel_parts, name), child_path))
                     else:
                         files += 1
                         total += st.st_size
-                        fp.append((os.path.join(cur_path, name), st.st_size,
+                        fp.append((child_path, st.st_size,
                                    st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
                         if files + dirs > max_files:
                             return total, files + dirs, None, False
             finally:
-                os.close(dfd)
+                try:
+                    os.close(dfd)
+                except OSError:
+                    pass
     finally:
-        for dfd, _ in stack:
-            try:
-                os.close(dfd)
-            except OSError:
-                pass
+        try:
+            os.close(root_fd)
+        except OSError:
+            pass
     return total, files, tuple(sorted(fp)), False
 
 
@@ -180,16 +203,20 @@ def scan(path, max_files=SAVE_FILES_CAP):
     return total, files, fp
 
 
-def _chmod_dir_fd(fd, mode, fallback, dir_fd=None):
-    """chmod the directory referenced by fd via /proc/self/fd, with a safe
-    no-follow fallback when procfs is unavailable."""
+def _chmod_dir_fd(fd, mode, fallback=None, dir_fd=None):
+    """chmod the directory referenced by fd without ever following symlinks."""
+    try:
+        os.fchmod(fd, mode)
+        return
+    except OSError:
+        pass
     try:
         os.chmod(f"/proc/self/fd/{fd}", mode)
         return
     except OSError as e:
         if e.errno not in (errno.ENOENT, errno.ENOTDIR):
             return
-    if os.chmod in os.supports_follow_symlinks:
+    if fallback is not None and os.chmod in os.supports_follow_symlinks:
         try:
             if dir_fd is None:
                 os.chmod(fallback, mode, follow_symlinks=False)
@@ -197,46 +224,24 @@ def _chmod_dir_fd(fd, mode, fallback, dir_fd=None):
                 os.chmod(fallback, mode, dir_fd=dir_fd, follow_symlinks=False)
         except OSError:
             pass
-        return
-    try:
-        st_fd = os.fstat(fd)
-        if dir_fd is None:
-            st_path = os.lstat(fallback)
-            if (st_path.st_dev, st_path.st_ino) == (st_fd.st_dev, st_fd.st_ino) and stat.S_ISDIR(st_path.st_mode):
-                os.chmod(fallback, mode)
-        else:
-            st_path = os.stat(fallback, dir_fd=dir_fd, follow_symlinks=False)
-            if (st_path.st_dev, st_path.st_ino) == (st_fd.st_dev, st_fd.st_ino) and stat.S_ISDIR(st_path.st_mode):
-                os.chmod(fallback, mode, dir_fd=dir_fd)
-    except OSError:
-        pass
 
 
 def chmod_dirs_nofollow(root):
     """Restore owner rwx (0o700) on root and any owned subdirectories under it
-    without ever following symlinks."""
+    without ever following symlinks, using O(1) open file descriptors."""
+    root = _normalize_root(root)
     o_path = getattr(os, "O_PATH", 0)
     euid = os.geteuid()
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
-        pfd = os.open(root, o_path | os.O_DIRECTORY | os.O_CLOEXEC)
+        root_fd = os.open(root, dir_flags)
     except OSError as e:
-        if o_path or e.errno not in (errno.EACCES, errno.EPERM):
+        if not o_path or e.errno not in (errno.EACCES, errno.EPERM):
             return
         try:
-            st = os.lstat(root)
+            pfd = os.open(root, o_path | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         except OSError:
             return
-        if not stat.S_ISDIR(st.st_mode):
-            return
-        if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o700) != 0o700:
-            try:
-                if os.chmod in os.supports_follow_symlinks:
-                    os.chmod(root, stat.S_IMODE(st.st_mode) | 0o700, follow_symlinks=False)
-                else:
-                    os.chmod(root, stat.S_IMODE(st.st_mode) | 0o700)
-            except OSError:
-                return
-    else:
         try:
             st = os.fstat(pfd)
             if not stat.S_ISDIR(st.st_mode):
@@ -246,15 +251,37 @@ def chmod_dirs_nofollow(root):
         except OSError:
             return
         finally:
-            os.close(pfd)
+            try:
+                os.close(pfd)
+            except OSError:
+                pass
+        try:
+            root_fd = os.open(root, dir_flags)
+        except OSError:
+            return
+    else:
+        try:
+            st = os.fstat(root_fd)
+            if not stat.S_ISDIR(st.st_mode):
+                os.close(root_fd)
+                return
+            if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o700) != 0o700:
+                _chmod_dir_fd(root_fd, stat.S_IMODE(st.st_mode) | 0o700, root)
+        except OSError:
+            try:
+                os.close(root_fd)
+            except OSError:
+                pass
+            return
+
     try:
-        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return
-    stack = [root_fd]
-    try:
+        stack = [()]
         while stack:
-            dfd = stack.pop()
+            rel_parts = stack.pop()
+            try:
+                dfd = _open_rel_dir(root_fd, rel_parts, dir_flags)
+            except OSError:
+                continue
             try:
                 try:
                     names = os.listdir(dfd)
@@ -267,11 +294,29 @@ def chmod_dirs_nofollow(root):
                         continue
                     if not stat.S_ISDIR(st.st_mode):
                         continue
-                    if o_path:
+                    try:
+                        cfd = os.open(name, dir_flags, dir_fd=dfd)
+                    except OSError as e:
+                        if not o_path or e.errno not in (errno.EACCES, errno.EPERM):
+                            continue
                         try:
-                            cfd = os.open(name, o_path | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=dfd)
+                            pfd = os.open(name, o_path | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                          dir_fd=dfd)
                         except OSError:
                             continue
+                        try:
+                            cst = os.fstat(pfd)
+                            if (stat.S_ISDIR(cst.st_mode) and cst.st_uid == euid
+                                    and (stat.S_IMODE(cst.st_mode) & 0o700) != 0o700):
+                                _chmod_dir_fd(pfd, stat.S_IMODE(cst.st_mode) | 0o700, name, dir_fd=dfd)
+                        except OSError:
+                            continue
+                        finally:
+                            try:
+                                os.close(pfd)
+                            except OSError:
+                                pass
+                    else:
                         try:
                             cst = os.fstat(cfd)
                             if (stat.S_ISDIR(cst.st_mode) and cst.st_uid == euid
@@ -280,29 +325,21 @@ def chmod_dirs_nofollow(root):
                         except OSError:
                             continue
                         finally:
-                            os.close(cfd)
-                    elif st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o700) != 0o700:
-                        try:
-                            if os.chmod in os.supports_follow_symlinks:
-                                os.chmod(name, stat.S_IMODE(st.st_mode) | 0o700, dir_fd=dfd, follow_symlinks=False)
-                            else:
-                                os.chmod(name, stat.S_IMODE(st.st_mode) | 0o700, dir_fd=dfd)
-                        except OSError:
-                            continue
-                    try:
-                        sub_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                                         dir_fd=dfd)
-                    except OSError:
-                        continue
-                    stack.append(sub_fd)
+                            try:
+                                os.close(cfd)
+                            except OSError:
+                                pass
+                    stack.append((*rel_parts, name))
             finally:
-                os.close(dfd)
+                try:
+                    os.close(dfd)
+                except OSError:
+                    pass
     finally:
-        for dfd in stack:
-            try:
-                os.close(dfd)
-            except OSError:
-                pass
+        try:
+            os.close(root_fd)
+        except OSError:
+            pass
 
 
 def size(n):

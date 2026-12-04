@@ -16,7 +16,7 @@ on:
         description: Run container first-boot and developer mode verification (image/test-firstboot.sh)
         type: boolean
         default: true
-        required: true
+        required: false
 
 permissions:
   contents: read
@@ -29,6 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         board: ${{ inputs.board == 'all' && fromJSON('["pi5", "rock5c"]') || fromJSON(format('["{0}"]', inputs.board)) }}
+    env:
+      BOARD: ${{ matrix.board }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +43,8 @@ jobs:
           sudo rm -rf \
             /usr/local/lib/android \
             /usr/share/dotnet \
+            /usr/lib/jvm \
+            /opt/hostedtoolcache/CodeQL \
             /opt/ghc \
             /usr/local/.ghcup \
             /usr/local/share/boost
@@ -52,14 +56,14 @@ jobs:
           key: image-base-${{ matrix.board }}-${{ hashFiles(format('image/boards/{0}.conf', matrix.board)) }}
 
       - name: Build ${{ matrix.board }} image
-        run: image/build.sh --board "${{ matrix.board }}"
+        run: image/build.sh --board "$BOARD"
 
       - name: Verify image rootfs
         run: |
           shopt -s nullglob
-          imgs=(image/out/couchmix-launcher-${{ matrix.board }}-*.img.xz)
+          imgs=(image/out/couchmix-launcher-"$BOARD"-*.img.xz)
           if [ "${#imgs[@]}" -ne 1 ]; then
-            echo "expected 1 image for ${{ matrix.board }}, found ${#imgs[@]}: ${imgs[*]}" >&2
+            echo "expected 1 image for $BOARD, found ${#imgs[@]}: ${imgs[*]}" >&2
             exit 1
           fi
           IMG="${imgs[0]}"
@@ -67,7 +71,7 @@ jobs:
           image/check-rootfs.sh "$IMG"
 
       - name: Verify first boot and developer mode
-        if: ${{ inputs.run_firstboot }}
+        if: inputs.run_firstboot
         run: image/test-firstboot.sh "$IMG"
 
       - name: Write build and check summary
@@ -75,26 +79,29 @@ jobs:
         run: |
           shopt -s nullglob
           {
-            echo "## ${{ matrix.board }}"
+            echo "## $BOARD"
             for f in image/out/*.info; do
               echo "### $(basename "$f")"
               echo '```text'
               cat "$f"
-              echo '```'
+              printf '\n```\n'
             done
             for f in image/out/*.check.txt; do
               echo "### $(basename "$f")"
               echo '```text'
               cat "$f"
-              echo '```'
+              printf '\n```\n'
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: couchmix-image-${{ matrix.board }}
-          path: image/out/*
+          path: |
+            image/out/
+            !image/out/*.part
+          overwrite: true
           retention-days: 14
           compression-level: 0
           if-no-files-found: warn

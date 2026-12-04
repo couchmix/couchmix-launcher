@@ -364,6 +364,81 @@ class Saves(unittest.TestCase):
         self.assertEqual(os.listdir(c), ["file.bin"])
         self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o000)
 
+    def test_symlink_root_and_trailing_slash_rejected(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        outside = os.path.join(tmp.name, "outside")
+        os.makedirs(outside)
+        os.chmod(outside, 0o000)
+        self.addCleanup(os.chmod, outside, 0o700)
+
+        link = os.path.join(tmp.name, "save_link")
+        os.symlink(outside, link)
+        for target in (link, link + os.sep):
+            with self.subTest(target=target):
+                saves.chmod_dirs_nofollow(target)
+                self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o000)
+                self.assertEqual(saves._scan(target, max_files=10), (0, 0, None, True))
+                self.assertEqual(saves.scan(target, max_files=10), (0, 11, None))
+
+    def test_wide_sibling_tree_under_tight_rlimit_nofile(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = os.path.join(tmp.name, "wide")
+        os.makedirs(root)
+        self.addCleanup(saves.chmod_dirs_nofollow, root)
+        for i in range(150):
+            d = os.path.join(root, f"d{i:03d}")
+            os.makedirs(d)
+            os.chmod(d, 0o000)
+
+        code = (
+            "import os, resource, stat, sys\n"
+            "from runner import saves\n"
+            "root = sys.argv[1]\n"
+            "soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)\n"
+            "resource.setrlimit(resource.RLIMIT_NOFILE, (min(100, hard), hard))\n"
+            "before_fds = len(os.listdir('/proc/self/fd'))\n"
+            "saves.chmod_dirs_nofollow(root)\n"
+            "after_chmod_fds = len(os.listdir('/proc/self/fd'))\n"
+            "assert after_chmod_fds <= before_fds + 1, (before_fds, after_chmod_fds)\n"
+            "for i in range(150):\n"
+            "    mode = stat.S_IMODE(os.stat(os.path.join(root, f'd{i:03d}')).st_mode)\n"
+            "    assert (mode & 0o700) == 0o700, (i, oct(mode))\n"
+            "total, files, fp, unreadable = saves._scan(root, max_files=1000)\n"
+            "assert not unreadable and files == 0 and fp == (), (total, files, fp, unreadable)\n"
+            "after_scan_fds = len(os.listdir('/proc/self/fd'))\n"
+            "assert after_scan_fds <= before_fds + 1, (before_fds, after_scan_fds)\n"
+        )
+        env = os.environ.copy()
+        env["PYTHONPATH"] = CONSOLE
+        r = subprocess.run([sys.executable, "-c", code, root], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+
+    def test_0500_dir_restored_and_preexisting_unreadable_savewatch_safe(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = os.path.join(tmp.name, "save")
+        ro_dir = os.path.join(root, "ro")
+        os.makedirs(ro_dir)
+        secret = os.path.join(ro_dir, "data.bin")
+        with open(secret, "wb") as f:
+            f.write(b"abc")
+        self.addCleanup(saves.chmod_dirs_nofollow, root)
+        os.chmod(ro_dir, 0o500)
+        saves.chmod_dirs_nofollow(root)
+        self.assertEqual(stat.S_IMODE(os.stat(ro_dir).st_mode) & 0o700, 0o700)
+        os.unlink(secret)
+
+        locked = os.path.join(root, "locked")
+        os.makedirs(locked)
+        os.chmod(locked, 0o000)
+        w = saves.SaveWatch(root, 1 << 20, max_files=10)
+        self.assertIsNone(w.reported)
+        self.assertEqual(w.poll(), (False, "its saves contain an unreadable directory or file"))
+        self.assertIsNone(w.reported)
+        self.assertEqual(w.sync(), (0, 0))
+
 
 class SaveProgress(unittest.TestCase):
     def setUp(self):

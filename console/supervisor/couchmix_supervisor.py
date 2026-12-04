@@ -353,7 +353,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import dev_archive, dev_delta, dev_install, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
-from runner.saves import SaveWatch, cache_over  # noqa: E402
+from runner.saves import SaveWatch, cache_over, chmod_dirs_nofollow  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
 CATALOG_COMMANDS = ("follow_catalog", "catalogs", "catalog", "refresh_catalog", "unfollow_catalog")
@@ -367,6 +367,7 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "updat
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
 SCOPE_QUERY_SECONDS = 1.0
+AUDIO_FADE_GRACE = 0.15  # time after shim S heartbeat so audio_pause(1, 0) finishes fading before freeze
 
 
 class PreparationStopped(Exception):
@@ -894,9 +895,11 @@ class Game:
         self.paused_at = None
         self.sigstop_fallback = False
         self.cgroup_frozen = False
+        self.cgroup_freeze_failed = False
         self.rumble_muted = False
         self.log_lock = threading.Lock()
         self.suspended = False  # this coop pause's S has come: the game has stopped (read_heartbeat)
+        self.suspended_at = None
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
         self.kill_detail = None
@@ -2191,6 +2194,7 @@ class Supervisor:
             finally:
                 os.close(dfd)
 
+        chmod_dirs_nofollow(game.save_path)
         try:
             root_fd = os.open(game.save_path, dir_flags)
         except OSError:
@@ -2360,6 +2364,9 @@ class Supervisor:
                                   kept=kept, kept_bytes=total)
 
     def _cut_run_log_locked(self, game):
+        exited = getattr(game, "exited", None)
+        if exited is not None and exited.is_set():
+            return
         max_bytes = getattr(self, "run_log_max", None)
         log_path = getattr(game, "log_path", None)
         if max_bytes is None or not log_path:
@@ -2488,6 +2495,8 @@ class Supervisor:
                 with self.lock:
                     if kind == "S" and game.paused:
                         game.suspended = True
+                        if getattr(game, "suspended_at", None) is None:
+                            game.suspended_at = now
                         if game.stopped_at is not None:
                             game.frame_beat = game.stopped_at
                 self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
@@ -2697,15 +2706,40 @@ class Supervisor:
             return None
         return path
 
+    def _safe_cgroup_path(self, cg, unit):
+        """Canonical cgroup path when cg belongs to unit's dedicated scope and is
+        neither the supervisor's own cgroup nor any ancestor of it."""
+        if not cg or not unit:
+            return None
+        ours = self.cgroup_of(os.getpid())
+        if not ours:
+            return None
+        cg_real = os.path.realpath(cg)
+        ours_real = os.path.realpath(ours)
+        base_unit = unit[:-6] if unit.endswith(".scope") else unit
+        if os.path.basename(cg_real) not in (base_unit, base_unit + ".scope"):
+            return None
+        cg_prefix = cg_real.rstrip(os.sep) + os.sep
+        if ours_real == cg_real or ours_real.startswith(cg_prefix):
+            return None
+        return cg_real
+
     def _eligible_game_cgroup(self, game):
-        """True only when game has a dedicated scope cgroup distinct from the supervisor's."""
-        unit = getattr(game, "unit", None)
-        cg = getattr(game, "cgroup", None)
-        if not unit or not cg:
+        """True only when game has a dedicated scope cgroup distinct from and
+        not an ancestor of the supervisor's."""
+        return self._safe_cgroup_path(getattr(game, "cgroup", None), getattr(game, "unit", None)) is not None
+
+    def _thaw_cgroup_path(self, cg, unit) -> bool:
+        """Best-effort thaw of a dedicated scope cgroup path."""
+        safe = self._safe_cgroup_path(cg, unit)
+        if not safe:
             return False
-        if os.path.basename(cg) not in (unit, unit + ".scope"):
+        try:
+            with open(os.path.join(safe, "cgroup.freeze"), "w") as f:
+                f.write("0")
+            return True
+        except OSError:
             return False
-        return cg != self.cgroup_of(os.getpid())
 
     def _freeze_game_cgroup(self, game) -> bool:
         """Freeze the game's dedicated cgroup v2 scope, never the supervisor's own cgroup."""
@@ -2713,10 +2747,11 @@ class Supervisor:
             return False
         if game.cgroup is None:
             game.cgroup = self.game_cgroup(game)
-        if not self._eligible_game_cgroup(game):
+        safe = self._safe_cgroup_path(game.cgroup, game.unit)
+        if not safe:
             return False
         try:
-            with open(os.path.join(game.cgroup, "cgroup.freeze"), "w") as f:
+            with open(os.path.join(safe, "cgroup.freeze"), "w") as f:
                 f.write("1")
             return True
         except OSError:
@@ -2724,14 +2759,7 @@ class Supervisor:
 
     def _thaw_game_cgroup(self, game) -> bool:
         """Best-effort thaw of a frozen game scope; always clears game.cgroup_frozen."""
-        thawed = False
-        if self._eligible_game_cgroup(game):
-            try:
-                with open(os.path.join(game.cgroup, "cgroup.freeze"), "w") as f:
-                    f.write("0")
-                thawed = True
-            except OSError:
-                pass
+        thawed = self._thaw_cgroup_path(getattr(game, "cgroup", None), getattr(game, "unit", None))
         game.cgroup_frozen = False
         return thawed
 
@@ -2815,10 +2843,13 @@ class Supervisor:
 
     def wait_game(self, game):
         def log_err(phase, exc):
-            events = getattr(self, "events", None)
-            if events is not None:
-                events.write("wait_game_error", cart=getattr(game, "cart", None),
-                             game=getattr(game, "game_id", None), phase=phase, error=str(exc)[:300])
+            try:
+                events = getattr(self, "events", None)
+                if events is not None:
+                    events.write("wait_game_error", cart=getattr(game, "cart", None),
+                                 game=getattr(game, "game_id", None), phase=phase, error=str(exc)[:300])
+            except Exception:
+                pass
 
         def step(phase, fn):
             try:
@@ -2911,7 +2942,34 @@ class Supervisor:
             except Exception as exc:
                 log_err("finish_game_scope", exc)
                 if not getattr(game, "reaped", False):
-                    self.game_ended(game, rc)
+                    try:
+                        self.game_ended(game, rc)
+                    except Exception as exc2:
+                        log_err("game_ended_fallback", exc2)
+                if self.game is game:
+                    with self.lock:
+                        if self.game is game:
+                            try:
+                                if getattr(game, "cgroup_frozen", False):
+                                    self._thaw_game_cgroup(game)
+                            except Exception:
+                                pass
+                            try:
+                                if (getattr(game, "rumble_muted", False)
+                                        or (getattr(game, "paused", False) and getattr(game, "sigstop_fallback", False))):
+                                    self.mute_rumble(False)
+                                    game.rumble_muted = False
+                            except Exception:
+                                pass
+                            self.game = None
+                            try:
+                                self.write_pidfile()
+                            except Exception:
+                                pass
+                            try:
+                                self.back_to_idle()
+                            except Exception:
+                                self.state = "idle"
 
     def finish_game_scope(self, game, rc):
         with self.lock:
@@ -3233,6 +3291,8 @@ class Supervisor:
             m = JAIL_FAILED.search(log)
             if m:
                 return "jail_failed", f"the jail couldn't be set up: {m.group(1).strip()}"
+        if rc is None:
+            return "crashed", "unknown exit status"
         sig, code = cartjail.exit_reason(rc)
         if code == 0:
             return "exited", None
@@ -3407,8 +3467,10 @@ class Supervisor:
                 return {"ok": False, "error": "the game has ended"}  # terminated is on its way
             t0 = time.monotonic()
             game.suspended = False
+            game.suspended_at = None
             game.sigstop_fallback = False
             game.cgroup_frozen = False
+            game.cgroup_freeze_failed = False
             game.rumble_muted = False
             self.to_game(game, signal.SIGUSR1)
             game.paused = True
@@ -3448,9 +3510,11 @@ class Supervisor:
             game.paused = False
             game.paused_at = None
             game.cgroup_frozen = False
+            game.cgroup_freeze_failed = False
             game.rumble_muted = False
             game.sigstop_fallback = False
             game.suspended = False
+            game.suspended_at = None
             self.display_lost_since = None
             self.events.write("resume", t_press=t_press)
             self.set_state("running")
@@ -3664,12 +3728,18 @@ class Supervisor:
                         game.rumble_muted = True
                         self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
                                           mode="sigstop", waited=round(now - game.paused_at, 4), pads=pads)
-                elif game.suspended and not game.cgroup_frozen and not game.sigstop_fallback:
-                    if self._freeze_game_cgroup(game):
-                        game.cgroup_frozen = True
-                        game.stopped_at = game.stopped_at or now
-                        self.events.write("pause_freeze", cart=game.cart, game=game.game_id,
-                                          waited=round(now - game.paused_at, 4))
+                elif (game.suspended and not game.cgroup_frozen and not game.sigstop_fallback
+                      and not getattr(game, "cgroup_freeze_failed", False)):
+                    suspended_at = getattr(game, "suspended_at", None)
+                    fade_ready = (suspended_at if suspended_at is not None else game.paused_at) + AUDIO_FADE_GRACE
+                    if now >= fade_ready:
+                        if self._freeze_game_cgroup(game):
+                            game.cgroup_frozen = True
+                            game.stopped_at = game.stopped_at or now
+                            self.events.write("pause_freeze", cart=game.cart, game=game.game_id,
+                                              waited=round(now - game.paused_at, 4))
+                        elif game.cgroup is not None:
+                            game.cgroup_freeze_failed = True
 
     # ── stale games from a previous supervisor ──
     def pidfile(self):
@@ -3739,13 +3809,24 @@ class Supervisor:
                                capture_output=True, text=True)
             units = [line.split()[0] for line in r.stdout.splitlines() if line.split()]
             for unit in units:
+                try:
+                    cg_r = subprocess.run(
+                        ["systemctl", "--user", "show", "-p", "ControlGroup", "--value", unit],
+                        capture_output=True, text=True, timeout=2.0,
+                    )
+                    cg_rel = cg_r.stdout.strip() if cg_r.returncode == 0 else ""
+                except (OSError, subprocess.SubprocessError):
+                    cg_rel = ""
+                if cg_rel:
+                    self._thaw_cgroup_path("/sys/fs/cgroup/" + cg_rel.lstrip("/"), unit)
                 self.events.write("reap_stale", unit=unit)
                 subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
         try:
             # bwrap's pid, its unit, the game's pid, the jail's first
             # process, and their start_ticks (see write_pidfile).
             with open(self.pidfile()) as pf:
-                wrapper, _, game, jail, wrapper_start, game_start, jail_start = pf.read().split()
+                wrapper, unit_col, game, jail, wrapper_start, game_start, jail_start = pf.read().split()
+            unit_name = unit_col if unit_col != "-" else None
             pid, game_pid, jail_pid = int(wrapper), int(game), int(jail)
             pid_ticks, game_ticks, jail_ticks = int(wrapper_start), int(game_start), int(jail_start)
             if pid <= 0 or min(game_pid, jail_pid, pid_ticks, game_ticks, jail_ticks) < 0:
@@ -3753,6 +3834,11 @@ class Supervisor:
 
             pgrp_ok = not self._pgrp_reused(pid, pid_ticks)
             game_ok = self._stale_pid_alive(game_pid, game_ticks) if game_pid else False
+
+            if unit_name and (game_ok or pgrp_ok):
+                cg = self.cgroup_of(game_pid if game_ok else pid)
+                if cg:
+                    self._thaw_cgroup_path(cg, unit_name)
 
             if pgrp_ok:
                 try:
@@ -4223,6 +4309,12 @@ def main():
             sup.dev_prepares.clear()
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
+                if getattr(sup.game, "cgroup_frozen", False):
+                    sup._thaw_game_cgroup(sup.game)
+                if (getattr(sup.game, "rumble_muted", False)
+                        or (getattr(sup.game, "paused", False) and getattr(sup.game, "sigstop_fallback", False))):
+                    sup.mute_rumble(False)
+                    sup.game.rumble_muted = False
         sup.library.close()
         sup.library.writer.flush()
         sup.events.close()  # what it had queued is in events.jsonl

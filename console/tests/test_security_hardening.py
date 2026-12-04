@@ -2,6 +2,7 @@
 """Unit tests for supervisor and library security & reliability hardening."""
 
 import argparse
+import contextlib
 import io
 import json
 import os
@@ -865,6 +866,42 @@ class SupervisorHardeningTests(unittest.TestCase):
             self.assertEqual(signals, [signal.SIGUSR1, signal.SIGUSR2])
             mute_mock.assert_not_called()
 
+    def test_quit_after_case2_cgroup_freeze_thaws_and_preserves_shutdown_frame_beat(self):
+        g, cg_dir, _, fake_cgroup_of = self._setup_cgroup_game()
+        g.frame_beat = 95.0
+        now = [100.0]
+        with (mock.patch.object(sup_mod.time, "monotonic", side_effect=lambda: now[0]),
+              mock.patch.object(self.sup, "cgroup_of", side_effect=fake_cgroup_of),
+              mock.patch.object(self.sup, "to_game"),
+              mock.patch.object(self.sup, "close_window", return_value=False),
+              mock.patch.object(self.sup, "mute_rumble"),
+              mock.patch.object(self.sup, "focus"),
+              mock.patch.object(self.sup, "front"),
+              mock.patch.object(sup_mod, "later")):
+            self.assertTrue(self.sup.home()["ok"])
+            now[0] = 100.05
+            with mock.patch.object(self.sup, "heartbeat_lines", return_value=iter(["S 10 500000\n"])):
+                self.sup.read_heartbeat(g)
+            self.assertTrue(g.suspended)
+
+            # Case 2 freezes the lying cooperative game once coop_pause_fallback elapses.
+            now[0] = 100.35
+            self.sup.watchdog_tick(now=now[0])
+            self.assertTrue(g.cgroup_frozen)
+            self.assertFalse(g.sigstop_fallback)
+            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "1")
+
+            # Quitting 60s later thaws cgroup, clears stopped_at, and sets frame_beat == term_at
+            # (never double-adding freeze time onto term_at).
+            now[0] = 160.35
+            reply = self.sup.quit()
+            self.assertTrue(reply["ok"])
+            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
+            self.assertFalse(g.cgroup_frozen)
+            self.assertIsNone(g.stopped_at)
+            self.assertEqual(g.term_at, 160.35)
+            self.assertEqual(g.frame_beat, g.term_at)
+
     def test_cgroup_freeze_unresponsive_game_mutes_rumble_and_thaws_on_resume_and_kill(self):
         g, cg_dir, _, fake_cgroup_of = self._setup_cgroup_game()
         now = [100.0]
@@ -1066,7 +1103,7 @@ class SupervisorHardeningTests(unittest.TestCase):
                 elif phase == "finish_game_scope":
                     patches.append(mock.patch.object(self.sup, "finish_game_scope", side_effect=RuntimeError("boom-scope")))
 
-                with patches[0] if patches else mock.patch.object(g, "exited", g.exited):
+                with patches[0] if patches else contextlib.nullcontext():
                     self.sup.wait_game(g)
 
                 self.assertTrue(g.exited.is_set())
@@ -1088,6 +1125,223 @@ class SupervisorHardeningTests(unittest.TestCase):
                     self.sup.game.prepare_thread.join(2.0)
                 self.sup.game = None
                 self.sup.state = "idle"
+
+    def test_cgroup_freeze_rejects_none_ancestor_and_symlink_and_falls_back_on_oserror(self):
+        g, cg_dir, sup_cg_dir, fake_cgroup_of = self._setup_cgroup_game()
+        # 1) cgroup_of(os.getpid()) returning None must fail closed.
+        g.cgroup = cg_dir
+        with mock.patch.object(self.sup, "cgroup_of", return_value=None):
+            self.assertFalse(self.sup._eligible_game_cgroup(g))
+            self.assertFalse(self.sup._freeze_game_cgroup(g))
+            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
+
+        # 2) Ancestor cgroup of supervisor must be rejected.
+        anc_dir = os.path.join(self.tmp, "ancestor.scope")
+        child_sup = os.path.join(anc_dir, "couchmix-supervisor.service")
+        os.makedirs(child_sup, exist_ok=True)
+        Path(anc_dir, "cgroup.freeze").write_text("0")
+        g.unit = "ancestor"
+        g.cgroup = anc_dir
+        with mock.patch.object(self.sup, "cgroup_of", return_value=child_sup):
+            self.assertFalse(self.sup._eligible_game_cgroup(g))
+            self.assertFalse(self.sup._freeze_game_cgroup(g))
+            self.assertEqual(Path(anc_dir, "cgroup.freeze").read_text(), "0")
+
+        # 3) Symlink resolving to supervisor's cgroup must be rejected.
+        link_cg = os.path.join(self.tmp, "couchmix-game-1-1.scope")
+        os.symlink(sup_cg_dir, link_cg)
+        g.unit = "couchmix-game-1-1"
+        g.cgroup = link_cg
+        with mock.patch.object(self.sup, "cgroup_of", return_value=sup_cg_dir):
+            self.assertFalse(self.sup._eligible_game_cgroup(g))
+            self.assertFalse(self.sup._freeze_game_cgroup(g))
+            self.assertEqual(Path(sup_cg_dir, "cgroup.freeze").read_text(), "0")
+
+        # 4) OSError when writing cgroup.freeze falls back cleanly to SIGSTOP + mute_rumble.
+        g.cgroup = cg_dir
+        os.chmod(Path(cg_dir, "cgroup.freeze"), 0o444)
+        now = [100.0]
+        signals = []
+        orig_open = open
+
+        def deny_freeze_open(path, *a, **kw):
+            if str(path).endswith("cgroup.freeze"):
+                raise PermissionError("read-only")
+            return orig_open(path, *a, **kw)
+
+        try:
+            with (mock.patch.object(sup_mod.time, "monotonic", side_effect=lambda: now[0]),
+                  mock.patch.object(self.sup, "cgroup_of", side_effect=fake_cgroup_of),
+                  mock.patch.object(self.sup, "to_game", side_effect=lambda _g, s: signals.append(s)),
+                  mock.patch.object(self.sup, "mute_rumble", return_value=1) as mute_mock,
+                  mock.patch.object(self.sup, "focus"),
+                  mock.patch.object(self.sup, "front"),
+                  mock.patch("builtins.open", side_effect=deny_freeze_open) if os.geteuid() == 0 else contextlib.nullcontext()):
+                self.assertTrue(self.sup.home()["ok"])
+                now[0] = 100.35
+                self.sup.watchdog_tick(now=now[0])
+        finally:
+            os.chmod(Path(cg_dir, "cgroup.freeze"), 0o644)
+        self.assertFalse(g.cgroup_frozen)
+        self.assertTrue(g.sigstop_fallback)
+        self.assertTrue(g.rumble_muted)
+        self.assertIn(signal.SIGSTOP, signals)
+        mute_mock.assert_called_once_with(True)
+        fb = [e for e in self._read_events() if e["kind"] == "pause_fallback"]
+        self.assertEqual(fb[-1]["mode"], "sigstop")
+
+    def test_late_s_waits_for_audio_fade_grace_before_case2_freeze(self):
+        g, cg_dir, _, fake_cgroup_of = self._setup_cgroup_game()
+        now = [100.0]
+        with (mock.patch.object(sup_mod.time, "monotonic", side_effect=lambda: now[0]),
+              mock.patch.object(self.sup, "cgroup_of", side_effect=fake_cgroup_of),
+              mock.patch.object(self.sup, "to_game"),
+              mock.patch.object(self.sup, "mute_rumble"),
+              mock.patch.object(self.sup, "focus"),
+              mock.patch.object(self.sup, "front")):
+            self.assertTrue(self.sup.home()["ok"])
+            # Late S arrives at paused_at + 0.28s.
+            now[0] = 100.28
+            with mock.patch.object(self.sup, "heartbeat_lines", return_value=iter(["S 10 500000\n"])):
+                self.sup.read_heartbeat(g)
+            self.assertTrue(g.suspended)
+            self.assertEqual(g.suspended_at, 100.28)
+
+            # At 100.35 (past coop_pause_fallback=0.3, only 0.07s after S): must still wait for audio fade grace.
+            now[0] = 100.35
+            self.sup.watchdog_tick(now=now[0])
+            self.assertFalse(g.cgroup_frozen)
+            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
+
+            # Past suspended_at + AUDIO_FADE_GRACE: freezes cleanly.
+            now[0] = 100.28 + sup_mod.AUDIO_FADE_GRACE + 0.01
+            self.sup.watchdog_tick(now=now[0])
+            self.assertTrue(g.cgroup_frozen)
+            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "1")
+
+    def test_reap_stale_thaws_frozen_scope_before_stop(self):
+        cg_root = os.path.join(self.tmp, "cgroup")
+        scope_rel = "/user.slice/couchmix-game-1-1.scope"
+        cg_dir = os.path.join(cg_root, "user.slice", "couchmix-game-1-1.scope")
+        sup_cg = os.path.join(cg_root, "user.slice", "couchmix-supervisor.service")
+        os.makedirs(cg_dir, exist_ok=True)
+        os.makedirs(sup_cg, exist_ok=True)
+        Path(cg_dir, "cgroup.freeze").write_text("1")
+
+        seen = []
+
+        def fake_run(cmd, **kw):
+            if cmd[:3] == ["systemctl", "--user", "list-units"]:
+                return types.SimpleNamespace(returncode=0, stdout="couchmix-game-1-1.scope loaded active running\n", stderr="")
+            if cmd[:3] == ["systemctl", "--user", "show"]:
+                return types.SimpleNamespace(returncode=0, stdout=scope_rel + "\n", stderr="")
+            if cmd[:3] == ["systemctl", "--user", "stop"]:
+                seen.append((cmd, Path(cg_dir, "cgroup.freeze").read_text()))
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.sup.args.scope = True
+        orig_thaw = self.sup._thaw_cgroup_path
+
+        def mapped_thaw(cg, unit):
+            if cg.startswith("/sys/fs/cgroup/"):
+                cg = cg_root + "/" + cg[len("/sys/fs/cgroup/"):]
+            return orig_thaw(cg, unit)
+
+        with (mock.patch.object(sup_mod.subprocess, "run", side_effect=fake_run),
+              mock.patch.object(self.sup, "cgroup_of", return_value=sup_cg),
+              mock.patch.object(self.sup, "_thaw_cgroup_path", side_effect=mapped_thaw)):
+            self.sup.reap_stale()
+        self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
+        self.assertEqual(seen, [(["systemctl", "--user", "stop", "couchmix-game-1-1.scope"], "0")])
+
+    def test_wait_game_recovers_on_proc_wait_error_events_error_and_game_ended_after_reaped(self):
+        for scenario in ("proc_wait", "events_write_and_game_ended_after_reaped"):
+            with self.subTest(scenario=scenario):
+                g = self.sup.new_game(
+                    "broken.cmx", None, "default", "broken",
+                    os.path.join(self.saves, "default", "dev-broken"),
+                    os.path.join(self.library, "caches", "dev-broken"),
+                )
+                g.proc = mock.Mock()
+                g.pid = 991234
+                g.frames = mock.Mock()
+                g.jail = mock.Mock()
+                self.sup.game = g
+                self.sup.state = "running"
+
+                if scenario == "proc_wait":
+                    g.proc.wait.side_effect = RuntimeError("wait-boom")
+                    self.sup.wait_game(g)
+                    self.assertTrue(g.exited.is_set())
+                    self.assertTrue(g.reaped)
+                    self.assertIsNone(self.sup.game)
+                    self.assertEqual(self.sup.state, "idle")
+                    terms = [e for e in self._read_events() if e["kind"] == "terminated"]
+                    self.assertEqual(terms[-1]["detail"], "unknown exit status")
+                else:
+                    g.proc.wait.return_value = 1
+
+                    def broken_game_ended(game_obj, rc):
+                        game_obj.reaped = True
+                        raise RuntimeError("boom-inside-game-ended")
+
+                    with (mock.patch.object(self.sup.events, "write", side_effect=RuntimeError("disk-full")),
+                          mock.patch.object(self.sup, "game_ended", side_effect=broken_game_ended)):
+                        self.sup.wait_game(g)
+                    self.assertTrue(g.exited.is_set())
+                    self.assertIsNone(self.sup.game)
+                    self.assertEqual(self.sup.state, "idle")
+
+    def test_unreadable_save_dir_kills_and_clean_over_quota_and_clear_cache_remove_it_safely(self):
+        from runner import saves as runner_saves
+        save_dir = os.path.join(self.tmp, "save-locked")
+        hidden = os.path.join(save_dir, "hidden")
+        os.makedirs(hidden, exist_ok=True)
+        outside = os.path.join(self.tmp, "outside-secret")
+        os.makedirs(outside, exist_ok=True)
+        Path(outside, "keep.txt").write_bytes(b"keep")
+        os.chmod(outside, 0o000)
+
+        try:
+            Path(hidden, "blob.bin").write_bytes(b"X" * 8192)
+            os.symlink(outside, os.path.join(save_dir, "escape"))
+            os.chmod(hidden, 0o000)
+
+            g = self.sup.new_game(
+                "hide.cmx", None, "default", "hide", save_dir, None,
+            )
+            g.saves = sup_mod.SaveWatch(save_dir, 1024)
+            g.proc = types.SimpleNamespace(pid=999998, returncode=0, poll=lambda: 0)
+            g.pid = 999998
+            g.exited.set()
+            self.sup.game = g
+
+            self.sup.watch_saves(g)
+            self.assertEqual(g.kill_reason, "save_too_large")
+            self.assertFalse(os.path.lexists(hidden))
+            self.assertFalse(os.path.lexists(os.path.join(save_dir, "escape")))
+            self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o000)
+            os.chmod(outside, 0o700)
+            self.assertEqual(Path(outside, "keep.txt").read_bytes(), b"keep")
+        finally:
+            runner_saves.chmod_dirs_nofollow(save_dir)
+            if os.path.lexists(outside):
+                os.chmod(outside, 0o700)
+
+        # store.clear_cache also deletes caches containing chmod 000 directories cleanly.
+        cache_name = "locked-cache"
+        cache_path = self.sup.library.cache_dir(cache_name)
+        nested = os.path.join(cache_path, "sub")
+        os.makedirs(nested, exist_ok=True)
+        Path(nested, "shader.bin").write_bytes(b"shader")
+        os.chmod(nested, 0o000)
+        try:
+            self.assertTrue(self.sup.library.clear_cache(cache_name))
+            self.sup.library.writer.flush()
+            self.assertFalse(os.path.lexists(cache_path))
+        finally:
+            runner_saves.chmod_dirs_nofollow(cache_path)
 
 
 if __name__ == "__main__":

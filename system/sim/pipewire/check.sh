@@ -32,18 +32,35 @@ start() {
 }
 
 check_pulse_hardening() {
-  conf="${COUCHMIX_PIPEWIRE_CONF:-/repo/console/pi/pipewire/50-couchmix-no-record.conf}"
-  if [ ! -r "$conf" ]; then
-    echo "skip pulse-hardening: $conf not readable"
-    return 0
+  if [ -n "${COUCHMIX_PIPEWIRE_CONF:-}" ]; then
+    conf="$COUCHMIX_PIPEWIRE_CONF"
+    if [ ! -r "$conf" ]; then
+      echo "FAIL COUCHMIX_PIPEWIRE_CONF=$conf is not readable"
+      exit 1
+    fi
+  else
+    conf="/repo/console/pi/pipewire/50-couchmix-no-record.conf"
+    if [ ! -r "$conf" ]; then
+      echo "skip pulse-hardening: $conf not readable"
+      return 0
+    fi
   fi
+
+  pulse_sock="$XDG_RUNTIME_DIR/pulse/native"
+  rm -f "$pulse_sock"
 
   install -D -m 644 "$conf" "$XDG_CONFIG_HOME/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf"
   pipewire-pulse > /tmp/pipewire-pulse.log 2>&1 &
+  pulse_pid=$!
+  trap 'kill "$pulse_pid" 2>/dev/null || true' EXIT
 
-  pulse_sock="$XDG_RUNTIME_DIR/pulse/native"
   i=0
   while [ ! -S "$pulse_sock" ]; do
+    if ! kill -0 "$pulse_pid" 2>/dev/null; then
+      echo "FAIL pipewire-pulse exited before creating $pulse_sock"
+      cat /tmp/pipewire-pulse.log || true
+      exit 1
+    fi
     i=$((i + 1))
     if [ "$i" -ge 50 ]; then
       echo "FAIL pipewire-pulse socket $pulse_sock did not appear"
@@ -55,15 +72,32 @@ check_pulse_hardening() {
 
   export PULSE_SERVER="unix:$pulse_sock"
 
-  paplay /tmp/tone.wav
+  if ! paplay /tmp/tone.wav; then
+    echo "FAIL paplay playback on pulse/native failed"
+    cat /tmp/pipewire-pulse.log || true
+    exit 1
+  fi
   echo "ok   paplay playback on pulse/native succeeded"
 
   for mod in module-null-sink module-native-protocol-tcp; do
-    if pactl load-module "$mod" >/dev/null 2>&1; then
-      echo "FAIL pactl load-module $mod unexpectedly succeeded"
+    set +e
+    err=$(pactl load-module "$mod" 2>&1)
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
+      echo "FAIL pactl load-module $mod unexpectedly succeeded: $err"
       exit 1
     fi
-    echo "ok   pactl load-module $mod blocked"
+    case "$err" in
+      *"Access denied"*)
+        echo "ok   pactl load-module $mod blocked (rc=$rc)"
+        ;;
+      *)
+        echo "FAIL pactl load-module $mod failed unexpectedly (rc=$rc): $err"
+        cat /tmp/pipewire-pulse.log || true
+        exit 1
+        ;;
+    esac
   done
 
   for target in "" "alsa_output.platform-107c706400.hdmi.hdmi-stereo.monitor"; do
@@ -79,8 +113,21 @@ check_pulse_hardening() {
       echo "FAIL parec record stream (${target:-default}) not blocked (rc=$rc): $err"
       exit 1
     fi
-    echo "ok   parec record stream (${target:-default}) blocked (rc=$rc)"
+    case "$err" in
+      *"Access denied"*)
+        echo "ok   parec record stream (${target:-default}) blocked (rc=$rc)"
+        ;;
+      *)
+        echo "FAIL parec record stream (${target:-default}) failed unexpectedly (rc=$rc): $err"
+        cat /tmp/pipewire-pulse.log || true
+        exit 1
+        ;;
+    esac
   done
+
+  kill "$pulse_pid" 2>/dev/null || true
+  wait "$pulse_pid" 2>/dev/null || true
+  trap - EXIT
 }
 
 start

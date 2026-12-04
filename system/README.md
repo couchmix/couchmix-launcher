@@ -320,7 +320,7 @@ sinks named like the Pi's HDMI ones), from the repo root:
 
 ```sh
 docker build -t couchmix-pipewire-test system/sim/pipewire
-docker run --rm -v "$PWD/system":/system:ro couchmix-pipewire-test sh /system/sim/pipewire/check.sh
+docker run --rm -v "$PWD":/repo:ro -v "$PWD/system":/system:ro couchmix-pipewire-test sh /system/sim/pipewire/check.sh
 ```
 
 The power tests launch a native arm64 game, pause it, and check its save on disk

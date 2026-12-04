@@ -10,12 +10,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit-and-shim:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,13 +24,14 @@ jobs:
       - name: Install build and Python test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc make python3-seccomp python3-evdev
-          python3 -c "import seccomp, evdev"
+          sudo apt-get install -y --no-install-recommends gcc make libc6-dev python3-seccomp python3-evdev
+          /usr/bin/python3 -c "import seccomp, evdev"
       - name: Run test suites with sanitizers
-        run: ./test --sanitize
+        run: /usr/bin/python3 ./test --sanitize
 
   launcher-qt:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,11 +42,12 @@ jobs:
           docker build -t couchmix-sim-launcher -f console/sim/Dockerfile.launcher launcher
       - name: Verify PySide6 and run launcher tests
         run: |
-          docker run --rm couchmix-sim-launcher python3 -c "import PySide6"
-          docker run --rm -v "$PWD":/repo:ro -w /repo -e PYTHONPATH=launcher:console couchmix-sim-launcher python3 -m unittest discover -s launcher/tests
+          docker run --rm -e QT_QPA_PLATFORM=offscreen -e QT_QUICK_BACKEND=software couchmix-sim-launcher python3 -c "from PySide6 import QtCore, QtGui, QtQuick"
+          docker run --rm -v "$PWD":/repo:ro -w /repo -e PYTHONPATH=launcher:console -e QT_QPA_PLATFORM=offscreen -e QT_QUICK_BACKEND=software -e PYTHONDONTWRITEBYTECODE=1 couchmix-sim-launcher python3 -m unittest discover -s launcher/tests
 
   pipewire-sim:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:

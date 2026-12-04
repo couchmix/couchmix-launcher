@@ -7,6 +7,7 @@ import argparse
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,14 @@ ROOT = Path(__file__).resolve().parent
 
 SANITIZE_BASE_CFLAGS = (
     "-O1 -g -Wall -Wextra -Wno-unused-parameter -fPIC -fno-omit-frame-pointer"
+)
+BT_PURE_PYTHON_CLASSES = (
+    "InputNodesOf",
+    "FakeBackendTest",
+    "FakeStaleTest",
+    "LogFile",
+    "AdapterEnvFallback",
+    "ValidationAndSocketTest",
 )
 
 
@@ -38,13 +47,21 @@ def _pythonpath_env(*entries: Path) -> dict[str, str]:
     return env
 
 
+def _append_opt(env: dict[str, str], key: str, item: str) -> None:
+    existing = env.get(key, "")
+    if not existing:
+        env[key] = item
+    elif item not in existing.split(":"):
+        env[key] = f"{existing}:{item}"
+
+
 def _run_cmd(
     cmd: list[str],
     *,
     cwd: Path,
     env: dict[str, str] | None = None,
 ) -> bool:
-    print(f"+ (cd {cwd} && {' '.join(cmd)})", flush=True)
+    print(f"+ (cd {shlex.quote(str(cwd))} && {shlex.join(cmd)})", flush=True)
     proc = subprocess.run(cmd, cwd=cwd, env=env)
     return proc.returncode == 0
 
@@ -75,25 +92,42 @@ def _run_dev(fail_fast: bool, _sanitize: bool) -> bool:
     return _unittest_discover("dev/tests", cwd=ROOT, fail_fast=fail_fast)
 
 
-def _run_runner_c(_fail_fast: bool, sanitize: bool) -> bool:
+def _run_runner_c(fail_fast: bool, sanitize: bool) -> bool:
     runner_src = ROOT / "console" / "runner"
     if not sanitize:
         return _run_cmd(["make", "-C", str(runner_src), "test"], cwd=ROOT)
 
-    # Copy console/runner into a temporary directory so sanitizer artifacts
-    # never pollute the working tree.
+    # Copy console/runner into temporary directories and run `make clean`
+    # before each build so prebuilt artifacts in the working tree can never
+    # cause Make to skip recompiling under different CFLAGS, and sanitizer
+    # binaries never pollute the working tree.
+    all_ok = True
     with tempfile.TemporaryDirectory(prefix="couchmix-runner-sanitize-") as tmp:
         tmp_path = Path(tmp)
+
+        default_dir = tmp_path / "default"
+        shutil.copytree(runner_src, default_dir)
+        ok_default = _run_cmd(["make", "-C", str(default_dir), "clean"], cwd=ROOT) and _run_cmd(
+            ["make", "-B", "-C", str(default_dir), "test"], cwd=ROOT
+        )
+        all_ok = all_ok and ok_default
+        if not ok_default and fail_fast:
+            return False
 
         ubsan_dir = tmp_path / "ubsan"
         shutil.copytree(runner_src, ubsan_dir)
         ubsan_cflags = (
             f"{SANITIZE_BASE_CFLAGS} -fsanitize=undefined -fno-sanitize-recover=all"
         )
-        if not _run_cmd(
-            ["make", "-C", str(ubsan_dir), "test", f"CFLAGS={ubsan_cflags}"],
+        ubsan_env = os.environ.copy()
+        _append_opt(ubsan_env, "UBSAN_OPTIONS", "print_stacktrace=1")
+        ok_ubsan = _run_cmd(["make", "-C", str(ubsan_dir), "clean"], cwd=ROOT) and _run_cmd(
+            ["make", "-B", "-C", str(ubsan_dir), "test", f"CFLAGS={ubsan_cflags}"],
             cwd=ROOT,
-        ):
+            env=ubsan_env,
+        )
+        all_ok = all_ok and ok_ubsan
+        if not ok_ubsan and fail_fast:
             return False
 
         # LD_PRELOAD of ASan-instrumented couchmix-shim.so conflicts with
@@ -105,28 +139,31 @@ def _run_runner_c(_fail_fast: bool, sanitize: bool) -> bool:
         asan_cflags = (
             f"{SANITIZE_BASE_CFLAGS} -fsanitize=address,undefined -fno-sanitize-recover=all"
         )
-        if not _run_cmd(
+        ok_asan = _run_cmd(["make", "-C", str(asan_dir), "clean"], cwd=ROOT) and _run_cmd(
             [
                 "make",
+                "-B",
                 "-C",
                 str(asan_dir),
                 "tests/shim_pulse_test",
                 f"CFLAGS={asan_cflags}",
             ],
             cwd=ROOT,
-        ):
-            return False
-
-        asan_env = os.environ.copy()
-        asan_env["ASAN_OPTIONS"] = "detect_leaks=0"
-        return _run_cmd(
-            [
-                str(asan_dir / "tests" / "shim_pulse_test"),
-                str(asan_dir / "tests" / "libpulse-stub.so"),
-            ],
-            cwd=asan_dir,
-            env=asan_env,
         )
+        if ok_asan:
+            asan_env = os.environ.copy()
+            _append_opt(asan_env, "ASAN_OPTIONS", "detect_leaks=0")
+            _append_opt(asan_env, "UBSAN_OPTIONS", "print_stacktrace=1")
+            ok_asan = _run_cmd(
+                [
+                    str(asan_dir / "tests" / "shim_pulse_test"),
+                    str(asan_dir / "tests" / "libpulse-stub.so"),
+                ],
+                cwd=asan_dir,
+                env=asan_env,
+            )
+        all_ok = all_ok and ok_asan
+    return all_ok
 
 
 def _run_runner_py(fail_fast: bool, _sanitize: bool) -> bool:
@@ -142,14 +179,16 @@ def _run_bt(fail_fast: bool, _sanitize: bool) -> bool:
     bt_cmd = [sys.executable, "bt/test_couchmix_bt.py"]
     if fail_fast:
         bt_cmd.append("-f")
-    bt_cmd.append("FakeBackendTest")
-    if not _run_cmd(bt_cmd, cwd=console_dir):
+    bt_cmd.extend(BT_PURE_PYTHON_CLASSES)
+    ok_bt = _run_cmd(bt_cmd, cwd=console_dir)
+    if not ok_bt and fail_fast:
         return False
 
     lsto_cmd = [sys.executable, "bt/test_couchmix_lsto.py"]
     if fail_fast:
         lsto_cmd.append("-f")
-    return _run_cmd(lsto_cmd, cwd=console_dir)
+    ok_lsto = _run_cmd(lsto_cmd, cwd=console_dir)
+    return ok_bt and ok_lsto
 
 
 def _run_input(fail_fast: bool, _sanitize: bool) -> bool:
@@ -186,9 +225,12 @@ def _select_suites(requested: list[str]) -> list[str]:
     selected: list[str] = []
     seen: set[str] = set()
     unknown: list[str] = []
+    seen_unknown: set[str] = set()
     for name in requested:
         if name not in SUITE_MAP:
-            unknown.append(name)
+            if name not in seen_unknown:
+                unknown.append(name)
+                seen_unknown.add(name)
         elif name not in seen:
             selected.append(name)
             seen.add(name)
@@ -258,15 +300,24 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     selected = _select_suites([*args.suite_flags, *args.suites])
+    if args.sanitize and "runner-c" not in selected:
+        print(
+            "Note: --sanitize only applies to the runner-c suite (not selected).",
+            file=sys.stderr,
+        )
     results: list[SuiteResult] = []
-    for name in selected:
-        print(f"\n==> Running suite: {name}", flush=True)
-        t0 = time.monotonic()
-        passed = SUITE_MAP[name](args.fail_fast, args.sanitize)
-        duration_s = time.monotonic() - t0
-        results.append(SuiteResult(name=name, passed=passed, duration_s=duration_s))
-        if not passed and args.fail_fast:
-            break
+    try:
+        for name in selected:
+            print(f"\n==> Running suite: {name}", flush=True)
+            t0 = time.monotonic()
+            passed = SUITE_MAP[name](args.fail_fast, args.sanitize)
+            duration_s = time.monotonic() - t0
+            results.append(SuiteResult(name=name, passed=passed, duration_s=duration_s))
+            if not passed and args.fail_fast:
+                break
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
 
     _print_summary(results)
     return 0 if all(r.passed for r in results) else 1

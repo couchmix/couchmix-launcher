@@ -29,7 +29,7 @@ To build and verify `pi5` and `rock5c` images on native arm64 runners (`ubuntu-2
 - `board`: `all` (default), `pi5`, or `rock5c`
 - `run_firstboot`: `true` (default) to run `image/test-firstboot.sh` after `image/check-rootfs.sh`
 
-The workflow caches `image/cache` per board config, writes `.info` and `.check.txt` to the job summary, and uploads `image/out/*` as `couchmix-image-<board>` artifacts (retained for 14 days).
+The workflow caches `image/cache` per board config, writes `.info` and `.check.txt` to the job summary, and uploads `image/out/` as `couchmix-image-<board>` artifacts (retained for 14 days).
 
 Flash the `.img.xz` with Raspberry Pi Imager 2 ("Use custom", and no OS
 customisation: the console sets itself up), BalenaEtcher, Armbian Imager, or `dd`.
