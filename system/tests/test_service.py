@@ -95,9 +95,12 @@ class FakeSupervisor:
     """status, and quit: the game "saves" and exits after a moment (unless
     hang), then it's idle."""
 
-    def __init__(self, path, state="idle", hang=False, status_delay=0.0, quit_s=0.3, within_s=None):
+    def __init__(self, path, state="idle", hang=False, status_delay=0.0, quit_s=0.3, within_s=None,
+                 status_gate=None):
         self.state, self.hang = state, hang
         self.status_delay = status_delay  # a slow status reply, with a download event before it
+        self.status_gate = status_gate
+        self.status_seen = threading.Event()
         self.quit_s = quit_s  # how long the game takes to go
         self.within_s = within_s  # what the quit reply says it can take
         self.cmds = []
@@ -125,22 +128,31 @@ class FakeSupervisor:
                 pass
 
     def serve(self, c):
-        f = c.makefile("rb")
-        for line in f:
-            msg = json.loads(line)
-            self.cmds.append(msg["cmd"])
-            if msg["cmd"] == "status":
-                if self.status_delay:
-                    self.say({"event": "download", "id": "g2", "state": "downloading"})
-                    time.sleep(self.status_delay)
-                reply = {"ok": True, "state": self.state}
-            elif msg["cmd"] == "quit" and self.state != "idle":
-                reply = {"ok": True, **({"within_s": self.within_s} if self.within_s is not None else {})}
-                if not self.hang:
-                    threading.Timer(self.quit_s, self.quit_done).start()
-            else:
-                reply = {"ok": False, "error": "no game"}
-            c.sendall((json.dumps({**reply, "reply_to": msg["cmd"]}) + "\n").encode())
+        try:
+            f = c.makefile("rb")
+            for line in f:
+                msg = json.loads(line)
+                self.cmds.append(msg["cmd"])
+                if msg["cmd"] == "status":
+                    if self.status_delay or self.status_gate is not None:
+                        self.say({"event": "download", "id": "g2", "state": "downloading"})
+                        self.status_seen.set()
+                        if self.status_gate is not None:
+                            self.status_gate.wait(5.0)
+                        if self.status_delay:
+                            time.sleep(self.status_delay)
+                    else:
+                        self.status_seen.set()
+                    reply = {"ok": True, "state": self.state}
+                elif msg["cmd"] == "quit" and self.state != "idle":
+                    reply = {"ok": True, **({"within_s": self.within_s} if self.within_s is not None else {})}
+                    if not self.hang:
+                        threading.Timer(self.quit_s, self.quit_done).start()
+                else:
+                    reply = {"ok": False, "error": "no game"}
+                c.sendall((json.dumps({**reply, "reply_to": msg["cmd"]}) + "\n").encode())
+        except OSError:
+            return
 
     def quit_done(self):
         self.say({"event": "saved", "game": "g1"})
@@ -150,6 +162,8 @@ class FakeSupervisor:
         self.say({"event": "state", "state": "idle"})
 
     def close(self):
+        if self.status_gate is not None:
+            self.status_gate.set()
         self.srv.close()
         for c in self.conns:
             c.close()
@@ -812,8 +826,11 @@ class Power(Base):
         """Asked straight after this service (or the supervisor) started:
         what's in front isn't known yet, and a download event that comes
         first isn't an answer. The game is asked to quit anyway."""
-        c = self.start(dry_run=False, sup_state="running", status_delay=0.5)
+        gate = threading.Event()
+        c = self.start(dry_run=False, sup_state="running", status_gate=gate)
+        self.assertTrue(self.sup.status_seen.wait(3.0))
         self.assertTrue(c.call("power", action="reboot")["ok"])
+        gate.set()
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
         self.assertEqual(self.sup.cmds, ["status", "quit"])
         deadline = time.monotonic() + 1.0
@@ -824,9 +841,13 @@ class Power(Base):
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
 
     def test_nothing_in_front_before_the_status_is_back(self):
-        c = self.start(dry_run=False, sup_state="idle", status_delay=0.3)
-        c.call("power", action="poweroff")
+        gate = threading.Event()
+        c = self.start(dry_run=False, sup_state="idle", status_gate=gate)
+        self.assertTrue(self.sup.status_seen.wait(3.0))
+        self.assertTrue(c.call("power", action="poweroff")["ok"])
+        gate.set()
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
+        self.assertTrue(self.eventually(lambda: len(self.sup.cmds) >= 2))
         self.assertEqual(self.sup.cmds, ["status", "quit"])
         self.assertNotEqual(self.logged("power_go")[0]["why"], "quit_timeout", "the status said idle")
 
