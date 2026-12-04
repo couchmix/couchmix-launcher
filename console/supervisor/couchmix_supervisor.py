@@ -1340,21 +1340,13 @@ class Supervisor:
         last_report = {}
         stack = contextlib.ExitStack()
         delta_candidate = None
+        result = None
 
         def progress(*_):
             if cancel.is_set() or self.library.closing:
                 raise PreparationStopped()
             if time.monotonic() > deadline:
                 raise TimeoutError(f"preparing the dev cart exceeded {DEV_PREPARE_SECONDS:g}s")
-
-        def finish(result):
-            if result.get("need_upload") and prep.get("want_delta"):
-                result["delta_v1"] = True
-            with self.lock:
-                if self.dev_prepares.get(cart) is prep:
-                    del self.dev_prepares[cart]
-                if conn is not None and not cancel.is_set():
-                    self.reply(conn, {**result, "reply_to": "prepare_dev_cart"})
 
         def report(**fields):
             last_report.update(fields)
@@ -1378,38 +1370,38 @@ class Supervisor:
                     stack, self.dev_trees, target_path, stage, expected_sha256, self.caps,
                     self.args.download_reserve, borrower, progress, prep["plan_only"])
                 if prep["plan_only"]:
-                    finish({"ok": True, "missing": delta})
+                    result = {"ok": True, "missing": delta}
                     return
                 staged_path, staged_manifest_path, delta_candidate = delta
             if staged_path is None:
                 if not os.path.exists(target_path) or not os.path.exists(target_manifest):
                     if expected_sha256 is not None:
-                        finish({"ok": True, "ready": False, "need_upload": True})
+                        result = {"ok": True, "ready": False, "need_upload": True}
                     elif not os.path.exists(target_path):
-                        finish({"ok": False, "error": "no_such_cart", "detail": f"no such cart: {cart}"})
+                        result = {"ok": False, "error": "no_such_cart", "detail": f"no such cart: {cart}"}
                     else:
-                        finish({"ok": False, "reason": "manifest_damaged",
-                                "detail": f"{cart}: missing sibling {os.path.basename(target_manifest)}"})
+                        result = {"ok": False, "reason": "manifest_damaged",
+                                  "detail": f"{cart}: missing sibling {os.path.basename(target_manifest)}"}
                     return
                 if os.path.islink(target_path) or os.path.islink(target_manifest):
-                    finish({"ok": False, "error": "bad_cart",
-                            "detail": f"{cart}: symlinked dev carts are refused"})
+                    result = {"ok": False, "error": "bad_cart",
+                              "detail": f"{cart}: symlinked dev carts are refused"}
                     return
                 source_key = self.dev_cart_key(target_path)
                 if expected_sha256 is not None:
                     if expected_size is not None and source_key[2] != expected_size:
-                        finish({"ok": True, "ready": False, "need_upload": True})
+                        result = {"ok": True, "ready": False, "need_upload": True}
                         return
                     rec = dev_install.locator_record(self.dev_trees, target_path)
                     if rec is not None and rec["source"] == list(source_key):
                         if rec["sha256"] != expected_sha256:
-                            finish({"ok": True, "ready": False, "need_upload": True})
+                            result = {"ok": True, "ready": False, "need_upload": True}
                             return
                     else:
                         actual = dev_install.cart_digest(target_path, progress=progress)
                         progress()
                         if actual != expected_sha256:
-                            finish({"ok": True, "ready": False, "need_upload": True})
+                            result = {"ok": True, "ready": False, "need_upload": True}
                             return
                 final_key = source_key
 
@@ -1469,7 +1461,7 @@ class Supervisor:
                 progress()
             if not res["ok"]:
                 reason = self._dev_refusal_reason(res["reason"])
-                finish({"ok": False, "reason": reason, "detail": res["detail"]})
+                result = {"ok": False, "reason": reason, "detail": res["detail"]}
                 return
             if not promoted and tree and not dev_install.cache_valid(dev_install.cache_files(tree)):
                 raise OSError("installed content changed during preparation; reinstall the developer cart")
@@ -1483,36 +1475,43 @@ class Supervisor:
                 self.dev_build(cart)
                 if promoted:
                     self.broadcast({"event": "carts_changed"})
-            finish({
+            result = {
                 "ok": True,
                 "ready": True,
                 "reused": reused,
                 "sha256": digest,
                 "took_s": round(time.monotonic() - started, 4),
-            })
+            }
         except PreparationStopped:
-            with self.lock:
-                if self.dev_prepares.get(cart) is prep:
-                    del self.dev_prepares[cart]
+            pass
         except validate.Refused as e:
             self.events.write("dev_prepare_failed", cart=cart, error=repr(e))
-            finish({"ok": False, "reason": self._dev_refusal_reason(e.reason), "detail": e.detail})
+            result = {"ok": False, "reason": self._dev_refusal_reason(e.reason), "detail": e.detail}
         except Exception as e:
             self.events.write("dev_prepare_failed", cart=cart, error=repr(e))
             reason = "prepare_timeout" if isinstance(e, TimeoutError) else "zip_damaged"
-            finish({"ok": False, "reason": reason, "detail": f"preparing it failed: {e}"})
+            result = {"ok": False, "reason": reason, "detail": f"preparing it failed: {e}"}
         finally:
-            if not promoted:
-                for sp in (staged_path, staged_manifest_path):
-                    if sp is not None:
-                        try:
-                            os.unlink(sp)
-                        except OSError:
-                            pass
             try:
-                stack.close()
+                if not promoted:
+                    for sp in (staged_path, staged_manifest_path):
+                        if sp is not None:
+                            try:
+                                os.unlink(sp)
+                            except OSError:
+                                pass
+                try:
+                    stack.close()
+                finally:
+                    borrower.close()
             finally:
-                borrower.close()
+                with self.lock:
+                    if self.dev_prepares.get(cart) is prep:
+                        del self.dev_prepares[cart]
+                    if result is not None and conn is not None and not cancel.is_set():
+                        if result.get("need_upload") and prep.get("want_delta"):
+                            result["delta_v1"] = True
+                        self.reply(conn, {**result, "reply_to": "prepare_dev_cart"})
 
     def prepare_dev_launch(self, game, path, source_key):
         """Validate and unpack off the loop and lock; publish only this request.

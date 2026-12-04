@@ -70,7 +70,10 @@ def verify_windows_pair_key(installed, root):
         def pair():
             result = subprocess.run(args, cwd=root, env=env, capture_output=True, timeout=30)
             if result.returncode != 1 or "couldn't reach" not in json.loads(result.stdout).get("error", ""):
-                raise RuntimeError(f"pair failed before the connection check: {result.stdout!r} {result.stderr!r}")
+                raise RuntimeError(
+                    f"pair failed before the connection check (rc={result.returncode}): "
+                    f"{result.stdout!r} {result.stderr!r}"
+                )
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(lambda _: pair(), range(3)))

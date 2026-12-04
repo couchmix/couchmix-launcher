@@ -344,7 +344,9 @@ finally {
         self.assertIn("#first-run-on-a-tv", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
         dst = Path(env["LOCALAPPDATA"]) / "couchmix"
-        self.assertIn(f'"{sys._base_executable}" -I "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
+        shim_text = (dst / "couchmix.cmd").read_text()
+        self.assertIn(f'"{sys._base_executable}" -I "%~dp0couchmix.pyz"', shim_text)
+        self.assertIn("endlocal\nexit /b !errorlevel!", shim_text)
         env["NO_PYTHON"] = env["CORRUPT"] = "1"
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)

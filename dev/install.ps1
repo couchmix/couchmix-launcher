@@ -110,7 +110,7 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
             ) -join "`r`n") + "`r`n"
             $invoke = '"%_cmx_python%"'
         }
-        $shim = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nset NoDefaultCurrentDirectoryInExePath=1`r`n$preamble(`r`n$invoke -I `"%~dp0couchmix.pyz`" %*`r`nexit /b`r`n)`r`n"
+        $shim = "@echo off`r`nsetlocal EnableDelayedExpansion`r`nset `"ERRORLEVEL=`"`r`nsetlocal DisableDelayedExpansion`r`nset NoDefaultCurrentDirectoryInExePath=1`r`n$preamble(`r`n$invoke -I `"%~dp0couchmix.pyz`" %*`r`nendlocal`r`nexit /b !errorlevel!`r`n)`r`n"
         [IO.File]::WriteAllText((Join-Path $stage 'couchmix.cmd'), $shim, [Text.UTF8Encoding]::new($false))
         Install-File 'couchmix.pyz'
         Install-File 'couchmix.cmd'
