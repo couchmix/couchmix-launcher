@@ -5393,7 +5393,8 @@ class Restart(Base):
         gid = self.install("/game.cmx")
         incomplete = self.install("/other.cmx")
         rec = self.sup.record(incomplete)
-        del rec["added"]
+        for field in ("added", "partial", "unplayable", "error"):
+            del rec[field]
         with open(os.path.join(self.sup.dirs["library"], incomplete, "game.json"), "w") as f:
             json.dump(rec, f)
         odd = os.path.join(self.sup.dirs["library"], "00000000000000aa")
@@ -5406,8 +5407,8 @@ class Restart(Base):
             json.dump({**rec, "id": "00000000000000bb"}, f)  # someone else's URL
         self.restart()
         lib = self.c.call("library")
-        self.assertEqual([g["id"] for g in lib["games"]], [gid])
-        self.assertEqual(self.game(gid)["state"], "installed")
+        self.assertEqual([g["id"] for g in lib["games"]], [gid, incomplete])
+        self.assertEqual(self.game(incomplete)["state"], "installed")
         self.assertEqual(self.sup.record(incomplete), rec)
         self.assertTrue(os.path.exists(odd))
 

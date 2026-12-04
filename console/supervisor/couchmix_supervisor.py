@@ -1660,7 +1660,7 @@ class Supervisor:
         problem = self.library.check_installed(gid)
         if problem:
             return rec, None, problem
-        return rec, {"bytes": rec["size"]}, None
+        return rec, {"bytes": rec.get("size")}, None
 
     def precheck_limits(self, key):
         """The checks that depend on this supervisor's history."""

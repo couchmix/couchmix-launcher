@@ -564,19 +564,19 @@ class Library:
         save = self.save_status(gid)
         played = self.played_by(rec)
         upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
-        out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
+        out = {"id": gid, "name": rec.get("name"), "state": rec["state"], "size": rec.get("size"),
                "players": rec.get("players"),
                "has_save": save["state"] == "saved", "last_saved": save["last_saved"],
                "last_played": played.get("last_played"), "playtime_s": self.playtime(gid),
-               "play_count": played.get("play_count") or 0, "added": rec["added"],
-               "error": rec["error"], "unplayable": rec["unplayable"],
+               "play_count": played.get("play_count") or 0, "added": rec.get("added"),
+               "error": rec.get("error"), "unplayable": rec.get("unplayable"),
                "new_content": self.packs.has_new(gid, self.active),
                "packs_ready": self.packs.can_launch(gid),
                "cover_file": self.cover_file(rec),
                "update": upd,
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
-               "partial": rec["partial"]}
+               "partial": rec.get("partial")}
         if not out["packs_ready"]:
             out["required_pack"] = self.required_pack(self.packs.list(gid, self.active))
         if self.dl and self.dl.gid == gid:
@@ -601,7 +601,7 @@ class Library:
         gid = urls.game_id(url)
         if gid in self.games:
             rec = self.games[gid]
-            return {"ok": True, "id": gid, "duplicate": True, "state": rec["state"], "name": rec["name"]}
+            return {"ok": True, "id": gid, "duplicate": True, "state": rec["state"], "name": rec.get("name")}
         os.makedirs(self.dir(gid), exist_ok=True)
         self.writer.dirty(self.root)
         rec = self.new_record(entered.strip(), url, gid)
@@ -620,7 +620,7 @@ class Library:
 
     def cmd_library(self, msg):
         games = sorted(self.games.values(),
-                       key=lambda r: (-(self.played_by(r).get("last_played") or 0), -(r["added"] or 0)))
+                       key=lambda r: (-(self.played_by(r).get("last_played") or 0), -(r.get("added") or 0)))
         return {"ok": True, "games": [self.summary(r) for r in games]}
 
     def cmd_game(self, msg):
@@ -2094,8 +2094,6 @@ class Library:
                     rec = json.load(f)
                 if not isinstance(rec, dict) or rec.get("id") != name or rec.get("state") not in GAME_STATES:
                     raise ValueError("not a record for this directory")
-                if not {"name", "added", "size", "partial", "error", "unplayable"} <= rec.keys():
-                    raise ValueError("incomplete game record")
                 url = rec.get("normalized_url")
                 if not isinstance(url, str) or urls.game_id(url) != name:
                     raise ValueError("its URL isn't this game's")
