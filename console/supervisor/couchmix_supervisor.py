@@ -333,7 +333,6 @@ a download must leave free (--download-reserve).
 import argparse
 import contextlib
 import errno
-import hashlib
 import json
 import math
 import os
@@ -359,8 +358,7 @@ from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, s
 CATALOG_COMMANDS = ("follow_catalog", "catalogs", "catalog", "refresh_catalog", "unfollow_catalog")
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "update",
                     "cancel_download", "discard_download",
-                    "remove", "packs_seen", "retry_essential",
-                    "clear_save", "storage", "profiles", "add_profile", "edit_profile",
+                    "remove", "clear_save", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile",
                     "link_drop_start", "link_drop_stop", "link_drop_status") + CATALOG_COMMANDS
 
@@ -953,9 +951,8 @@ class Game:
 
 
 class Client:
-    def __init__(self, sock, pack_game=None):
+    def __init__(self, sock):
         self.sock = sock
-        self.pack_game = pack_game
         self.out = bytearray()  # lines not yet taken by the socket
         self.inbuf = b""        # a command not yet ended by a newline
         self.makes_pads = False  # couchmix-input: a launch may wait for its pads_ready
@@ -975,8 +972,6 @@ class Supervisor:
         )
         self.lock = threading.RLock()
         self.clients = []
-        self.pack_listener = None
-        self.retired_pack_listeners = []
         # Player slots: {"0": {"key": ..., "connected": bool}}, the library's
         # numbering, from couchmix-input (set_pads). They stay as they were
         # during a game, whose pads couchmix-input numbers from them; a
@@ -1063,61 +1058,7 @@ class Supervisor:
         line = (json.dumps(msg) + "\n").encode()
         with self.lock:
             for c in list(self.clients):
-                if getattr(c, "pack_game", None) is None:
-                    self.send_line(c, line, droppable)
-
-    def pack_event(self, gid, msg):
-        line = (json.dumps(msg) + "\n").encode()
-        with self.lock:
-            for c in list(self.clients):
-                if c.pack_game is not None and c.pack_game is self.game and c.pack_game.game_id == gid:
-                    self.send_line(c, line, msg.get("event") == "pack_progress")
-
-    def open_pack_listener(self, game):
-        # Each launch gets a new socket inode. The jail binds that inode directly.
-        path = os.path.join(os.path.dirname(self.args.socket), "cmxp-" +
-                            hashlib.sha256(os.fsencode(self.args.socket)).hexdigest()[:10])
-        store.unlink(path)
-        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            listener.bind(path)
-            os.chmod(path, 0o600)
-            listener.listen(4)
-            listener.setblocking(False)
-        except BaseException:
-            listener.close()
-            store.unlink(path)
-            raise
-        self.pack_listener = listener
-        game.pack_socket_path = path
-        self.wake_serve()
-        return path
-
-    def close_pack_listener(self, game):
-        path = getattr(game, "pack_socket_path", None)
-        if path is None:
-            return
-        game.pack_socket_path = None
-        store.unlink(path)
-        for client in list(self.clients):
-            if client.pack_game is game:
-                self.drop_client(client)
-        self.library.packs.release_session(game.game_id)
-        # Only the serve loop closes descriptors registered in its selector.
-        self.retired_pack_listeners.append(self.pack_listener)
-        self.pack_listener = None
-        self.wake_serve()
-
-    def sync_pack_listener(self, sel):
-        for listener in self.retired_pack_listeners:
-            try:
-                sel.unregister(listener)
-            except KeyError:
-                pass
-            listener.close()
-        self.retired_pack_listeners.clear()
-        if self.pack_listener is not None and self.pack_listener.fileno() not in sel.get_map():
-            sel.register(self.pack_listener, selectors.EVENT_READ, "packs")
+                self.send_line(c, line, droppable)
 
     def reply(self, conn, msg):
         with self.lock:
@@ -1702,9 +1643,6 @@ class Supervisor:
                 rec, info, problem = self.check_library_game(game)
                 if rec is None:
                     return {"ok": False, "error": problem}
-                if not problem and not self.library.packs.can_launch(game):
-                    self.library.packs.retry_essential(game)
-                    return {"ok": False, "error": "packs_pending", "detail": "Required content is downloading."}
                 key, gid, tree = game, game, self.library.cart(game)
                 save_dir = self.game_save_dir(game, profile)
                 cache_dir = self.library.cache_dir(game)
@@ -1869,7 +1807,6 @@ class Supervisor:
                 g.jail.release()
             if g.frames is not None:
                 g.frames.close()
-            self.close_pack_listener(g)
             if self.game is g:
                 self.game = None
             self.write_pidfile()
@@ -1908,9 +1845,6 @@ class Supervisor:
         }
         j = None
         try:
-            if gid:
-                jail_kwargs["packs_dir"] = self.library.packs.directory(gid)
-                jail_kwargs["packs_socket"] = self.open_pack_listener(g)
             j = cartjail.Jail(g.tree, save_dir, man, **jail_kwargs)
             jail_cmd, fds = j.build()
         except (OSError, RuntimeError, ValueError, cartmanifest.Refused) as e:
@@ -2017,7 +1951,6 @@ class Supervisor:
         """A launch whose game never started: as if it hadn't been asked
         for, but for the refusal, which every client hears. The caller puts
         the state back, if it had gone to launching."""
-        self.close_pack_listener(game)
         if self.game is game:
             self.game = None
         return self.reject(game.cart, game.game_id, reason, detail)
@@ -3052,7 +2985,6 @@ class Supervisor:
             if getattr(game, "reaped", False):
                 return
             game.reaped = True
-            self.close_pack_listener(game)
             game.scope_cleanup_error = None
             reason, detail = game.kill_reason, game.kill_detail
             if not reason:
@@ -4061,17 +3993,9 @@ class Supervisor:
             self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
             sd_notify("READY=1")
             print(f"couchmix-supervisor: listening on {path}", flush=True)
-            next_maintenance = time.monotonic()
             while not self.stopping:
                 # Ask for writability only where output is waiting.
                 with self.lock:
-                    self.sync_pack_listener(sel)
-                    if time.monotonic() >= next_maintenance:
-                        next_maintenance = time.monotonic() + 0.5
-                        try:
-                            self.library.maintenance()
-                        except OSError as e:
-                            self.events.write("library_error", cmd="maintenance", error=str(e))
                     for key in list(sel.get_map().values()):
                         c = key.data
                         if isinstance(c, Client):
@@ -4079,21 +4003,6 @@ class Supervisor:
                             if key.events != want:
                                 sel.modify(c.sock, want, c)
                 for key, events in sel.select(timeout=1.0):
-                    if key.data == "packs":
-                        with self.lock:
-                            if key.fileobj is self.pack_listener and self.game is not None:
-                                try:
-                                    sock, _ = key.fileobj.accept()
-                                except BlockingIOError:
-                                    continue
-                                if sum(c.pack_game is not None for c in self.clients) >= 4:
-                                    sock.close()
-                                    continue
-                                sock.setblocking(False)
-                                c = Client(sock, pack_game=self.game)
-                                sel.register(sock, selectors.EVENT_READ, c)
-                                self.clients.append(c)
-                        continue
                     if key.data == "listen":
                         if self.stopping:
                             break
@@ -4120,14 +4029,13 @@ class Supervisor:
                     if not events & selectors.EVENT_READ:
                         continue
                     try:
-                        data = c.sock.recv(4096 if c.pack_game is not None else 65536)
+                        data = c.sock.recv(65536)
                     except (BlockingIOError, InterruptedError):
                         continue
                     except OSError:
                         data = b""
                     c.inbuf += data
-                    line_limit = 16384 if c.pack_game is not None else CLIENT_MAX_LINE
-                    if not data or len(c.inbuf) > line_limit and b"\n" not in c.inbuf:
+                    if not data or len(c.inbuf) > CLIENT_MAX_LINE and b"\n" not in c.inbuf:
                         sel.unregister(c.sock)
                         with self.lock:
                             self.drop_client(c)
@@ -4136,7 +4044,7 @@ class Supervisor:
                     while b"\n" in c.inbuf:
                         line, c.inbuf = c.inbuf.split(b"\n", 1)
                         try:
-                            if len(line) > line_limit:
+                            if len(line) > CLIENT_MAX_LINE:
                                 raise ValueError("oversize command")
                             msg = json.loads(line)
                             if not isinstance(msg, dict):
@@ -4146,13 +4054,7 @@ class Supervisor:
                             continue
                         with self.lock:
                             try:
-                                if c.pack_game is None:
-                                    resp = self.handle(c, msg)
-                                elif c.pack_game is self.game and c in self.clients:
-                                    g = c.pack_game
-                                    resp = self.library.packs.command(g.game_id, g.profile, msg.get("cmd"), msg)
-                                else:
-                                    break
+                                resp = self.handle(c, msg)
                             except Exception as e:  # noqa: BLE001
                                 # A bug in one command is that command's error,
                                 # not the end of every game and download.
@@ -4163,10 +4065,6 @@ class Supervisor:
                                 resp["reply_to"] = msg.get("cmd")
                                 self.reply(c, resp)
         finally:
-            with self.lock:
-                if self.game is not None:
-                    self.close_pack_listener(self.game)
-                self.sync_pack_listener(sel)
             for key in list(sel.get_map().values()):
                 c = key.data
                 if isinstance(c, Client):
@@ -4264,8 +4162,6 @@ def arg_parser():
                    help="seconds after its first frame at which a launch has worked: the count is cleared")
     # Tests only: playtime reaches the record each time it passes a whole one of these.
     p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
-    p.add_argument("--pack-poll-interval", type=float, default=6 * 3600,
-                   help="seconds between installed-game manifest checks (0 disables periodic checks)")
     p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")

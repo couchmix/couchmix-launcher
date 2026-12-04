@@ -99,13 +99,10 @@ class Distribution(unittest.TestCase):
         self.cli.runner_modules()
         self.tree = self.root / "build/cart"
         self.cover = png_bytes()
-        self.pack = b"chapter two"
         self.obj = {
             "couchmix": 1, "name": "Game", "exec": ["bin/game"], "release": 1, "cover": "cover.png",
-            "packs": {"items": [{"id": "two.pck", "url": "chapters/two.pck", "delivery": "essential",
-                                 "size": len(self.pack), "sha256": hashlib.sha256(self.pack).hexdigest()}]},
         }
-        make_tree(self.tree, manifest=self.obj, files=[("cover.png", self.cover), ("chapters/two.pck", self.pack)])
+        make_tree(self.tree, manifest=self.obj, files=[("cover.png", self.cover)])
         (self.root / "manifest.json").write_text(json.dumps(self.obj))
         (self.root / "couchmix-dev.json").write_text(json.dumps({"cart": "build/cart", "name": "game"}))
         self.project = self.cli.find_project(self.root)
@@ -135,11 +132,10 @@ class Distribution(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(candidate)) as archive:
             self.assertEqual(archive.read("profile"), b"release")
 
-    def test_live_http_catalog_cart_cover_pack_and_private_address_policy(self):
+    def test_live_http_catalog_cart_cover_and_private_address_policy(self):
         from library import catalog, fetch
         from runner import manifest
         self.obj["cover"] = "./%63over.png?revision=2"
-        self.obj["packs"]["items"][0]["url"] = "./chapters/./two.pck#chapter"
         (self.tree / "manifest.json").write_text(json.dumps(self.obj))
         captured = io.StringIO()
         ready = threading.Event()
@@ -171,7 +167,6 @@ class Distribution(unittest.TestCase):
                 body = json.loads(raw)
                 manifest.parse_remote(raw, base + "game.cmx.json", allow_http=True)
                 self.assertEqual(get(base + body["cover"]), self.cover)
-                self.assertEqual(get(base + body["packs"]["items"][0]["url"]), self.pack)
                 payload = get(base + body["cart"]["url"])
                 self.assertEqual(hashlib.sha256(payload).hexdigest(), body["cart"]["sha256"])
                 with zipfile.ZipFile(io.BytesIO(payload)) as z:
@@ -189,7 +184,6 @@ class Distribution(unittest.TestCase):
         artwork = self.tree / "Front Cover.png"
         (self.tree / "cover.png").rename(artwork)
         self.obj["cover"] = "./Front%20Cover.png?revision=2"
-        self.obj["packs"]["items"][0]["url"] = "./chapters/two.pck"
         (self.tree / "manifest.json").write_text(json.dumps(self.obj))
         archive = self.root / "previous.cmx"
         pack.pack(str(self.tree), str(archive))
@@ -205,7 +199,6 @@ class Distribution(unittest.TestCase):
             self.assertEqual(self.publish(self.cli.find_project(self.root)), 0)
         assets = remote.releases[remote.latest]["assets"]
         self.assertEqual(assets["game-r2-cover.png"], self.cover)
-        self.assertEqual(assets["game-r2-pack-two.pck"], self.pack)
 
     def test_local_asset_urls_stay_inside_the_project(self):
         for ref in ("./%2e%2e/other.png", "./art/%5Cother.png", "./D%3A/cover.png",
@@ -230,7 +223,7 @@ class Distribution(unittest.TestCase):
             stable = "game.cmx.json"
             old = json.loads(assets[stable])
             self.assertEqual(old["release"], 2)
-            for url in [old["cart"]["url"], old["cover"], old["packs"]["items"][0]["url"]]:
+            for url in [old["cart"]["url"], old["cover"]]:
                 self.assertTrue(url.startswith(f"https://github.com/example/game/releases/download/{first_tag}/"))
                 self.assertIn(url.rsplit("/", 1)[1], assets)
             self.assertEqual(json.loads(assets["catalog.json"])["games"], [{"manifest": stable}])
@@ -449,11 +442,10 @@ class Distribution(unittest.TestCase):
             self.assertEqual(json.loads(latest["catalog.json"])["games"][0]["manifest"],
                              "https://independent.test/game.cmx.json")
 
-    def test_windows_local_exec_cover_and_pack_paths(self):
+    def test_windows_local_exec_and_cover_paths(self):
         obj = json.loads(json.dumps(self.obj))
         obj["exec"][0] = r"bin\game"
         obj["cover"] = r"art\cover.png"
-        obj["packs"]["items"][0]["url"] = r"chapters\two.pck"
         (self.tree / "art").mkdir()
         (self.tree / "cover.png").rename(self.tree / "art/cover.png")
         for path in (self.root / "manifest.json", self.tree / "manifest.json"):
@@ -466,15 +458,12 @@ class Distribution(unittest.TestCase):
                        check=True, capture_output=True)
         packed = json.loads((cart.parent / (cart.name + ".json")).read_bytes())
         self.assertEqual(packed["exec"], ["bin/game"])
-        self.assertEqual(packed["packs"]["items"][0]["url"], "chapters/two.pck")
-        self.assertEqual((cart.parent / "chapters/two.pck").read_bytes(), self.pack)
         remote = GitHub()
         with patch.object(distribution, "_gh", remote.gh):
             self.assertEqual(self.publish(), 0)
         published = remote.releases[remote.latest]["assets"]
         self.assertEqual(json.loads(published["game.cmx.json"])["exec"], ["bin/game"])
         self.assertIn("game-r2-cover.png", published)
-        self.assertEqual(published["game-r2-pack-two.pck"], self.pack)
         current = json.loads((self.root / "manifest.json").read_bytes())
         self.assertEqual(current["exec"], obj["exec"])
         self.assertEqual(current["release"], 2)
@@ -507,8 +496,8 @@ class Distribution(unittest.TestCase):
                 distribution.run(args, self.project, lan_grant=grant, lan_token=token)
         self.assertEqual(events[1], ("exit", events[0][1]))
 
-    def test_prepacked_and_project_root_content(self):
-        from runner import manifest as mf, pack
+    def test_prepacked_cart_is_restaged_deflated(self):
+        from runner import pack
         cart = str(self.root / "previous.cmx")
         pack.pack(str(self.tree), cart, compress=False)
         project = SimpleNamespace(name="game", dir=str(self.root), cart=cart, tree=False)
@@ -518,9 +507,3 @@ class Distribution(unittest.TestCase):
         distribution._stage(project, staged, manifest, 2)
         with zipfile.ZipFile(staged / "game-r2.cmx") as archive:
             self.assertEqual(archive.getinfo("bin/game").compress_type, zipfile.ZIP_DEFLATED)
-        self.assertEqual((staged / "packs/two.pck").read_bytes(), self.pack)
-        # A new template can host a pack beside its source manifest.
-        (self.tree / "chapters/two.pck").unlink()
-        (self.root / "chapters/two.pck").write_bytes(b"wrong content")
-        with self.assertRaisesRegex(mf.Refused, "hash_mismatch"):
-            distribution._stage(self.project, self.root, self.obj, 3)

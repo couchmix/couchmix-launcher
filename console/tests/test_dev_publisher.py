@@ -1,5 +1,4 @@
 """Paired publishers retain exact project scope through the stock library stack."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,13 +26,13 @@ class Publisher(unittest.TestCase):
     def test_literal_lan_scope(self):
         base = f"http://{HOST}:8940{PREFIX}"
         expected = (HOST, 8940, "12" * 16)
-        self.assertEqual(dev_publisher.scope(base + "packs/Caf%C3%A9%20EP"), expected)
+        self.assertEqual(dev_publisher.scope(base + "assets/Caf%C3%A9%20EP"), expected)
         default_port = base.replace(":8940", ":80") + "cart"
         self.assertEqual(dev_publisher.for_request(default_port, urls.normalize(default_port)),
                          (HOST, 80, "12" * 16))
         for authority in (HOST + ":", HOST + ":0", HOST + ":080"):
             self.assertIsNone(dev_publisher.scope(base.replace(HOST + ":8940", authority) + "cart"))
-        for ending in ("", "../file", "%2e%2e/file", "packs%2fescape", "%5cwindows", "file?q=x"):
+        for ending in ("", "../file", "%2e%2e/file", "assets%2fescape", "%5cwindows", "file?q=x"):
             self.assertIsNone(dev_publisher.scope(base + ending))
         for host in ("127.0.0.2", "publisher.local", "93.184.216.34", "0.0.0.0"):
             self.assertIsNone(dev_publisher.scope(base.replace(HOST, host) + "cart"))
@@ -45,7 +44,7 @@ class Publisher(unittest.TestCase):
         with self.assertRaises(fetch.Fail):
             fetch._check_endpoint(expected, HOST, 8940, ("93.184.216.34", 8940), False)
 
-    def test_stock_add_update_cover_and_packs(self):
+    def test_stock_add_update_and_cover(self):
         if not all(shutil.which(cmd) for cmd in ("unshare", "ip")) or not sys.platform.startswith("linux"):
             self.skipTest("requires a Linux network namespace")
         # Only the isolated child gets a private address. No HTTP listener
@@ -60,7 +59,7 @@ def isolated():
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
     subprocess.run(["ip", "addr", "add", HOST + "/32", "dev", "lo"], check=True)
     # hold() receives the CLI's explicit port. The library canonicalizes
-    # port 80 away when following catalog, manifest, cover and pack URLs.
+    # port 80 away when following catalog, manifest, cover and cart URLs.
     with FaultServer(host=HOST, port=80) as srv, tempfile.TemporaryDirectory() as root:
         add = urls.normalize(srv.url(PREFIX + "game.cmx.json"))
         publisher = srv.url(PREFIX + "catalog.json")
@@ -80,13 +79,8 @@ def isolated():
 def run_library(srv, root, add, publisher):
     srv.put(PREFIX + "catalog.json", json.dumps({"couchmix_catalog": 1, "name": "Probe",
                                                 "games": [{"manifest": "game.cmx.json"}]}).encode())
-    content = b"entire content pack"
-    pack_url = "packs/Caf%C3%A9%20chapter"
     cover_url = "Caf%C3%A9%20cover.png"
-    bundle = {"id": "chapter", "size": len(content), "sha256": hashlib.sha256(content).hexdigest(),
-              "delivery": "essential", "url": pack_url}
-    obj = {**DEFAULT_MANIFEST, "cover": cover_url, "packs": {"items": [bundle]}}
-    srv.put(PREFIX + pack_url, content)
+    obj = {**DEFAULT_MANIFEST, "cover": cover_url}
     srv.put(PREFIX + cover_url, PNG)
 
     def release(number):
@@ -121,10 +115,6 @@ def run_library(srv, root, add, publisher):
         gid = c.call("add", url=add)["id"]
         assert c.wait_event("download", mark, 10, id=gid, state="installed"), sup.output()
         installed = Path(sup.dirs["library"]) / gid
-        end = time.monotonic() + 8
-        while time.monotonic() < end and not (installed / "packs/chapter").exists():
-            time.sleep(.1)
-        assert (installed / "packs/chapter").read_bytes() == content
         assert (installed / "cover.png").read_bytes() == PNG
         lease = dev_publisher.scope(add)
         wrong = (socket.AF_INET, socket.SOCK_STREAM, 0, "", (HOST, lease[1] + 1))

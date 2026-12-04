@@ -314,11 +314,6 @@ class APlays(Base):
         c.on_sup({"event": "download", "id": "b2", "state": "installed"})
         self.assertEqual(c.toasts_said[-1], "Beta is ready to play.")
 
-    def test_base_install_toast_waits_for_essential_packs(self):
-        c = self.at("b2")
-        c.on_sup({"event": "download", "id": "b2", "state": "installed", "packs_ready": False})
-        self.assertEqual(c.toasts_said[-1], "Installed Beta. Waiting for required content.")
-
     def test_a_failed_download_tries_again(self):
         self.at("d4")
         self.press("confirm")
@@ -671,75 +666,6 @@ class GameInfo(Base):
         self.press("confirm")
         self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
         self.assertEqual(self.kinds("play_press")[-1]["id"], "a1")
-
-    def test_new_content_is_acknowledged_as_its_rows_come_into_view(self):
-        c = self.open("a1")
-        packs = [{"id": str(i), "name": f"Chapter {i}", "state": "not_installed", "size": 5000,
-                  "new": i in (2, 9)} for i in range(1, 10)]
-        rec = game("a1", "Alpha", packs=packs, new_content=True, profile="sam")
-        c.on_sup({"reply_to": "game", "ok": True, "game": rec})
-        self.assertEqual(c.tile(("game", "a1"), c.games[0])["badge"], "New content")
-        self.assertNotIn("packs_seen", self.sup.cmds())
-        self.press("down", "confirm")
-        view = c.picker_view()
-        self.assertEqual(view["title"], "Content packs")
-        self.assertEqual(view["rows"][1]["label"], "Chapter 2")
-        self.assertEqual(view["rows"][1]["detail"], "New · Available · 5 KB")
-        self.assertEqual(self.sup.last("packs_seen"), {"cmd": "packs_seen", "id": "a1", "ids": ["2"], "profile": "sam"})
-        c.on_sup({"reply_to": "game", "ok": True, "game": rec})
-        self.assertEqual(self.sup.cmds().count("packs_seen"), 1)
-        c.sleep = "off"
-        packs[0]["new"] = True
-        c.on_sup({"reply_to": "game", "ok": True, "game": rec})
-        self.assertEqual(self.sup.cmds().count("packs_seen"), 1)
-        c.sleep = "awake"
-        self.press(*(["down"] * 8))
-        self.assertEqual(self.sup.last("packs_seen")["ids"], ["9"])
-        self.assertEqual(c.picker_view()["rows"][-1]["label"], "Chapter 9")
-        self.press("back")
-        self.assertEqual(c.screen, "game")
-        self.assertIsNone(c.picker)
-
-    def test_essential_download_gates_play_and_can_be_retried(self):
-        c = self.open("a1")
-        pack = {"id": "intro", "name": "Opening chapter", "delivery": "essential", "state": "queued"}
-        rec = game("a1", "Alpha", packs_ready=False, packs=[pack], required_pack=pack)
-        c.on_sup({"reply_to": "game", "ok": True, "game": rec})
-        self.assertNotIn("Play", self.labels())
-        self.assertEqual(c.page_status_view()["status"], "Waiting for required content.")
-        pack.update(state="failed", error="SHA-256 does not match the pack catalog")
-        tile = c.tile(("game", "a1"), c.games[0])
-        self.assertEqual((tile["tone"], tile["icon"], tile["badge"]), ("coral", "bad", "Required download failed"))
-        self.assertEqual(self.labels()[0], "Retry required content")
-        self.assertEqual(c.page_status_view()["detail"], "Opening chapter · SHA-256 does not match the pack catalog")
-        self.press("confirm")
-        self.assertEqual(self.sup.last("retry_essential"), {"cmd": "retry_essential", "id": "a1"})
-        self.assertNotIn("launch", self.sup.cmds())
-        c.on_sup({"reply_to": "game", "ok": True, "game": dict(rec, packs_ready=True, required_pack=None)})
-        self.assertEqual(self.labels()[0], "Play")
-
-    def test_essential_pack_progress_updates_the_tile_page_and_picker_without_refresh(self):
-        c = self.open("a1")
-        p = {"id": "chapter", "name": "Chapter 1", "size": 4_000_000, "delivery": "essential",
-             "state": "downloading", "progress": 0.25, "got": 1_000_000}
-        rec = game("a1", "Alpha", packs_ready=False, packs=[dict(p)], required_pack=dict(p))
-        c.on_sup({"reply_to": "game", "ok": True, "game": rec})
-        self.assertEqual(c.page_status_view()["progress"], 0.25)
-        self.press("confirm")  # Content packs is the first action while required content downloads.
-        sent = list(self.sup.cmds())
-        progress = {"event": "pack_progress", "id": "a1", "pack_id": "chapter", "total": 4_000_000,
-                    "got": 2_000_000}
-        c.on_sup({**progress, "id": "another-game"})
-        self.assertEqual(c.page_status_view()["progress"], 0.25)
-        c.on_sup(progress)
-        tile = c.tile(("game", "a1"), c.games[0])
-        self.assertEqual((tile["progress"], tile["badge"]), (0.5, "Downloading required content 50%"))
-        self.assertEqual(c.page_status_view()["detail"], "Chapter 1 · 2.0 MB of 4.0 MB")
-        self.assertEqual(c.picker_view()["rows"][0]["detail"], "Downloading 50% · 4.0 MB")
-        self.assertEqual(self.sup.cmds(), sent)
-        c.page_rec = None
-        c.acknowledge_pack_rows()
-        self.assertEqual(c.picker_view(), {})
 
     def test_download_and_cancel(self):
         """Not installed: Download first. A: it downloads, and Cancel

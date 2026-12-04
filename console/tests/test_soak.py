@@ -457,7 +457,7 @@ class Install(unittest.TestCase):
 
     def test_the_same_build_stays(self):
         lib, gid = self.install({"id": "g1", "state": "installed", "sha256": self.SHA,
-                                 "manifest_sha256": soak.manifest.base_manifest_sha256({})})
+                                 "manifest_sha256": soak.manifest.manifest_sha256({})})
         self.assertNotIn("remove", lib.calls)
         self.assertEqual(gid, "g1")
 

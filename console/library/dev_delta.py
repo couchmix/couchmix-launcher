@@ -253,7 +253,6 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
     sidecar = _read(stage, "manifest.json", min(manifest.MANIFEST_MAX, caps["manifest_bytes"]))
     obj = manifest.loads(sidecar)
     man = manifest.Manifest(obj)
-    manifest.pack_catalog(obj, "https://publisher.invalid/", allow_http=True)
     man.check_files((name, item["size"]) for name, item in files.items())
     if files[man.program]["mode"] != 0o755:
         raise ValueError("delta executable must have mode 0755")

@@ -262,8 +262,8 @@ class SettingsScreen(SystemBase):
         # The games' shader caches, when there are any.
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
                   "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288,
-                  "packs_bytes": 310_000_000, "caches_bytes": 21_000_000})
-        self.assertEqual(list(self.rows().items())[3:5], [("Content packs", "310.0 MB"), ("Game caches", "21.0 MB")])
+                  "caches_bytes": 21_000_000})
+        self.assertEqual(list(self.rows().items())[3], ("Game caches", "21.0 MB"))
 
     def test_power(self):
         c = self.settings()

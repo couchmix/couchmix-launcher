@@ -202,11 +202,11 @@ couchmix screenshot -o frame.png
 `couchmix push game.cmx --console ID` installs a build on a paired TV; add
 `--launch` to play it.
 
-Run `couchmix serve` in the project to try **Add a game**, updates and
-content packs on your paired TV. Open the printed catalog
-URL in **Add a game** while the command is running. The paired SSH
-connection authorizes the project's HTTP address and path for the session.
-Reusing the project and port keeps its catalog URL stable.
+Run `couchmix serve` in the project to try **Add a game** and updates on
+your paired TV. Open the printed catalog URL in **Add a game** while the
+command is running. The paired SSH connection authorizes the project's HTTP
+address and path for the session. Reusing the project and port keeps its
+catalog URL stable.
 
 ### Check, pack and publish
 
@@ -239,13 +239,13 @@ libraries (checking dependencies and 16 KiB segment alignment) into the cart's
 prepared tree directly.
 
 `couchmix publish --repo OWNER/REPO` uses an authenticated GitHub CLI to
-upload the game, its cover and its local content packs. It advances the
-game's numeric release and merges the current published catalog, so players
-can enter `OWNER/REPO` on the TV to follow every game. If publication is
-interrupted, rerun from the same checkout. The CLI rebuilds the game and
-resumes an identical upload or starts a draft for the changed assets.
-Abandoned drafts stay private. If another publisher wins the same catalog
-generation, rerun to merge that release before publishing.
+upload the game and its cover. It advances the game's numeric release and
+merges the current published catalog, so players can enter `OWNER/REPO` on
+the TV to follow every game. If publication is interrupted, rerun from the
+same checkout. The CLI rebuilds the game and resumes an identical upload or
+starts a draft for the changed assets. Abandoned drafts stay private. If
+another publisher wins the same catalog generation, rerun to merge that
+release before publishing.
 
 ### Everyday use
 

@@ -1249,7 +1249,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         rec = self.game_rec(gid) or {}
         st = lib.state_of(rec, self.downloads.get(gid))
         self.log("tile_press", id=gid, state=st, blocked=gid in self.blocked)
-        if st == "installed" and gid not in self.blocked and rec.get("packs_ready") is not False:
+        if st == "installed" and gid not in self.blocked:
             if self.paused_key():
                 return self.ask_switch(key, self.name_of(gid))
             return self.start_play(gid)
@@ -1565,14 +1565,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if ("game", gid) == self.paused_key():
             if self.quitting():
                 return []
-            acts = [("Resume", "resume")]
-        else:
-            acts = lib.actions(rec, self.downloads.get(gid))
-            if gid in self.blocked:
-                acts = [("Play anyway", "play") if a[1] == "play" else a for a in acts]
-        if lib.packs(rec):
-            index = 1 if acts[0][1] in ("play", "resume", "retry_essential") else 0
-            acts.insert(index, ("Content packs", "packs"))
+            return [("Resume", "resume")]
+        acts = lib.actions(rec, self.downloads.get(gid))
+        if gid in self.blocked:
+            return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
         return acts
 
     def page_index(self, acts=None):
@@ -1606,12 +1602,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         gid = self.page
         if cmd == "resume":
             self.resume("game_info")
-        elif cmd == "packs":
-            self.open_picker("packs", acknowledged=set())
-            self.acknowledge_pack_rows()
-        elif cmd == "retry_essential":
-            if not self.send_game_cmd(cmd, gid):
-                self.say(NOT_ANSWERING)
         elif cmd == "play" and self.paused_key():
             self.ask_switch(("game", gid), self.name_of(gid))
         elif cmd == "play":
@@ -3021,8 +3011,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("loaded_seen", game=msg.get("game"), cart=msg.get("cart"))
         elif ev == "download":
             self.on_download(msg)
-        elif ev == "pack_progress":
-            self.on_pack_progress(msg)
         elif ev == "update_check":
             self.on_update_check(msg)
         elif ev == "library_changed":
@@ -3054,7 +3042,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.storage = msg
                 self.check_storage()
         elif rt in ("download", "cancel_download", "discard_download", "remove", "clear_save",
-                    "check_update", "update", "retry_essential"):
+                    "check_update", "update"):
             self.on_done(msg)
         elif rt == "hold_raise":
             self.raise_held = bool(msg.get("ok")) and self.state == "launching"
@@ -3148,18 +3136,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.sync_download(rec)
         if gid == self.page:
             self.page_rec = rec
-            if self.picker and self.picker.get("kind") == "packs":
-                if lib.packs(rec):
-                    self.acknowledge_pack_rows()
-                else:
-                    self.picker = None
         for i, g in enumerate(self.games):
             if g.get("id") == gid:
                 self.games[i] = {
                     **g,
                     **{k: rec[k] for k in ("state", "name", "has_save", "size",
-                                            "update", "cover_file",
-                                            "new_content", "packs_ready", "required_pack")
+                                            "update", "cover_file")
                                            if k in rec},
                 }
 
@@ -3245,19 +3227,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(f"Discarded the update for {name}." if was_updating else f"Discarded the download of {name}.")
         self.refresh_library()
 
-    def on_pack_progress(self, msg):
-        gid, pid = string(msg.get("id")), string(msg.get("pack_id"))
-        got, total = number(msg.get("got")), number(msg.get("total"))
-        if not gid or not pid or not total or got is None or not 0 <= got <= total:
-            return
-        rows = [g.get("required_pack") for g in self.games if g.get("id") == gid]
-        if self.page == gid and self.page_rec:
-            rows.append(self.page_rec.get("required_pack"))
-            rows.extend(lib.packs(self.page_rec))
-        for p in rows:
-            if isinstance(p, dict) and p.get("id") == pid and p.get("size") == total:
-                p.update(state="downloading", got=got, progress=got / total)
-
     def on_download(self, msg):
         gid = string(msg.get("id"))
         if not gid:
@@ -3281,12 +3250,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 if st == "up_to_date":
                     self.say(f"{name} is up to date.")
                 elif st == "installed":
-                    if updating:
-                        self.say(f"Updated {name}.")
-                    elif msg.get("packs_ready") is False:
-                        self.say(f"Installed {name}. Waiting for required content.")
-                    else:
-                        self.say(f"{name} is ready to play.")
+                    self.say(f"Updated {name}." if updating else f"{name} is ready to play.")
                 elif err.get("kind") == "no_space":
                     self.say(f"{name} didn't {'update' if updating else 'download'}: there isn't enough free space.")
                 elif st != "cancelled":
@@ -3325,18 +3289,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 t.update(badge="Download failed", brief="Failed", tone="coral", icon="bad")
             elif st == "unplayable":
                 t.update(badge="Can't be played", brief="Can't play", tone="coral", icon="bad")
-            elif (rec or {}).get("packs_ready") is False:
-                pack = lib.required_pack(rec)
-                if pack.get("state") == "failed":
-                    t.update(badge="Required download failed", brief="Failed", tone="coral", icon="bad")
-                elif pack.get("state") == "downloading":
-                    frac = lib.pack_fraction(pack)
-                    words = "Downloading required content" + (f" {int(frac * 100)}%" if frac >= 0 else "")
-                    t.update(badge=words, tone="sky", icon="busy", progress=frac)
-                else:
-                    t.update(badge="Waiting for required content", brief="Required content", tone="sky", icon="busy")
-            elif (rec or {}).get("new_content"):
-                t.update(badge="New content", brief="New content", tone="sky", icon="add")
         elif key[0] == "cart":
             t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1], self.cart_covers.get(key[1])))
         elif key[0] == "all":
@@ -4225,10 +4177,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
-        if kind == "packs":
-            acknowledged = self.picker["acknowledged"]
-            return [(p["id"], p.get("name") or p["id"], lib.pack_detail(p, p.get("new") or p["id"] in acknowledged))
-                    for p in lib.packs(self.page_rec or {})]
         if kind == "background":
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
@@ -4258,7 +4206,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.background
         if kind == "screen_off":
             return self.screen_setting()
-        if kind in ("pad", "net", "packs"):
+        if kind in ("pad", "net"):
             return None
         if kind in ("tzregion", "tzcity"):
             return self.tz_chosen(kind)
@@ -4293,17 +4241,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if j != i:
                 self.picker["idx"] = j
                 self.log("focus_moved", screen="picker", **{"from": i, "to": j})
-                if self.picker["kind"] == "packs":
-                    self.acknowledge_pack_rows()
         elif action == "back" and self.picker["kind"] == "tzcity":
             self.log("picker_close", why="back", list="tzcity")
             self.tz_back(self.picker.get("region"))  # to the regions, on this one
         elif action == "back":
-            if self.picker["kind"] == "packs":
-                self.acknowledge_pack_rows()
             self.picker = None
             self.log("picker_close", why="back")
-        elif action == "confirm" and self.picker["kind"] != "packs":
+        elif action == "confirm":
             p, self.picker = self.picker, None
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
@@ -4331,8 +4275,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def picker_title(self):
         p = self.picker or {}
-        if p.get("kind") == "packs":
-            return "Content packs"
         if p.get("kind") == "background":
             return "Room background"
         if p.get("kind") == "screen_off":
@@ -4348,27 +4290,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return "TV mode"
 
     def picker_on_screen(self):
-        if self.picker and self.picker.get("kind") == "packs":
-            return self.screen == "game"
         return self.screen in ("settings", "setuptv")
-
-    def picker_window(self, n):
-        i = self.picker["idx"] = max(0, min(self.picker["idx"], n - 1))
-        first = max(0, min(self.picker["first"], n - PICKER_SHOWN))
-        self.picker["first"] = max(i - PICKER_SHOWN + 1, min(first, i))
-        return i, self.picker["first"]
-
-    def acknowledge_pack_rows(self):
-        """Only the new pack IDs in the player's visible window."""
-        if (self.look() != "content" or not self.picker or not self.picker_on_screen() or self.sleep == "off"
-                or self.power_menu or self.powering or self.dialog_key()):
-            return
-        packs = lib.packs(self.page_rec)
-        _, first = self.picker_window(len(packs))
-        acknowledged = self.picker["acknowledged"]
-        ids = [p["id"] for p in packs[first:first + PICKER_SHOWN] if p.get("new") and p["id"] not in acknowledged]
-        if ids and self.sup.send(cmd="packs_seen", id=self.page, ids=ids, profile=self.page_rec.get("profile")):
-            acknowledged.update(ids)
 
     def picker_view(self):
         """{title, rows: [{label, detail, check, focused}], more: "1-7 of
@@ -4379,15 +4301,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not items:
             return {}
         n = len(items)
-        i, first = self.picker_window(n)
+        i = self.picker["idx"] = max(0, min(self.picker["idx"], n - 1))
+        first = max(0, min(self.picker["first"], n - PICKER_SHOWN))
+        first = self.picker["first"] = max(i - PICKER_SHOWN + 1, min(first, i))
         chosen = self.picker_chosen()
         rows = [{"label": safe(name, 80), "detail": safe(detail, 80), "check": mid == chosen, "focused": k == i}
                 for k, (mid, name, detail) in enumerate(items)][first:first + PICKER_SHOWN]
-        view = {"title": self.picker_title(), "rows": rows,
+        return {"title": self.picker_title(), "rows": rows,
                 "more": f"{first + 1}–{min(n, first + PICKER_SHOWN)} of {n}" if n > PICKER_SHOWN else ""}
-        if self.picker["kind"] == "packs":
-            view["stacked"] = True
-        return view
 
     def set_background(self, scene):
         if scene in ROOM_BACKGROUNDS and scene != self.background:
@@ -4532,9 +4453,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                   level=1 - free / total if total else -1.0, tone="coral" if low else "")]
         rows += [R("info", k, v or "Not known", tone="" if v else "muted") for k, v in (
             ("Games", size(st.get("carts_bytes"))), ("Saves", size(st.get("saves_bytes"))))]
-        pack_bytes = number(st.get("packs_bytes"))
-        if pack_bytes:
-            rows.append(R("info", "Content packs", size(pack_bytes)))
         # Downloads that stopped part way keep what they got, to resume:
         # with big games that's gigabytes. The game's Discard download
         # gives it back, and Delete takes it with the game.

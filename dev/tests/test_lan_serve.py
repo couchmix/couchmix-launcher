@@ -97,16 +97,16 @@ class LANServe(unittest.TestCase):
             state = Path(tmp) / "couchmix"
             state.mkdir()
             root = Path(tmp) / "assets"
-            nested = root / "packs" / "volumes" / "part.bin"
+            nested = root / "media" / "volumes" / "part.bin"
             nested.parent.mkdir(parents=True)
             nested.write_bytes(bytes(range(256)))
             (root / "catalog.json").write_text('{"couchmix_catalog":1,"name":"sim","games":[]}')
             with lan_serve.local_server(LocalTarget("unused"), root, token, 0,
                                         console_dir=str(DEV.parent / "console")) as (url, _):
                 self.assertEqual(catalog.fetch_catalog(url)[0]["name"], "sim")
-                staged, = state.glob(".publisher-*/cmx/*/packs/volumes/part.bin")
+                staged, = state.glob(".publisher-*/cmx/*/media/volumes/part.bin")
                 self.assertEqual(staged.read_bytes(), nested.read_bytes())
-                with urllib.request.urlopen(url.replace("catalog.json", "packs/volumes/part.bin"), timeout=1) as f:
+                with urllib.request.urlopen(url.replace("catalog.json", "media/volumes/part.bin"), timeout=1) as f:
                     self.assertEqual(f.read(), nested.read_bytes())
                 for other in [url.replace(token, "b1" * 16), url.replace("/cmx/", "/else/")]:
                     with self.assertRaises(fetch.Fail) as caught:
@@ -140,7 +140,7 @@ class LANServe(unittest.TestCase):
             state.mkdir()
             command = LocalTarget("unused").python(
                 "from library.dev_publisher import serve_local\nserve_local('11'*16, 0)")
-            result = subprocess.run(command, input=b'["packs/set/a.bin",10]\n123',
+            result = subprocess.run(command, input=b'["media/set/a.bin",10]\n123',
                                     capture_output=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"upload\n")

@@ -489,28 +489,13 @@ class ManifestRules(Base):
 
 
 class GamePage(Base):
-    def test_remote_pack_catalog(self):
-        item = {"id": "chapter.1-pck", "url": "content/one.pck", "sha256": "A" * 64, "size": 7}
+    def test_remote_manifest_hash_covers_the_whole_manifest(self):
         base = "https://cdn.example.com/games/play.cmx.json"
         obj = manifest(cart={"sha256": "b" * 64})
-        old = validate.mf.parse_remote(obj, base)
-        remote = validate.mf.parse_remote({**obj, "packs": {"items": [item], "soft_max_bytes": 0}}, base)
-        self.assertEqual(remote["packs"], {"soft_max_bytes": 0, "items": [
-            {**item, "url": "https://cdn.example.com/games/content/one.pck", "sha256": "a" * 64,
-             "name": item["id"], "delivery": "on_demand", "order": 0, "min_release": None}
-        ]})
-        self.assertEqual(remote["manifest_sha256"], old["manifest_sha256"])
-        self.assertEqual(old["manifest_sha256"], validate.mf.manifest_sha256(obj))
-        self.assertEqual(old["packs"], {"items": [], "soft_max_bytes": None})
-        for field, value in (("id", "."), ("id", ".."), ("id", "a/b"), ("id", ".tmp"), ("id", "a"*65),
-                             ("url", "file:///tmp/one"), ("url", "http://cdn.example.com/one"),
-                             ("size", 0), ("size", True), ("size", None), ("sha256", "xyz"),
-                             ("order", -1), ("min_release", 0), ("delivery", [])):
-            with self.subTest(field=field, value=value), self.assertRaises(validate.Refused):
-                validate.mf.parse_remote({**obj, "packs": {"items": [{**item, field: value}]}}, base)
-        for catalog in (None, [], {"items": {}}, {"items": [item, item]}, {"items": [], "soft_max_bytes": -1}):
-            with self.subTest(catalog=catalog), self.assertRaises(validate.Refused):
-                validate.mf.parse_remote({**obj, "packs": catalog}, base)
+        remote = validate.mf.parse_remote(obj, base)
+        self.assertEqual(remote["manifest_sha256"], validate.mf.manifest_sha256(obj))
+        extended = validate.mf.parse_remote({**obj, "future": {"anything": 1}}, base)
+        self.assertNotEqual(extended["manifest_sha256"], remote["manifest_sha256"])
 
     def test_name_fallbacks(self):
         self.assertEqual(self.accepted(cart(), manifest_data=manifest(name="  Moon   Lander "))["meta"]["name"],

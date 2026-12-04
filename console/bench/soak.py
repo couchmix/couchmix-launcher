@@ -1330,7 +1330,7 @@ class Soak:
             rec = self.con.call("game", id=r["id"]).get("game") or {}
             sidecar = manifest.read_file(os.path.join(self.a.cache, name + ".cmx.json"))
             same_build = (rec.get("sha256") == have
-                          and rec.get("manifest_sha256") == manifest.base_manifest_sha256(sidecar))
+                          and rec.get("manifest_sha256") == manifest.manifest_sha256(sidecar))
             if rec.get("state") != "installed" or not same_build:
                 other = "" if same_build else ", another build"
                 self.log(f"{name}: the library has it {rec.get('state')}{other}: added again")

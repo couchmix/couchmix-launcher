@@ -16,11 +16,9 @@ import hashlib
 import json
 import ntpath
 import os
-import posixpath
 import shutil
 import stat
 import sys
-import tempfile
 import urllib.parse
 import zipfile
 
@@ -81,12 +79,6 @@ def _load_manifest_obj(src, manifest_path=None):
     cover = obj.get("cover")
     if isinstance(cover, str) and not cover.lower().startswith(("http://", "https://")):
         obj["cover"] = cover.replace("\\", "/")
-    packs = obj.get("packs")
-    if isinstance(packs, dict) and isinstance(packs.get("items"), list):
-        for item in packs["items"]:
-            ref = item.get("url") if isinstance(item, dict) else None
-            if isinstance(ref, str) and not ref.lower().startswith(("http://", "https://")):
-                item["url"] = ref.replace("\\", "/")
     return obj
 
 
@@ -112,28 +104,10 @@ def _local_cover_rel(src, obj):
     return None
 
 
-def _local_packs(obj, files):
-    """Map relative pack URLs that correspond to tree files to validated
-    descriptors. Absolute and separately hosted URLs need no local file."""
-    catalog = manifest.pack_catalog(obj, "https://publisher.invalid/", allow_http=True)
-    paths = {rel for rel, _, _ in files}
-    local = {}
-    for raw, item in zip(obj.get("packs", {}).get("items", []), catalog["items"]):
-        url = urllib.parse.urlsplit(raw["url"].strip())
-        rel = posixpath.normpath(urllib.parse.unquote(url.path))
-        if not url.scheme and not url.netloc and not url.path.endswith("/") and rel in paths:
-            if rel in local and (item["sha256"], item["size"]) != (local[rel]["sha256"], local[rel]["size"]):
-                raise manifest.Refused("manifest_damaged", f"pack descriptors disagree about {rel}")
-            local[rel] = item
-    return local
-
-
 def _checked_tree(src, obj, manifest_path):
     m = manifest.Manifest(obj)
     files = entries(src, exclude=("manifest.json",) if manifest_path is None else ())
-    local_packs = _local_packs(obj, files)
-    file_list = [entry for entry in files if entry[0] not in local_packs]
-    m.check_files((rel, os.path.getsize(full)) for rel, full, _ in file_list)
+    m.check_files((rel, os.path.getsize(full)) for rel, full, _ in files)
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
         raise manifest.Refused("bad_exec", f"the program {m.exec[0]} isn't a file in the tree")
@@ -143,62 +117,18 @@ def _checked_tree(src, obj, manifest_path):
             return f.read(n)
         info = manifest.elf_info(read, os.path.getsize(prog), f"the program {m.exec[0]}")
     manifest.check_interp(info, f"the program {m.exec[0]}")
-    for rel, full, _mode in file_list:
+    for rel, full, _mode in files:
         if rel != m.exec[0] and manifest.is_bundled_lib(rel):
             with open(full, "rb") as lf:
                 manifest.check_shared_lib(lambda off, n, _f=lf: (_f.seek(off), _f.read(n))[1],
                                           os.path.getsize(full), f"the library {rel}")
-    return m, file_list, local_packs
+    return m, files
 
 
 def check(src, manifest_path=None):
     """The tree's manifest and program, checked as the runner would."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
     return _checked_tree(src, obj, manifest_path)[0]
-
-
-def _verify_pack(path, item, copy_to=None):
-    with open(path, "rb") as f:
-        if os.fstat(f.fileno()).st_size == item["size"]:
-            digest = hashlib.sha256()
-            while chunk := f.read(1 << 20):
-                digest.update(chunk)
-                if copy_to is not None:
-                    copy_to.write(chunk)
-            if digest.hexdigest() == item["sha256"]:
-                return
-    raise manifest.Refused("hash_mismatch", f"{path} doesn't match the size and SHA-256 of pack {item['id']}")
-
-
-def _publish_local_pack(src, dst, item):
-    # Re-running the build can share an existing matching asset. Never
-    # overwrite a different file at a publisher-selected relative path.
-    if os.path.lexists(dst):
-        if os.path.islink(dst) or not os.path.isfile(dst):
-            raise manifest.Refused("bad_tree", f"{dst} isn't a regular pack file")
-        _verify_pack(src, item)
-        if not os.path.samefile(src, dst):
-            _verify_pack(dst, item)
-        return
-    parent = os.path.dirname(dst)
-    os.makedirs(parent, exist_ok=True)
-    tmp = tempfile.NamedTemporaryFile(dir=parent, delete=False)
-    try:
-        with tmp:
-            _verify_pack(src, item, copy_to=tmp)
-        os.chmod(tmp.name, 0o644)
-        try:
-            if os.name == "nt":
-                os.rename(tmp.name, dst)  # Windows rename refuses an existing file.
-            else:
-                os.link(tmp.name, dst)
-        except FileExistsError:
-            if os.path.islink(dst) or not os.path.isfile(dst):
-                raise manifest.Refused("bad_tree", f"{dst} isn't a regular pack file")
-            _verify_pack(dst, item)
-    finally:
-        if os.path.exists(tmp.name):
-            os.unlink(tmp.name)
 
 
 def _write_atomic(path, raw):
@@ -225,7 +155,7 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
     the sibling out.json (.cmx.json) beside it. Returns the Manifest.
     An optional PackHashes receives the combined digest and stored member hashes."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
-    m, files, local_packs = _checked_tree(src, obj, manifest_path)
+    m, files = _checked_tree(src, obj, manifest_path)
     local_cover = _local_cover_rel(src, obj)
 
     out_abs = os.path.abspath(out)
@@ -237,15 +167,6 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
         cover_dest = os.path.realpath(os.path.join(out_dir, local_cover))
         if cover_dest in protected or os.path.commonpath([os.path.realpath(out_dir), cover_dest]) != os.path.realpath(out_dir):
             raise manifest.Refused("bad_tree", "cover conflicts with the output cartridge or is outside its directory")
-        protected.add(cover_dest + ".part")
-    for rel, item in local_packs.items():
-        source = os.path.join(src, rel)
-        dest = os.path.join(out_dir, rel)
-        if os.path.realpath(source) in protected or os.path.realpath(dest) in protected:
-            raise manifest.Refused("bad_tree", f"pack {rel} conflicts with the output cartridge or manifest")
-        if os.path.commonpath([os.path.realpath(dest), os.path.realpath(out_dir)]) != os.path.realpath(out_dir):
-            raise manifest.Refused("bad_tree", f"pack {rel} points outside the output directory")
-        _publish_local_pack(source, dest, item)
     files = [entry for entry in files if entry[0] != local_cover]
     if stored_limit is not None:
         # Allow room for local and central headers, ZIP64 extras and both names.

@@ -24,7 +24,7 @@ import math
 import time
 import urllib.parse
 
-ACTIVE = ("connecting", "downloading", "verifying", "waiting_for_space")
+ACTIVE = ("connecting", "downloading", "verifying")
 NOT_PROVIDED = "Not provided"
 NOT_KNOWN = "Not known until it's downloaded"
 
@@ -455,8 +455,6 @@ def progress(dl):
     """(fraction or None, text) for a download in progress."""
     st = (dl or {}).get("state")
     got, total = (dl or {}).get("got") or 0, (dl or {}).get("total")
-    if st == "waiting_for_space":
-        return None, "Waiting for storage space."
     if is_updating(dl):
         if st == "connecting":
             return None, "Connecting..."
@@ -510,8 +508,6 @@ def row_status(dl):
     """A downloading game's tile badge: how far its download has got."""
     d = dl or {}
     upd = is_updating(d)
-    if d.get("state") == "waiting_for_space":
-        return "Waiting for storage space"
     if d.get("state") == "downloading" and d.get("total"):
         pct = max(0, min(100, int(100 * (d.get("got") or 0) / d["total"])))
         return f"Updating {pct}%" if upd else f"Downloading {pct}%"
@@ -521,38 +517,6 @@ def row_status(dl):
     if d.get("state") == "connecting":
         return "Connecting..."
     return "Updating" if upd else "Downloading"
-
-
-def packs(rec):
-    items = rec.get("packs") if isinstance(rec, dict) else None
-    if not isinstance(items, list):
-        return []
-    return [p for p in items if isinstance(p, dict) and isinstance(p.get("id"), str) and p["id"]]
-
-
-def required_pack(rec):
-    pack = rec.get("required_pack")
-    if isinstance(pack, dict) and isinstance(pack.get("id"), str):
-        return pack
-    return {}
-
-
-def pack_fraction(pack):
-    value = pack.get("progress")
-    return float(value) if type(value) in (float, int) and 0 <= value <= 1 else -1.0
-
-
-def pack_detail(pack, new):
-    state = {
-        "installed": "Downloaded", "queued": "Queued", "downloading": "Downloading",
-        "not_installed": "Available", "failed": "Download failed", "update_available": "Update available",
-        "requires_update": "Requires game update",
-    }.get(str(pack.get("state")), "")
-    fraction = pack_fraction(pack)
-    if pack.get("state") == "downloading" and fraction >= 0:
-        state = f"Downloading {int(fraction * 100)}%"
-    parts = ["New" if new else "", state, fmt_size(pack.get("size"))]
-    return " · ".join(part for part in parts if part)
 
 
 def status(rec, dl=None):
@@ -565,20 +529,6 @@ def status(rec, dl=None):
         detail = transfer_detail(dl) if dl and dl.get("state") == "downloading" else None
         return "busy", text, detail, frac if frac is not None else -1.0
     if st == "installed":
-        if rec.get("packs_ready") is False:
-            pack = required_pack(rec)
-            name = pack.get("name") or pack.get("id")
-            if pack.get("state") == "failed":
-                detail = f"{name} · {pack['error']}" if pack.get("error") else name
-                text = "Required content couldn't be downloaded."
-                if pack.get("retry_at"):
-                    text += " Couchmix will retry."
-                return "bad", text, detail, None
-            if pack.get("state") == "downloading":
-                got, total = fmt_size(pack.get("got")), fmt_size(pack.get("size"))
-                detail = f"{name} · {got} of {total}" if got and total else name
-                return "busy", "Downloading required content.", detail, pack_fraction(pack)
-            return "busy", "Waiting for required content.", None, -1.0
         upd = update_info(rec)
         ust = upd.get("state")
         if ust == "checking":
@@ -652,10 +602,7 @@ def actions(rec, dl=None):
     st = state_of(rec, dl)
     out = []
     if st == "installed":
-        if rec.get("packs_ready") is not False:
-            out.append(("Play", "play"))
-        elif required_pack(rec).get("state") == "failed":
-            out.append(("Retry required content", "retry_essential"))
+        out.append(("Play", "play"))
         if is_updatable(rec):
             upd = update_info(rec)
             ust = upd.get("state")

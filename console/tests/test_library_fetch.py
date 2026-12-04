@@ -773,7 +773,6 @@ class Install(FetchBase):
         self.assertFailed(r, "no_space")
         unpacked = 20 * MiB + len(elf()) + 3 * 4096
         self.assertEqual(r.error["need"], unpacked)
-        self.assertEqual(r.error["space_area"], "library")
         self.assertIn("unpacks to 20 MiB", r.error["detail"])
         self.assertEqual(os.path.getsize(self.part()), len(data))
         self.assertTrue(os.path.exists(self.sidecar()))
@@ -828,7 +827,6 @@ class Space(FetchBase):
         self.assertEqual(len(self.srv.requests("/big.cmx")), 0)
         # What the launcher says: what it needs, and what's free.
         self.assertEqual(r.error["need"], len(self.big) + free - 2 * MiB)
-        self.assertEqual(r.error["space_area"], "downloads")
         self.assertLess(abs(r.error["free"] - free), 64 * MiB)
 
     def test_a_resume_that_doesnt_fit_keeps_its_part(self):
@@ -1117,40 +1115,6 @@ class Cancel(FetchBase):
 
 
 class ManifestsAndUpdates(FetchBase):
-    def test_pack_only_refresh_never_reinstalls_cart(self):
-        data = cart()
-        path = "/packs/cart.cmx.json"
-        url = self.srv.url(path)
-        self.srv.put("/packs/cart.cmx", data)
-        base = json.loads(self.make_manifest("cart.cmx", data, release=2))
-        one = {"id": "one", "url": "one.pck", "sha256": "a" * 64, "size": 128}
-        original = {**base, "packs": {"items": [one]}}
-        self.srv.put(path, json.dumps(original).encode(), etag='"v1"')
-        install = self.run_worker(url)
-        self.assertInstalled(install, data)
-        item = install.last["packs"]["items"][0]
-        self.assertEqual(item["url"], self.srv.url("/packs/one.pck"))
-        self.assertEqual(self.installed()["packs"], install.last["packs"])
-        opts = ("--current-sha256", install.last["sha256"], "--current-release", "2",
-                "--current-manifest-sha256", install.last["manifest_sha256"])
-        two = {**one, "id": "two", "url": "two.pak", "min_release": 2}
-        self.srv.put(path, json.dumps({**base, "packs": {"items": [one, two]}}).encode(), etag='"v2"')
-        rc = self.run_worker(url, extra=("--check-update", *opts))
-        self.assertEqual((rc.state, rc.last["status"]), ("checked", "up_to_date"))
-        self.assertEqual([p["id"] for p in rc.last["packs"]["items"]], ["one", "two"])
-        same = self.run_worker(url, extra=("--check-update", *opts, "--current-etag", '"v2"',
-                                           "--current-final-url", url))
-        self.assertNotIn("packs", same.last)
-        update = self.run_worker(url, extra=("--replace", *opts))
-        self.assertEqual(update.state, "up_to_date")
-        self.assertEqual(update.last["packs"], rc.last["packs"])
-        self.assertNotIn("downloading", update.states())
-
-        self.srv.put(path, json.dumps({**base, "release": 1}).encode())
-        rollback = self.run_worker(url, extra=("--check-update", *opts))
-        self.assertTrue(rollback.last["rollback_ignored"])
-        self.assertNotIn("packs", rollback.last)
-
     def make_manifest(self, cart_rel, cart_bytes, *, release=1, version="1.0.0", name="Manifest Game",
                       sha=None, size=True, cover=None):
         m = {

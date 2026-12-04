@@ -208,13 +208,11 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, packs_dir=None, packs_socket=None):
+                 die_with_parent=True, cache_dir=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
-        self.packs_dir = packs_dir
-        self.packs_socket = packs_socket
         self.man = man
         self.has_writable_save = bool(self.save_dir) and man.save_max > 0
         self.heartbeat_fd = heartbeat_fd
@@ -301,10 +299,6 @@ class Jail:
             e.setdefault("SDL_VIDEODRIVER", "wayland")
         if self.heartbeat_fd is not None:
             e["COUCHMIX_HEARTBEAT_FD"] = str(self.heartbeat_fd)
-        if self.packs_dir:
-            e["COUCHMIX_PACKS_DIR"] = "/packs"
-        if self.packs_socket:
-            e["COUCHMIX_PACKS_SOCK"] = f"/run/user/{uid}/couchmix-packs.sock"
         if self.control_fd is not None:
             e["COUCHMIX_CONTROL_FD"] = str(self.control_fd)
         if self.fullscreen:
@@ -350,8 +344,6 @@ class Jail:
             a += ["--ro-bind-try", p, p]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
               "--ro-bind", self.root, "/app"]
-        if self.packs_dir:
-            a += ["--ro-bind", self.packs_dir, "/packs"]
         if self.has_writable_save:
             a += ["--bind", self.save_dir, "/save"]
         else:
@@ -371,8 +363,6 @@ class Jail:
         else:  # no pads to give it: an empty /dev/input, which SDL watches
             a += ["--dir", "/dev/input"]
         a += ["--size", str(RUN_BYTES), "--tmpfs", "/run", "--perms", "0700", "--dir", rt]
-        if self.packs_socket:
-            a += ["--ro-bind", self.packs_socket, f"{rt}/couchmix-packs.sock"]
         way = self.wayland_socket()
         if way:
             a += ["--ro-bind", way, f"{rt}/wayland-0"]

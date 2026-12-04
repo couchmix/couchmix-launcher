@@ -3679,7 +3679,7 @@ couchmix" (the console, the TV):
      `--reset-save` moves the active save aside first.
    - `{command} pack <cart dir> --build -o dist/game.cmx` (or `--no-build` if
      already built) packs a cart and sibling `.cmx.json` manifest for distribution.
-   - `{command} serve` serves the game, cover, content packs and `catalog.json`
+   - `{command} serve` serves the game, cover and `catalog.json`
      locally (with a QR code) to test **Add a game** and updates.
    - `{command} publish --repo OWNER/REPO` publishes a versioned release and
      merged `catalog.json` to GitHub Releases (only when the user asks).

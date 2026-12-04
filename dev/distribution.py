@@ -21,7 +21,7 @@ from cli_common import acquire_file_lock
 
 
 def register(sub, common, here):
-    serve = sub.add_parser("serve", parents=[common], help="serve the game catalog and content packs to your paired TV")
+    serve = sub.add_parser("serve", parents=[common], help="serve the game catalog to your paired TV")
     serve.add_argument("--bind", metavar="IP", help="publisher IPv4 address (default: the address on the route to the paired TV)")
     serve.add_argument("--port", type=int, default=8940, help="HTTP port (default: 8940)")
     publish = sub.add_parser("publish", parents=[here], help="publish a game release and its stable catalog to GitHub")
@@ -105,17 +105,6 @@ def _stage(project, output, obj, release):
                 name = stem + "-cover" + ext
                 shutil.copyfile(local, output / name)
                 sidecar["cover"] = name
-        packs = manifest.pack_catalog(sidecar, "http://couchmix.test/", allow_http=True)
-        for descriptor, item in zip(sidecar.get("packs", {}).get("items", []), packs["items"]):
-            local = _asset(descriptor["url"], roots)
-            if local is None:
-                continue
-            name = f"packs/{item['id']}"
-            dest = output / name
-            dest.parent.mkdir(exist_ok=True)
-            with dest.open("xb") as writer:
-                pack._verify_pack(local, item, copy_to=writer)
-            descriptor["url"] = name
     _write_sidecar(sidecar, output / (project.name + ".cmx.json"), "http://couchmix.test/", allow_http=True)
 
 
@@ -300,8 +289,6 @@ def _carry_manifests(repo, previous, catalog, stable, output):
         body["cart"]["url"] = urljoin(previous_base + rel, body["cart"].get("url") or rel[:-5])
         if body.get("cover"):
             body["cover"] = urljoin(previous_base + rel, body["cover"])
-        for item in body.get("packs", {}).get("items", []):
-            item["url"] = urljoin(previous_base + rel, item["url"])
         raw = _json(body)
         manifest.parse_remote(raw, previous_base + rel)
         existing.write_bytes(raw)
@@ -463,8 +450,6 @@ def _release_assets(seed, output, project_name, number, base):
     body["cart"]["url"] = asset(body["cart"]["url"], stem + ".cmx")
     if body.get("cover"):
         body["cover"] = asset(body["cover"], stem + "-cover" + Path(body["cover"]).suffix)
-    for item in body.get("packs", {}).get("items", []):
-        item["url"] = asset(item["url"], stem + "-pack-" + item["id"])
     _write_sidecar(body, output / stable, base)
 
 
