@@ -43,7 +43,7 @@ candidate() {
     _couchmix_dev_completions
     printf '%s\n' "${COMPREPLY[@]}"
 }
-candidate --target = sim ru
+candidate --console = 010203040506 ru
 candidate check --boa
 candidate check --board = 2
 candidate use Play
@@ -68,7 +68,7 @@ zpty -w z 'zle-accept-line() { print -r -- "LINE=$BUFFER"; BUFFER=""; zle .accep
 zpty -r z _ '*__READY__> *'
 for input in \
     $'couchmix-dev ch\t\n' \
-    $'couchmix-dev --target sim ch\t\n' \
+    $'couchmix-dev --console 010203040506 ch\t\n' \
     $'couchmix-dev check --board 2\t\n' \
     $'couchmix-dev --console=010\t\n' \
     $'couchmix-dev use Play\t\n'
@@ -84,7 +84,7 @@ zpty -d z
         lines = [line.split("LINE=", 1)[1].strip() for line in proc.stdout.splitlines() if "LINE=" in line]
         self.assertEqual(lines, [
             "couchmix-dev check",
-            "couchmix-dev --target sim check",
+            "couchmix-dev --console 010203040506 check",
             "couchmix-dev check --board 2GB",
             "couchmix-dev --console=010203040506",
             r"couchmix-dev use Player\'s\ Living\ Room",
@@ -93,12 +93,13 @@ zpty -d z
     @unittest.skipUnless(shutil.which("fish"), "requires fish")
     def test_fish(self):
         matches = self.run_shell("fish", """
-for line in 'couchmix-dev ch' 'couchmix-dev --target sim ru' 'couchmix-dev run --target co' \
-            'couchmix-dev forget Play' 'couchmix-dev completion bash ' 'couchmix-dev up --mode '
+for line in 'couchmix-dev ch' 'couchmix-dev --console 010203040506 ru' 'couchmix-dev run --console 010' \
+            'couchmix-dev forget Play' 'couchmix-dev completion bash ' 'couchmix-dev run --target ' \
+            'couchmix-dev dev --mo' 'couchmix-dev do'
     complete -C "$line"
 end
 """)
-        self.assertEqual([s.partition("\t")[0] for s in matches], ["check", "run", "console", NAME])
+        self.assertEqual([s.partition("\t")[0] for s in matches], ["check", "run", "010203040506", NAME])
 
 
 if __name__ == "__main__":

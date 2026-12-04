@@ -1598,7 +1598,7 @@ class ScopeCleanup(unittest.TestCase):
 
 
 class OomCount(unittest.TestCase):
-    """Without a scope (--no-scope: the sim, the dev console) a game shares
+    """Without a scope (--no-scope: the container harness) a game shares
     the supervisor's cgroup, whose OOM count has every earlier game's kills
     in it. The bench's hello_gl, failing to load right after its memhog was
     killed, was said to have run out of memory itself."""
@@ -2541,30 +2541,6 @@ class SaveSync(Base):
         self.assertIn(save, [e["path"] for e in self.synced() if e["t"] <= term["t"]])
         self.assertEqual(self.read(save), b"quitsave")
 
-    def test_guest_shutdown_waits_for_a_previous_games_late_save(self):
-        self.sup.kill()
-        self.sup.cmd.extend(["--drain-on-stop", "--save-sync-wait", "0.2"])
-        self.c = self.sup.start()
-        gid = self.install("/game.cmx")
-        open(self.gate, "w").close()
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("saved", m, 15))
-        self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.ended(m)["reason"], "quit")
-        self.assertEqual(self.c.call("status")["state"], "idle")
-        self.assertTrue(self.wait_kind("save_sync_late", 2, game=gid))
-
-        open(os.path.join(self.sup.dirs["run"], "stopping"), "w").close()
-        with self.assertRaises(subprocess.TimeoutExpired):
-            self.sup.proc.wait(timeout=1.5)
-        os.remove(self.gate)
-        self.assertEqual(self.sup.proc.wait(timeout=5), 0, self.sup.output())
-        kinds = [e["kind"] for e in self.sup.events() if e["kind"] in
-                 ("save_sync_late", "terminated", "save_synced")]
-        self.assertEqual(kinds, ["save_sync_late", "terminated", "save_synced"])
-        self.assertIn(os.path.join(self.sup.save_path(gid), "save.bin"), [e["path"] for e in self.synced()])
-
     def test_failed_final_flush_preserves_dev_save_and_skips_restart(self):
         self.dev_cart("demo.cmx")
         m = self.c.mark()
@@ -3331,20 +3307,6 @@ class QuitTimeout(Base):
     --quit-grace, and the kill event says what each of its threads was
     waiting in."""
     extra = ("--quit-grace", "1")
-
-    def test_guest_shutdown_finishes_after_a_game_ignores_quit(self):
-        self.sup.kill()
-        self.sup.cmd.append("--drain-on-stop")
-        self.c = self.sup.start()
-        gid = self.install("/game.cmx")
-        set_fake_mode(self.root, "stuck_exit")
-        mark = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", mark, 15, state="running"))
-        open(os.path.join(self.sup.dirs["run"], "stopping"), "w").close()
-        self.assertEqual(self.sup.proc.wait(timeout=8), 0, self.sup.output())
-        [term] = [e for e in self.sup.events() if e["kind"] == "terminated"]
-        self.assertEqual(term["reason"], "quit_timeout")
 
     def test_stuck_exit_is_killed_with_its_threads(self):
         gid = self.install("/game.cmx")
@@ -5321,7 +5283,7 @@ class Restart(Base):
         jail's pid: the pidfile has bwrap's alone. The game is in bwrap's
         process group, which the next supervisor stops; bwrap's pid alone
         would leave the jail running with nothing to stop it (without a
-        scope: the sim, a dev console)."""
+        scope: the container harness)."""
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "slow_info")
         m = self.c.mark()

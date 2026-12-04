@@ -258,39 +258,46 @@ class Pair(State):
         for name in ("consoles.json", "known_hosts"):
             self.assertEqual(os.stat(os.path.join(self.state, name)).st_mode & 0o777, 0o600)
 
-    def test_simulator_pairing_uses_advertised_ssh_port(self):
-        self.con.reply2 = self.con.allow_fields = {"ssh_port": 7922, "sim": True}
-        self.assertEqual(self.start("--json")[0], 0)
-        self.assertEqual(self.pair("--code", self.con.code)[0], 0)
-        tv = cd.PinnedConsole(ID, cd.load_consoles()["consoles"][ID])
-        self.assertTrue(tv.is_sim)
-        opts = tv.ssh_opts()
-        self.assertEqual(opts[opts.index("-p") + 1], "7922")
-        with mock.patch.object(cd, "port_open", return_value=True) as probe:
-            tv.reach()
-            probe.assert_called_once_with("127.0.0.1", 7922)
-            store = cd.load_consoles()
-            store["consoles"][ID]["addrs"].append("192.168.1.99")
-            cd.save_consoles(store)
-            with mock.patch.object(cd, "discover", side_effect=AssertionError("unexpected mDNS lookup")):
-                tv.refind()
-            probe.assert_called_with("192.168.1.99", 7922)
+    def test_a_simulator_isnt_paired(self):
+        # An older kit's simulator, shared on the LAN, says so in its replies.
+        self.con.reply2 = {"sim": True, "ssh_port": 7922}
+        rc, out, _ = self.start("--json")
+        self.assertEqual(rc, 1)
+        self.assertIn("is a simulator: the simulator was removed", json.loads(out)["error"])
+        self.assertFalse(self.there("pairing.json"))
 
-    def test_simulator_repair_by_id_uses_remembered_port_unless_overridden(self):
-        self.con.reply2 = self.con.allow_fields = {"ssh_port": 7922, "sim": True}
+    def test_a_simulator_that_says_so_when_allowing_isnt_paired(self):
+        self.con.allow_fields = {"sim": True}
         self.assertEqual(self.start()[0], 0)
-        self.assertEqual(self.pair("--code", self.con.code)[0], 0)
-        with mock.patch.object(cd, "discover", side_effect=AssertionError("unexpected mDNS lookup")):
-            self.assertEqual(self.pair("--console", ID, "--key", self.pub)[0], 0)
-            self.assertEqual(json.loads(self.read("pairing.json"))["port"], self.con.port)
-            store = cd.load_consoles()
-            store["consoles"][ID]["port"] = 1
-            cd.save_consoles(store)
-            self.assertEqual(self.pair("--console", ID, "--port", str(self.con.port), "--key", self.pub)[0], 0)
-            tv = cd.PinnedConsole(ID, store["consoles"][ID])
-            with mock.patch.object(cd, "port_open", return_value=False), self.assertRaisesRegex(
-                    cd.Fail, "up --target sim --lan.*pairing command"):
-                tv.reach()
+        rc, out, _ = self.pair("--code", self.con.code, "--json")
+        self.assertEqual(rc, 1)
+        self.assertIn("is a simulator", json.loads(out)["error"])
+        self.assertFalse(cd.read_pins())
+        self.assertFalse(self.there("consoles.json"))
+
+    def test_a_simulator_paired_by_an_older_kit_is_left_out_until_forgotten(self):
+        sim = "bbbbbbbbbbbb"
+        self.remember()
+        store = json.loads(self.read("consoles.json"))
+        store["consoles"][sim] = dict(store["consoles"][ID], name="Laptop sim", sim=True, ssh_port=7922)
+        store["default"] = sim
+        cd.write_private(cd.state_path("consoles.json"), json.dumps(store))
+        cd.SKIPPED_SIMS.clear()
+        self.addCleanup(cd.SKIPPED_SIMS.clear)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            loaded = cd.load_consoles()
+            cd.load_consoles()
+        self.assertEqual((list(loaded["consoles"]), loaded["default"]), ([ID], None))
+        self.assertEqual(err.getvalue().count("\n"), 1, "said once")
+        self.assertIn(f"skipping Laptop sim ({sim}), a paired simulator", err.getvalue())
+        self.assertIn(f"forget {sim} removes it", err.getvalue())
+        cd.save_consoles(loaded)
+        self.assertIn(sim, json.loads(self.read("consoles.json"))["consoles"], "kept until forgotten")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cd.main(["forget", sim]), 0)
+        self.assertIn("forgot the simulator Laptop sim", out.getvalue())
+        self.assertEqual(list(json.loads(self.read("consoles.json"))["consoles"]), [ID])
 
     def test_invalid_pairing_ports_fail_before_key_creation_or_network_io(self):
         with mock.patch.object(cd, "pair_key", side_effect=AssertionError("prepared a key")):
@@ -300,19 +307,8 @@ class Pair(State):
                     self.assertEqual(rc, 1)
                     self.assertIn("--port must be a port between 1 and 65535", json.loads(out)["error"])
 
-    def test_pair_refuses_changed_ssh_port(self):
-        self.con.reply2 = {"ssh_port": 7922, "sim": True}
-        self.con.allow_fields = {"ssh_port": 7923, "sim": True}
-        self.assertEqual(self.start()[0], 0)
-        rc, out, _ = self.pair("--code", self.con.code, "--json")
-        self.assertEqual(rc, 1)
-        self.assertIn("SSH port", json.loads(out)["error"])
-        self.assertFalse(cd.read_pins())
-        self.assertFalse(self.there("consoles.json"))
-
-    def test_invalid_transport_fields(self):
-        for fields in ({"ssh_port": 0}, {"ssh_port": 65536}, {"ssh_port": True},
-                       {"ssh_port": "7922"}, {"sim": 1}):
+    def test_invalid_simulator_flags_arent_paired(self):
+        for fields in ({"sim": 1}, {"sim": "no"}):
             with self.subTest(fields=fields):
                 self.con.reply2 = fields
                 self.assertEqual(self.start("--json")[0], 1)

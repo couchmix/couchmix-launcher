@@ -368,16 +368,6 @@ class Basics(Base):
         self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "model", "os", "kernel", "labwc"})
         self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
 
-    def test_simulator_pairing_arguments(self):
-        from unittest.mock import patch
-        keys = os.path.join(self.tmp, "authorized_keys")
-        with patch.object(service, "Service") as cls, patch.object(service.signal, "signal"):
-            self.assertEqual(service.main(["--devmode-sim", "--devmode-keys", keys,
-                                           "--devmode-ssh-port", "7922"]), 0)
-        args = cls.call_args.args[0]
-        self.assertTrue(args.devmode_sim)
-        self.assertEqual((args.devmode_keys, args.devmode_ssh_port), (keys, 7922))
-
     def test_send_from_the_command_line(self):
         import contextlib
         import io
@@ -629,27 +619,6 @@ class Screen(Base):
         got = c.state(lambda m: bool(m["display"]["outputs"]) and m["display"]["screen"]["power"] == "on",
                       timeout=3)
         self.assertTrue(got, self.logged("output_power_read"))
-
-
-class FakeWlopm(unittest.TestCase):
-    """The sims' stand-in (sim/bin/wlopm)."""
-
-    def wlopm(self, *args):
-        env = {**os.environ, "COUCHMIX_FAKE_DIR": self.dir}
-        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "sim", "bin", "wlopm"), *args],
-                           env=env, capture_output=True, text=True, timeout=10)
-        return r.returncode, r.stdout
-
-    def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="couchmix-wlopm-")
-
-    def test_headless(self):
-        self.assertEqual(self.wlopm(), (0, "HEADLESS-1 on\n"))
-        self.assertEqual(self.wlopm("--off", "HEADLESS-1"), (0, ""))
-        self.assertEqual(self.wlopm(), (0, "HEADLESS-1 off\n"))
-        self.assertEqual(self.wlopm("--on", "*")[0], 0)
-        self.assertEqual(self.wlopm(), (0, "HEADLESS-1 on\n"))
-        self.assertEqual(self.wlopm("--off", "HDMI-A-1")[0], 1)
 
 
 class Network(Base):

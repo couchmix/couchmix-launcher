@@ -5,9 +5,10 @@ supervisor (console/tests/fake_library_supervisor.py): the screens, the
 clear frame before a launch, the gate behind a game, toasts, and QML
 that never warns.
 
-Needs PySide6: in the sim, from the repo root,
+Needs PySide6: in the launcher test image
+(console/sim/Dockerfile.launcher), from the repo root,
 
-  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_launcher_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher couchmix-sim-launcher python3 -m unittest -v tests.test_launcher_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -1118,7 +1119,7 @@ class Headless(Driver, unittest.TestCase):
         covered surface, and Qt Wayland holds the window's update requests
         until it comes. The clear frame never came, and the launcher froze
         on its fallback over a stale menu: every Resume inside the menu's
-        fade-in in the sim, and in the soak after a launcher
+        fade-in in a container, and in the soak after a launcher
         restart. Here the update requests are held the same way, all but
         the one the backend posts itself once the clear frame is late: it
         has to draw the clear frame and freeze on it all the same."""
@@ -1272,7 +1273,7 @@ class Headless(Driver, unittest.TestCase):
         for i in range(20, 50):
             cycle(i)
         anon1, objects1 = measure()
-        # Settled, 30 cycles grew 0.4-0.8 MB in the simulator, and 85-94 objects,
+        # Settled, 30 cycles grew 0.4-0.8 MB in a container, and 85-94 objects,
         # the fake's own (a download thread per reseed, its launches list).
         # With deleteLater never run, every dropped delegate kept: 12 MB.
         self.assertLess(anon1 - anon0, 3.0, f"{anon0:.1f} MB to {anon1:.1f} MB")

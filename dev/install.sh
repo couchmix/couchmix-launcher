@@ -295,10 +295,13 @@ install_couchmix() {
         fi
     fi
     printf '\n%sNext steps%s\n' "$c_bold" "$c_reset"
-    printf '  %sCheck local simulator readiness%s\n' "$c_dim" "$c_reset"
-    printf '    %scouchmix doctor%s\n\n' "$c_cyan" "$c_reset"
-    printf '  %sStart the Browser TV simulator%s\n' "$c_dim" "$c_reset"
-    printf '    %scouchmix up --target sim%s\n\n' "$c_cyan" "$c_reset"
+    printf '  %sStart a game from the starter project%s\n' "$c_dim" "$c_reset"
+    printf '    %scouchmix new my-game%s\n' "$c_cyan" "$c_reset"
+    printf '    %scd my-game%s\n\n' "$c_cyan" "$c_reset"
+    printf '  %sRun it on your Couchmix TV%s\n' "$c_dim" "$c_reset"
+    printf '    %scouchmix dev%s\n\n' "$c_cyan" "$c_reset"
+    printf '  %sFirst time? Set up the TV: flash a card, then couchmix prepare-card%s\n' "$c_dim" "$c_reset"
+    printf '    %shttps://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#first-run-on-a-tv%s\n\n' "$c_cyan" "$c_reset"
     printf '  %sSee project commands (new, init, dev, pack, publish)%s\n' "$c_dim" "$c_reset"
     printf '    %scouchmix --help%s\n\n' "$c_cyan" "$c_reset"
 }

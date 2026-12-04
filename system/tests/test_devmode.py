@@ -246,51 +246,6 @@ class DevBase(Base):
         return self.eventually(lambda: self.svc.devmode.listening == want) or self.svc.devmode.listening == want
 
 
-class LanSimulator(DevBase):
-    def setUp(self):
-        super().setUp()
-        self.listener = socket.socket()
-        self.addCleanup(self.listener.close)
-        self.listener.bind(("127.0.0.1", 0))
-        self.ssh_port = self.listener.getsockname()[1]
-
-    def args(self, dry_run=True):
-        a = super().args(dry_run)
-        a.devmode_sim, a.devmode_ssh_port = True, self.ssh_port
-        return a
-
-    def test_launcher_hears_when_ssh_starts_and_stops(self):
-        self.patch(devmode, "SIM_SSH_POLL_S", 0.05)
-        self.start()
-        self.assertEqual(self.c.call("devmode")["devmode"]["ssh"], "inactive")
-        self.listener.listen()
-        self.dev(lambda d: d["ssh"] == "active")
-        self.listener.close()
-        self.dev(lambda d: d["ssh"] == "inactive")
-
-    def test_pair_and_persist_without_systemctl(self):
-        self.listener.listen()
-        os.remove(self.helper_path)
-        self.start()
-        d = self.c.call("devmode")["devmode"]
-        self.assertEqual((d["available"], d["on"], d["locked"], d["ssh"], d["extras"], d["keys"]),
-                         (True, True, "sim", "active", "none", 0))
-        self.assertEqual(self.c.call("devmode", on=False)["error"], "locked")
-        self.assertTrue(self.c.call("devmode", on=True)["ok"])
-        pc, hello = self.hello()
-        self.addCleanup(pc.close)
-        self.assertEqual((hello["sim"], hello["ssh_port"]), (True, self.ssh_port))
-        reveal = pc.ask({"reveal": NC.hex()})
-        self.assertEqual(self.pending()["peer"], "")
-        self.assertTrue(self.c.call("devmode_pair", accept=True)["ok"])
-        allowed = pc.ask({"pair_wait": reveal["session"]})
-        self.assertEqual((allowed["sim"], allowed["ssh_port"], allowed["added"]), (True, self.ssh_port, True))
-        self.assertEqual(self.c.call("devmode")["devmode"]["keys"], 1)
-        with open(self.keys) as keys:
-            self.assertEqual(keys.read(), ED + "\n")
-        self.assertFalse(any(cmd[0] == "systemctl" for _, cmd in self.ran))
-
-
 class OnAndOff(DevBase):
     def test_the_state_before_anything(self):
         self.start()
@@ -572,27 +527,6 @@ class CardPairing(DevBase):
         pc.close()
         with open(self.card_path()) as f:
             self.assertEqual(f.read(), (b"\x09" * 32).hex() + "\n")
-
-    def test_on_a_lan_simulator(self):
-        listener = socket.socket()
-        self.addCleanup(listener.close)
-        listener.bind(("127.0.0.1", 0))
-        self.svc = None
-        a = self.args()
-        a.devmode_sim, a.devmode_ssh_port = True, listener.getsockname()[1]
-        self.args = lambda dry_run=True: a
-        os.remove(self.helper_path)
-        sim_card = os.path.join(os.path.dirname(self.keys), "dev-card-secret")
-        os.makedirs(os.path.dirname(sim_card), exist_ok=True)
-        with open(sim_card, "w") as f:
-            f.write(SECRET.hex() + "\n")
-        self.start()
-        pc, r = self.card()
-        self.assertEqual((r["ok"], r["sim"], r["ssh_port"]), (True, True, a.devmode_ssh_port))
-        self.assertEqual(r["mac"], their_mac(SECRET, NC.hex(), NS.hex(), CONSOLE_ID, r["host_key"], r["user"]))
-        self.assertEqual(pc.ask({"card_ack": their_ack(SECRET, NS.hex())}), {"ok": True})
-        pc.close()
-        self.assertFalse(os.path.exists(sim_card))
 
     def test_thirty_days_from_when_the_clock_was_the_networks(self):
         """A first boot's clock is the image's: the card's age counts from

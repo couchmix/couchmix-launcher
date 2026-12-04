@@ -1,5 +1,4 @@
 """Terminal controls and streaming console output for couchmix dev."""
-from contextlib import contextmanager
 import os
 from pathlib import Path
 import queue
@@ -131,7 +130,7 @@ class Terminal:
             self.rows = 0
             sys.stdout.flush()
 
-    def hud(self, text, hotkeys, url):
+    def hud(self, text, hotkeys):
         if not self.tty or os.environ.get("TERM") == "dumb":
             return False
         cols, rows = shutil.get_terminal_size()
@@ -149,24 +148,12 @@ class Terminal:
                 line = line.rsplit("  ", 1)[0]
             return line if len(line) <= budget else ""
 
-        if url and len(url) <= width:
-            stats = fit_fields(text, width - len(url) - 2)
-            text = f"{stats}  {url}" if stats else url
-        else:
-            text = fit_fields(text, width) or text[:width]
+        text = fit_fields(text, width) or text[:width]
         legend = self.style(fit_fields(hotkeys, width) or "q"[:width], "log")
         sys.stdout.write(f"\0337\033[{rows - 1};1H\033[2K{text}"
                          f"\033[{rows};1H\033[2K{legend}\0338")
         sys.stdout.flush()
         return True
-
-    @contextmanager
-    def prompt(self):
-        self.__exit__(None, None, None)
-        try:
-            yield
-        finally:
-            self.__enter__()
 
     def __exit__(self, *exc):
         if self.tty:

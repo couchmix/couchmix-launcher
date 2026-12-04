@@ -356,7 +356,6 @@ import sys
 import threading
 import time
 import traceback
-import weakref
 import zipfile
 import zlib
 
@@ -967,11 +966,6 @@ class Client:
         self.out = bytearray()  # lines not yet taken by the socket
         self.inbuf = b""        # a command not yet ended by a newline
         self.makes_pads = False  # couchmix-input: a launch may wait for its pads_ready
-        self.dev_session = None
-        self.retained = False
-
-
-SIM_DEFAULT_IDLE_S = 3600.0
 
 
 class Supervisor:
@@ -988,13 +982,6 @@ class Supervisor:
         )
         self.lock = threading.RLock()
         self.clients = []
-        self.shutdown_marker = os.path.join(args.runtime_dir, "stopping") if args.drain_on_stop else None
-        self.sim_start_pid = int(os.environ.get("COUCHMIX_DEV_START_PID") or "0") if args.drain_on_stop else 0
-        self.last_dev_session = None
-        self.sim_idle_timeout = None
-        self.sim_base_idle_timeout = self._default_sim_idle_timeout()
-        self.sim_idle_deadline = None
-        self.deferred_saves = weakref.WeakSet()
         self.pack_listener = None
         self.retired_pack_listeners = []
         # Player slots: {"0": {"key": ..., "connected": bool}}, the library's
@@ -1044,87 +1031,6 @@ class Supervisor:
 
     def running_game_id(self):
         return self.game.game_id if self.game else None
-
-    def _default_sim_idle_timeout(self):
-        if self.sim_start_pid <= 1:
-            return None
-        seconds = getattr(self.args, "sim_idle_timeout", SIM_DEFAULT_IDLE_S)
-        if type(seconds) not in (int, float) or not (seconds >= 0 and math.isfinite(seconds)):
-            return SIM_DEFAULT_IDLE_S
-        return seconds or None
-
-    def active_idle_timeout(self):
-        return self.sim_idle_timeout if self.sim_idle_timeout is not None else self.sim_base_idle_timeout
-
-    def touch_sim_idle(self):
-        timeout = self.active_idle_timeout()
-        if (self.sim_start_pid > 1 and timeout is not None
-                and self.sim_work_idle() and not any(c.dev_session or c.retained for c in self.clients)):
-            self.sim_idle_deadline = time.monotonic() + timeout
-        return {"ok": True}
-
-    def sim_work_idle(self):
-        return (self.state == "idle" and not self.game and not self.dev_prepares
-                and not self.library.dl and not self.library.packs.transfer and not self.library.packs.retiring)
-
-    def arm_idle_stop(self, session, seconds, keep_running=False):
-        if (self.sim_start_pid <= 1 or type(keep_running) is not bool
-                or type(seconds) not in (int, float)
-                or not 0 <= seconds <= sys.float_info.max
-                or (session is not None and not isinstance(session, str))
-                or (keep_running and (not isinstance(session, str) or seconds))):
-            return {"ok": False, "error": "invalid simulator idle shutdown request"}
-        if session is None:
-            if any(c.dev_session for c in self.clients):
-                return {"ok": True, "accepted": False}
-            self.sim_base_idle_timeout = seconds or None
-            self.sim_idle_timeout = None
-            self.last_dev_session = None
-            self.sim_idle_deadline = (time.monotonic() + seconds
-                                      if seconds and self.sim_work_idle()
-                                      and not any(c.retained for c in self.clients) else None)
-            return {"ok": True, "accepted": True}
-        if keep_running:
-            if session != self.last_dev_session or any(c.dev_session and c.dev_session != session for c in self.clients):
-                return {"ok": True, "accepted": False, "state": self.state}
-            self.sim_base_idle_timeout = self.sim_idle_timeout = self.sim_idle_deadline = None
-            for client in self.clients:
-                if client.dev_session == session:
-                    client.dev_session = None
-                    client.retained = False
-            return {"ok": True, "accepted": True, "state": self.state}
-        if (session != self.last_dev_session or any(c.dev_session and c.dev_session != session for c in self.clients)
-                or (not seconds and (not self.sim_work_idle() or any(c.retained for c in self.clients)))):
-            return {"ok": True, "accepted": False}
-        # Zero requests immediate host-side 'msb stop' under the lifecycle
-        # lock. A positive delay lives in this guest boot only.
-        if seconds:
-            for client in self.clients:
-                if client.dev_session == session:
-                    client.dev_session = None
-                    client.retained = False
-            self.sim_idle_timeout = seconds
-            self.sim_idle_deadline = (time.monotonic() + seconds
-                                      if self.sim_work_idle() and not any(c.retained for c in self.clients) else None)
-        return {"ok": True, "accepted": True}
-
-    def check_idle_stop(self):
-        timeout = self.active_idle_timeout()
-        if timeout is None:
-            return
-        if not self.sim_work_idle() or any(c.dev_session or c.retained for c in self.clients):
-            self.sim_idle_deadline = None
-        elif self.sim_idle_deadline is None:
-            self.sim_idle_deadline = time.monotonic() + timeout
-        elif time.monotonic() >= self.sim_idle_deadline:
-            self.sim_idle_deadline = self.sim_idle_timeout = self.sim_base_idle_timeout = None
-            # The simulator start shell owns this supervisor. Its TERM trap
-            # drains saves, then PID 1 checkpoints the disk and powers off.
-            try:
-                os.kill(self.sim_start_pid, signal.SIGTERM)
-            except OSError as e:
-                self.events.write("sim_idle_stop_error", pid=self.sim_start_pid, error=str(e))
-            self.stopping = True
 
     # ── client I/O ──
     #
@@ -1233,11 +1139,6 @@ class Supervisor:
         closes it, so no closed fd is left in the selector to be reused."""
         if c in self.clients:
             self.clients.remove(c)
-        if c.dev_session and c.dev_session == self.last_dev_session:
-            # Keep the departing identity for cleanup over a fresh socket
-            # after Ctrl-C. A remaining developer owns future shutdowns.
-            self.last_dev_session = next((peer.dev_session for peer in reversed(self.clients) if peer.dev_session),
-                                         c.dev_session)
         c.out.clear()
         for cart, prep in list(self.dev_prepares.items()):
             if prep["conn"] is c:
@@ -2839,8 +2740,8 @@ class Supervisor:
 
     def read_oom_kills(self, game):
         """OOM kills in the game's cgroup since it was launched. A scope's
-        count starts at 0. Without one (--no-scope: the sim, the dev
-        console) it's our cgroup, and a game that failed after an earlier
+        count starts at 0. Without one (--no-scope: the container
+        harness) it's our cgroup, and a game that failed after an earlier
         game's OOM kill was said to have run out of memory itself."""
         if game.cgroup:
             game.oom_kills = max(game.oom_kills, oom_kills_in(game.cgroup) - game.oom_base)
@@ -2945,9 +2846,6 @@ class Supervisor:
                 t.join(max(0.0, self.args.save_sync_wait - (time.monotonic() - t0)))
         pending = [t for t in (game.save_thread, game.sync_thread) if t is not None and t.is_alive()]
         if pending:
-            if self.shutdown_marker:
-                with self.lock:
-                    self.deferred_saves.update(pending)
             self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
                               waited=round(time.monotonic() - t0, 3),
                               progress=game.saves.sync_progress() if game.saves else None)
@@ -2958,22 +2856,6 @@ class Supervisor:
                 and not game.kill_reason and cartjail.exit_reason(rc)[0]):
             game.crash_frames = symbolize_crash(game, self.args.bwrap)
         self.finish_game_scope(game, rc)
-
-    def drain_game_on_stop(self):
-        """The dev guest owns the whole session. Let the normal quit finish
-        while the compositor and input service are still alive, then join any
-        save workers which outlived their game's terminated event."""
-        with self.lock:
-            if self.game and not self.game.kill_reason:
-                self.quit()
-        while True:
-            with self.lock:
-                if self.game is None:
-                    workers = list(self.deferred_saves)
-                    break
-            time.sleep(0.05)
-        for worker in workers:
-            worker.join()
 
     def finish_game_scope(self, game, rc):
         with self.lock:
@@ -3922,17 +3804,8 @@ class Supervisor:
             if session is not None and (msg.get("game") or not isinstance(session, str)
                                         or not re.fullmatch(r"[0-9a-f]{32}", session)):
                 return {"ok": False, "error": "invalid dev session"}
-            reply = self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
-                                dev_session=session)
-            if self.sim_start_pid > 1 and (reply is None or reply.get("ok")):
-                self.sim_idle_deadline = None
-                if session:
-                    self.sim_idle_timeout = None
-                    conn.dev_session = self.last_dev_session = session
-                    conn.retained = False
-                else:
-                    self.last_dev_session = None
-            return reply
+            return self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
+                               dev_session=session)
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
@@ -3973,14 +3846,6 @@ class Supervisor:
         if cmd == "refocus":
             return self.refocus()
         if cmd == "status":
-            session = msg.get("dev_session")
-            if self.sim_start_pid > 1 and isinstance(session, str) and re.fullmatch(r"[0-9a-f]{32}", session):
-                conn.dev_session = self.last_dev_session = session
-                conn.retained = False
-                self.sim_idle_deadline = self.sim_idle_timeout = None
-            elif msg.get("retain_sim") is True:
-                conn.retained = True
-                self.sim_idle_deadline = self.sim_idle_timeout = self.last_dev_session = None
             if msg.get("makes_pads") is True:
                 conn.makes_pads = True
             g = self.game
@@ -4029,11 +3894,6 @@ class Supervisor:
                 self.failures.pop(key, None)
                 self.save_failures(key)
             return {"ok": True}
-        if cmd == "sim_idle_stop":
-            return self.arm_idle_stop(msg.get("dev_session"), msg.get("seconds"),
-                                      keep_running=msg.get("keep_running", False))
-        if cmd == "sim_activity":
-            return self.touch_sim_idle()
         if cmd == "sync":
             # Answered from the writers' threads, so the loop doesn't wait:
             # the library's, then the event log's.
@@ -4090,12 +3950,6 @@ class Supervisor:
                     self.sync_pack_listener(sel)
                     if time.monotonic() >= next_maintenance:
                         next_maintenance = time.monotonic() + 0.5
-                        if self.shutdown_marker and os.path.exists(self.shutdown_marker):
-                            self.stopping = True
-                            break
-                        self.check_idle_stop()
-                        if self.stopping:
-                            break
                         try:
                             self.library.maintenance()
                         except OSError as e:
@@ -4226,10 +4080,6 @@ def arg_parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--runtime-dir", default=rt)
-    p.add_argument("--drain-on-stop", action="store_true",
-                   help="dev guest: stop when runtime-dir/stopping exists, quitting the game and flushing saves")
-    p.add_argument("--sim-idle-timeout", type=float, default=SIM_DEFAULT_IDLE_S,
-                   help="dev guest: idle seconds before auto-stop (default: 3600, 0 disables)")
     p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"),
                    help="dev carts, launched by file name")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
@@ -4252,7 +4102,8 @@ def arg_parser():
                    help="where dev carts are unpacked to run (default: dev-trees beside --carts)")
     p.add_argument("--runner-arg", action="append", default=[], choices=["--fullscreen"],
                    help="--runner-arg=--fullscreen: games' SDL2 windows fullscreen")
-    p.add_argument("--dev-backtraces", action="store_true", help="symbolize developer cart crashes in the simulator")
+    p.add_argument("--dev-backtraces", action="store_true",
+                   help="symbolize developer carts' crashes (no game id) for couchmix dev")
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")
     p.add_argument("--video-driver", default="wayland" if os.environ.get("WAYLAND_DISPLAY") else "",
                    help="SDL video driver for games (default: wayland when WAYLAND_DISPLAY is set)")
@@ -4338,9 +4189,6 @@ def main():
         except KeyboardInterrupt:
             pass
     finally:
-        if sup.shutdown_marker:
-            sup.stopping = True
-            sup.drain_game_on_stop()
         # Stopped (SIGTERM from systemd, or ^C): what the writer has queued
         # reaches the disk before we go, and no download starts meanwhile.
         with sup.lock:

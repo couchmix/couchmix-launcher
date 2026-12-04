@@ -159,11 +159,15 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
         }
         Write-Output ''
         Write-Output "${cBold}Next steps${cReset}"
-        Write-Output "  ${cDim}Check local simulator readiness${cReset}"
-        Write-Output "    ${cCyan}couchmix doctor${cReset}"
+        Write-Output "  ${cDim}Start a game from the starter project${cReset}"
+        Write-Output "    ${cCyan}couchmix new my-game${cReset}"
+        Write-Output "    ${cCyan}cd my-game${cReset}"
         Write-Output ''
-        Write-Output "  ${cDim}Start the Browser TV simulator${cReset}"
-        Write-Output "    ${cCyan}couchmix up --target sim${cReset}"
+        Write-Output "  ${cDim}Run it on your Couchmix TV${cReset}"
+        Write-Output "    ${cCyan}couchmix dev${cReset}"
+        Write-Output ''
+        Write-Output "  ${cDim}First time? Set up the TV: flash a card, then couchmix prepare-card${cReset}"
+        Write-Output "    ${cCyan}https://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#first-run-on-a-tv${cReset}"
         Write-Output ''
         Write-Output "  ${cDim}See project commands (new, init, dev, pack, publish)${cReset}"
         Write-Output "    ${cCyan}couchmix --help${cReset}"

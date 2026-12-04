@@ -38,7 +38,7 @@ IDENTITY = {"id": ID, "name": "couchmix.local", "addresses": ["192.168.1.40", "f
 def dev(on=False, busy=None, locked=None, pair=None, available=True, keys=0, extras="none", error=None,
         ssh=None, system=None, system_how=None):
     if system is None:  # as couchmix-system says it: a dev console's user can sudo anyway
-        system = bool(locked and locked != "sim")
+        system = bool(locked)
         system_how = system_how or (locked if system else None)
     return {"available": available, "on": on, "locked": locked, "busy": busy, "how": "default" if on else None,
             "ssh": ssh or ("active" if on else "inactive"), "keys": keys, "user": "couchmix", "host": "couchmix",
@@ -320,16 +320,6 @@ class Screen(DevBase):
         self.press("right", "confirm")
         self.assertEqual((c.screen, c.confirm), ("settings", None))
         self.assertEqual([m for m in self.sent("devmode") if m.get("on") is False], [])
-
-    def test_lan_simulator(self):
-        self.to_screen(on=True, locked="sim", pair={**listening(), "port": 7989})
-        v = self.view()
-        self.assertEqual(v["rows"][0]["detail"], "On (simulator LAN)")
-        self.assertNotIn("System access", [r["label"] for r in v["rows"]])
-        self.assertEqual(v["buttons"], ["Done"])
-        self.assertEqual(v["command"], "couchmix pair --console <simulator-host> --port 7989")
-        self.asking(name="Halo", peer="")
-        self.assertEqual((self.dialog()["who"], self.dialog()["from"]), ("Halo", "me@mac"))
 
     def test_not_on_this_console(self):
         c = self.to_screen(available=False)

@@ -6,9 +6,10 @@ sizes. Against the fake library supervisor and the real couchmix-system
 (system/), run in-process over a recorded TV with fake PipeWire and a
 dry run for power.
 
-Needs PySide6: in the sim, from the repo root,
+Needs PySide6: in the launcher test image
+(console/sim/Dockerfile.launcher), from the repo root,
 
-  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_settings_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher couchmix-sim-launcher python3 -m unittest -v tests.test_settings_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """

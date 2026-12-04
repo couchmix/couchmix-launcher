@@ -455,8 +455,6 @@ static void install_crash_trace(void)
         return;
     char executable[1024];
     ssize_t length = readlink("/proc/self/exe", executable, sizeof executable);
-    /* Linux-user QEMU translates open("/proc/self/exe") to the guest
-     * ELF. stat on that magic link can instead identify the emulator. */
     int binary_fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
     if (binary_fd >= 0 && fstat(binary_fd, &status) == 0) {
         crash_prefix_len = snprintf(crash_prefix, sizeof crash_prefix,

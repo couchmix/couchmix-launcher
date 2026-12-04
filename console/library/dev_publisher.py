@@ -1,4 +1,4 @@
-"""A paired SSH peer or a local simulator session may serve one project.
+"""A paired SSH peer, or a process on the console itself (the soak), may serve one project.
 
 The session owns an abstract Unix listener until EOF or a missed heartbeat.
 Fetch workers verify its uid and a live response without sharing mutable files.
@@ -97,8 +97,9 @@ def _hold(grant, ready_message):
                         pass
 
 
-def serve_sim(token, port):
-    """Serve files received over the selected guest's local msb exec channel."""
+def serve_local(token, port):
+    """Serve files received on stdin on 127.0.0.1: a cart server on the
+    console itself, such as the soak's."""
     import functools
     import http.server
     import json

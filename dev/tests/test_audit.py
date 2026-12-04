@@ -1,17 +1,13 @@
-"""Offline checks for archive caching, HTTPS fallback, and cartridge ELF auditing."""
-import hashlib
+"""Offline checks for the HTTPS download fallback and cartridge ELF auditing."""
 import io
 import json
-import lzma
 import os
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from unittest import mock
-import zipfile
 
 DEV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEV))
@@ -27,43 +23,11 @@ class AuditAndArtifacts(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def test_verified_archive_cache(self):
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as tar:
-            info = tarfile.TarInfo("bin/msb")
-            data = b"runtime bytes"
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-        archive = self.root / "root.tar.xz"
-        archive.write_bytes(lzma.compress(buf.getvalue()))
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        pin = {"url": "https://example.invalid/" + archive.name, "sha256": digest}
-        cache = self.root / "cache"
-        progress = mock.Mock()
-        size = archive.stat().st_size
-        with mock.patch.dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(self.root)):
-            with self.assertRaisesRegex(ValueError, "SHA-256"):
-                artifacts.install(cache, dict(pin, sha256="0" * 64))
-            self.assertFalse(any(cache.iterdir()))
-            target = artifacts.install(cache, pin, label="runtime", progress=progress)
-            progress.assert_has_calls([mock.call("Downloading runtime", 0, None),
-                                       mock.call("Downloading runtime", 0, size),
-                                       mock.call("Downloading runtime", size, size),
-                                       mock.call("Extracting runtime", None, None)])
-            binary = target / "bin/msb"
-            self.assertEqual(binary.read_bytes(), data)
-            self.assertFalse(binary.is_symlink())
-            archive.unlink()
-            progress.reset_mock()
-            self.assertEqual(artifacts.install(cache, pin, label="runtime", progress=progress), target)
-            progress.assert_called_once_with("Using cached runtime", None, None)
-
     def test_stream_diagnostics_and_cancellation(self):
         command = [sys.executable, "-c", "import sys; print('missing dylib', file=sys.stderr); sys.exit(1)"]
-        with self.assertRaisesRegex(OSError, "missing dylib"), \
-                artifacts._command_stream(command, subprocess.DEVNULL, "decoder failed") as stream:
-            with tarfile.open(fileobj=stream, mode="r|") as archive:
-                list(archive)
+        with self.assertRaisesRegex(OSError, "exit code 1\nmissing dylib"), \
+                artifacts._command_stream(command, subprocess.DEVNULL, "download failed") as stream:
+            self.assertEqual(stream.read(), b"")
 
         command = [sys.executable, "-c",
                    "import sys, time; sys.stderr.write('x' * 100000); print('ready', flush=True); time.sleep(3)"]
@@ -79,20 +43,6 @@ class AuditAndArtifacts(unittest.TestCase):
                 self.assertEqual(stream.readline().strip(), b"ready")
                 raise KeyboardInterrupt
         self.assertNotIn(children[0].returncode, (None, 0))
-
-    def test_http_transfer_announces_total_and_first_64_kib(self):
-        data = os.urandom(160_000)
-        source = io.BytesIO(data)
-        source.headers = {"Content-Length": str(len(data))}
-        pin = {"url": "https://example.invalid/runtime.zip", "sha256": "0" * 64}
-        progress = mock.Mock()
-        with mock.patch.dict(os.environ, COUCHMIX_ARTIFACT_DIR=""), \
-                mock.patch.object(artifacts.urllib.request, "urlopen", return_value=source), \
-                self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
-            artifacts.install(self.root, pin, progress=progress, label="microsandbox")
-        progress.assert_has_calls([mock.call("Downloading microsandbox", 0, None),
-                                   mock.call("Downloading microsandbox", 0, len(data)),
-                                   mock.call("Downloading microsandbox", 65536, len(data))])
 
     def test_windows_native_https_on_certificate_error(self):
         url = "https://example.invalid/asset"
@@ -154,26 +104,6 @@ class AuditAndArtifacts(unittest.TestCase):
                 with artifacts._release_stream(url):
                     pass
             spawn.assert_not_called()
-
-    def test_archive_paths_and_link_types(self):
-        for member in ("pkg/../escape", "/pkg/escape", "pkg/A:ads", "pkg/..\\escape"):
-            with self.subTest(member=member), self.assertRaises(ValueError):
-                artifacts._destination(self.root, member, "pkg")
-        src = self.root / "bad.zip"
-        with zipfile.ZipFile(src, "w") as archive:
-            member = zipfile.ZipInfo("pkg/link")
-            member.external_attr = 0o120777 << 16
-            archive.writestr(member, "../escape")
-        with self.assertRaisesRegex(ValueError, "unsupported"):
-            artifacts._extract(src, self.root, src.name, "pkg")
-
-    def test_windows_archive_names(self):
-        expected = self.root / "usr/lib/auxiliary.lib"
-        with mock.patch.object(artifacts.os, "name", "nt"):
-            self.assertEqual(artifacts._destination(self.root, "pkg/usr/lib/auxiliary.lib", "pkg"), expected)
-            for member in ("pkg/con.txt", "pkg/AuX/foo", "pkg/COM1", "pkg/name.", "pkg/dir /lib"):
-                with self.subTest(member=member), self.assertRaisesRegex(ValueError, "unsafe Windows"):
-                    artifacts._destination(self.root, member, "pkg")
 
     def test_transitive_dt_needed_and_lib_alignment(self):
         tree = self.root / "tree"

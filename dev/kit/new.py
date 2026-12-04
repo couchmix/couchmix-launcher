@@ -1,10 +1,12 @@
 """couchmix new: a game that plays on the first couchmix dev.
 
 The starter project is starter/, beside this module: a small SDL3 game in
-C where every controller is a player, its build (build.py), and its cart
-with the program already built for the console (cart/bin/game, from the
-sources .build-stamp names). So the first couchmix dev plays it with no
-compiler at all; build.py needs one only once src/ changes.
+C where every controller (and the keyboard) is a player, its build
+(build.py), and its cart with the program already built for the console
+(cart/bin/game, from the sources .build-stamp names). So the first
+couchmix dev plays it on the TV with no compiler at all; build.py needs
+one only once src/ changes, and build.py --desktop builds it to play on
+this computer.
 """
 from importlib import resources
 import json
@@ -22,6 +24,8 @@ CART = "cart"
 RENAMES = {"gitignore": ".gitignore"}
 EXECUTABLES = {"build.py", "cart/bin/game"}
 LEFTOVERS = {"__pycache__", ".game.new", ".DS_Store"}
+# build.py --desktop's output, if the kit's own starter was played.
+TOP_LEFTOVERS = {"build"}
 
 
 def template():
@@ -30,7 +34,8 @@ def template():
 
     def walk(node, prefix):
         for child in node.iterdir():
-            if child.name in LEFTOVERS or child.name.endswith(".pyc"):
+            if child.name in LEFTOVERS or child.name.endswith(".pyc") or (
+                    not prefix and child.name in TOP_LEFTOVERS):
                 continue
             name = prefix + child.name
             if child.is_dir():
@@ -93,7 +98,8 @@ def run(args, init, command):
     init(path, args.agents)
     title = game_title(os.path.basename(path))
     say(f"Made {title} in {directory}: every controller on the couch is a little blob that hops.")
-    say("It's built for the console already, so it plays right away. Edit src/main.c and save to change it.")
+    say(f"It's built for the console already, so {command} dev plays it on your TV right away;")
+    say("python3 build.py --desktop plays it on this computer. Edit src/main.c and save to change it.")
     say("\nNext:")
     if os.path.realpath(path) != os.path.realpath("."):
         say(f"  cd {shell_word(directory)}")

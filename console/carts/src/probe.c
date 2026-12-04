@@ -19,9 +19,9 @@
  *
  * A pad's number is its slot: the order SDL opened the pads in, a new pad
  * taking the lowest free number. The buttons are the BTN_ bits below (A is
- * 0x0001). The keyboard is pad 0 too, with the dev console's keys: arrows
- * or WASD, Z or Space A, X or Shift B, C X, V Y, Q L, E R, Enter Start,
- * Backspace Select.
+ * 0x0001). A keyboard plugged into the TV is pad 0 too: arrows or WASD,
+ * Z or Space A, X or Shift B, C X, V Y, Q L, E R, Enter Start, Backspace
+ * Select.
  *
  * Frame N is the frame the shim reports as "F N" once it's presented, so
  * an edge's frame compares with the heartbeat's.

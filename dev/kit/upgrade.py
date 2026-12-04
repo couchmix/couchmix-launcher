@@ -62,6 +62,8 @@ def upgrade(app):
         if "sha256:" + checksum.hexdigest() != digest:
             raise ValueError(f"SHA-256 mismatch for {tag} {name}")
         if name == installer:
+            # The installer also regenerates shell completions from the new
+            # kit (completion --install), so removed commands drop out.
             if os.name == "nt":
                 powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
                 command = [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", staged]

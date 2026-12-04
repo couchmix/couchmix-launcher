@@ -7,9 +7,9 @@ Wi-Fi, and the first-time setup's four steps, in light and dark.
 Against the fake library supervisor's design seed, couchmix-bt's fake, and
 the real couchmix-system with the sim's pretend nmcli
 (system/sim/fake_nmcli.py) in place of NetworkManager. Needs PySide6: in
-the sim, from the repo root,
+the launcher test image (console/sim/Dockerfile.launcher), from the repo root,
 
-  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_network_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher couchmix-sim-launcher python3 -m unittest -v tests.test_network_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -47,7 +47,7 @@ class NetSystem(System if qt else object):
     the pretend nmcli's world, and the setup's marker in tmp. With radio
     (the Wi-Fi country), iw and the country's root helper
     are fake_iw's, over a cmdline.txt in tmp with no country, and the
-    countries tzdata's (the sim image has it)."""
+    countries tzdata's (the launcher test image has it)."""
 
     def __init__(self, tmp, sup_sock, world, setup=False, radio=None, outs=None, **more):
         self.nm = fake_nmcli.Fake(world)

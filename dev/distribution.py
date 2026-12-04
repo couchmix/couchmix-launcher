@@ -21,8 +21,8 @@ from cli_common import acquire_file_lock
 
 
 def register(sub, common, here):
-    serve = sub.add_parser("serve", parents=[common], help="serve the game catalog and content packs on a sim or paired TV")
-    serve.add_argument("--bind", metavar="IP", help="publisher IPv4 address (default: guest loopback for sim, routed LAN address for TV)")
+    serve = sub.add_parser("serve", parents=[common], help="serve the game catalog and content packs to your paired TV")
+    serve.add_argument("--bind", metavar="IP", help="publisher IPv4 address (default: the address on the route to the paired TV)")
     serve.add_argument("--port", type=int, default=8940, help="HTTP port (default: 8940)")
     publish = sub.add_parser("publish", parents=[here], help="publish a game release and its stable catalog to GitHub")
     publish.add_argument("--repo", metavar="OWNER/REPO", help="GitHub repository (default: this checkout's repository)")
@@ -182,8 +182,8 @@ def _qr(url):
     return "\n".join(rows)
 
 
-def _serve(args, project, root, lan_grant, lan_token, sim=None):
-    if (lan_grant is None and sim is None) != (lan_token is None):
+def _serve(args, project, root, lan_grant, lan_token):
+    if (lan_grant is None) != (lan_token is None):
         raise ValueError("a console LAN grant needs its project token")
     output = root
     if lan_token is not None:
@@ -195,19 +195,6 @@ def _serve(args, project, root, lan_grant, lan_token, sim=None):
         _, obj = _build(project)
         _stage(project, output, obj, int(obj.get("release") or 1))
     catalog = _catalog(None, project.name + ".cmx.json", obj.get("name") or project.name)
-    if sim is not None:
-        import lan_serve
-        (output / "catalog.json").write_bytes(_catalog_bytes(catalog, "http://127.0.0.1/catalog.json"))
-        if sim.name == "console":
-            sim.ready()
-        else:
-            sim.ready(auto_start=True, open_browser=True)
-        with lan_serve.sim_server(sim, output, lan_token, args.port) as (url, proc):
-            print(_qr(url))
-            print(url, flush=True)
-            proc.wait()
-            raise ValueError("simulator publisher session disconnected")
-
     address = args.bind or _lan_address()
     class Handler(http.server.SimpleHTTPRequestHandler):
         def list_directory(self, path):
@@ -586,7 +573,7 @@ def _publish(args, project):
     print(repo)
 
 
-def run(args, project, lan_grant=None, lan_token=None, sim=None):
+def run(args, project, lan_grant=None, lan_token=None):
     from runner import manifest
     try:
         if not project:
@@ -597,7 +584,7 @@ def run(args, project, lan_grant=None, lan_token=None, sim=None):
             if not 0 <= args.port <= 65535:
                 raise ValueError("--port must be in the range 0 to 65535")
             with tempfile.TemporaryDirectory(prefix="couchmix-dist-") as tmp:
-                _serve(args, project, Path(tmp), lan_grant, lan_token, sim)
+                _serve(args, project, Path(tmp), lan_grant, lan_token)
         return 0
     except (OSError, ValueError, manifest.Refused, zipfile.BadZipFile) as e:
         message = "".join(c if c.isprintable() or c == "\n" else "?" for c in str(e))

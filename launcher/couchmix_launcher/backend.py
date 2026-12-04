@@ -15,12 +15,11 @@ keyboard and clipboard, and asking the supervisor to hand the focus back
 to a game after a restart.
 """
 
-import os
 import time
 import traceback
 
-from PySide6.QtCore import (QAbstractListModel, QByteArray, QFileSystemWatcher, QModelIndex, QObject,
-                            QTimer, Qt, Property, Signal, Slot)
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, QTimer,
+                            Qt, Property, Signal, Slot)
 from PySide6.QtGui import QGuiApplication
 
 from . import osk
@@ -134,7 +133,6 @@ class Backend(QObject):
 
     lookChanged = Signal()
     frozenChanged = Signal()
-    viewerActiveChanged = Signal()
     themeChanged, theme = view_property("theme", "QVariantMap")
     screenChanged, screen = view_property("screen", str)
     homeChanged, home = view_property("home", "QVariantMap")
@@ -270,25 +268,14 @@ class Backend(QObject):
                                  self.wrap(lambda m: self.console.on_system(m)),
                                  self.wrap(lambda: self.console.on_system_up()),
                                  self.wrap(lambda: self.console.on_system_down()), parent=self)
-        self.viewer_active_path = getattr(args, "viewer_active", None)
         self.console = LauncherMenus(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
-                               place_path=args.state, boot_path=args.boot_mark,
-                               sim_activity=bool(self.viewer_active_path))
+                               place_path=args.state, boot_path=args.boot_mark)
         # The power button is watched from the first frame on (on_first_frame):
         # its scan, systemd-inhibit and python3-evdev's import are 0.15 s of a
         # cold start at boot, and nothing can show a press before then anyway.
         self.power = None
         self.power_wanted = power
         self.closed = False
-        self.viewer_watcher = None
-        if self.viewer_active_path:
-            parent = os.path.dirname(os.path.abspath(self.viewer_active_path))
-            os.makedirs(parent, exist_ok=True)
-            self.viewer_active_ = os.path.exists(self.viewer_active_path)
-            self.viewer_watcher = QFileSystemWatcher([parent], self)
-            self.viewer_watcher.directoryChanged.connect(self.on_viewer_changed)
-        else:
-            self.viewer_active_ = True
         self.push()  # QML reads every view as it loads
 
     # ── plumbing ──
@@ -501,17 +488,7 @@ class Backend(QObject):
     # ── properties and slots for QML ──
     look = Property(str, lambda self: self.look_, notify=lookChanged)
     frozen = Property(bool, lambda self: self.frozen_, notify=frozenChanged)
-    viewerActive = Property(bool, lambda self: self.viewer_active_, notify=viewerActiveChanged)
     allTiles = Property(QObject, lambda self: self.all_, constant=True)
-
-    def on_viewer_changed(self, _path=None):
-        if self.closed or not self.viewer_active_path:
-            return
-        active = os.path.exists(self.viewer_active_path)
-        if active != self.viewer_active_:
-            self.viewer_active_ = active
-            self.log("viewer_active", active=active)
-            self.viewerActiveChanged.emit()
 
     @staticmethod
     def _serialize_layout(layout):
@@ -709,11 +686,6 @@ class Backend(QObject):
         if self.power is not None:
             self.power.close()
             self.power = None
-        if self.viewer_watcher is not None:
-            dirs = self.viewer_watcher.directories()
-            if dirs:
-                self.viewer_watcher.removePaths(dirs)
-            self.viewer_watcher = None
         for s in (self.sup, self.inp, self.bt, self.system):
             s.close()
         for t in (self.launch_timer, self.freeze_timer, self.nudge_timer, self.sleep_fade, self.toast_timer):

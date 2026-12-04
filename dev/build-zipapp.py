@@ -11,7 +11,7 @@ from kit_source import DEFAULT_REPOSITORY, repository_name
 DEV = Path(__file__).resolve().parent
 
 
-def build(output, version="development", repository=DEFAULT_REPOSITORY, image_pin=None):
+def build(output, version="development", repository=DEFAULT_REPOSITORY):
     repository = repository_name(repository)
     files = {"__main__.py": DEV / "couchmix-dev",
              "couchmix_qr.py": DEV.parent / "launcher/couchmix_launcher/qr.py"}
@@ -19,23 +19,22 @@ def build(output, version="development", repository=DEFAULT_REPOSITORY, image_pi
                              ("library", ("__init__.py", "catalog.py", "dev_publisher.py", "urls.py", "validate.py"))):
         for name in modules:
             files[f"{package}/{name}"] = DEV.parent / "console" / package / name
-    for name in ("guest_agent.py", "cli_common.py", "simulator.py", "distribution.py", "terminal_ui.py",
-                 "msb_host.py", "lan_serve.py", "viewer_events.py", "watcher.py", "build_tasks.py",
-                 "project_files.py"):
+    for name in ("guest_agent.py", "cli_common.py", "distribution.py", "terminal_ui.py", "lan_serve.py",
+                 "watcher.py", "build_tasks.py", "project_files.py"):
         files[name] = DEV / name
     for source in (DEV / "kit").iterdir():
         if source.suffix in (".py", ".json"):
             files["kit/" + source.name] = source
-    # couchmix new's starter project, with its prebuilt cart.
+    # couchmix new's starter project, with its prebuilt cart (not what
+    # build.py --desktop left in build/).
     for source in (DEV / "kit/starter").rglob("*"):
-        if source.is_file() and "__pycache__" not in source.parts and source.name != ".DS_Store":
+        if (source.is_file() and "__pycache__" not in source.parts and source.name != ".DS_Store"
+                and source.relative_to(DEV / "kit/starter").parts[0] != "build"):
             files["kit/" + source.relative_to(DEV / "kit").as_posix()] = source
 
     contents = {name: path.read_bytes() for name, path in files.items()}
     contents["kit/version.txt"] = version.encode("ascii")
     contents["kit/repository.txt"] = repository.encode("ascii")
-    if image_pin:
-        contents["kit/dev-console.json"] = image_pin.encode("utf-8")
 
     # Fixed ZIP metadata and stored entries make retries independent of the
     # checkout's mtimes, permissions, filesystem order and zlib version.
@@ -55,6 +54,5 @@ if __name__ == "__main__":
     parser.add_argument("-o", "--output", type=Path, default=Path("couchmix.pyz"))
     parser.add_argument("--version", default="development", help="version string embedded in the CLI")
     parser.add_argument("--repository", default=DEFAULT_REPOSITORY, help="GitHub OWNER/REPO for upgrades")
-    parser.add_argument("--image-pin", help="release metadata produced by build-release.py")
     args = parser.parse_args()
-    build(args.output, args.version, args.repository, args.image_pin)
+    build(args.output, args.version, args.repository)

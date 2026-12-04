@@ -33,9 +33,8 @@ class PowerShellCompletion(unittest.TestCase):
                 {"consoles": {"010203040506": {"name": "Player's テレビ"}}}), encoding="utf-8")
 
             expected = {
-                "couchmix --target sim ch": "check",
+                "couchmix --console 010203040506 ch": "check",
                 "couchmix check --boa": "--board",
-                "couchmix --target=c": "--target=console",
                 "couchmix completion po": "powershell",
                 "couchmix use Play": "'Player''s テレビ'",
                 "couchmix --console='Play": "'--console=Player''s テレビ'",

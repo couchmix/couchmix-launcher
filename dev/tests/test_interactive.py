@@ -1,6 +1,7 @@
 """Exercise the hardware development loop on a pseudo-terminal and local console fixtures."""
 import argparse
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,6 @@ import sys
 import tempfile
 import time
 import unittest
-import webbrowser
 from unittest.mock import Mock, patch
 
 from test_find import ID
@@ -29,7 +29,7 @@ def drive():
                 "addrs": ["127.0.0.1"], "next": "pair"}
     other = dict(selected, id="aabbccddeeff", name="Other TV")
     cli.discover = lambda **kwargs: ([other, selected], [], cli.new_report())
-    cli.port_open = lambda addr, port: addr == "127.0.0.1"
+    cli.port_open = lambda addr, port=22: addr == "127.0.0.1"
     target = HereWithSup(home)
     def transport(self, script, *args):
         if script == cli.CAPTURE:
@@ -39,22 +39,8 @@ def drive():
     cli.PinnedConsole.python = transport
     # The offline supervisor has no real game PID. Never signal a host process.
     cli.check_runtime = lambda *args: (_ for _ in ()).throw(AssertionError("invalid fixture must fail static audit"))
-    local = HereWithSup(str(Path(home).parent / "sim"))
-    cli.Sim.preflight = lambda self, mode: "fixture"
-    def boot(self, mode=None, *, progress=None, image=None):
-        if not (Path(home).parent / "allow-sim").exists():
-            raise cli.Fail("local simulator installation declined")
-    cli.Sim.up = boot
-    cli.Sim.python = lambda self, *args: local.python(*args)
     cli.POLL = .04
-    def open_viewer(url, *, new, autoraise):
-        assert new == 0 and autoraise
-        (Path(home).parent / "opened-url").write_text(url)
-        return True
-    with patch.object(cli, "mac_tv_window", return_value=False), patch.object(cli, "viewer_post"), \
-            patch.object(webbrowser, "get", return_value=argparse.Namespace(open=open_viewer)), \
-            patch.object(webbrowser, "open", side_effect=open_viewer):
-        return cli.main(["dev", "--target", sys.argv[2], "--no-open"])
+    return cli.main(["dev"])
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("ssh-keygen"), "needs a POSIX PTY and OpenSSH")
@@ -95,13 +81,6 @@ while not (state / "finish").exists():
             resources.callback(tv.close)
             supervisor = FakeSupervisor(str(home))
             resources.callback(supervisor.close)
-            sim_home = root / "sim"
-            (sim_home / "couchmix/carts").mkdir(parents=True)
-            sim_log = sim_home / "couchmix/results/runs/1-demo.log"
-            sim_log.parent.mkdir(parents=True)
-            sim_log.write_text("log from the simulator\n")
-            simulated = FakeSupervisor(str(sim_home))
-            resources.callback(simulated.close)
             master, slave = pty.openpty()
             resources.callback(os.close, slave)
             resources.callback(os.close, master)
@@ -109,11 +88,11 @@ while not (state / "finish").exists():
             before = termios.tcgetattr(slave)
             env = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(root / "settings"),
                        TEST_TV_HOME=str(home), TEST_PAIR_PORT=str(tv.port), COUCHMIX_CONSOLE="",
-                       TERM="xterm", NO_COLOR="", COUCHMIX_DEV_PORT="5977")
-            def start(target):
-                return subprocess.Popen([sys.executable, __file__, "--drive", target], cwd=project, env=env,
+                       TERM="xterm", NO_COLOR="")
+            def start():
+                return subprocess.Popen([sys.executable, __file__, "--drive"], cwd=project, env=env,
                                         stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
-            proc = start("console")
+            proc = start()
             def stop():
                 if proc.poll() is None:
                     proc.send_signal(signal.SIGINT)
@@ -166,8 +145,6 @@ while not (state / "finish").exists():
             wait(lambda: "home" in supervisor.cmds)
             key(b"c")
             wait(lambda: b"Check failed:" in data)
-            key(b"t")
-            wait(lambda: b"local simulator" in data)
             # No compositor exists in this fixture. A failed action must return
             # to the loop, allowing a subsequent rebuild or another hotkey.
             key(b"p")
@@ -181,81 +158,51 @@ while not (state / "finish").exists():
                 print("last remote log", file=stream)
             wait(lambda: b"last remote log" in data)
             self.assertEqual(count, len(builds.read_text().splitlines()))
-            (root / "allow-sim").touch()
-            key(b"t")
-            wait(lambda: simulated.played == [b"second version"] and b"log from the simulator" in data)
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
             wait(lambda: b"\x1b[1;28r" in data and b"\x1b[30;1H\x1b[2K\x1b[2mq quit" in data)
-            self.assertRegex(bytes(data), rb"\x1b\[29;1H\x1b\[2K[^\r\n\x1b]*http://127\.0\.0\.1:5977/"
+            self.assertRegex(bytes(data), rb"\x1b\[29;1H\x1b\[2K[^\r\n\x1b]*"
                                           rb"\x1b\[30;1H\x1b\[2K\x1b\[2mq quit[^\r\n\x1b]*c check\x1b\[0m")
-            self.assertFalse((root / "opened-url").exists())
-            key(b"o")
-            opened = root / "opened-url"
-            wait(lambda: opened.is_file() and opened.read_text() == "http://127.0.0.1:5977/")
+            self.assertNotIn(b"t target", data)
             (root / "bad-build").touch()
             key(b"r")
             wait(lambda: b"test compiler error" in data and b"(exit 1)\x1b[0m" in data)
             self.assertRegex(bytes(data), rb"\x1b\[31m\d\d:\d\d:\d\d the build failed")
             (root / "bad-build").unlink()
-            before_return = len(supervisor.played)
-            key(b"t")
-            wait(lambda: len(supervisor.played) > before_return)
-            self.assertEqual(simulated.state, "idle")
-            with (runs / "1-demo.log").open("a") as stream:
-                print("returned to TV", file=stream)
-            wait(lambda: b"returned to TV" in data)
-            self.assertEqual(len(tv.added), 1, "return to the same pinned TV without pairing it again")
-            key(b"t")
-            wait(lambda: len(simulated.played) == 2 and data.count(b"devgame.cmx launched on the sim") == 2)
+            played = len(supervisor.played)
+            key(b"s")
+            wait(lambda: len(supervisor.played) > played)
             proc.send_signal(signal.SIGINT)
             self.assertEqual(proc.wait(timeout=8), 130)
-            self.assertEqual(simulated.state, "idle")
-            self.assertEqual((Path(simulated.saves) / "dev-devgame/counter").read_bytes(), b"saved by run 2")
             self.assertEqual(termios.tcgetattr(slave), before)
 
-            # Quit with a compiler in flight while the previous cart is still
-            # running. q should cancel that build and persist the game's save.
-            proc = start("sim")
-            wait(lambda: len(simulated.played) == 3)
+            # The paired TV is the default now: no pairing. Quit with a
+            # compiler in flight while the previous cart is still running.
+            # q should cancel that build.
+            proc = start()
+            wait(lambda: len(supervisor.played) == played + 2)
+            self.assertEqual(len(tv.added), 1, "the same pinned TV, without pairing it again")
             (root / "finish").unlink()
             count = len(builds.read_text().splitlines())
             key(b"r")
             wait(lambda: len(builds.read_text().splitlines()) > count)
             key(b"q")
             self.assertEqual(proc.wait(timeout=8), 0)
-            self.assertEqual(simulated.state, "idle")
-            self.assertEqual((Path(simulated.saves) / "dev-devgame/counter").read_bytes(), b"saved by run 3")
             self.assertEqual(termios.tcgetattr(slave), before)
 
-            # The guest accepts launch but its first-frame event never
+            # The console accepts launch but its first-frame event never
             # arrives. Quit during Agent.wait instead of waiting 25 seconds.
             (root / "finish").touch()
-            broadcast = simulated.broadcast
+            broadcast = supervisor.broadcast
             def omit_first_frame(msg):
                 if msg.get("state") != "running":
                     broadcast(msg)
-            with patch.object(simulated, "broadcast", side_effect=omit_first_frame):
-                proc = start("sim")
-                wait(lambda: simulated.state == "running")
+            with patch.object(supervisor, "broadcast", side_effect=omit_first_frame):
+                played = len(supervisor.played)
+                proc = start()
+                wait(lambda: len(supervisor.played) > played and supervisor.state == "running")
                 key(b"xxxxxxxxrrrrssssq")
                 self.assertEqual(proc.wait(timeout=8), 0)
-            self.assertEqual(simulated.state, "idle")
-            self.assertEqual((Path(simulated.saves) / "dev-devgame/counter").read_bytes(), b"saved by run 4")
             self.assertEqual(termios.tcgetattr(slave), before)
-
-    def test_q_reports_failed_cleanup_and_ctrl_c_preserves_interrupt(self):
-        cli = load_tool()
-        sim = Mock(spec=cli.Sim)
-        sim.record.return_value = ("stopped", {})
-        with patch.object(cli, "Agent"), patch.object(cli, "finish_dev_sim", side_effect=cli.Fail("save timeout")), \
-                patch.object(cli, "say") as say:
-            with self.assertRaisesRegex(cli.Fail, "save timeout.*already stopped"), \
-                    cli.dev_agent(argparse.Namespace(), sim, Mock()):
-                raise cli.DevQuit()
-            say.assert_not_called()
-            with self.assertRaises(KeyboardInterrupt), cli.dev_agent(argparse.Namespace(), sim, Mock()):
-                raise KeyboardInterrupt()
-            self.assertIn("save timeout", say.call_args.args[0])
 
     def test_quit_during_blocked_upload_closes_partial_transport(self):
         cli = load_tool()
@@ -283,56 +230,6 @@ while not (state / "finish").exists():
                 self.assertTrue((Path(tmp) / "couchmix" / stage).exists())
             self.assertFalse((Path(tmp) / "couchmix" / stage).exists())
 
-    def test_remote_dev_retains_sim_on_connect_and_reconnect(self):
-        cli = load_tool()
-        class Remote(HereWithSup, cli.Console):
-            pass
-
-        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(FakeSupervisor(tmp)) as supervisor:
-            keys = Path(tmp) / "couchmix/.viewer-keys"
-            keys.parent.mkdir()
-            remote = Remote(tmp)
-            for paired, viewer, should_retain in ((True, False, True), (False, True, True), (False, False, False)):
-                with self.subTest(paired=paired, viewer=viewer), patch.object(
-                        supervisor, "handle", wraps=supervisor.handle) as handle:
-                    remote.is_sim = paired
-                    if viewer:
-                        keys.touch()
-                    else:
-                        keys.unlink(missing_ok=True)
-                    with cli.dev_agent(argparse.Namespace(), remote, Mock()) as agent:
-                        agent.p.kill()
-                        agent.reader.join(2)
-                        agent.ensure()
-                    requests = [call.args[1] for call in handle.call_args_list]
-                    self.assertEqual(requests, [{"cmd": "status", "retain_sim": True}] * (2 if should_retain else 0))
-
-    def test_background_agent_request_waits_for_upload(self):
-        from concurrent.futures import ThreadPoolExecutor
-        import threading
-        cli = load_tool()
-        reading, resume = threading.Event(), threading.Event()
-        data = b"cart" * 4096
-        class StalledCart:
-            def read(self, size):
-                reading.set()
-                if not resume.wait(3):
-                    raise TimeoutError("fixture upload stalled")
-                return data
-
-        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(cli.Agent(Here(tmp))) as agent, \
-                ThreadPoolExecutor(1) as pool:
-            def poll_viewer():
-                self.assertTrue(reading.wait(2))
-                resume.set()
-                return cli.agent_viewer_post(agent, "/_dev/reload", {}, "test")
-            post = pool.submit(poll_viewer)
-            agent.poll_keys = lambda: self.assertIs(threading.current_thread(), threading.main_thread())
-            self.assertTrue(agent.op("put", data=StalledCart(), path="carts/demo.cmx",
-                                     size=len(data), reserve=0)["ok"])
-            self.assertIsNone(post.result(timeout=3))
-            self.assertEqual((Path(tmp) / "couchmix/carts/demo.cmx").read_bytes(), data)
-
     def test_queued_request_cannot_cross_an_abandoned_upload_and_reconnect(self):
         from concurrent.futures import ThreadPoolExecutor
         import io
@@ -342,20 +239,20 @@ while not (state / "finish").exists():
         lock = threading.Lock()
         class WriterLock:
             def __enter__(self):
-                if threading.current_thread().name.startswith("viewer"):
+                if threading.current_thread().name.startswith("background"):
                     queued.set()
                     if not release.wait(4):
-                        raise AssertionError("viewer did not resume")
+                        raise AssertionError("background request did not resume")
                 if not lock.acquire(timeout=2):
                     raise AssertionError("upload worker tried to acquire its parent's writer lock")
             def __exit__(self, *args):
                 lock.release()
 
         with tempfile.TemporaryDirectory() as tmp, contextlib.closing(cli.Agent(Here(tmp))) as agent, \
-                ThreadPoolExecutor(1, thread_name_prefix="viewer") as pool:
+                ThreadPoolExecutor(1, thread_name_prefix="background") as pool:
             previous = agent.p
             agent.wlock = WriterLock()
-            queued_reply = pool.submit(agent.op, "hello", interactive=False)
+            queued_reply = pool.submit(agent.op, "hello")
             try:
                 self.assertTrue(queued.wait(2))
                 agent.poll_keys = lambda: None
@@ -376,132 +273,15 @@ while not (state / "finish").exists():
             self.assertTrue(agent.op("hello")["ok"])
             self.assertFalse(agent.replies)
 
-    def test_background_requests_wait_for_reconnect_hello_and_retention(self):
-        from concurrent.futures import ThreadPoolExecutor
-        import threading
-        cli = load_tool()
-        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(cli.Agent(Here(tmp))) as agent, \
-                ThreadPoolExecutor(1) as pool:
-            agent.retain_sim = True
-            agent.abandon()
-            hello, retained = threading.Event(), threading.Event()
-            allow_hello, allow_retain = threading.Event(), threading.Event()
-            op = agent.op
-            def pause_hello(name, **kw):
-                hello.set()
-                self.assertTrue(allow_hello.wait(3))
-                return op(name, **kw)
-            def pause_retain(cmd, *, retain_sim):
-                self.assertEqual((cmd, retain_sim), ("status", True))
-                retained.set()
-                self.assertTrue(allow_retain.wait(3))
-            with patch.object(agent, "op", pause_hello), patch.object(agent, "sup", pause_retain):
-                reconnect = pool.submit(agent.ensure)
-                try:
-                    self.assertTrue(hello.wait(2))
-                    with self.assertRaisesRegex(cli.Fail, "connecting"):
-                        op("hello", interactive=False)
-                    allow_hello.set()
-                    self.assertTrue(retained.wait(2))
-                    with self.assertRaisesRegex(cli.Fail, "connecting"):
-                        op("hello", interactive=False)
-                finally:
-                    allow_hello.set()
-                    allow_retain.set()
-                reconnect.result(timeout=3)
-            self.assertTrue(op("hello", interactive=False)["ok"])
-
     def test_cancel_stalled_dev_screenshot_removes_partial_file(self):
         cli = load_tool()
         cli.dev_modules()
         with tempfile.TemporaryDirectory() as tmp:
-            target = Mock(spec=cli.Sim)
+            target = Mock(spec=cli.Console)
             target.python.return_value = [sys.executable, "-c", "import time; time.sleep(30)"]
             with self.assertRaises(cli.DevQuit):
                 cli.capture_frame(target, Path(tmp) / "frame.png", tick=Mock(side_effect=cli.DevQuit()))
-            target.ready.assert_not_called()
             self.assertEqual(list(Path(tmp).iterdir()), [])
-
-    def test_exit_before_first_launch_reports_sim_state_without_quitting_another_cart(self):
-        cli = load_tool()
-        sim = Mock(spec=cli.Sim)
-        session = "a" * 32
-        for accepted, state, message in ((True, "idle", "down --target sim"),
-                                         (True, "running", "in use"),
-                                         (False, "idle", "in use")):
-            with self.subTest(accepted=accepted, state=state), patch.object(cli, "Agent") as make_agent, \
-                    patch.object(cli, "say") as say:
-                cleanup = make_agent.return_value
-                cleanup.sup.return_value = {"ok": True, "accepted": accepted, "state": state}
-                cli.finish_dev_sim(argparse.Namespace(idle_timeout=0), sim, Mock(),
-                                   Mock(dev_launch_attempted=False, dev_session=session))
-                cleanup.sup.assert_called_once_with("sim_idle_stop", dev_session=session, seconds=0, keep_running=True)
-                self.assertIn(message, say.call_args.args[0])
-                sim.down.assert_not_called()
-
-    def test_ephemeral_down_after_session_exits(self):
-        cli = load_tool()
-        sim = Mock(spec=cli.Sim)
-        sim.lifecycle.return_value = contextlib.nullcontext()
-        for delay, ephemeral, accepted in [(None, True, True), (None, True, False),
-                                           (None, False, True), (15, False, True)]:
-            with self.subTest(delay=delay, ephemeral=ephemeral, accepted=accepted):
-                sim.reset_mock()
-                with patch.object(cli, "Agent") as make_agent:
-                    make_agent.return_value.sup.side_effect = [
-                        {"ok": True}, {"ok": True, "accepted": accepted}]
-                    args = argparse.Namespace(idle_timeout=delay, ephemeral=ephemeral)
-                    with self.assertRaises(KeyboardInterrupt), cli.dev_agent(args, sim, Mock()):
-                        raise KeyboardInterrupt
-                self.assertEqual(sim.down.call_count, int(ephemeral and accepted))
-                self.assertEqual(make_agent.return_value.sup.call_args.kwargs["seconds"], 0 if ephemeral else (delay or 60) * 60)
-
-    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "terminal hangup is a POSIX signal")
-    def test_terminal_hangup_arms_default_idle_shutdown(self):
-        import errno
-        cli = load_tool()
-        sim = Mock(spec=cli.Sim)
-        original = signal.getsignal(signal.SIGHUP)
-        with patch.object(cli, "Agent") as make_agent, \
-                patch.object(cli, "say", side_effect=OSError(errno.EIO, "Input/output error")):
-            make_agent.return_value.sup.side_effect = [
-                {"ok": True}, {"ok": True, "accepted": True}]
-            def session(args):
-                with cli.dev_agent(args, sim, Mock()):
-                    signal.raise_signal(signal.SIGHUP)
-            with patch.object(cli, "cmd_dev", session), self.assertRaises(SystemExit) as stopped:
-                cli.main(["dev"])
-            self.assertEqual(stopped.exception.code, 130)
-            call = make_agent.return_value.sup.call_args
-            self.assertEqual(call.args, ("sim_idle_stop",))
-            self.assertEqual(call.kwargs["seconds"], 60 * 60)
-        self.assertEqual(signal.getsignal(signal.SIGHUP), original)
-
-    def test_env_idle_timeout_configures_dev_sim(self):
-        cli = load_tool()
-        sim = Mock(spec=cli.Sim)
-        sim.lifecycle.return_value = contextlib.nullcontext()
-        with patch.dict(os.environ, COUCHMIX_IDLE_TIMEOUT="15"), patch.object(cli, "Agent") as make_agent:
-            make_agent.return_value.sup.side_effect = [{"ok": True}, {"ok": True, "accepted": True}]
-            with self.assertRaises(KeyboardInterrupt), cli.dev_agent(argparse.Namespace(idle_timeout=None, ephemeral=False), sim, Mock()):
-                raise KeyboardInterrupt
-        self.assertEqual(make_agent.return_value.sup.call_args.kwargs["seconds"], 15 * 60)
-
-    def test_runtime_check_retains_simulator_before_build(self):
-        cli = load_tool()
-        sim = Mock(spec=cli.Sim)
-        project = Mock(build_cmd=True)
-        for static in (True, False):
-            with self.subTest(static=static), patch.object(cli, "find_project", return_value=project), \
-                    patch.object(cli, "make_target", return_value=sim) as resolve, patch.object(cli, "say"):
-                def build():
-                    self.assertEqual(sim.retain_if_running.called, not static)
-                    return False, "fixture build failed", 0
-                sim.reset_mock()
-                project.build.side_effect = build
-                self.assertEqual(cli.cmd_check(argparse.Namespace(static=static, json=True)), 1)
-                self.assertEqual(resolve.called, not static)
-                sim.ready.assert_not_called()
 
     def test_all_four_metrics_fit_the_hud(self):
         cli = load_tool()
@@ -536,46 +316,64 @@ time.sleep(30)
                           cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertTrue((root / "cancelled").exists())
 
-    def test_default_and_explicit_sim_do_not_probe_the_lan_unattended(self):
+    def test_nothing_paired_fails_unattended_without_probing_the_lan(self):
         # With nothing chosen and someone at the keyboard (or a card to pair
-        # by), couchmix dev looks around first: test_card has that. Unattended
-        # with no card, and with --target sim, it never does.
+        # by), couchmix dev looks around first: test_card has that.
+        # Unattended with no card, it fails at once.
         cli = load_tool()
         with tempfile.TemporaryDirectory() as config, \
-                patch("msb_host.sim_host_issue", return_value=None), \
                 patch.dict(os.environ, COUCHMIX_CONSOLE="", XDG_CONFIG_HOME=config), \
                 patch.object(sys, "stdin", Mock(isatty=lambda: False)), \
                 patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
-            for target_flag in (None, "sim"):
-                target = cli.dev_target(argparse.Namespace(target=target_flag, console=None), argparse.Namespace(cfg={}))
-                self.assertIsInstance(target, cli.Sim)
-        with tempfile.TemporaryDirectory() as config, \
-                patch("msb_host.sim_host_issue", return_value=None), \
-                patch.dict(os.environ, COUCHMIX_CONSOLE="", XDG_CONFIG_HOME=config), \
-                patch.object(sys, "stdin", Mock(isatty=lambda: True)), \
-                patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
-                patch.object(cli, "discover", return_value=([], [], cli.new_report())) as discover:
-            self.assertIsInstance(cli.dev_target(argparse.Namespace(target=None, console=None),
-                                                 argparse.Namespace(cfg={})), cli.Sim)
-            self.assertFalse(discover.call_args.kwargs["auto"], "a short look, no sweep")
+            for make in (lambda: cli.dev_target(argparse.Namespace(console=None), argparse.Namespace(cfg={})),
+                         lambda: cli.make_target(argparse.Namespace(console=None), {})):
+                with self.assertRaisesRegex(cli.Fail, "No Couchmix TV is paired.*prepare-card.*pair"):
+                    make()
 
-    def test_headless_viewer_leaves_foreground_browsers_alone(self):
+    def test_ctrl_c_while_choosing_a_tv_doesnt_say_the_game_runs(self):
         cli = load_tool()
-        url = "http://127.0.0.1:5977/"
-        with patch.object(sys, "platform", "linux"), patch.dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""):
-            for browser in (webbrowser.GenericBrowser("lynx"), webbrowser.Elinks("elinks")):
-                with self.subTest(browser=browser.name), patch.object(webbrowser, "get", return_value=browser), \
-                        patch.object(browser, "open") as launch:
-                    self.assertFalse(cli.open_viewer(url))
-                    launch.assert_not_called()
-            with patch.object(webbrowser, "get", side_effect=webbrowser.Error()):
-                self.assertFalse(cli.open_viewer(url))
-            browser = webbrowser.BackgroundBrowser("remote-viewer")
-            with patch.object(webbrowser, "get", return_value=browser), patch.object(browser, "open") as launch:
-                launch.return_value = True
-                self.assertTrue(cli.open_viewer(url))
-                launch.assert_called_once_with(url, new=0, autoraise=True)
+        with patch.object(cli, "find_project", return_value=None), \
+                patch.object(cli, "make_target", side_effect=KeyboardInterrupt), \
+                patch.object(cli, "say") as say, self.assertRaises(SystemExit) as stopped:
+            cli.main(["run", "--target", "console"])
+        self.assertEqual(stopped.exception.code, 130)
+        self.assertFalse(any("still running" in str(c.args[0]) for c in say.call_args_list), say.call_args_list)
+        # Once there is a TV, the game keeps running on it.
+        with patch.object(cli, "find_project", return_value=None), \
+                patch.object(cli, "make_target", return_value=Mock(name="tv")) as made, \
+                patch.object(cli, "cmd_run", side_effect=KeyboardInterrupt), \
+                patch.object(cli, "say") as say, self.assertRaises(SystemExit) as stopped:
+            made.return_value.name = "console Living room"
+            cli.main(["run"])
+        self.assertEqual(stopped.exception.code, 130)
+        self.assertIn("still running on the console Living room", say.call_args.args[0])
+
+    def test_target_sim_is_gone(self):
+        cli = load_tool()
+        with patch.object(cli, "say") as say, self.assertRaises(SystemExit) as stopped:
+            cli.main(["run", "--target", "sim"])
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn("the simulator was removed", say.call_args.args[0])
+        for gone in (["up"], ["down"], ["doctor"], ["dev", "--no-open"], ["dev", "--ephemeral"]):
+            with self.subTest(gone=gone), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as stopped:
+                cli.main(gone)
+            self.assertEqual(stopped.exception.code, 2)
+
+    def test_a_project_that_targets_the_sim_is_warned_about_once(self):
+        cli = load_tool()
+        entry = {"name": "Living room", "user": "couchmix", "addrs": ["192.168.1.10"], "port": 7979,
+                 "key": "/tmp/id_ed25519", "paired_at": 1}
+        store = {"default": ID, "consoles": {ID: entry}}
+        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), patch.object(cli, "load_consoles", return_value=store), \
+                patch.object(cli, "read_pins", return_value={ID: "ssh-ed25519 AAAA"}), \
+                patch.object(cli, "say") as say:
+            for _ in range(2):
+                target = cli.make_target(argparse.Namespace(console=None), {"target": "sim"})
+                self.assertEqual(target.id, ID)
+        self.assertEqual(say.call_count, 1)
+        self.assertIn('"target": "sim", which is ignored', say.call_args.args[0])
 
     def test_paired_default_console_skips_lan_discovery(self):
         cli = load_tool()
@@ -586,79 +384,9 @@ time.sleep(30)
                 patch.object(cli, "load_consoles", return_value=store), \
                 patch.object(cli, "read_pins", return_value={ID: "ssh-ed25519 AAAA"}), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
-            target = cli.dev_target(argparse.Namespace(target=None, console=None), argparse.Namespace(cfg={}))
+            target = cli.dev_target(argparse.Namespace(console=None), argparse.Namespace(cfg={}))
             self.assertIsInstance(target, cli.PinnedConsole)
             self.assertEqual(target.id, ID)
-
-    def test_t_hotkey_from_sim_discovers_console_on_demand(self):
-        cli = load_tool()
-        cli.dev_modules()
-        import terminal_ui
-
-        class FakeAgent:
-            closed = False
-            def sup(self, cmd, **kwargs):
-                return {"ok": True, "accepted": True} if cmd == "sim_idle_stop" else {"ok": True}
-            def op(self, name, **kwargs): return {}
-            def mark(self): return 0
-            def close(self): pass
-
-        class FakeLogs:
-            proc = argparse.Namespace(poll=lambda: None)
-            def drain(self, fn): pass
-            def close(self): pass
-
-        class FakeTerminal:
-            tty = True
-            def __init__(self): self.keys = iter(["t"])
-            def __enter__(self): return self
-            def __exit__(self, *a): pass
-            def key(self): return next(self.keys, None)
-            def style(self, text, kind): return text
-            def hud(self, text, hotkeys, url): return True
-            def prompt(self): return contextlib.nullcontext()
-
-        class FakeWatcher:
-            def __enter__(self): return self
-            def __exit__(self, *a): pass
-            def changed(self): return False
-            def clear(self): pass
-            def mark_dirty(self): pass
-            def wait(self, timeout): pass
-
-        project = argparse.Namespace(name="demo", dir=".", cfg={}, build_cmd=None, created_outputs=None, scan=lambda captures: {},
-                                     build=Mock(return_value=(True, "", 0.0)))
-        args = argparse.Namespace(target=None, console=None, verbose=False, viewer_port=None, no_open=True)
-        discovered = {"id": ID, "name": "Living room", "port": 7979, "addrs": ["127.0.0.1"], "next": "ready"}
-        entry = {"name": "Living room", "user": "couchmix", "addrs": ["127.0.0.1"], "port": 7979,
-                 "key": "/tmp/id_ed25519", "paired_at": 1}
-        store_empty = {"default": None, "consoles": {}}
-        store_paired = {"default": ID, "consoles": {ID: entry}}
-        with tempfile.TemporaryDirectory() as config, patch("msb_host.sim_host_issue", return_value=None), \
-                patch.dict(os.environ, COUCHMIX_CONSOLE="", XDG_CONFIG_HOME=config), \
-                patch.object(cli, "load_consoles", return_value=store_empty), \
-                patch.object(cli, "discover", return_value=([], [], cli.new_report())):
-            sim = cli.dev_target(args, project)
-        self.assertIsInstance(sim, cli.Sim)
-        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
-                patch.object(cli, "load_consoles", side_effect=[store_empty, store_paired]), \
-                patch.object(cli, "read_pins", return_value={ID: "ssh-ed25519 AAAA"}), \
-                patch.object(cli, "discover", return_value=([discovered], [], cli.new_report())) as discover, \
-                patch.object(cli, "Agent", return_value=FakeAgent()), \
-                patch.object(cli, "report", return_value=0), \
-                patch.object(cli, "cycle", return_value=(True, "demo", False)), \
-                patch.object(cli, "project_watcher", return_value=FakeWatcher()), \
-                patch.object(cli, "prepare_dev_target") as prepare, \
-                patch.object(cli, "say"), \
-                patch.object(sim, "python", return_value=["true"]), \
-                patch.object(terminal_ui, "Terminal", return_value=FakeTerminal()), \
-                patch.object(terminal_ui, "LiveLog", return_value=FakeLogs()):
-            peer = cli.dev_session(args, project, sim, set())
-        self.assertEqual(project.build.call_args.kwargs["profile"], "dev")
-        discover.assert_called_once()
-        self.assertIsInstance(peer, cli.PinnedConsole)
-        self.assertEqual(peer.id, ID)
-        prepare.assert_called_once()
 
 
 if __name__ == "__main__":

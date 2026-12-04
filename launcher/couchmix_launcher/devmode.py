@@ -366,10 +366,6 @@ class DevModeScreen:
             v["line"] = OFF_LINE
         else:
             v["line"], v["command"] = READY_LINE, READY_COMMAND
-            if d.get("locked") == "sim":
-                v["command"] = "couchmix pair --console <simulator-host>"
-                if pair.get("port") and pair["port"] != 7979:
-                    v["command"] += f" --port {pair['port']}"
             v["rows"] = self.dev_rows()
         if err and st in ("off", "on"):
             v["note"], v["tone"] = ERRORS.get(err, ERRORS["failed"]), "bad"
@@ -384,11 +380,9 @@ class DevModeScreen:
         d = self.dev
         up = d.get("ssh") in ("active", None)
         rows = []
-        sim = d.get("locked") == "sim"
         if d.get("locked"):
-            detail = "On (simulator LAN)" if sim else "On, set up by setup.sh"
-            rows.append({"label": "Developer mode", "detail": detail, "tone": ""})
-        ssh = "Ready" if sim else f"{d['user']}@{self.dev_ssh_host()}"
+            rows.append({"label": "Developer mode", "detail": "On, set up by setup.sh", "tone": ""})
+        ssh = f"{d['user']}@{self.dev_ssh_host()}"
         rows += [{"label": "SSH", "detail": ssh if up else "Not running",
                   "tone": "" if up else "coral"},
                  {"label": "Keys", "detail": str(d["keys"]) if d.get("keys") else "None yet",

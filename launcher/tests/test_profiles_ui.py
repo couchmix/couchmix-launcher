@@ -6,9 +6,9 @@ a switch with a game suspended, in light and dark. Against the fake
 library supervisor's design seed and its profiles.
 
 With one profile nothing asks who's playing. Needs PySide6: in
-the sim, from the repo root,
+the launcher test image (console/sim/Dockerfile.launcher), from the repo root,
 
-  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_profiles_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher couchmix-sim-launcher python3 -m unittest -v tests.test_profiles_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """

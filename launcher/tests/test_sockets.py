@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """LineSocket (couchmix_launcher/sockets.py) against a real Unix socket, on
-Qt's event loop. Needs PySide6, so it runs in the sim image:
+Qt's event loop. Needs PySide6, so it runs in the launcher test image
+(console/sim/Dockerfile.launcher):
 
   python3 -m unittest tests.test_sockets      (from launcher/)
 """
@@ -25,7 +26,7 @@ except ImportError:
     LineSocket = None
 
 
-@unittest.skipIf(LineSocket is None, "needs PySide6 (run it in the sim image)")
+@unittest.skipIf(LineSocket is None, "needs PySide6 (run it in the launcher test image)")
 class LineSocketTest(unittest.TestCase):
     def setUp(self):
         self.app = QCoreApplication.instance() or QCoreApplication([])

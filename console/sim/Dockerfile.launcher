@@ -1,0 +1,22 @@
+# The sim image plus the launcher's Qt runtime (launcher/packages.txt:
+# PySide6 and the Qt Quick modules, from Debian trixie as on the console),
+# for the launcher's Qt and QML tests. The tests use Qt's offscreen
+# platform; the repo is mounted, not copied. From the repo root:
+#
+#   docker build -t couchmix-sim -f console/sim/Dockerfile console
+#   docker build -t couchmix-sim-launcher -f console/sim/Dockerfile.launcher launcher
+#   docker run --rm -v "$PWD":/repo:ro -w /repo -e PYTHONPATH=launcher:console \
+#     couchmix-sim-launcher python3 -m unittest discover -s launcher/tests
+#
+# Build both for the same platform (sim/Dockerfile's --platform linux/arm64,
+# or the host's own).
+
+ARG BASE=couchmix-sim
+FROM ${BASE}
+USER root
+COPY packages.txt /tmp/couchmix-launcher-packages.txt
+RUN apt-get update \
+    && grep -E '^[a-z0-9]' /tmp/couchmix-launcher-packages.txt \
+       | DEBIAN_FRONTEND=noninteractive xargs apt-get install -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* /tmp/couchmix-launcher-packages.txt
+USER couch

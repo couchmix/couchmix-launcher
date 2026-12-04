@@ -4,13 +4,16 @@ The kit's starter (kit/starter) is current: its prebuilt cart was built
 from the sources its .build-stamp names, and passes the cart audit. A new
 project plays with no compiler: its build says the cart is up to date and
 check --static passes with nothing on PATH, and only an edit to src/ asks
-for a way to build (a container engine here, faked). new refuses a
-directory that isn't empty, and works from the zipapp too.
+for a way to build (a container engine here, faked). build.py --desktop
+builds it for this computer with its compiler and SDL3 (faked) and plays
+it, or says what it needs. new refuses a directory that isn't empty, and
+works from the zipapp too, leaving out what --desktop built in the kit.
 """
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -54,6 +57,14 @@ class Starter(unittest.TestCase):
         source = (STARTER / "src/main.c").read_text()
         self.assertIn('"Edit src/main.c and save"', source)
         self.assertIn("SDL_EVENT_GAMEPAD_ADDED", source)
+        # A keyboard plays too: on a desktop, and on the TV.
+        self.assertIn("SDL_EVENT_KEY_DOWN", source)
+        for key in ("SPACE", "RETURN", "UP", "W", "A", "S", "D"):
+            self.assertIn(f"SDL_SCANCODE_{key}", source)
+
+    def test_it_promises_no_simulator(self):
+        for name in ("README.md", "build.py", "src/main.c"):
+            self.assertNotIn("simulator", (STARTER / name).read_text().lower(), name)
 
 
 class New(unittest.TestCase):
@@ -84,6 +95,8 @@ class New(unittest.TestCase):
         self.assertIn("\nNext:\n", r.stdout)
         self.assertIn("  cd 'Space Game'\n" if os.name != "nt" else '  cd "Space Game"\n', r.stdout)
         self.assertTrue(r.stdout.rstrip().endswith("couchmix-dev dev"))
+        self.assertIn("plays it on your TV", r.stdout)
+        self.assertIn("python3 build.py --desktop", r.stdout)
         self.assertEqual(json.loads((project / "couchmix-dev.json").read_text()),
                          {"name": "Space-Game", "build": "python3 build.py", "cart": "cart",
                           "watch": ["src/**/*"]})
@@ -156,6 +169,54 @@ class New(unittest.TestCase):
         r = subprocess.run([sys.executable, "build.py"], cwd=project, env=env, capture_output=True, text=True)
         self.assertIn("up to date", r.stdout)
 
+    def test_the_desktop_build_says_what_it_needs(self):
+        self.assertEqual(self.tool("new", "game").returncode, 0)
+        project = self.dir / "game"
+        cart = (project / "cart/bin/game").read_bytes()
+        r = subprocess.run([sys.executable, "build.py", "--desktop"], cwd=project, env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("a C compiler", r.stderr)
+        self.assertIn("SDL3", r.stderr)
+        self.assertIn("brew install sdl3", r.stderr)
+        self.assertEqual((project / "cart/bin/game").read_bytes(), cart)
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell scripts stand in for the compiler and pkg-config")
+    def test_the_desktop_build_plays_on_this_computer(self):
+        self.assertEqual(self.tool("new", "game").returncode, 0)
+        project = self.dir / "game"
+        cart = (project / "cart/bin/game").read_bytes()
+        stamp = (project / ".build-stamp").read_text()
+        log = self.dir / "cc.log"
+        # The "compiler" writes a program that says it played; pkg-config
+        # knows SDL3.
+        (self.bare / "cc").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            echo "$@" > {log}
+            while [ "$1" != -o ]; do shift; done
+            printf '#!/bin/sh\\necho played in "$PWD"\\nexit 3\\n' > "$2"
+            chmod +x "$2"
+            """))
+        (self.bare / "pkg-config").write_text('#!/bin/sh\n[ "$3" = sdl3 ] && echo -I/sdl3 -lSDL3\n')
+        for name in ("cc", "pkg-config"):
+            (self.bare / name).chmod(0o755)
+        main = project / "src/main.c"
+        main.write_text(main.read_text() + "\n/* more */\n")
+        env = dict(self.env, PATH=f"{self.bare}{os.pathsep}/bin{os.pathsep}/usr/bin")
+        r = subprocess.run([sys.executable, "build.py", "--desktop"], cwd=project, env=env,
+                           capture_output=True, text=True, timeout=60)
+        # The game's own exit status, after it played from the project.
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn(f"played in {project}\n", r.stdout)
+        args = log.read_text()
+        self.assertIn("-o build/desktop/game src/main.c -I/sdl3 -lSDL3 -lm", args)
+        self.assertNotIn("max-page-size", args)
+        self.assertTrue((project / "build/desktop/game").is_file())
+        # The cart is the console's, and stays as it was.
+        self.assertEqual((project / "cart/bin/game").read_bytes(), cart)
+        self.assertEqual((project / ".build-stamp").read_text(), stamp)
+        self.assertIn("/build/", (project / ".gitignore").read_text().splitlines())
+
     def test_only_a_new_or_empty_directory(self):
         (self.dir / "taken").mkdir()
         (self.dir / "taken/notes.txt").write_text("mine")
@@ -176,11 +237,22 @@ class New(unittest.TestCase):
         self.assertTrue((self.dir / "here/AGENTS.md").is_file())
 
     def test_from_the_zipapp(self):
+        # What build.py --desktop leaves when the kit's own starter is
+        # played: neither the zipapp nor a new game takes it.
+        leftover = STARTER / "build"
+        if not leftover.exists():
+            (leftover / "desktop").mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, leftover, ignore_errors=True)
+            (leftover / "desktop/game").write_text("a desktop build\n")
         app = self.dir / "couchmix.pyz"
         subprocess.run([sys.executable, str(DEV / "build-zipapp.py"), "-o", str(app)], check=True)
         with zipfile.ZipFile(app) as archive:
             self.assertIn("kit/starter/cart/bin/game", archive.namelist())
             self.assertFalse([n for n in archive.namelist() if n.startswith("kit/starter/") and "__pycache__" in n])
+            self.assertFalse([n for n in archive.namelist() if n.startswith("kit/starter/build/")])
+        r = self.tool("new", "checkout")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.dir / "checkout/build").exists())
         r = self.tool("new", "zipped", app=app)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.rstrip().endswith("couchmix dev"))

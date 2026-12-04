@@ -109,7 +109,8 @@ class Image:
 def shell_array(text, name, seen=()):
     if name in seen:
         raise SystemExit(f"recursive array {name} in console/pi/steps/packages.sh")
-    m = re.search(rf"^{name}=\((.*?)\)", text, re.S | re.M)
+    # A comment may hold a ")": it doesn't end the array.
+    m = re.search(rf"^{name}=\(((?:#[^\n]*|[^)#])*)\)", text, re.M)
     if not m:
         raise SystemExit(f"no {name} in console/pi/steps/packages.sh")
     words = []
@@ -405,6 +406,7 @@ def check_code(img):
         check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))
     r = img.run("sh", "-c", "command -v bwrap && python3 -c 'import seccomp'")
     check("the jail's bwrap and python3-seccomp", r.returncode == 0, r.stderr.strip()[-200:])
+    check("addr2line, for developer carts' crash backtraces", os.path.exists(img.p("/usr/bin/addr2line")))
     lsto = img.p("/usr/local/libexec/couchmix-lsto")
     try:
         st = os.stat(lsto)

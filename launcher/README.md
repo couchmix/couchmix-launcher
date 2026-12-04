@@ -10,7 +10,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/console.py` | The logic, without Qt: every screen's state, what each press does, what goes to the supervisor, couchmix-input and couchmix-bt. |
 | `couchmix_launcher/navigation.py` | `LauncherMenus`: Home shelves (`BrowseShelves.qml`), Library filters/sorting, header tab navigation, and local library search. |
 | `couchmix_launcher/backend.py` | Feeds `LauncherMenus` socket messages, presses and keys, and hands QML whatever changed. |
-| `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records used in simulator checks. |
+| `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records used by the soak, the hardware checks and the launcher tests. |
 | `couchmix_launcher/app.py`, `sockets.py`, `power.py`, `log.py` | The native Wayland fullscreen window (`couchmix-launcher`), reconnecting JSON-line Unix sockets, physical power-button watcher (`pwr_button` / `rk805 pwrkey`), and non-blocking rotating JSONL log. |
 | `couchmix_launcher/osk.py`, `library_ui.py`, `profiles.py`, `qr.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password), every sentence/badge the library UI says, profile avatars (`GRID_COLUMNS = 4`), and pure-Python ISO/IEC 18004 QR encoding. |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup, with automatic/manual Wi-Fi country selection, mixed into the Console. |
@@ -34,13 +34,15 @@ The UI tests use Qt's offscreen platform and skip if PySide6 is unavailable.
 PYTHONPATH=launcher:console python3 -m unittest discover -s launcher/tests
 ```
 
-The development console image includes PySide6 and the Qt Quick modules
-used on hardware. To run the full suites with its Python:
+The launcher test image, `console/sim/Dockerfile.launcher`, is the console's
+sim image plus `packages.txt`: PySide6 and the Qt Quick modules used on
+hardware. To run the full suites with its Python:
 
 ```sh
-docker build -t couchmix-dev-console -f dev/Dockerfile .
+docker build -t couchmix-sim -f console/sim/Dockerfile console
+docker build -t couchmix-sim-launcher -f console/sim/Dockerfile.launcher launcher
 docker run --rm -v "$PWD":/repo:ro -w /repo -e PYTHONPATH=launcher:console \
-  --entrypoint python3 couchmix-dev-console -m unittest discover -s launcher/tests
+  couchmix-sim-launcher python3 -m unittest discover -s launcher/tests
 ```
 
 `COUCHMIX_SCREENS=<dir>` saves what those tests render.

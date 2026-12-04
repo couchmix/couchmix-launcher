@@ -46,7 +46,8 @@ import zipfile
 from unittest import mock
 
 import scratch
-from devconsole import REPO
+
+REPO = str(Path(__file__).resolve().parents[2])
 
 TOOL = os.path.join(REPO, "dev", "couchmix-dev")
 
@@ -170,10 +171,12 @@ class Offline(unittest.TestCase):
             self.assertEqual(cmdev.remote(target, cmdev.FOLLOW, "1", "0"), 0)
         self.assertEqual(output.getvalue(), "  game: café\tready[2J!\n")
 
-    def test_dev_mode_option(self):
-        with mock.patch.object(cmdev, "cmd_dev") as run:
-            cmdev.main(["dev", "--mode", "1280x720"])
-        self.assertEqual(run.call_args.args[0].mode, "1280x720")
+    def test_dev_has_no_simulator_options(self):
+        for option in ("--mode", "--viewer-port", "--idle-timeout", "--ephemeral", "--no-open"):
+            with self.subTest(option=option), mock.patch.object(cmdev, "cmd_dev") as run, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cmdev.main(["dev", option])
+            run.assert_not_called()
 
     def test_init_writes_the_project(self):
         d = os.path.join(self.dir, "My Game")
@@ -194,7 +197,7 @@ class Offline(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "", "cart": "game.cmx",
                                              "watch": ["game.cmx", "game.cmx.json"],
-                                             "target": "console", "console": "me@pi.local"})
+                                             "console": "me@pi.local"})
         # Built elsewhere, a tree: every file in it is watched.
         r = self.tool("init", "--cart", "cart/", "--force", cwd=d)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -758,15 +761,8 @@ class FakeSupervisor:
                 elif not os.path.isfile(os.path.join(self.carts, msg["cart"])):
                     r = {"ok": False, "error": "no such cart"}
                 else:
-                    self.dev_session = msg.get("dev_session")
                     self.cart, after = msg["cart"], self.start
                     r["launch_id"] = str(self.runs + 1)
-            elif cmd == "sim_idle_stop":
-                r.update(accepted=self.state == "idle", state=self.state)
-            elif cmd == "quit_dev_session":
-                r["stopping"] = self.state != "idle" and self.dev_session == msg["dev_session"]
-                if r["stopping"]:
-                    after = self.quit
             elif cmd == "quit" and self.state in ("running", "paused"):
                 after = self.quit
             elif cmd == "carts_changed":
@@ -1248,44 +1244,31 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.sup.played[-1], b"v2, fixed")
         self.assertEqual(self.sup.cmds[-1], "launch", "launched again: nothing was running")
 
-    def test_viewer_reload_restarts_unchanged_bytes_and_reports_crashes(self):
+    def test_crashes_are_said_with_their_source_lines(self):
         project = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json", "v1")
         agent = self.agent()
         ok, digest, _ = cmdev.cycle(agent, project, None)
         self.assertTrue(ok)
-        events = []
-        self.assertEqual(cmdev.cycle(agent, project, digest, force=True, publish=events.append),
-                         (True, digest, False))
-        self.assertEqual(self.sup.played, [b"v1", b"v1"])
-        self.assertEqual(events, [{"state": "reloading"}])
-        events.clear()
         frames = [{"file": "src/game.c", "line": 12, "function": "draw"},
                   {"file": "src/game.c", "line": 47, "function": "main"}]
         stack = "src/game.c:12 in draw\nsrc/game.c:47 in main"
         mark = agent.mark()
-        run_dir = Path(self.home) / "couchmix/results/runs"
-        run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "000002-g.log").write_text("renderer failed\n")
-        (run_dir / "000003-g.log").write_text("texture is missing\n")
         self.sup.crash(frames, run="000002-g")
         self.assertIsNotNone(agent.wait(lambda m: m.get("event") == "terminated", mark, 2))
-        mark = cmdev.report(agent, project, mark, events.append, building=True)
-        self.assertEqual(events, [{"state": "crashed", "message": "g.cmx ended: crashed (SIGSEGV)",
-                                   "building": True, "file": "src/game.c", "line": 12, "snippet": stack,
-                                   "log_tail": "-- the end of 000002-g.log:\nrenderer failed"}])
-        self.assertTrue(self.lines[-1].endswith(stack))
+        mark = cmdev.report(agent, project, mark)
+        self.assertTrue(self.lines[-1].endswith("g.cmx ended: crashed (SIGSEGV)\n" + stack), self.lines[-1])
 
+        run_dir = Path(self.home) / "couchmix/results/runs"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "000003-g.log").write_text("texture is missing\n")
         with mock.patch.object(self.sup, "start", lambda: self.sup.crash(frames)):
-            self.assertEqual(cmdev.cycle(agent, project, digest, force=True, publish=events.append),
-                             (False, None, False))
-        self.assertEqual(events[-1], {"state": "crashed", "file": "src/game.c", "line": 12,
-                                      "snippet": stack, "log_tail": "-- the end of 000003-g.log:\ntexture is missing",
-                                      "message": "g.cmx ended before its first frame: crashed (SIGSEGV)"})
+            self.assertEqual(cmdev.cycle(agent, project, digest, reset_save=True), (False, None, False))
+        self.assertIn("g.cmx ended before its first frame: crashed (SIGSEGV)", self.lines[-1])
+        self.assertIn("-- the end of 000003-g.log:\ntexture is missing", self.lines[-1])
+        self.assertTrue(self.lines[-1].endswith(stack))
         lines = list(self.lines)
-        event_count = len(events)
-        cmdev.report(agent, project, mark, events.append)
-        self.assertEqual(self.lines, lines)
-        self.assertEqual(len(events), event_count)
+        cmdev.report(agent, project, mark)
+        self.assertEqual(self.lines, lines, "play() said it already")
 
 
 class PreparationWait(unittest.TestCase):
@@ -1369,16 +1352,18 @@ class Consoles(unittest.TestCase):
         return cmdev.make_target(argparse.Namespace(target=target, console=console), cfg or {})
 
     def test_resolution(self):
-        # Nothing paired: the sim, or couchmix@couchmix.local as before.
-        self.assertIsInstance(self.target(), cmdev.Sim)
-        t = self.target(target="console")
-        self.assertEqual((type(t), t.host), (cmdev.Console, cmdev.DEFAULT_CONSOLE))
+        # Nothing paired, and nobody at the keyboard: no TV to use, and no
+        # couchmix@couchmix.local over plain ssh.
+        with mock.patch.object(cmdev.sys, "stdin", io.StringIO()):
+            for target in (None, "console"):
+                with self.assertRaisesRegex(cmdev.Fail, "No Couchmix TV is paired"):
+                    self.target(target=target)
         self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)
         self.remember(ID_B, "Den", ["192.168.1.11"])
-        # A default paired console makes console the default target.
         t = self.target()
         self.assertEqual((type(t), t.id, t.host), (cmdev.PinnedConsole, ID_A, "couchmix@192.168.1.10"))
-        self.assertIsInstance(self.target({"target": "sim"}), cmdev.Sim)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.target({"target": "sim"}).id, ID_A, "the old sim target is ignored")
         # --console > COUCHMIX_CONSOLE > the project's > the default.
         self.assertEqual(self.target({"console": ID_B}).id, ID_B)
         with mock.patch.dict(os.environ, {"COUCHMIX_CONSOLE": "me@pi.local"}):
@@ -1485,7 +1470,7 @@ class Consoles(unittest.TestCase):
         rc, said = self.run_tool("use", "den", cwd=proj)
         self.assertEqual(rc, 0, said)
         self.assertEqual(cmdev.load_consoles()["default"], ID_B)
-        self.assertEqual(scratch.config(proj), {"name": "g", "cart": "g.cmx", "target": "console", "console": ID_B})
+        self.assertEqual(scratch.config(proj), {"name": "g", "cart": "g.cmx", "console": ID_B})
         rc, said = self.run_tool("use", "cccccccccccc", cwd=self.tmp)
         self.assertEqual(rc, 1)
         rc, said = self.run_tool("forget", ID_B, cwd=self.tmp)
@@ -1516,9 +1501,11 @@ class Consoles(unittest.TestCase):
                       "--launch", "logs", "stats", "untrusted",
                       "check --static --json", "check --json",
                       "screenshot -o frame.png --json", "input --pad 1", "pack <cart dir>",
-                      "couchmix-dev serve", "publish --repo OWNER/REPO", "up --target sim --no-open"):
+                      "couchmix-dev serve", "publish --repo OWNER/REPO", "on the desktop", "prepare-card",
+                      "No Couchmix TV is paired"):
             self.assertIn(words, first)
-        self.assertNotIn("couchmix-dev build", first)
+        for words in ("couchmix-dev build", "simulator", "--target", "doctor", "couchmix-dev up", "couchmix-dev down"):
+            self.assertNotIn(words, first)
         # Again: the same file, project file or not.
         rc, said = self.run_tool("init", "--agents", cwd=d)
         self.assertEqual(rc, 0, said)

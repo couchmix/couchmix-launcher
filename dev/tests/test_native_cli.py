@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import runpy
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -29,13 +28,12 @@ class NativeCLI(unittest.TestCase):
     def test_footer_reserves_rows_and_keeps_complete_fields_in_split_pane(self):
         terminal = terminal_ui.Terminal()
         terminal.tty, terminal.color, terminal.rows = True, False, 0
-        url = "http://127.0.0.1:5901/"
         with patch.dict(os.environ, TERM="xterm"), redirect_stdout(io.StringIO()) as out, \
-                patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((42, 24))):
-            terminal.hud("running  60.0 fps  p99 17.3 ms  312 MB", "q quit  r rebuild  p screenshot  t target  c check", url)
+                patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((34, 24))):
+            terminal.hud("running  60.0 fps  p99 17.3 ms  312 MB", "q quit  r rebuild  p screenshot  h Home  c check")
             self.assertTrue(out.getvalue().startswith("\n\n\n\033[1;22r"))
-            self.assertIn(f"running  60.0 fps  {url}\033", out.getvalue())
-            self.assertIn("q quit  r rebuild  p screenshot  t target\0338", out.getvalue())
+            self.assertIn("running  60.0 fps  p99 17.3 ms\033", out.getvalue())
+            self.assertIn("q quit  r rebuild  p screenshot\0338", out.getvalue())
 
     def test_windows_arm_host_rejected_before_init(self):
         with tempfile.TemporaryDirectory() as root:
@@ -102,8 +100,7 @@ class NativeCLI(unittest.TestCase):
         self.assertNotIn("toolchain", cfg)
         agents_text = (project / "AGENTS.md").read_text()
         self.assertFalse((project / "CLAUDE.md").exists())
-        steps = ("up --target sim --no-open", "run --target sim", "input --pad", "screenshot -o",
-                 "check --json --target sim", "down --target sim", "find --json")
+        steps = ("run\n", "input --pad", "screenshot -o", "check --json\n", "find --json", "pair --console")
         offsets = [agents_text.index("couchmix " + step) for step in steps]
         self.assertEqual(offsets, sorted(offsets))
         for snippet in ("couchmix pair", "couchmix check --json",
@@ -116,87 +113,6 @@ class NativeCLI(unittest.TestCase):
         subprocess.run([sys.executable, "-I", app, "init", "--agents"], cwd=project,
                        check=True, capture_output=True)
         self.assertEqual((project / "CLAUDE.md").read_text(), "Project-specific guidance\n")
-
-    def test_doctor_checks_cold_and_ready_mac_without_booting_or_installing(self):
-        import msb_host
-        reference = "example.com/couchmix/dev-console@sha256:" + "a" * 64
-        cache = self.root / "Kit Cache"
-        with patch.dict(os.environ, COUCHMIX_CACHE_DIR=str(cache), MSB_HOME=str(self.root / "msb")), \
-                patch.object(sys, "platform", "darwin"), patch("platform.machine", return_value="x86_64") as machine, \
-                patch.object(msb_host, "_native_arch", return_value="aarch64"), patch.object(socket, "socket"), \
-                patch.object(msb_host, "_target", return_value="darwin-aarch64"), \
-                patch.object(msb_host, "find_msb", return_value=None) as find, \
-                patch.object(msb_host, "ensure_msb", side_effect=AssertionError("download")), \
-                patch.object(subprocess, "check_output", return_value=b"0\n") as sysctl, \
-                patch.object(self.cli.Sim, "image", return_value=reference), \
-                patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout="another/image\n")) as run:
-            def invoke(*args):
-                output = io.StringIO()
-                with redirect_stdout(output):
-                    code = self.cli.main(["doctor", *args])
-                return code, output.getvalue()
-
-            code, output = invoke("--json")
-            report = json.loads(output)
-            self.assertEqual(code, 1)
-            self.assertFalse(report["ok"])
-            checks = report["checks"]
-            self.assertEqual(set(checks), {"mac_host", "virtualization", "msb", "console_image",
-                                           "viewer_port", "disk"})
-            self.assertTrue(checks["mac_host"]["rosetta_active"])
-            self.assertFalse(checks["virtualization"]["ok"])
-            for name in ("msb", "console_image"):
-                self.assertTrue(checks[name]["ok"])
-                self.assertEqual(checks[name]["status"], "pending")
-            self.assertGreater(checks["disk"]["volumes"][0]["free_bytes"], 0)
-            self.assertEqual([v["paths"] for v in checks["disk"]["volumes"]], [[str(cache), str(self.root / "msb")]])
-            with patch.object(shutil, "disk_usage", return_value=Mock(used=1024**3, free=self.cli.RESERVE)):
-                disk = json.loads(invoke("--json")[1])["checks"]["disk"]
-                self.assertTrue(disk["ok"])
-                self.assertIn("Free space", disk["warnings"][0])
-            self.assertFalse(cache.exists())
-            run.assert_not_called()
-            sysctl.return_value = b"1\n"
-            machine.return_value = "arm64"
-            code, human = invoke()
-            self.assertEqual(code, 0)
-            self.assertEqual(human.count("ON FIRST USE"), 2)
-            find.return_value = "/opt/couchmix/msb"
-            code, output = invoke("--json")
-            self.assertEqual(code, 0)  # an unseen image downloads automatically
-            self.assertEqual(json.loads(output)["checks"]["console_image"]["status"], "pending")
-            run.return_value.stdout = reference + "\n"
-            code, output = invoke("--json")
-            self.assertEqual(code, 0)
-            self.assertTrue(json.loads(output)["ok"])
-            self.assertFalse(json.loads(output)["checks"]["mac_host"]["rosetta_active"])
-            self.assertEqual(run.call_args.args[0], [find.return_value, "image", "list", "--quiet"])
-            code, human = invoke()
-            self.assertEqual(code, 0)
-            self.assertIn("Apple Silicon with Hypervisor.framework", human)
-            self.assertTrue(human.endswith("Local simulator checks passed.\n"))
-
-    def test_doctor_install_prewarms_without_booting(self):
-        import msb_host
-        reference = "example.com/game@sha256:" + "a" * 64
-        with patch.dict(os.environ, COUCHMIX_CACHE_DIR=str(self.root / "empty")), patch.object(sys, "platform", "linux"), \
-                patch.object(socket, "socket"), patch.object(msb_host, "_target", return_value="linux-aarch64"), \
-                patch.object(msb_host, "ensure_msb", return_value="/pinned/msb"), \
-                patch.object(self.cli.Sim, "image", return_value=reference), \
-                patch.object(self.cli.Sim, "up", side_effect=AssertionError("boot")), \
-                patch.object(self.cli.Sim, "run") as pull, \
-                patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout="")) as images, \
-                redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.cli.main(["doctor", "--install", "--json"]), 0)
-            self.assertTrue(json.loads(out.getvalue())["ok"])
-            pull.assert_called_once()
-            self.assertEqual(pull.call_args.args, ("pull", reference))
-            self.assertEqual(pull.call_args.kwargs["timeout"], 1800)
-
-            images.return_value.stdout = reference + "\n"
-            pull.reset_mock()
-            self.assertEqual(self.cli.main(["doctor", "--install", "--json"]), 0)
-            pull.assert_not_called()
 
     def test_upgrade_verifies_and_atomically_replaces_the_installed_archive(self):
         from kit import upgrade
@@ -293,8 +209,10 @@ class NativeCLI(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
             self.cli.main(["--help"])
         help_text = output.getvalue()
-        for heading in ("Local dev", "Playtest & inspect", "Hardware TV & publishing"):
+        for heading in ("Develop", "Playtest & inspect on the TV", "Pair a TV & publish"):
             self.assertIn(heading, help_text)
+        for gone in ("  up ", "  down ", "  doctor ", "--target", "simulator"):
+            self.assertNotIn(gone, help_text)
         self.assertIn("upgrade", help_text)
         self.assertIn("uninstall", help_text)
         self.assertIn("  new ", help_text)
@@ -303,46 +221,6 @@ class NativeCLI(unittest.TestCase):
         self.assertNotEqual(outside.returncode, 0)
         self.assertIn("couchmix-dev init, then couchmix-dev dev", outside.stderr)
         self.assertIn("start a new game: couchmix-dev new my-game", outside.stderr)
-
-    def test_doctor_distinguishes_occupied_viewer_port_from_running_sim(self):
-        import msb_host
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            listener.listen()
-            port = str(listener.getsockname()[1])
-            with patch.dict(os.environ, COUCHMIX_DEV_PORT=port), \
-                    patch.object(msb_host, "find_msb", return_value="msb"), \
-                    patch.object(self.cli.Sim, "image", side_effect=self.cli.Fail("missing pin")), \
-                    patch.object(self.cli.Sim, "record") as record:
-                for owner, expected in ((None, False), (("running", {self.cli.Sim.owner + ".port": "5"}), False),
-                                        (("running", {self.cli.Sim.owner + ".port": port}), True)):
-                    record.return_value = owner
-                    output = io.StringIO()
-                    with redirect_stdout(output):
-                        self.cli.main(["doctor", "--json"])
-                    check = json.loads(output.getvalue())["checks"]["viewer_port"]
-                    self.assertEqual(check["ok"], expected)
-                    self.assertIn("127.0.0.1:" + port, check["detail"])
-                    if not expected:
-                        self.assertIn("COUCHMIX_DEV_PORT", check["detail"])
-
-    @unittest.skipUnless(os.name == "posix", "POSIX TCP port reuse")
-    def test_doctor_accepts_reusable_viewer_port_after_disconnect(self):
-        import msb_host
-        with socket.socket() as listener:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind(("127.0.0.1", 0))
-            listener.listen()
-            address = listener.getsockname()
-            with socket.create_connection(address, timeout=2) as client:
-                conn, _ = listener.accept()
-                conn.close()  # Active close leaves the server port in TIME_WAIT.
-                self.assertEqual(client.recv(1), b"")
-        with patch.dict(os.environ, COUCHMIX_DEV_PORT=str(address[1])), \
-                patch.object(msb_host, "find_msb", return_value=None), redirect_stdout(io.StringIO()) as output:
-            self.cli.main(["doctor", "--json"])
-        port = json.loads(output.getvalue())["checks"]["viewer_port"]
-        self.assertTrue(port["ok"], port["detail"])
 
     def test_pairing_and_discovery_show_the_installed_command(self):
         from test_pair import CLIENT_KEY, FakeConsole, ID
@@ -382,12 +260,10 @@ class NativeCLI(unittest.TestCase):
                 found = {"name": label, "id": ID, "next": "pair", "default": False}
                 self.assertEqual(hint([found], {}, [], {}), f"{label}: pair with it: {name} pair --console {ID}")
 
-    def test_sim_host_diagnostics_are_lazy(self):
+    def test_a_console_named_by_host_needs_no_pairing(self):
         cli = self.cli
-        cli.dev_modules()
-        import msb_host
-        with patch.object(msb_host, "ensure_msb", side_effect=AssertionError("hardware path probed the sim")), \
-                patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}):
+        with patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
+                patch.object(cli, "discover", side_effect=AssertionError("looked for a TV")):
             from argparse import Namespace
             self.assertIsInstance(cli.make_target(Namespace(target="console", console="devbox"), {}), cli.Console)
 
@@ -634,7 +510,7 @@ class NativeCLI(unittest.TestCase):
         portable.parent.mkdir()
         subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", portable], check=True)
         env = dict(os.environ, HOME=str(self.root / "home"), XDG_DATA_HOME="", XDG_CONFIG_HOME="",
-                   XDG_CACHE_HOME="", XDG_STATE_HOME="", COUCHMIX_CACHE_DIR="", MSB_HOME="")
+                   XDG_CACHE_HOME="", XDG_STATE_HOME="", MSB_HOME="")
         (self.root / "home").mkdir()
         res = subprocess.run([sys.executable, "-I", portable, "uninstall", "--yes"], cwd=self.root,
                              env=env, capture_output=True, text=True)
@@ -651,7 +527,7 @@ class NativeCLI(unittest.TestCase):
         self.assertIn("Pass --yes to confirm", non_tty.stderr)
         self.assertTrue(managed.is_file())
 
-        # Non-TTY refusal must fail before invoking plan_uninstall / msb discovery.
+        # Non-TTY refusal must fail before invoking plan_uninstall.
         from kit import uninstall as kit_uninstall
         fake_non_tty = Mock(isatty=Mock(return_value=False))
         with patch.object(self.cli, "ARCHIVE", str(managed)), patch.object(sys, "stdin", fake_non_tty), \
@@ -721,13 +597,12 @@ class NativeCLI(unittest.TestCase):
         zshrc_link = home / ".zshrc"
         zshrc_link.symlink_to(real_zshrc)
 
+        # Kits up to 0.1.x cached msb under COUCHMIX_CACHE_DIR. Uninstall no
+        # longer reads it, so a folder it points at stays as it is.
         custom_cache = self.root / "custom-kit-cache"
         custom_msb = custom_cache / "microsandbox" / ("1" * 64)
         custom_msb.mkdir(parents=True)
         (custom_msb / "msb").touch()
-        custom_foreign = custom_cache / "other-app"
-        custom_foreign.mkdir()
-        (custom_foreign / "keep").touch()
 
         env = {
             "HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
@@ -756,11 +631,7 @@ class NativeCLI(unittest.TestCase):
         self.assertFalse(wrapper.exists())
         self.assertFalse(install_dir.exists())
         self.assertFalse(cache_dir.exists())
-        self.assertFalse(custom_msb.exists())
-        self.assertFalse((custom_cache / "microsandbox").exists())
-        # Custom COUCHMIX_CACHE_DIR itself and non-Couchmix entries must survive intact.
-        self.assertTrue(custom_cache.is_dir())
-        self.assertTrue((custom_foreign / "keep").is_file())
+        self.assertTrue((custom_msb / "msb").is_file())
         self.assertFalse(config_dir.exists())
         self.assertFalse((home / ".local/state/couchmix").exists())
         self.assertFalse(fish_file.exists())
@@ -770,7 +641,7 @@ class NativeCLI(unittest.TestCase):
         self.assertEqual(real_zshrc.read_bytes(), zshrc_before)
 
     @unittest.skipUnless(os.name == "posix", "POSIX safety checks")
-    def test_uninstall_preserves_foreign_wrapper_and_unsafe_custom_cache(self):
+    def test_uninstall_preserves_foreign_wrapper_and_ignores_custom_cache(self):
         from kit import uninstall as kit_uninstall
         home = self.root / "home"
         app = home / ".local/share/couchmix/couchmix.pyz"
@@ -791,125 +662,43 @@ class NativeCLI(unittest.TestCase):
         self.assertTrue(home.is_dir())
         self.assertFalse(app.parent.exists())
 
-    def test_uninstall_simulator_cleanup_isolates_shared_microsandbox(self):
+    @unittest.skipUnless(os.name == "posix", "POSIX cache layout")
+    def test_uninstall_leaves_old_simulator_state_with_a_note(self):
         from kit import uninstall as kit_uninstall
-        import msb_host
         home = self.root / "home"
         app = home / ".local/share/couchmix/couchmix.pyz"
         app.parent.mkdir(parents=True)
-        pinned_img = "ghcr.io/couchmix/dev-console@sha256:" + "a" * 64
-        old_img = "ghcr.io/couchmix/dev-console@sha256:" + "b" * 64
-        foreign_img = "docker.io/library/alpine:latest"
         with zipfile.ZipFile(app, "w") as archive:
             archive.writestr("kit/version.txt", "1.0.0")
-            archive.writestr("kit/dev-console.json", json.dumps({"reference": pinned_img}))
         cache_dir = home / ".cache/couchmix"
-        managed_msb = cache_dir / "microsandbox/deadbeef/msb"
-        managed_msb.parent.mkdir(parents=True)
-        managed_msb.touch(mode=0o755)
+        (cache_dir / "microsandbox/deadbeef").mkdir(parents=True)
+        (cache_dir / "microsandbox/deadbeef/msb").touch(mode=0o755)
         msb_home = home / ".microsandbox"
         (msb_home / "db").mkdir(parents=True)
-        (msb_home / "volumes").mkdir(parents=True)
-
-        # Case 1: Shared microsandbox with a non-Couchmix sandbox/volume/image -> preserve MSB_HOME & foreign items.
-        calls = []
-
-        def fake_run(cmd, **kwargs):
-            args = tuple(cmd[1:])
-            calls.append(args)
-            if args == ("--local", "list", "--format", "json"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps([
-                    {"name": "couchmix-dev"}, {"name": "other-vm"}]), "")
-            if args == ("--local", "inspect", "--format", "json", "couchmix-dev"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({
-                    "status": "running",
-                    "config": {"labels": {
-                        "io.couchmix.dev-console": "1",
-                        "io.couchmix.dev-console.volume": "couchmix-dev-state",
-                        "io.couchmix.dev-console.image": pinned_img,
-                    }},
-                }), "")
-            if args == ("--local", "inspect", "--format", "json", "other-vm"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({
-                    "status": "stopped", "config": {"labels": {}},
-                }), "")
-            if args == ("--local", "volume", "list", "--quiet"):
-                return subprocess.CompletedProcess(cmd, 0, "couchmix-dev-state\nother-vol\n", "")
-            if args == ("image", "list", "--quiet"):
-                return subprocess.CompletedProcess(cmd, 0, f"{pinned_img}\n{old_img}\n{foreign_img}\n", "")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
 
         env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "", "XDG_CACHE_HOME": "",
-               "XDG_STATE_HOME": "", "COUCHMIX_CACHE_DIR": "", "MSB_HOME": str(msb_home)}
+               "XDG_STATE_HOME": "", "MSB_HOME": str(msb_home)}
         with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
-                patch.object(msb_host, "find_msb", return_value=str(managed_msb)), \
-                patch.object(shutil, "which", return_value=None), \
-                patch.object(subprocess, "run", side_effect=fake_run):
+                patch.object(subprocess, "run", side_effect=AssertionError("ran a tool")):
             plan = kit_uninstall.plan_uninstall(app)
-            self.assertEqual(plan.sandboxes, [("couchmix-dev", "running")])
-            self.assertEqual(plan.volumes, ["couchmix-dev-state"])
-            self.assertEqual(plan.images, [pinned_img, old_img])
-            self.assertFalse(plan.remove_msb_home)
-            kit_uninstall.execute_uninstall(plan)
+            self.assertEqual(plan.cache_dirs, [cache_dir])
+            text = kit_uninstall.format_plan(plan)
+            self.assertNotIn("Simulator", text)
+            self.assertIn(f"Note:             {msb_home} (microsandbox", text)
 
-        self.assertIn(("--local", "stop", "-t", "30", "couchmix-dev"), calls)
-        self.assertIn(("--local", "remove", "couchmix-dev"), calls)
-        self.assertIn(("--local", "volume", "remove", "couchmix-dev-state"), calls)
-        self.assertIn(("image", "remove", pinned_img), calls)
-        self.assertIn(("image", "remove", old_img), calls)
-        self.assertNotIn(("image", "remove", foreign_img), calls)
-        self.assertTrue(msb_home.is_dir())
+            # A simulator an older kit left running can hold its cached msb
+            # open (Windows won't delete it): warn, and finish the rest.
+            real_rmtree = kit_uninstall._rmtree
 
-        # Case 2: Couchmix-only microsandbox -> also removes unused MSB_HOME.
-        app.parent.mkdir(parents=True)
-        with zipfile.ZipFile(app, "w") as archive:
-            archive.writestr("kit/version.txt", "1.0.0")
-            archive.writestr("kit/dev-console.json", json.dumps({"reference": pinned_img}))
-        managed_msb.parent.mkdir(parents=True)
-        managed_msb.touch(mode=0o755)
-        state = {"removed_sbx": False, "removed_vol": False, "removed_img": False}
-
-        def fake_only_couchmix(cmd, **kwargs):
-            args = tuple(cmd[1:])
-            if args == ("--local", "list", "--format", "json"):
-                items = [] if state["removed_sbx"] else [{"name": "couchmix-dev"}]
-                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
-            if args == ("--local", "inspect", "--format", "json", "couchmix-dev"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({
-                    "status": "stopped",
-                    "config": {"labels": {
-                        "io.couchmix.dev-console": "1",
-                        "io.couchmix.dev-console.volume": "couchmix-dev-state",
-                        "io.couchmix.dev-console.image": pinned_img,
-                    }},
-                }), "")
-            if args == ("--local", "remove", "couchmix-dev"):
-                state["removed_sbx"] = True
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            if args == ("--local", "volume", "list", "--quiet"):
-                return subprocess.CompletedProcess(cmd, 0, "" if state["removed_vol"] else "couchmix-dev-state\n", "")
-            if args == ("--local", "volume", "remove", "couchmix-dev-state"):
-                state["removed_vol"] = True
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            if args == ("image", "list", "--quiet"):
-                return subprocess.CompletedProcess(cmd, 0, "" if state["removed_img"] else pinned_img + "\n", "")
-            if args == ("image", "remove", pinned_img):
-                state["removed_img"] = True
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            if args == ("--local", "snapshot", "list", "--quiet"):
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            if args == ("context", "list", "--format", "json"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({"profiles": [], "saved_profile": None}), "")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
-                patch.object(msb_host, "find_msb", return_value=str(managed_msb)), \
-                patch.object(shutil, "which", return_value=None), \
-                patch.object(subprocess, "run", side_effect=fake_only_couchmix):
-            plan = kit_uninstall.plan_uninstall(app)
-            self.assertTrue(plan.remove_msb_home)
-            kit_uninstall.execute_uninstall(plan)
-        self.assertFalse(msb_home.exists())
+            def busy_cache(path):
+                if kit_uninstall._same_path(path, cache_dir):
+                    raise PermissionError("in use")
+                return real_rmtree(path)
+            with patch.object(kit_uninstall, "_rmtree", side_effect=busy_cache):
+                result = kit_uninstall.execute_uninstall(plan)
+        self.assertEqual(result.warnings, [f"Could not remove cache {cache_dir}: in use"])
+        self.assertFalse(app.parent.exists())
+        self.assertTrue((msb_home / "db").is_dir())
 
     def test_uninstall_windows_path_and_deferred_self_delete(self):
         from kit import uninstall as kit_uninstall
@@ -954,7 +743,6 @@ class NativeCLI(unittest.TestCase):
             "LOCALAPPDATA": str(localappdata),
             "XDG_CONFIG_HOME": "",
             "XDG_STATE_HOME": "",
-            "COUCHMIX_CACHE_DIR": "",
             "MSB_HOME": str(self.root / "missing-msb"),
             "SystemRoot": str(self.root / "Windows"),
         }
@@ -982,43 +770,6 @@ class NativeCLI(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["COUCHMIX_UNINSTALL_DIR"], str(install_dir))
         self.assertEqual(popen.call_args.kwargs["cwd"], str(localappdata))
 
-    @unittest.skipUnless(os.name == "posix", "POSIX cache layout")
-    def test_uninstall_custom_cache_dir_pointed_at_shared_cache_only_removes_couchmix_entries(self):
-        from kit import uninstall as kit_uninstall
-        home = self.root / "home"
-        app = home / ".local/share/couchmix/couchmix.pyz"
-        app.parent.mkdir(parents=True)
-        with zipfile.ZipFile(app, "w") as archive:
-            archive.writestr("kit/version.txt", "1.0.0")
-
-        shared_cache = home / ".cache"
-        (shared_cache / "pip/wheels").mkdir(parents=True)
-        (shared_cache / "pip/wheels/pkg.whl").write_text("keep")
-        (shared_cache / "couchmix/microsandbox").mkdir(parents=True)
-        (shared_cache / "couchmix/microsandbox/default").touch()
-
-        unrelated_hex = shared_cache / ("a" * 64)
-        unrelated_hex.mkdir()
-        (unrelated_hex / "unrelated").touch()
-        msb_dir = shared_cache / "microsandbox" / ("e" * 64)
-        msb_dir.mkdir(parents=True)
-        (msb_dir / "msb").touch()
-
-        env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
-               "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "",
-               "COUCHMIX_CACHE_DIR": str(shared_cache), "MSB_HOME": str(home / ".microsandbox")}
-        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"):
-            plan = kit_uninstall.plan_uninstall(app)
-            self.assertNotIn(shared_cache, plan.cache_dirs)
-            kit_uninstall.execute_uninstall(plan)
-
-        self.assertTrue(shared_cache.is_dir())
-        self.assertTrue((shared_cache / "pip/wheels/pkg.whl").is_file())
-        self.assertTrue((unrelated_hex / "unrelated").is_file())
-        self.assertFalse((shared_cache / "couchmix").exists())
-        self.assertFalse(msb_dir.exists())
-        self.assertFalse((shared_cache / "microsandbox").exists())
-
     @unittest.skipUnless(os.name == "posix", "POSIX profile permissions and symlinks")
     def test_uninstall_warns_on_unwritable_profile_and_handles_symlinked_wrapper_and_failed_delete(self):
         from kit import uninstall as kit_uninstall
@@ -1045,7 +796,7 @@ class NativeCLI(unittest.TestCase):
 
         env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
                "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "", "ZDOTDIR": "",
-               "COUCHMIX_CACHE_DIR": "", "MSB_HOME": str(home / ".microsandbox")}
+               "MSB_HOME": str(home / ".microsandbox")}
         with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"):
             plan = kit_uninstall.plan_uninstall(app)
             self.assertEqual(plan.wrapper, wrapper_link)
@@ -1081,52 +832,3 @@ class NativeCLI(unittest.TestCase):
         self.assertFalse(install_dir.exists())
         self.assertFalse(wrapper_link.exists() or wrapper_link.is_symlink())
         self.assertTrue(real_wrapper.is_file())
-
-    def test_uninstall_warns_on_missing_msb_and_failed_msb_listings(self):
-        from kit import uninstall as kit_uninstall
-        import msb_host
-        home = self.root / "home"
-        app = home / ".local/share/couchmix/couchmix.pyz"
-        app.parent.mkdir(parents=True)
-        with zipfile.ZipFile(app, "w") as archive:
-            archive.writestr("kit/version.txt", "1.0.0")
-        msb_home = home / ".microsandbox"
-        (msb_home / "db").mkdir(parents=True)
-        broken_msb = home / ".cache/couchmix/microsandbox/deadbeef/msb"
-        broken_msb.parent.mkdir(parents=True)
-        broken_msb.touch(mode=0o755)
-
-        env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
-               "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "", "COUCHMIX_CACHE_DIR": "",
-               "MSB_HOME": str(msb_home)}
-
-        # Case 1: MSB_HOME exists, but no usable msb binary works -> must warn instead of silently skipping.
-        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
-                patch.object(msb_host, "find_msb", return_value=None), \
-                patch.object(shutil, "which", return_value=None), \
-                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(["msb"], 1, "", "bad")):
-            plan = kit_uninstall.plan_uninstall(app)
-        self.assertTrue(any("no usable msb binary" in w and str(msb_home) in w for w in plan.warnings), plan.warnings)
-
-        # Case 2: msb volume list / image list / inspect failures must all surface warnings.
-        def failing_listings(cmd, **kwargs):
-            args = tuple(cmd[1:])
-            if args == ("--local", "list", "--format", "json"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps([{"name": "couchmix-dev"}]), "")
-            if args == ("--local", "inspect", "--format", "json", "couchmix-dev"):
-                return subprocess.CompletedProcess(cmd, 1, "", "inspect failed")
-            if args == ("--local", "volume", "list", "--quiet"):
-                return subprocess.CompletedProcess(cmd, 1, "", "volume list failed")
-            if args == ("image", "list", "--quiet"):
-                return subprocess.CompletedProcess(cmd, 1, "", "image list failed")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
-                patch.object(msb_host, "find_msb", return_value=str(broken_msb)), \
-                patch.object(subprocess, "run", side_effect=failing_listings):
-            plan = kit_uninstall.plan_uninstall(app)
-        joined = "\n".join(plan.warnings)
-        self.assertIn("inspect failed", joined)
-        self.assertIn("volume list failed", joined)
-        self.assertIn("image list failed", joined)
-        self.assertFalse(plan.remove_msb_home)

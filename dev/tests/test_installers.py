@@ -21,7 +21,6 @@ DEV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEV))
 render = runpy.run_path(str(DEV / "render-installers.py"))["render"]
 install_smoke = runpy.run_path(str(DEV / "tests/install-smoke.py"))
-installed_sim = runpy.run_path(str(DEV / "tests/installed-sim.py"))
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
 # Stand in for the Windows API when running the installer offline, including on Unix.
@@ -86,16 +85,17 @@ class Installers(unittest.TestCase):
         for _ in range(2):
             run = subprocess.run(installer, env=env, check=True, capture_output=True, text=True)
             self.assertIn('export PATH="$HOME/.local/bin:$PATH"', run.stdout)
-            self.assertIn("    couchmix doctor\n", run.stdout)
-            self.assertIn("    couchmix up --target sim\n", run.stdout)
+            self.assertIn("    couchmix new my-game\n    cd my-game\n", run.stdout)
+            self.assertIn("    couchmix dev\n", run.stdout)
+            self.assertIn("/dev/README.md#first-run-on-a-tv\n", run.stdout)
             self.assertIn("    couchmix --help\n", run.stdout)
-            self.assertNotIn("cd my-game", run.stdout)
+            self.assertNotIn("simulator", run.stdout)
+            self.assertNotIn("--target", run.stdout)
             self.assertNotIn("# ", run.stdout)
         cli = self.root / ".local/bin/couchmix"
         stored = self.root / ".local/share/couchmix/couchmix.pyz"
         self.assertEqual(stored.read_bytes(), self.app.read_bytes())
         self.assertEqual(install_smoke["installed_app"](cli), stored.resolve())
-        self.assertEqual(installed_sim["installed_app"](cli), stored.resolve())
         self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
         profile = (self.root / ".bashrc").read_text()
         self.assertEqual(profile.count("export PATH="), 1)
@@ -212,7 +212,6 @@ class Installers(unittest.TestCase):
         self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
         expected_app = (home / ".local/share/couchmix/couchmix.pyz").resolve()
         self.assertEqual(install_smoke["installed_app"](cli), expected_app)
-        self.assertEqual(installed_sim["installed_app"](cli), expected_app)
 
     @unittest.skipUnless(os.name == "posix", "requires sh")
     def test_unix_wrapper_falls_back_when_pinned_python_is_removed(self):
@@ -342,9 +341,11 @@ finally {
         cmd = [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", harness]
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("couchmix doctor", result.stdout)
-        self.assertIn("couchmix up --target sim", result.stdout)
+        self.assertIn("couchmix new my-game", result.stdout)
+        self.assertIn("couchmix dev", result.stdout)
+        self.assertIn("#first-run-on-a-tv", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
+        self.assertNotIn("simulator", result.stdout)
         dst = Path(env["LOCALAPPDATA"]) / "couchmix"
         self.assertIn(f'"{sys._base_executable}" "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
         env["NO_PYTHON"] = env["CORRUPT"] = "1"
@@ -367,9 +368,11 @@ finally {
         env.update(STORE_BASE=str(store), STORE_LAUNCHER=str(launcher))
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("couchmix doctor", result.stdout)
-        self.assertIn("couchmix up --target sim", result.stdout)
+        self.assertIn("couchmix new my-game", result.stdout)
+        self.assertIn("couchmix dev", result.stdout)
+        self.assertIn("#first-run-on-a-tv", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
+        self.assertNotIn("simulator", result.stdout)
         runtime = "python-3.13.17-amd64"
         self.assertIn(runtime, (dst / "couchmix.cmd").read_text())
         self.assertEqual((dst / runtime / "python.exe").read_text(), "fixture embedded runtime")
@@ -415,7 +418,7 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         env = dict(os.environ, HOME=str(home), SHELL="/bin/bash",
                    COUCHMIX_ARTIFACT_DIR=str(real_dist),
                    XDG_DATA_HOME="", XDG_CONFIG_HOME="", XDG_CACHE_HOME="", XDG_STATE_HOME="", ZDOTDIR="",
-                   COUCHMIX_CACHE_DIR="", MSB_HOME=str(home / ".microsandbox"),
+                   COUCHMIX_CACHE_DIR="",
                    PATH=os.pathsep.join([str(Path(sys.executable).parent), os.defpath]))
 
         installer = ["sh", str(real_dist / "install.sh")]
@@ -424,8 +427,14 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         self.assertNotIn("Installed bash completions in ", first.stdout)
         self.assertNotIn("\x1b[", first.stdout)
         profiles = {p: p.read_bytes() for p in (bashrc, zshrc, home / ".profile")}
+        # couchmix upgrade runs the new installer, which regenerates the
+        # completions, so commands a release removed drop out of them.
+        stale = home / ".local/share/bash-completion/completions/couchmix"
+        stale.write_text("# Installed by couchmix completion --install\ncomplete -W 'removed-command' couchmix\n")
         subprocess.run(installer, env=env, check=True, capture_output=True)
         self.assertEqual({p: p.read_bytes() for p in profiles}, profiles)
+        self.assertNotIn("removed-command", stale.read_text())
+        self.assertIn("uninstall", stale.read_text())
         cli = home / ".local/bin/couchmix"
         install_dir = home / ".local/share/couchmix"
         self.assertTrue(cli.is_file())

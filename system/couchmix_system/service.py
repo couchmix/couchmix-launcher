@@ -460,7 +460,6 @@ class Service:
             helper=getattr(args, "devmode_helper", None) or devmode.HELPER,
             port=devmode.PORT if port is None else port,  # 0: any (tests)
             keys_path=getattr(args, "devmode_keys", None),
-            sim=getattr(args, "devmode_sim", False), ssh_port=getattr(args, "devmode_ssh_port", 22),
             host_key=getattr(args, "devmode_host_key", None) or devmode.HOST_KEY,
             console_id=self.console_id,
             groups=getattr(args, "devmode_groups", None))  # the sudo group's members: tests only
@@ -1282,13 +1281,11 @@ def main(argv=None):
                    help="its video= mode is checked against the TV's EDID (see edid.py)")
     p.add_argument("--devmode-port", type=int, default=devmode.PORT,
                    help="developer mode's pairing listens here while it's on (and the mDNS record says so)")
-    p.add_argument("--devmode-sim", action="store_true", help="pair computers with this LAN-enabled simulator")
     p.add_argument("--devmode-keys", help="authorized_keys file used for pairing")
-    p.add_argument("--devmode-ssh-port", type=int, default=22, help="SSH port advertised to pairing clients")
     p.add_argument("--devmode-host-key", default=devmode.HOST_KEY,
                    help="sshd's ed25519 host key, which pairing hands the computer to pin")
     p.add_argument("--machine-id", default="/etc/machine-id", help="what the console's id is made from (info.py)")
-    p.add_argument("--devmode-root", default="/", help="where developer mode's files are (a sim's own)")
+    p.add_argument("--devmode-root", default="/", help="where developer mode's files are (a test harness's own)")
     p.add_argument("--devmode-helper", default=devmode.HELPER,
                    help="the root helper, installed (it's there: developer mode is available)")
     p.add_argument("--mdns-publish", default=None,

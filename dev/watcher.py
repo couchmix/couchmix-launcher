@@ -31,10 +31,10 @@ class BuildWatch:
         self.created_outputs = created_outputs
         self.new_files = set()
 
-    def pending(self, manual=False, initial=None):
-        if initial is not None or self.current is None or self.watcher.changed():
+    def pending(self, manual=False):
+        if self.current is None or self.watcher.changed():
             self.watcher.clear()
-            self.current = initial if initial is not None else self.scan()
+            self.current = self.scan()
         detection = None
         if self.base is not None and self.current != self.base:
             detection = time.monotonic()

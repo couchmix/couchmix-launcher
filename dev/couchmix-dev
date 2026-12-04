@@ -3,9 +3,7 @@
 
 import argparse
 import base64
-from functools import partial
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 import errno
 import glob
@@ -14,7 +12,6 @@ import hmac
 import ipaddress
 import importlib.resources
 import json
-import math
 import os
 import re
 import secrets
@@ -34,11 +31,7 @@ ARCHIVE = getattr(globals().get("__loader__"), "archive", None)
 COMMAND = "couchmix" if ARCHIVE else "couchmix-dev"
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PROJECT_FILE = "couchmix-dev.json"
-DEFAULT_CONSOLE = "couchmix@couchmix.local"
-CONTAINER = os.environ.get("COUCHMIX_DEV_CONTAINER", "couchmix-dev")
-VOLUME = os.environ.get("COUCHMIX_DEV_VOLUME", "couchmix-dev-state")
 CART_EXT = ".cmx"
-DEFAULT_IDLE_TIMEOUT = 60  # minutes before an idle local simulator powers off
 LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
 PREPARE_WAIT = 120.0  # only an acknowledged new dev archive's preparation
 RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
@@ -55,8 +48,8 @@ def dev_modules():
 
 
 dev_modules()
-from cli_common import Fail, NAME_MAX, acquire_file_lock, bootstrap_display, clean_text, say, state_dir, state_path, write_private
-from simulator import LocalSimulator, checked_port
+from cli_common import (Fail, NAME_MAX, acquire_file_lock, checked_port, clean_text, say, state_dir, state_path,
+                        write_private)
 
 
 class GameEnded(Fail):
@@ -73,12 +66,12 @@ def stamp():
 
 # ─── On the console ───────────────────────────────────────────────────────
 #
-# Small programs run there with python3 -c, over msb exec or ssh. Both
-# targets have the Pi's layout: ~/couchmix (carts, results, saves) and the
-# supervisor's socket in $XDG_RUNTIME_DIR.
+# Small programs run there with python3 -c, over ssh. The console has the
+# Pi's layout: ~/couchmix (carts, results, saves) and the supervisor's
+# socket in $XDG_RUNTIME_DIR.
 
 # The agent: one per command, holding the supervisor's socket, so a watch
-# loop pays for msb exec or an ssh login once, not per restart. JSON
+# loop pays for an ssh login once, not per restart. JSON
 # lines in and out; "put" is followed by its bytes and then a line,
 # {"sha256", "keep"}: the hash of what was sent, and whether the sender
 # still stands by it (the file didn't change while it was read). Every
@@ -161,88 +154,6 @@ while follow:
 # ─── Targets ──────────────────────────────────────────────────────────────
 
 
-class Sim(LocalSimulator):
-    command_name = COMMAND
-
-    def __init__(self, *, container=CONTAINER, volume=VOLUME, port=None):
-        super().__init__(container=container, volume=volume, port=port)
-
-    def ready(self, *, auto_start=False, open_browser=False):
-        delay, explicit = resolve_idle_timeout(None) if auto_start else (None, False)
-        with self.lifecycle(wait=auto_start):
-            if auto_start:
-                started = self.up(require_viewer=False)
-            else:
-                record = self.record()
-                if not record or record[0] != "running":
-                    raise Fail(f"the sim console isn't up: {COMMAND} up --target sim")
-                labels = record[1]
-                if labels.get(self.owner + ".volume") != self.volume or labels.get(self.owner + ".port") != str(self.port):
-                    raise Fail(f"the running simulator uses a different volume or viewer port. "
-                               f"Stop it with {COMMAND} down --target sim before changing its configuration.")
-                if not getattr(self, "active_dev_session", False):
-                    # Claim retention before an exiting --ephemeral session
-                    # can issue its idle-stop check under this same lock.
-                    self.viewer_ready()
-                return
-        if started:
-            if explicit:
-                with closing(Agent(self)) as agent:
-                    reply = agent.sup("sim_idle_stop", seconds=delay * 60)
-                if not reply.get("ok"):
-                    raise Fail(refusal(reply))
-            interactive = sys.stdin.isatty() and sys.stdout.isatty()
-            announce_sim_viewer(self.port, no_open=not (open_browser and interactive), stream=sys.stderr,
-                                keys=getattr(self, "viewer_keys", None))
-
-    def retain_if_running(self):
-        # Hold off an idle shutdown while a runtime check builds locally. Leave
-        # installation, boot and configuration changes until its local audit passes.
-        try:
-            with self.lifecycle():
-                record = self.record()
-                if record and record[0] == "running" and self.compatible(record[1]):
-                    self.viewer_ready()
-        except (Fail, OSError):
-            pass  # Runtime readiness reports the error if the build succeeds.
-
-    def viewer_ready(self):
-        import http.client
-        client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
-        try:
-            headers = {"X-Couchmix-Dev": "1"}
-            if keys := getattr(self, "viewer_keys", None):
-                headers["X-Couchmix-Host"] = keys["host"]
-            client.request("GET", "/api/stats?ready=1", headers=headers)
-            response = client.getresponse()
-            if response.status == 401 and response.getheader("WWW-Authenticate") == "Couchmix-Viewer":
-                # The secret travels from the guest over msb, never over an
-                # unauthenticated HTTP endpoint. Retry for this running boot.
-                keys = read_viewer_keys(self)
-                if not keys:
-                    return False
-                client.close()
-                headers["X-Couchmix-Host"] = keys["host"]
-                client.request("GET", "/api/stats?ready=1", headers=headers)
-                response = client.getresponse()
-            if response.status == 200:
-                data = json.loads(response.read(65536))
-                return isinstance(data, dict) and isinstance(data.get("state"), str)
-        except (OSError, http.client.HTTPException, ValueError):
-            pass
-        finally:
-            client.close()
-        return False
-
-    def down(self):
-        record = self.record()
-        if not record or record[0] == "stopped":
-            say_quiet(f"{self} isn't up")
-            return
-        self.stop()
-        say_quiet(f"Stopped {self}. Carts, saves and logs stay in the {self.volume} volume.")
-
-
 def check_console_host(host):
     """Validate [user@]host for ssh: reject leading '-', whitespace and
     control characters, and require a valid user and host or IP."""
@@ -270,7 +181,7 @@ def check_console_host(host):
 
 
 class Console:
-    """A console reached over SSH, including a paired LAN simulator."""
+    """A console reached over SSH."""
     name = "console"
 
     def __init__(self, host):
@@ -326,9 +237,6 @@ class PinnedConsole(Console):
         user, key = entry.get("user"), entry.get("key")
         if not isinstance(user, str) or not USER_RE.fullmatch(user) or not isinstance(key, str) or not key:
             raise Fail(f"{state_path('consoles.json')}: {cid} is damaged: {COMMAND} forget {cid}, then pair")
-        transport = paired_transport(entry, f"{state_path('consoles.json')}: {cid}")
-        self.ssh_port = transport.get("ssh_port", 22)
-        self.is_sim = transport.get("sim", False)
         self.user, self.key = user, key
         self.addrs = clean_addrs(entry.get("addrs") or [])
         if not self.addrs:
@@ -372,8 +280,6 @@ class PinnedConsole(Console):
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                 "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
                 "-o", "ConnectTimeout=5"]
-        if self.ssh_port != 22:
-            opts += ["-p", str(self.ssh_port)]
         if not sys.stdin.isatty():
             opts += ["-o", "BatchMode=yes"]
         return opts
@@ -385,7 +291,7 @@ class PinnedConsole(Console):
         if self.reached and time.monotonic() - self.reached < 10:
             return
         try:
-            reachable = port_open(self.addr, self.ssh_port)
+            reachable = port_open(self.addr)
         except Fail as network_error:
             try:
                 self.refind()
@@ -398,19 +304,14 @@ class PinnedConsole(Console):
 
     def refind(self):
         store = load_consoles()
-        if self.is_sim:
-            # Simulator hosts do not advertise the guest over mDNS.
-            entry = store["consoles"].get(self.id, self.entry)
-            candidates = clean_addrs(entry.get("addrs") or [])
-        else:
-            say(f"{COMMAND}: {self} doesn't answer; looking for it on this network", sys.stderr)
-            consoles, _, diagnostics = discover(seconds=1.5, want=self.id, store=store)
-            c = next((c for c in consoles if c["id"] == self.id), None)
-            if c and c["state"] != "dev":
-                raise Fail(f"{self.label}: {NEXT_SAY[c['next']].format(id=self.id, console='')}")
-            candidates = c["addrs"] if c else []
+        say(f"{COMMAND}: {self} doesn't answer; looking for it on this network", sys.stderr)
+        consoles, _, diagnostics = discover(seconds=1.5, want=self.id, store=store)
+        c = next((c for c in consoles if c["id"] == self.id), None)
+        if c and c["state"] != "dev":
+            raise Fail(f"{self.label}: {NEXT_SAY[c['next']].format(id=self.id, console='')}")
+        candidates = c["addrs"] if c else []
         for a in candidates:
-            if a != self.addr and port_open(a, self.ssh_port):
+            if a != self.addr and port_open(a):
                 say(f"{COMMAND}: {self.label} is at {a} now", sys.stderr)
                 self.at(a)
                 e = store["consoles"].get(self.id)
@@ -418,10 +319,6 @@ class PinnedConsole(Console):
                     e["addrs"] = clean_addrs([a] + (e.get("addrs") or []))
                     save_consoles(store)
                 return
-        if self.is_sim:
-            raise Fail(f"can't reach the paired simulator {self.label} at {self.addr} on SSH port {self.ssh_port}. "
-                       f"Run {COMMAND} up --target sim --lan on the simulator host. "
-                       "If its address changed, use the pairing command printed there.")
         hint = ""
         if diagnostics:
             hint = " ".join(dict.fromkeys(e["hint"] for e in send_errors(diagnostics) if e["hint"]))
@@ -440,19 +337,31 @@ def console_for(which, store):
     return Console(which)
 
 
+NO_TV = (f"No Couchmix TV is paired. Playtest in your engine on the desktop; to run it on a TV: "
+         f"{COMMAND} prepare-card (a freshly flashed card) or {COMMAND} pair.")
+SIM_REMOVED = "the simulator was removed: playtest in your engine on the desktop, or pair a TV"
+
+
+def chosen_console(args, cfg, store):
+    """Which console: --console, else COUCHMIX_CONSOLE, else the project's,
+    else the default one; or None. A project that still says "target":
+    "sim" is told once that it's ignored."""
+    if cfg.get("target") == "sim" and not getattr(chosen_console, "warned", False):
+        chosen_console.warned = True
+        say(f"{COMMAND}: {PROJECT_FILE} says \"target\": \"sim\", which is ignored now ({SIM_REMOVED})",
+            sys.stderr)
+    return args.console or os.environ.get("COUCHMIX_CONSOLE") or cfg.get("console") or store["default"]
+
+
 def make_target(args, cfg):
-    """--target, else the project's, else the console if one is remembered
-    as the default, else the sim; and which console: --console, else
-    COUCHMIX_CONSOLE, else the project's, else the default one, else
-    couchmix@couchmix.local over plain ssh."""
+    """The console to use (chosen_console): a paired one by its id or name
+    (pinned ssh), else USER@HOST over the user's own ssh. With none
+    chosen, couchmix dev's first run (first_target)."""
     store = load_consoles()
-    which = args.console or os.environ.get("COUCHMIX_CONSOLE") or cfg.get("console") or store["default"]
-    kind = args.target or ("console" if args.console else cfg.get("target")) or ("console" if which else "sim")
-    if kind not in ("sim", "console"):
-        raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
-    if kind == "sim":
-        return Sim()
-    return console_for(which or DEFAULT_CONSOLE, store)
+    which = chosen_console(args, cfg, store)
+    if not which:
+        return first_target(store)
+    return console_for(which, store)
 
 
 class Agent:
@@ -484,26 +393,19 @@ class Agent:
             self.p = proc
             self.reader = reader
             self.closed = self.said_closed = False
-            self.handshake_complete = False
             self.pack_options = None
             reader.start()
         # Recheck the remote bytes, including removals for covers this session managed.
         self.cover_signatures = dict.fromkeys(self.cover_signatures)
         try:
             self.hello = self.op("hello", timeout=30)
-            if getattr(self, "dev_session", None):
-                self.sup("status", dev_session=self.dev_session)
-            elif getattr(self, "retain_sim", False):
-                self.sup("status", retain_sim=True)
-            with self.cv:
-                self.handshake_complete = True
         except Fail:
             self.close()
             raise Fail(f"can't reach {self.target}")
 
     def ensure(self):
-        """Starts again if the far end went (the sim went down and up
-        under a watch, a dropped ssh connection)."""
+        """Starts again if the far end went (the console restarted under
+        a watch, a dropped ssh connection)."""
         if self.closed:
             self.close()
             self.start()
@@ -533,14 +435,12 @@ class Agent:
                 self.closed = True
                 self.cv.notify_all()
 
-    def op(self, name, data=None, timeout=30, src=None, interactive=True, **kw):
+    def op(self, name, data=None, timeout=30, src=None, **kw):
         """data, or the file at src, follows the message (send_bytes)."""
         with self.cv:
             if self.closed:
                 raise Fail(f"lost touch with {self.target}")
-            if not interactive and not self.handshake_complete:
-                raise Fail(f"connecting to {self.target}")
-            # A viewer poll queued behind an upload belongs to this pipe,
+            # A request queued behind an upload belongs to this pipe,
             # including if a reconnect finishes before it acquires wlock.
             proc = self.p
             self.next_id += 1
@@ -553,7 +453,7 @@ class Agent:
                     raise Fail(f"lost touch with {self.target}")
                 if data is None and src is None:
                     proc.stdin.write((json.dumps(msg) + "\n").encode())
-                elif not interactive or self.poll_keys is None:
+                elif self.poll_keys is None:
                     self.send_bytes(msg, data, src)
                 else:
                     self.interactive_upload(msg, data, src)
@@ -566,7 +466,7 @@ class Agent:
                     left = deadline - time.monotonic()
                     if left <= 0:
                         raise Fail(f"{self.target} didn't answer ({name})")
-                    self.wait_for_io(left, interactive)
+                    self.wait_for_io(left)
         except OSError as e:
             raise Fail(f"lost touch with {self.target}: {e}") from e
         finally:
@@ -576,8 +476,8 @@ class Agent:
             raise Fail(f"{self.target}: {reply.get('error')}")
         return reply
 
-    def wait_for_io(self, timeout, interactive=True):
-        if interactive and self.poll_keys is not None:
+    def wait_for_io(self, timeout):
+        if self.poll_keys is not None:
             self.poll_keys()
             timeout = min(timeout, .1)
         self.cv.wait(timeout)
@@ -821,13 +721,7 @@ def play(agent, cart):
     if st.get("state") != "idle":
         stop_game(agent)
     t0, mark = time.monotonic(), agent.mark()
-    session = getattr(agent, "dev_session", None)
-    if not isinstance(session, str):
-        session = None
-    launch_args = {"dev_session": session} if session else {}
-    if session:
-        agent.dev_launch_attempted = True
-    r = agent.sup("launch", cart=cart, **launch_args)
+    r = agent.sup("launch", cart=cart)
     if not r.get("ok"):
         raise Fail(f"{cart} was refused: {refusal(r)}")
 
@@ -1168,156 +1062,6 @@ def cmd_pack(args):
         return pack.run(args)
 
 
-def cmd_doctor(args):
-    import platform
-    import tarfile
-    from pathlib import Path
-    dev_modules()
-    import msb_host
-    from kit.artifacts import cache_dir
-
-    checks = {}
-
-    def check(name, probe):
-        try:
-            result = probe()
-            checks[name] = {"ok": True, **(result if isinstance(result, dict) else {"detail": result})}
-        except (Fail, RuntimeError, OSError, KeyError, ValueError, tarfile.TarError, zipfile.BadZipFile,
-                subprocess.SubprocessError) as error:
-            checks[name] = {"ok": False, "detail": str(error)}
-
-    def mac_host():
-        machine = platform.machine().lower()
-        if msb_host._native_arch("Darwin") != "aarch64":
-            raise Fail("The local simulator requires Apple Silicon. Use an Apple Silicon Mac "
-                       "or deploy to a paired console with --target console.")
-        translated = machine == "x86_64"
-        return {"detail": "Apple Silicon, " + ("Python running under Rosetta 2" if translated
-                                               else "this Python process runs natively on ARM64"),
-                "process_arch": machine, "rosetta_active": translated}
-
-    binary = None
-
-    def runtime():
-        nonlocal binary
-        binary = msb_host.ensure_msb(progress=partial(progress.update, 1)) if install else msb_host.find_msb()
-        if not binary:
-            return {"status": "pending", "detail": f"msb {msb_host.VERSION} downloads on the first simulator run."}
-        return f"msb {msb_host.VERSION} at {binary}"
-
-    def console_image():
-        sim = Sim()
-        reference = sim.image()
-        if not binary:
-            if install:
-                raise Fail("The simulator runtime must be ready to fetch the console image.")
-            return {"status": "pending", "detail": "Image cache will be checked on the first simulator run."}
-        # msb 0.8.4 rejects the global --local flag for image subcommands.
-        images = subprocess.run([binary, "image", "list", "--quiet"], capture_output=True,
-                                stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-                                env=dict(os.environ, MSB_BACKEND="local"), timeout=15)
-        if images.returncode:
-            raise Fail(f"Cannot read the msb image cache: {clean_text(images.stderr, 512)}")
-        if reference not in {line.strip() for line in images.stdout.splitlines()}:
-            if install:
-                sim.binary = binary
-                sim.run("pull", reference, timeout=1800, progress=progress)
-            else:
-                return {"status": "pending", "detail": f"{reference} downloads on the first simulator run."}
-        return f"Cached {reference}"
-
-    def viewer_port():
-        sim = Sim()
-        address = f"127.0.0.1:{sim.port}"
-        remedy = f"Free {address} or set COUCHMIX_DEV_PORT to an available loopback port."
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            if os.name == "nt":
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            else:
-                # Match msb's listener so connections in TIME_WAIT allow a restart.
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                sock.bind(("127.0.0.1", sim.port))
-                sock.listen(1)
-            except OSError as error:
-                if error.errno not in (errno.EADDRINUSE, errno.EACCES):
-                    raise Fail(f"Could not bind {address} ({error}). {remedy}") from error
-            else:
-                return f"{address} is available"
-        # A running Couchmix sandbox normally holds the port. Check its labels
-        # without touching the viewer, which would reset its idle deadline.
-        if binary:
-            sim.binary = binary
-            try:
-                record = sim.record()
-            except Fail as error:
-                raise Fail(f"Could not verify the listener on {address}. {error}. {remedy}") from error
-            if record and record[0] == "running" and record[1].get(sim.owner + ".port") == str(sim.port):
-                return f"{address} is in use by {sim}"
-        raise Fail(f"Viewer port is unavailable. {remedy}")
-
-    def disk():
-        volumes = {}
-        warnings = []
-        catalog = Path(os.environ.get("MSB_HOME") or Path.home() / ".microsandbox")
-        for path in (cache_dir(), catalog):
-            # First-run directories may not exist. Query the volume they'll live on.
-            directory = path.resolve()
-            while not directory.exists():
-                if directory == directory.parent:
-                    raise Fail(f"No storage volume for {path}")
-                directory = directory.parent
-            if not directory.is_dir() or not os.access(directory, os.W_OK):
-                raise Fail(f"Give your account write access to {directory} for storage at {path}.")
-            device = directory.stat().st_dev
-            if device not in volumes:
-                usage = shutil.disk_usage(directory)
-                if usage.free == 0:
-                    raise Fail(f"Disk is full at {path}. Free space on that volume.")
-                volumes[device] = {"path": str(path), "paths": [], "used_bytes": usage.used, "free_bytes": usage.free}
-            if str(path) not in volumes[device]["paths"]:
-                volumes[device]["paths"].append(str(path))
-            # Directory-backed simulator volumes share the host filesystem's free space.
-            if path == catalog and sys.platform != "win32" and volumes[device]["free_bytes"] <= RESERVE:
-                warnings = [f"Free space at {catalog} before installing a cart. "
-                            f"Each cart install keeps {RESERVE >> 20} MiB in reserve."]
-        detail = ", ".join(f"{volume['used_bytes'] / 2**30:.1f} GiB used, "
-                           f"{volume['free_bytes'] / 2**30:.1f} GiB free on the volume for {', '.join(volume['paths'])}"
-                           for volume in volumes.values())
-        if warnings:
-            detail += ". " + " ".join(warnings)
-        return {"detail": detail, "volumes": list(volumes.values()), "warnings": warnings}
-
-    if sys.platform == "darwin":
-        check("mac_host", mac_host)
-    check("virtualization", msb_host.virtualization)
-    check("disk", disk)
-    install = args.install and all(item["ok"] for item in checks.values())
-    from kit.progress import BootstrapProgress
-    with BootstrapProgress(None) if install else nullcontext() as progress:
-        if progress:
-            progress.start(1, "Checking runtime")
-        check("msb", runtime)
-        if progress:
-            (progress.done if checks["msb"]["ok"] else progress.fail)(1, checks["msb"]["detail"])
-        check("viewer_port", viewer_port)
-        if progress:
-            progress.start(2, "Checking image")
-        check("console_image", console_image)
-        if progress:
-            (progress.done if checks["console_image"]["ok"] else progress.fail)(2, checks["console_image"]["detail"])
-    ok = all(item["ok"] for item in checks.values())
-    if args.json:
-        say(json.dumps({"ok": ok, "checks": checks}))
-    else:
-        for name, item in checks.items():
-            result = ("ON FIRST USE" if item.get("status") == "pending" else
-                      "WARN" if item.get("warnings") else "PASS" if item["ok"] else "FAIL")
-            say(f"  {result}  {name.replace('_', ' ')}  {item['detail']}")
-        say("Local simulator checks passed." if ok else "Local simulator checks failed.")
-    return 0 if ok else 1
-
-
 def cmd_upgrade(args):
     from http.client import HTTPException
     from pathlib import Path
@@ -1426,8 +1170,6 @@ def cmd_init(args, project=None, quiet=False):
     else:
         watch = ["**/*"]
     cfg = {"name": name, "build": args.build or "", "cart": cart, "watch": watch}
-    if args.target:
-        cfg["target"] = args.target
     if args.console:
         cfg["console"] = args.console if ID_RE.fullmatch(args.console) else check_console_host(args.console)
     with open(path, "w") as f:
@@ -1444,11 +1186,7 @@ def cmd_init(args, project=None, quiet=False):
         say(f"{cart} is a tree (a directory with a manifest.json): run packs it into {name}{CART_EXT} each time")
     if agents:
         init_agents(d)
-    if ARCHIVE:
-        say("next: couchmix dev")
-    else:
-        say(f"next: {COMMAND} up, then {COMMAND} run --watch (or for a console on your network: "
-            f"{COMMAND} find, then {COMMAND} pair)")
+    say(f"next: {COMMAND} dev")
 
 
 def cmd_new(args):
@@ -1460,7 +1198,7 @@ def cmd_new(args):
         os.chdir(path)
         try:
             cmd_init(argparse.Namespace(name=None, build=new.BUILD, cart=new.CART, watch=None, force=False,
-                                        agents=agents, target=None, console=None), quiet=True)
+                                        agents=agents, console=None), quiet=True)
         finally:
             os.chdir(here)
     return new.run(args, init, COMMAND)
@@ -1471,256 +1209,14 @@ def init_agents(d):
     say(f"{'wrote' if changed else 'already up to date:'} {path}")
 
 
-def read_viewer_keys(target):
-    script = 'from pathlib import Path; print((Path.home() / "couchmix/.viewer-keys").read_text())'
-    try:
-        result = subprocess.run(target.python(script), stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
-        keys = json.loads(result.stdout) if result.returncode == 0 else {}
-        if isinstance(keys, dict) and all(isinstance(keys.get(k), str) and re.fullmatch("[0-9a-f]{64}", keys[k])
-                                          for k in ("host", "browser")):
-            target.viewer_keys = keys
-            return keys
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
-    return {}
-
-
-def viewer_url(port, keys):
-    url = f"http://127.0.0.1:{port}/"
-    return url + "#access=" + keys["browser"] if keys else url
-
-
-def viewer_post(port, endpoint, payload, session=None, *, host_key=None):
-    """Deliver a host event when the guest viewer is reachable."""
-    import http.client
-    client = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
-    headers = {"X-Couchmix-Dev": "1", "Content-Type": "application/json"}
-    if host_key:
-        headers["X-Couchmix-Host"] = host_key
-    if session:
-        headers["X-Couchmix-Session"] = session
-    try:
-        client.request("POST", endpoint, json.dumps(payload), headers)
-        response = client.getresponse()
-        if response.status == 200:
-            return json.loads(response.read(256))
-    except (OSError, ValueError, http.client.HTTPException):
-        pass
-    finally:
-        client.close()
-
-
-def mac_tv_profile():
-    return os.path.expanduser("~/Library/Caches/couchmix/tv-profile")
-
-
-def raise_mac_tv(url, connected):
-    # Activate the dedicated Chromium instance without launching another
-    # window or requesting Accessibility / Apple Events permissions.
-    try:
-        lock = os.readlink(os.path.join(mac_tv_profile(), "SingletonLock"))
-        pid = int(lock.rsplit("-", 1)[-1])
-    except (OSError, ValueError):
-        if not connected:
-            return
-        pid = 0
-    try:
-        script = """ObjC.import('AppKit');
-function run(args) {
-    const pid = Number(args[0]);
-    const connected = args[2] === '1';
-    if (pid) {
-        const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
-        if (app && ['com.google.Chrome','com.brave.Browser','com.microsoft.edgemac']
-                   .includes(ObjC.unwrap(app.bundleIdentifier))) {
-            app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps);
-            return;
-        }
-    }
-    if (!connected) return;
-    const workspace = $.NSWorkspace.sharedWorkspace;
-    const bundleUrl = workspace.URLForApplicationToOpenURL($.NSURL.URLWithString(args[1]));
-    if (!bundleUrl) return;
-    const bundle = $.NSBundle.bundleWithURL(bundleUrl);
-    if (!bundle || !bundle.bundleIdentifier) return;
-    const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundle.bundleIdentifier);
-    if (apps.count) apps.objectAtIndex(0).activateWithOptions($.NSApplicationActivateIgnoringOtherApps);
-}"""
-        subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script, str(pid), url,
-                        "1" if connected else "0"],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
-
-
-def mac_tv_window(url):
-    browsers = (("Google Chrome", "Google Chrome"), ("Brave Browser", "Brave Browser"),
-                ("Microsoft Edge", "Microsoft Edge"))
-    for app, binary in browsers:
-        for root in ("/Applications", os.path.expanduser("~/Applications")):
-            executable = os.path.join(root, app + ".app", "Contents", "MacOS", binary)
-            if os.access(executable, os.X_OK):
-                try:
-                    subprocess.Popen([executable, "--user-data-dir=" + mac_tv_profile(),
-                                      "--app=" + url, "--window-size=1280,720", "--no-first-run",
-                                      "--no-default-browser-check", "--autoplay-policy=no-user-gesture-required"],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
-                    return True
-                except OSError:
-                    continue
-    return False
-
-
-def open_viewer(url, *, host_key=None, focus=True):
-    import webbrowser
-    from urllib.parse import urlsplit
-    port = urlsplit(url).port
-    claim = "/_dev/open?focus=1" if focus else "/_dev/open"
-    if host_key:
-        claim += ("&" if "?" in claim else "?") + "launch=1"
-    headers = {"host_key": host_key} if host_key else {}
-    reply = viewer_post(port, claim, {}, **headers) if port is not None else None
-    if isinstance(reply, dict) and reply.get("open") is False:
-        if focus and sys.platform == "darwin":
-            raise_mac_tv(url.split("#", 1)[0], reply.get("connected") is True)
-        return True
-    if host_key:
-        # Browser launchers can leave their command lines visible to other
-        # users. Give them a single-use ticket instead of the persistent key.
-        ticket = reply.get("launch") if isinstance(reply, dict) else None
-        if not isinstance(ticket, str) or not re.fullmatch("[0-9a-f]{64}", ticket):
-            return False
-        url = url.split("#", 1)[0] + "#launch=" + ticket
-    if sys.platform == "darwin" and mac_tv_window(url):
-        return True
-    if os.name != "posix" or sys.platform == "darwin":
-        return webbrowser.open(url, new=0, autoraise=True)
-    try:
-        browser = webbrowser.get()
-    except webbrowser.Error:
-        return False
-    # Headless sessions can select a foreground text browser. It would take
-    # over the terminal and cannot render the simulator's JavaScript viewer.
-    if isinstance(browser, webbrowser.Elinks) or (
-            isinstance(browser, webbrowser.GenericBrowser) and not isinstance(browser, webbrowser.BackgroundBrowser)):
-        return False
-    return browser.open(url, new=0, autoraise=True)
-
-
-def announce_sim_viewer(port, no_open=False, stream=None, *, keys=None):
-    url = viewer_url(port, keys)
-    say(f"Couchmix TV is ready at {url}", stream)
-    if not no_open:
-        open_viewer(url, host_key=keys.get("host") if keys else None, focus=False)
-
-
-def announce_lan_pairing(bind, port):
-    addresses = [bind]
-    if bind == "0.0.0.0":
-        addresses = local_ipv4s() or ["<simulator-host-ip>"]
-    elif bind == "::":
-        try:
-            local = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6, socket.SOCK_STREAM)
-            addresses = [ip for ip in clean_addrs([a[4][0] for a in local]) if ip != "::1"]
-        except OSError:
-            addresses = []
-        addresses = addresses or ["<simulator-host-ipv6>"]
-    port_flag = f" --port {port}" if port != PAIR_PORT else ""
-    say("Pair from your development computer using any reachable address.")
-    for addr in addresses:
-        say(f"  {COMMAND} pair --console {addr}{port_flag}")
-
-
-def resolve_idle_timeout(value=None):
-    source = "--idle-timeout"
-    explicit = value is not None
-    if not explicit:
-        raw = os.environ.get("COUCHMIX_IDLE_TIMEOUT", "").strip()
-        if not raw:
-            return DEFAULT_IDLE_TIMEOUT, False
-        source = "COUCHMIX_IDLE_TIMEOUT"
-        try:
-            value = float(raw)
-        except ValueError:
-            raise Fail(f"{source} must be a nonnegative, finite number of minutes") from None
-        explicit = True
-    if not (value >= 0 and math.isfinite(value * 60)):
-        raise Fail(f"{source} must be a nonnegative, finite number of minutes")
-    return value, explicit
-
-
-def cmd_up(args, target, project):
-    lan, bind = getattr(args, "lan", None), getattr(args, "lan_bind", None)
-    raw_idle = getattr(args, "idle_timeout", None)
-    if isinstance(target, Console):
-        if lan is not None or bind is not None:
-            raise Fail(f"Run {COMMAND} up --target sim on the simulator host to configure LAN access.")
-        if raw_idle is not None:
-            raise Fail(f"Run {COMMAND} up --target sim on the simulator host to configure idle shutdown.")
-        target.ready()
-        agent = Agent(target)
-        try:
-            st = agent.sup("status")
-        finally:
-            agent.close()
-        status = f"{target} is up: {st.get('state')}{' ' + st['cart'] if st.get('cart') else ''}"
-        if getattr(target, "is_sim", False):
-            say(f"{status} (paired simulator)")
-        else:
-            say(status + " (a hardware console starts at boot; console/pi/deploy.sh updates it)")
-        return
-    delay, explicit_delay = resolve_idle_timeout(raw_idle)
-    dev_modules()
-    from kit.progress import BootstrapProgress
-    with target.lifecycle(wait=True), BootstrapProgress(None) as progress:
-        token = bootstrap_display.set(progress)
-        try:
-            started = target.up(getattr(args, "mode", None), progress=progress, lan=lan, lan_bind=bind)
-            progress.done(2)
-        finally:
-            bootstrap_display.reset(token)
-    accepted = True
-    if explicit_delay:
-        with closing(Agent(target)) as agent:
-            reply = agent.sup("sim_idle_stop", seconds=delay * 60)
-        if not reply.get("ok"):
-            raise Fail(refusal(reply))
-        accepted = bool(reply.get("accepted"))
-    announce_sim_viewer(target.port, getattr(args, "no_open", False), keys=getattr(target, "viewer_keys", None))
-    if not accepted:
-        say(f"Simulator is in use by a dev session. Run {COMMAND} down --target sim to stop it.")
-    elif explicit_delay or started:
-        if delay:
-            say(f"Simulator will stop after {delay:g} idle minutes. Run {COMMAND} down --target sim to stop it now.")
-        else:
-            say(f"Simulator will stay running until stopped. Run {COMMAND} down --target sim to stop it.")
-    else:
-        say(f"Run {COMMAND} down --target sim to stop it.")
-    if target.lan:
-        announce_lan_pairing(target.lan_bind, target.pair_port)
-
-
-def cmd_down(args, target, project):
-    if isinstance(target, Console):
-        if getattr(target, "is_sim", False):
-            raise Fail(f"Stop the paired simulator with {COMMAND} down --target sim on its host.")
-        raise Fail("a hardware console isn't stopped from here")
-    with target.lifecycle():
-        target.down()
-
-
 def dev_target(args, project):
+    """make_target's console, except that one named by an id that isn't
+    paired yet is looked for, and paired (the code on the TV)."""
     store = load_consoles()
-    kind = args.target or ("console" if args.console else project.cfg.get("target"))
-    if kind == "sim":
-        return Sim()
-    if kind not in (None, "console"):
-        raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
-    which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
-    if not kind and not which:
+    which = chosen_console(args, project.cfg, store)
+    if not which:
         return first_target(store)
-    if which and (not ID_RE.fullmatch(which) or which in store["consoles"]):
+    if not ID_RE.fullmatch(which) or which in store["consoles"]:
         return console_for(which, store)
     consoles, _, report = discover(want=which, store=store)
     return choose_console(consoles, report, which, store)
@@ -1764,12 +1260,12 @@ def pair_found(c):
 
 # ─── couchmix dev's first run ─────────────────────────────────────────────
 #
-# Nothing chosen yet (no --target, no console remembered as the default):
-# a short look around the network before the simulator starts. A console
-# with the card prepare-card made here pairs by itself; one the TV could
-# pair with is offered, once; else, as ever, the simulator. With nobody at
-# the keyboard and no card to pair by, there's nothing to look for: the
-# simulator, at once, as before.
+# No console chosen yet (no --console, none remembered as the default): a
+# console with the card prepare-card made here pairs by itself. Else the one
+# TV already paired becomes the default (several: couchmix use picks one).
+# Else, with someone at the keyboard, a look around the network: the one TV
+# found is paired with the code it shows, or one of several is chosen first.
+# With nobody at the keyboard, or nothing found, it fails at once: NO_TV.
 
 FIRST_LOOK_S = 2.0  # the look around: mDNS only, no sweep
 CARD_WAIT_S = 120.0  # how long a new card's console may take to come up
@@ -1777,31 +1273,38 @@ CARD_WAIT_S = 120.0  # how long a new card's console may take to come up
 
 def first_target(store):
     from kit import card
-    from msb_host import sim_host_issue
     cards = card.pending()
-    issue = sim_host_issue()
-    if not cards and not issue and not sys.stdin.isatty():
-        return Sim()
-    name = clean_text(socket.gethostname(), 40) or "a computer"
-    if issue:
-        # No simulator here: the whole look pair makes (a sweep too, when
-        # mDNS finds nothing), once, for the card and for choosing a TV.
-        say(f"{issue} Looking for a hardware console.", sys.stderr)
-        consoles, _, report = discover(store=store)
-    else:
-        # With a card, the look ends at the first console not yet paired
-        # that could hold it; without, it hears out everyone, for the offer.
-        until = (lambda found: any(c["state"] != "off" and not c["paired"] for c in found)) if cards else None
+    if cards:
+        # The look ends at the first console not yet paired that could hold one.
+        name = clean_text(socket.gethostname(), 40) or "a computer"
         try:
-            consoles, _, report = discover(seconds=FIRST_LOOK_S, store=store, auto=False, until=until)
+            consoles, _, _ = discover(seconds=FIRST_LOOK_S, store=store, auto=False,
+                                      until=lambda found: any(c["state"] != "off" and not c["paired"]
+                                                              for c in found))
         except (Fail, OSError):
-            consoles, report = [], new_report()
-    tv, consoles = card_target(cards, consoles, store, name)
-    if tv:
-        return tv
-    if issue:
-        return choose_console(consoles, report, None, store)
-    return offer_console(consoles)
+            consoles = []
+        tv, _ = card_target(cards, consoles, store, name)
+        if tv:
+            return tv
+    paired = sorted(store["consoles"])
+    if len(paired) == 1:
+        # The default forgotten, or a simulator that was: the TV left.
+        cid = store["default"] = paired[0]
+        save_consoles(store)
+        say(f"{clean_text(store['consoles'][cid].get('name') or cid)} ({cid}), the only paired TV, "
+            "is the default console now", sys.stderr)
+        return console_for(cid, store)
+    if paired:
+        raise Fail(f"{len(paired)} TVs are paired but none is the default: {COMMAND} use ID, or --console ID "
+                   f"({', '.join(paired)})")
+    if not sys.stdin.isatty():
+        raise Fail(NO_TV)
+    # The whole look pair makes: a sweep too, when mDNS finds nothing.
+    say("No TV is paired yet: looking for one on this network.", sys.stderr)
+    consoles, _, report = discover(store=store)
+    if not any(c["next"] in ("pair", "ready") for c in consoles):
+        raise Fail(f"{NO_TV}\n{find_hint(consoles, report, send_errors(report), store)}")
+    return choose_console(consoles, report, None, store)
 
 
 def card_target(cards, consoles, store, name):
@@ -1904,11 +1407,11 @@ def card_pair(c, entry, name):
             if r["id"] != c["id"]:
                 raise Fail(f"{where} answered as console {r['id']}")
             host_key = check_host_key(r["host_key"])
-            transport = paired_transport(r, where)
+            not_a_sim(r, where)
             store = load_consoles()
             store["consoles"][c["id"]] = {"name": clean_text(c["name"]) or c["id"], "user": r["user"],
                                           "addrs": clean_addrs([addr] + list(c["addrs"])), "port": int(c["port"]),
-                                          "key": entry["key"], "paired_at": int(time.time()), **transport}
+                                          "key": entry["key"], "paired_at": int(time.time())}
             store["default"] = c["id"]
             pin(c["id"], host_key)
             save_consoles(store)
@@ -1938,58 +1441,6 @@ def card_pair(c, entry, name):
     return console_for(c["id"], load_consoles())
 
 
-def offer_console(consoles):
-    """The simulator, or a TV found, not yet paired, that the user would
-    rather play on: asked once for each (a no is remembered; pair still
-    pairs with it)."""
-    from kit import card
-    declined = card.declined()
-    offers = [c for c in consoles if c["next"] == "pair" and c["id"] not in declined]
-    if not offers or not sys.stdin.isatty():
-        return Sim()
-    if len(offers) == 1:
-        c = offers[0]
-        try:
-            answer = input(f"Found {clean_text(c['name'])} on your network. Play on the TV? [Y/n] ")
-        except EOFError:
-            return Sim()
-        if answer.strip().lower() in ("", "y", "yes"):
-            return play_on(c)
-        card.decline(c["id"])
-        say(f"Using the simulator; {COMMAND} won't ask about {clean_text(c['name'])} again "
-            f"({COMMAND} pair --console {c['id']} pairs with it).")
-        return Sim()
-    say("Found these consoles on your network:")
-    for n, c in enumerate(offers, 1):
-        say(f"  {n}. {clean_text(c['name'])} ({c['id']})")
-    say(f"  {len(offers) + 1}. The simulator, on this computer")
-    while True:
-        try:
-            answer = input(f"Play on which? [1-{len(offers) + 1}] ").strip()
-        except EOFError:
-            return Sim()
-        if answer.isdigit() and 1 <= int(answer) <= len(offers) + 1:
-            break
-    if int(answer) <= len(offers):
-        return play_on(offers[int(answer) - 1])
-    for c in offers:
-        card.decline(c["id"])
-    say(f"Using the simulator; {COMMAND} won't ask about these again ({COMMAND} pair pairs with one).")
-    return Sim()
-
-
-def play_on(c):
-    """c paired with the code on the TV, or, when that doesn't work out,
-    the simulator after all: this is a first run, not a pair command."""
-    try:
-        pair_found(c)
-    except Fail as e:
-        say(f"{COMMAND}: didn't pair with {clean_text(c['name'])}: {e}. Using the simulator; "
-            f"{COMMAND} pair --console {c['id']} tries again.", sys.stderr)
-        return Sim()
-    return console_for(c["id"], load_consoles())
-
-
 def dev_hud(status, stats):
     state = status.get("state") or "unknown"
     if state == "idle":
@@ -2011,15 +1462,6 @@ def dev_hud(status, stats):
     return clean_text("  ".join(fields), 512)
 
 
-def viewer_port(args, target):
-    if args.viewer_port is not None:
-        if not 1 <= args.viewer_port <= 65535:
-            raise Fail("--viewer-port must be between 1 and 65535")
-        return args.viewer_port
-    if target.name == "sim":
-        return target.port
-
-
 class DevQuit(Exception):
     """The user pressed q, including while a cancellable build is running."""
 
@@ -2030,94 +1472,12 @@ def cmd_dev(args):
     if not project:
         raise Fail(f"No {PROJECT_FILE} here or above. Open your game directory and run {COMMAND} init, "
                    f"then {COMMAND} dev. Or start a new game: {COMMAND} new my-game.")
-    if not getattr(args, "ephemeral", False):
-        resolve_idle_timeout(args.idle_timeout)
     target = dev_target(args, project)
-    captures = set()
+    target.ready()
     try:
-        if isinstance(target, Sim):
-            from kit.progress import BootstrapProgress
-            with BootstrapProgress(project.name) as progress:
-                token = bootstrap_display.set(progress)
-                try:
-                    with prepare_dev_sim(args, target, project, progress) as first_build:
-                        target = dev_session(args, project, target, captures, progress, first_build)
-                finally:
-                    bootstrap_display.reset(token)
-        else:
-            prepare_dev_target(args, target)
-        while True:
-            target = dev_session(args, project, target, captures)
+        dev_session(args, project, target, set())
     except DevQuit:
         return
-
-
-class FirstBuild:
-    """Run the initial build while the VM boots and join it in the dev session."""
-    def __init__(self, project, progress):
-        # Preserve the pre-build snapshot: a save during boot must be seen by
-        # the normal watch loop, including when the build finished first.
-        self.snapshot = project.scan()
-        self.stopping = threading.Event()
-        self.pool = ThreadPoolExecutor(max_workers=1)
-        self.future = self.pool.submit(self._build, project, progress)
-
-    def _check_cancel(self):
-        if self.stopping.is_set():
-            raise DevQuit()
-
-    def _build(self, project, progress):
-        self._check_cancel()
-        progress.start(3, "Building")
-        build = project.build(tick=self._check_cancel, profile="dev")
-        if build[0]:
-            progress.update(3, "Waiting to launch")
-        return build
-
-    def result(self, tick=None):
-        while not wait([self.future], timeout=.1).done:
-            if tick is not None:
-                tick()
-        return self.future.result()
-
-    def cancel(self):
-        self.stopping.set()
-        self.pool.shutdown(wait=True)
-
-
-@contextmanager
-def prepare_dev_sim(args, target, project, progress):
-    with ExitStack() as cleanup:
-        with target.lifecycle(wait=True):
-            image = target.preflight(args.mode)
-            if project.build_cmd:
-                build = FirstBuild(project, progress)
-                cleanup.callback(build.cancel)
-            else:
-                build = None
-            target.up(args.mode, progress=progress, image=image)
-            progress.done(2)
-        yield build
-
-
-@contextmanager
-def cancel_bootstrap_on_error(progress, setup):
-    try:
-        yield
-    except BaseException as error:
-        if progress is not None and not progress.closed:
-            progress.abort("Interrupted" if isinstance(error, KeyboardInterrupt) else "Stopped")
-            if setup is not None:
-                setup.cancel()
-        raise
-
-
-def prepare_dev_target(args, target):
-    if isinstance(target, Sim):
-        with target.lifecycle(wait=True):
-            target.up(args.mode)
-    else:
-        target.ready()
 
 
 def project_watcher(project):
@@ -2158,226 +1518,48 @@ def log_text(line, limit):
     return "".join(c for c in ANSI_ESCAPE.sub("", line).expandtabs() if c.isprintable())[:limit]
 
 
-def diagnostic_editor():
-    # Cursor also exports TERM_PROGRAM=vscode in its integrated terminal.
-    env = os.environ
-    if (env.get("TERM_PROGRAM", "").lower() == "cursor" or env.get("CURSOR_TRACE_ID")
-            or "cursor" in env.get("__CFBundleIdentifier", "").lower()
-            or "cursor.app/" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()):
-        return "cursor"
-    if sys.platform == "darwin" and env.get("TERM_PROGRAM", "").lower() != "vscode":
-        from pathlib import Path
-        applications = (Path("/Applications"), Path.home() / "Applications")
-        if (any((root / "Cursor.app").is_dir() for root in applications)
-                and not any((root / "Visual Studio Code.app").is_dir() for root in applications)):
-            return "cursor"
-    return "vscode"
-
-
-def source_location(path, line, directory):
+def source_file(path, directory):
+    """path, relative to the project's directory when it's in there."""
     from pathlib import Path
-    from urllib.parse import quote
-    location = {"file": clean_text(path, 1024), "line": line}
-    if not directory:
-        return location
-    try:
-        root = Path(directory).resolve()
-        source = (root / path).resolve()
-        location["file"] = clean_text(source.relative_to(root).as_posix(), 1024)
-        if source.is_file():
-            url = f"{diagnostic_editor()}://file/{quote(source.as_posix().lstrip('/'), safe='/:')}:{line}"
-            if len(url) <= 4096:
-                location["editor_url"] = url
-    except (OSError, RuntimeError, ValueError):
-        pass
-    return location
+    if directory:
+        try:
+            root = Path(directory).resolve()
+            return clean_text((root / path).resolve().relative_to(root).as_posix(), 1024)
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return clean_text(path, 1024)
 
 
-def crash_diagnostic(backtrace, directory):
+def crash_trace(backtrace, directory):
+    """A crash's frames (the supervisor's terminated.backtrace), one a line:
+    file:line in function where they're symbolized, else the address."""
     if not isinstance(backtrace, list):
-        return {}
-    fields, stack = {}, []
+        return ""
+    stack = []
     for frame in backtrace[:16]:
         if not isinstance(frame, dict):
             continue
         file, line = frame.get("file"), frame.get("line")
         label = clean_text(frame.get("address", ""), 20)
         if isinstance(file, str) and file and type(line) is int and 0 < line < 10**9:
-            location = source_location(file, line, directory)
-            label = f"{location['file']}:{line}"
-            if not fields or ("editor_url" not in fields and "editor_url" in location):
-                fields = location
+            label = f"{source_file(file, directory)}:{line}"
         function = clean_text(frame.get("function", ""), 160)
         if label:
             stack.append(label + (" in " + function if function else ""))
-    if stack:
-        fields["snippet"] = "\n".join(stack)[:1024]
-    return fields
+    return "\n".join(stack)[:1024]
 
 
-def build_diagnostic(output, directory=None):
-    # Pull the first primary compiler diagnostic out of command echoes and
-    # cascading errors. Clang and GCC put the location before the error;
-    # rustc puts it after, on a line starting with an arrow.
-    lines = ANSI_ESCAPE.sub("", output).splitlines()
-    event = {"state": "build_error"}
-    for i, line in enumerate(lines):
-        match = re.match(r"^(.+?):([1-9]\d{0,8})(?::\d+)?:\s*(?:fatal )?error:\s*(.*)", line)
-        if match:
-            path, number, message = match.groups()
-        elif re.match(r"^error(?:\[[^]]+\])?:", line) and i + 1 < len(lines):
-            location = re.match(r"^\s*--> (.+?):([1-9]\d{0,8})(?::\d+)?$", lines[i + 1])
-            if not location:
-                continue
-            message = line.partition(":")[2]
-            path, number = location.groups()
-            i += 1
-        else:
-            continue
-        event.update(source_location(path, int(number), directory), message=clean_text(message, 2048))
-        for j in range(i + 1, min(i + 4, len(lines))):
-            if (re.match(r"^\s*\d+\s*\|", lines[j])
-                    or (j + 1 < len(lines) and "^" in lines[j + 1] and lines[j].strip() != "|")):
-                event["snippet"] = "".join(c for c in lines[j].expandtabs() if c.isprintable())[:1024]
-                break
-        break
-    if not event.get("message"):
-        useful = [clean_text(line, 2048) for line in lines if line.strip() and not line.startswith("(exit ")]
-        event["message"] = "\n".join(line for line in useful[-8:] if line)[:2048] or "Build failed."
-    return event
-
-
-def say_quiet(msg, stream=None):
-    """Best-effort terminal output while unwinding after SIGHUP or a closed pipe."""
-    try:
-        say(msg, stream)
-    except OSError:
-        pass
-
-
-def finish_dev_game(cleanup, project, agent):
-    mark = cleanup.mark()
-    reply = cleanup.sup("quit_dev_session", dev_session=agent.dev_session)
-    if not reply.get("ok"):
-        raise Fail(refusal(reply))
-    if not reply["stopping"]:
-        return
-    wait_idle(cleanup, mark, max(15, reply.get("within_s", 0) + 2))
-    say_quiet(f"Stopped {project.console_cart} on {agent.target}.")
-
-
-def finish_dev_sim(args, target, project, agent):
-    immediate = getattr(args, "ephemeral", False)
-    delay = 0 if immediate else resolve_idle_timeout(getattr(args, "idle_timeout", None))[0]
-    # Ctrl-C reaches msb in the foreground process group. Reconnect to
-    # observe the final save, then check ownership under the lifecycle lock
-    # before an immediate stop can race a new 'couchmix up'.
-    with closing(Agent(target)) as cleanup:
-        if agent.dev_launch_attempted:
-            finish_dev_game(cleanup, project, agent)
-        if not (immediate or delay):
-            reply = cleanup.sup("sim_idle_stop", dev_session=agent.dev_session, seconds=0, keep_running=True)
-            if not reply.get("ok"):
-                raise Fail(refusal(reply))
-            state = reply.get("state")
-            if reply.get("accepted") and (state or cleanup.sup("status").get("state")) == "idle":
-                say_quiet(f"Simulator is idling for fast restarts. Run {COMMAND} down --target sim to stop it.")
-            else:
-                say_quiet("Simulator is in use. Keeping it running.")
-            return
-        with target.lifecycle(wait=True) if immediate else nullcontext():
-            reply = cleanup.sup("sim_idle_stop", dev_session=agent.dev_session, seconds=(delay or 0) * 60)
-            if not reply.get("ok"):
-                raise Fail(refusal(reply))
-            if not reply.get("accepted"):
-                say_quiet("Simulator is in use. Keeping it running.")
-                return
-            if delay:
-                say_quiet(f"Simulator is idling for fast restarts and will stop after {delay:g} idle minutes. "
-                          f"Run {COMMAND} down --target sim to stop it now.")
-                return
-            target.down()
-
-
-@contextmanager
-def dev_agent(args, target, project):
-    with closing(Agent(target)) as agent:
-        if not isinstance(target, Sim):
-            if isinstance(target, Console) and (getattr(target, "is_sim", False) or agent.hello.get("viewer")):
-                agent.retain_sim = True
-                agent.sup("status", retain_sim=True)
-            yield agent
-            return
-        agent.dev_session = secrets.token_hex(16)
-        agent.dev_launch_attempted = False
-        agent.sup("status", dev_session=agent.dev_session)
-        target.active_dev_session = True
-        try:
-            yield agent
-        finally:
-            exiting = sys.exc_info()[1]
-            target.active_dev_session = False
-            try:
-                finish_dev_sim(args, target, project, agent)
-            except (Fail, OSError) as error:
-                try:
-                    record = target.record()
-                    stopped = record is None or record[0] == "stopped"
-                except (Fail, OSError):
-                    stopped = False
-                hint = ("The simulator has already stopped." if stopped else
-                        f"To stop the simulator, run {COMMAND} down --target sim.")
-                message = f"Could not confirm simulator cleanup: {error}. {hint}"
-                if exiting is None or isinstance(exiting, DevQuit):
-                    raise Fail(message) from error
-                say_quiet(message, sys.stderr)
-
-
-def agent_viewer_post(agent, endpoint, payload, session):
-    if agent.closed:
-        return None
-    # The TV's editor runs on the simulator host. Source paths and line
-    # numbers are useful there, but editor links refer to the build machine.
-    if "editor_url" in payload:
-        payload = {k: v for k, v in payload.items() if k != "editor_url"}
-    elif "snapshot" in payload:
-        payload = dict(payload, snapshot=[{k: v for k, v in event.items() if k != "editor_url"}
-                                          for event in payload["snapshot"]])
-    try:
-        return agent.op("viewer_post", endpoint=endpoint, payload=payload, session=session,
-                        timeout=2.0, interactive=False).get("reply")
-    except (Fail, OSError, ValueError):
-        return None
-
-
-def dev_events(agent, target, port, keys):
-    from viewer_events import DevEvents
-    if port is None and isinstance(target, Console) and agent.hello.get("viewer"):
-        return DevEvents(agent, agent_viewer_post)
-    post = partial(viewer_post, host_key=keys["host"]) if keys else viewer_post
-    return DevEvents(port, post)
-
-
-def dev_session(args, project, target, captures, progress=None, first_build=None):
+def dev_session(args, project, target, captures):
     from terminal_ui import Terminal, LiveLog
     from watcher import BuildWatch
 
     def scan():
         return project.scan(captures)
 
-    port = viewer_port(args, target)
-    keys = getattr(target, "viewer_keys", {})
-    if port is not None and isinstance(target, Console):
-        keys = read_viewer_keys(target)
-    with dev_agent(args, target, project) as agent, cancel_bootstrap_on_error(progress, first_build), \
-            closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
-            Terminal() as terminal, \
-            project_watcher(project) as watcher, dev_events(agent, target, port, keys) as events:
-        announce_tv = isinstance(target, Sim)
-        url = viewer_url(port, keys) if port is not None else None
-        open_hint = "  o TV" if url else ""
-        hotkeys = f"q quit  r rebuild  s reset save  h Home  p screenshot{open_hint}  t target  c check"
-        if progress is None and terminal.tty and not terminal.hud("Connecting", hotkeys, url):
+    with closing(Agent(target)) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
+            Terminal() as terminal, project_watcher(project) as watcher:
+        hotkeys = "q quit  r rebuild  s reset save  h Home  p screenshot  c check"
+        if terminal.tty and not terminal.hud("Connecting", hotkeys):
             say(hotkeys)
         pending_keys = deque()
         last, reset, mark = None, False, agent.mark()
@@ -2395,7 +1577,7 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                         pending_keys.remove("r")
                     if "s" in pending_keys or key in pending_keys:
                         continue
-                if key in ("r", "s", "h", "o", "p", "t", "c") and len(pending_keys) < 32:
+                if key in ("r", "s", "h", "p", "c") and len(pending_keys) < 32:
                     pending_keys.append(key)
 
         if terminal.tty:
@@ -2406,85 +1588,41 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
             if CRASH_MARKER.fullmatch(line):
                 return  # The termination event renders these PCs with source locations.
             say(terminal.style(line, "log"))
-            events.append_log(line)
 
-        def refresh(building=False):
+        def refresh():
             nonlocal update, mark
             if terminal.tty:
                 poll_keys()
             logs.drain(show_log)
-            mark = report(agent, project, mark, events.publish, building=building)
+            mark = report(agent, project, mark)
             now = time.monotonic()
             if now >= update:
                 if not agent.closed and logs.proc.poll() is not None:
                     logs.close()
                     logs.start(target.python(FOLLOW, "0", "1"))
-                if terminal.tty and progress is None:
+                if terminal.tty:
                     try:
                         if agent.closed:
                             raise Fail("connection lost: press r to reconnect")
                         state = agent.sup("status")
                         stats = agent.op("stats", pid=state.get("pid"), window=5)
-                        terminal.hud(dev_hud(state, stats), hotkeys, url)
+                        terminal.hud(dev_hud(state, stats), hotkeys)
                     except Fail as e:
-                        terminal.hud(clean_text(e, 512), hotkeys, url)
+                        terminal.hud(clean_text(e, 512), hotkeys)
                 update = now + 1
 
         while True:
             refresh()
             key = pending_keys.popleft() if pending_keys else ""
-            reload_requested = events.take_reload()
-            rebuild_requested = reload_requested or key in ("r", "s")
-            rebuild, t_change = inputs.pending(rebuild_requested, first_build.snapshot if first_build is not None else None)
+            rebuild, t_change = inputs.pending(key in ("r", "s"))
             if rebuild:
                 reset = reset or key == "s"
-                if project.build_cmd and progress is None:
+                if project.build_cmd:
                     say(f"Building {project.name} for {target}...")
-                started = time.monotonic()
-                events.publish({"state": "building"})
-                build = None
-                if first_build is not None:
-                    try:
-                        build = first_build.result(tick=lambda: refresh(building=True))
-                    except RuntimeError as error:
-                        build = (False, str(error), time.monotonic() - started)
-                    first_build = None
-                if build is None:
-                    if progress is not None:
-                        progress.start(3, "Building" if project.build_cmd else "Launching")
-                    build = project.build(tick=lambda: refresh(building=True), profile="dev")
-                for line in build[1].splitlines()[-128:]:
-                    events.append_log(log_text(line, 1024))
+                build = project.build(tick=refresh, profile="dev")
                 inputs.complete()
-                if progress is not None:
-                    from kit.progress import plain_text
-                    build = (build[0], plain_text(build[1]), build[2])
-                    if build[0]:
-                        progress.update(3, "Launching")
-                messages = []
-                ok, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
-                                       build=build, terminal=terminal,
-                                       emit=messages.append if progress is not None else say,
-                                       publish=events.publish, force=reload_requested)
-                if progress is not None:
-                    if ok:
-                        progress.done(3, "Playing")
-                    else:
-                        progress.fail(3, "Edit to retry")
-                    progress.close()
-                    progress = None
-                    for message in messages:
-                        say(message)
-                    if terminal.tty and not terminal.hud("Connected", hotkeys, url):
-                        say(hotkeys)
-                    update = 0.0
-                if ok:
-                    if announce_tv:
-                        announce_tv = False
-                        announce_sim_viewer(target.port, args.no_open, keys=keys)
-                    events.publish({"state": "reloaded", "duration_s": round(time.monotonic() - started, 3)})
-                elif not build[0]:
-                    events.publish(build_diagnostic(build[1], project.dir))
+                _, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
+                                       build=build, terminal=terminal)
             try:
                 if key == "h":
                     reply = agent.sup("home")
@@ -2500,20 +1638,6 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                     say(filename)
                     if sys.platform == "darwin":
                         copy_mac_screenshot(filename)
-                elif key == "o":
-                    if port is None:
-                        raise Fail("use --viewer-port with a local SSH forward to the TV viewer")
-                    if not open_viewer(url, host_key=keys.get("host")):
-                        raise Fail(f"open {url} in your browser")
-                elif key == "t":
-                    switch_args = argparse.Namespace(**vars(args))
-                    switch_args.target = "console" if target.name == "sim" else "sim"
-                    # Return canonical terminal input while selecting a TV or
-                    # entering its pairing code.
-                    with terminal.prompt():
-                        peer = dev_target(switch_args, project)
-                        prepare_dev_target(switch_args, peer)
-                    return peer
                 elif key == "c":
                     checked = {}
                     cart_audit(project, tick=agent.poll_keys)
@@ -2521,22 +1645,15 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                     say("Check passed: " + json.dumps(checked))
                     play(agent, project.console_cart)
             except (Fail, RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, runner_modules()[0].Refused) as e:
-                label = {"c": "Check", "p": "Screenshot", "h": "Home", "t": "Target switch", "o": "Open TV"}[key]
+                label = {"c": "Check", "p": "Screenshot", "h": "Home"}[key]
                 say(f"{label} failed: {clean_text(e, 1024)}")
             watcher.wait(min(POLL, 0.05) if terminal.tty else POLL)
-
-
-def ready_for_deployment(target, *, open_browser=False):
-    if isinstance(target, Sim):
-        target.ready(auto_start=True, open_browser=open_browser)
-    else:
-        target.ready()
 
 
 def cmd_run(args, target, project):
     if not project:
         raise Fail(f"no {PROJECT_FILE} here or above: {COMMAND} init")
-    ready_for_deployment(target, open_browser=True)
+    target.ready()
     agent = Agent(target)
     try:
         # Before the first build: an edit saved while it runs is a change.
@@ -2551,24 +1668,14 @@ def cmd_run(args, target, project):
         agent.close()
 
 
-def cycle_failure(error, last, reset_save, keeps, publish, emit, directory=None):
-    trace = crash_diagnostic(getattr(error, "backtrace", None), directory)
-    emit(f"{stamp()} {error}{keeps}" + ("\n" + trace["snippet"] if trace else ""))
-    if publish:
-        lines = str(error).splitlines()
-        message = clean_text(lines[0], 2048) if lines else ""
-        event = {"state": "crashed" if isinstance(error, GameEnded) else "build_error",
-                 "message": message or "Cart failed to load."}
-        if len(lines) > 1:
-            field = "log_tail" if isinstance(error, GameEnded) else "snippet"
-            event[field] = "\n".join(log_text(line, 1024) for line in lines[1:][-15:])[-1024:]
-        event.update(trace)
-        publish(event)
+def cycle_failure(error, last, reset_save, keeps, emit, directory=None):
+    trace = crash_trace(getattr(error, "backtrace", None), directory)
+    emit(f"{stamp()} {error}{keeps}" + ("\n" + trace if trace else ""))
     return False, last, reset_save
 
 
 def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None,
-          terminal=None, emit=None, publish=None, force=False):
+          terminal=None, emit=None):
     """Builds (or takes build, a build's result), and if that works copies
     the cart over and puts it in front (a restart if it's running: the
     save is written first). A failed build leaves the game alone. Says
@@ -2593,10 +1700,10 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         hashes = runner_modules()[1].PackHashes() if options else None
         src, tmp = project.packed(hashes=hashes, tick=agent.poll_keys, **options)
     except Fail as e:
-        return cycle_failure(e, last, reset_save, keeps, publish, emit)
+        return cycle_failure(e, last, reset_save, keeps, emit)
     try:
         return send(agent, project, src, last, reset_save, built, keeps, t_change, bool(options), terminal,
-                    hashes=hashes, emit=emit, publish=publish, force=force)
+                    hashes=hashes, emit=emit)
     finally:
         if tmp:
             shutil.rmtree(tmp, True)
@@ -2781,17 +1888,17 @@ def install_cart(agent, name, src, digest=None, delta=False, hashes=None, manage
 
 
 def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=False, terminal=None,
-         hashes=None, emit=None, publish=None, force=False):
+         hashes=None, emit=None):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
     emit = emit or say
     try:
         digest = hashes.digest if hashes is not None else cart_digest(src, agent.poll_keys)
     except OSError as e:  # gone since the build looked (something else makes it)
-        return cycle_failure(f"can't read the cart: {e}", last, reset_save, keeps, publish, emit)
+        return cycle_failure(f"can't read the cart: {e}", last, reset_save, keeps, emit)
     try:
         agent.ensure()
-        if digest == last and not (reset_save or force):
+        if digest == last and not reset_save:
             st = agent.sup("status")
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
                 # The external artwork can change while both cart digests stay the same.
@@ -2805,16 +1912,14 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=Fa
         digest = installed["sha256"]
         agent.sup("carts_changed")
     except Fail as e:
-        return cycle_failure(e, last, reset_save, keeps, publish, emit)
+        return cycle_failure(e, last, reset_save, keeps, emit)
     try:
-        if last and publish:
-            publish({"state": "reloading"})
         if reset_save:
             save_aside(agent, project.save)
             reset_save = False
         how, start = play(agent, project.console_cart)
     except Fail as e:
-        return cycle_failure(e, None, reset_save, "", publish, emit, project.dir)
+        return cycle_failure(e, None, reset_save, "", emit, project.dir)
     after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
     timing = f"{built}first frame {start:.2f} s later{after}"
     if terminal:
@@ -2867,11 +1972,10 @@ def watch(agent, project, last, base=None, reset_save=False, verbose=False):
             mark = agent.mark()
 
 
-def report(agent, project, mark, publish=None, *, building=False):
+def report(agent, project, mark):
     """Says when the game ends by itself while we watch (a crash, a hang),
     or the console goes."""
     news, mark = agent.news(mark)
-    crash = termination = None
     for m in news:
         if m is agent.reported_termination:
             # play() already reported this launch failure with the run log.
@@ -2879,25 +1983,11 @@ def report(agent, project, mark, publish=None, *, building=False):
             continue
         if m.get("cart") == project.console_cart and m.get("event") == "terminated":
             if m.get("reason") not in ("quit", "exited", "cancelled"):
-                message = f"{project.console_cart} ended: {clean_text(refusal(m), 512)}"
-                termination = m
-                crash = {"state": "crashed", "message": message,
-                         **crash_diagnostic(m.get("backtrace"), project.dir)}
-                say(f"{stamp()} {message}" + ("\n" + crash["snippet"] if "snippet" in crash else ""))
-        elif m.get("cart") == project.console_cart and m.get("event") == "state" and m.get("state") == "running":
-            # A subsequent successful launch supersedes an older crash
-            # received while the CLI was busy installing the cart.
-            crash = None
+                trace = crash_trace(m.get("backtrace"), project.dir)
+                say(f"{stamp()} {project.console_cart} ended: {clean_text(refusal(m), 512)}"
+                    + ("\n" + trace if trace else ""))
         elif m.get("event") == "disconnected":
             say(f"{stamp()} lost the supervisor; still watching")
-    if crash and publish:
-        if termination.get("run") and not agent.closed:
-            tail = crash_log_tail(agent, termination)
-            if tail:
-                crash["log_tail"] = tail[-1024:]
-        if building:
-            crash["building"] = True
-        publish(crash)
     if agent.closed and not agent.said_closed:
         agent.said_closed = True
         say(f"{stamp()} lost touch with {agent.target}; still watching")
@@ -2915,7 +2005,7 @@ def cmd_push(args, target, project):
         raise Fail(f"{src} isn't a {CART_EXT}: push takes a cart, or a directory with a manifest.json to pack")
     if not tree and not os.path.isfile(src + ".json"):
         raise Fail(f"missing sibling manifest {src}.json")
-    ready_for_deployment(target, open_browser=args.launch)
+    target.ready()
     agent = Agent(target)
     try:
         options = delta_pack_options(agent) if tree else {}
@@ -3045,10 +2135,7 @@ def capture_frame(target, path, *, tick=None):
     fd, temp = tempfile.mkstemp(dir=directory, suffix=".png.part")
     try:
         with os.fdopen(fd, "wb") as image:
-            # A dev session already booted its VM. Paired consoles still need
-            # their usual address rediscovery if the TV moved.
-            if tick is None or not isinstance(target, Sim):
-                target.ready()
+            target.ready()  # found again if the TV moved
             command = target.python(CAPTURE)
             result = run_process(command, tick=tick, stdin=subprocess.DEVNULL, stdout=image,
                                  stderr=subprocess.PIPE, timeout=20)
@@ -3273,16 +2360,10 @@ print(time.monotonic() - start)
         if not any(report["fits_memory_budget"].values()) or report.get("fits_scope_budget") is False:
             raise Fail("peak memory exceeds the available game memory budget")
     finally:
-        # The dev-session finalizer reconnects and checks launch ownership.
-        # During a quit, leave that cleanup to it: the check's transport may
-        # be the very one that stopped answering.
-        quitting_sim = (isinstance(sys.exc_info()[1], (DevQuit, KeyboardInterrupt))
-                        and isinstance(getattr(agent, "dev_session", None), str))
-        if not quitting_sim:
-            state = agent.sup("status")
-            if (state.get("cart") == cart and state.get("state") in ("running", "paused", "launching")
-                    and (launch_id is None or state.get("launch_id") == launch_id)):
-                stop_game(agent)
+        state = agent.sup("status")
+        if (state.get("cart") == cart and state.get("state") in ("running", "paused", "launching")
+                and (launch_id is None or state.get("launch_id") == launch_id)):
+            stop_game(agent)
 
 
 def cmd_check(args):
@@ -3292,15 +2373,13 @@ def cmd_check(args):
         if not project:
             raise Fail(f"no {PROJECT_FILE} here or above")
         target = None if args.static else make_target(args, project.cfg)
-        if isinstance(target, Sim):
-            target.retain_if_running()
         if project.build_cmd:
             ok, output, _ = project.build()
             if not ok:
                 raise Fail(output.strip())
         report["static"] = cart_audit(project)
         if target is not None:
-            ready_for_deployment(target)
+            target.ready()
             agent = Agent(target)
             try:
                 report["runtime"] = {}
@@ -3479,9 +2558,13 @@ def is_ipv4(a):
 # ─── What's remembered ────────────────────────────────────────────────────
 
 
+SKIPPED_SIMS = {}  # paired simulators load_consoles left out, by id, for forget
+
+
 def load_consoles():
     """consoles.json, with anything that isn't a console under an id left
-    out: {"default": id or None, "consoles": {id: {...}}}."""
+    out: {"default": id or None, "consoles": {id: {...}}}. A simulator an
+    older kit paired with is left out too, and said so once."""
     path = state_path("consoles.json")
     try:
         with open(path) as f:
@@ -3493,12 +2576,19 @@ def load_consoles():
     raw = data.get("consoles") if isinstance(data, dict) else None
     out = {k: v for k, v in (raw or {}).items() if ID_RE.fullmatch(str(k)) and isinstance(v, dict)} \
         if isinstance(raw, dict) else {}
+    for cid in [k for k, v in out.items() if v.get("sim") is True]:
+        entry = out.pop(cid)
+        if cid not in SKIPPED_SIMS:
+            SKIPPED_SIMS[cid] = entry
+            say(f"{COMMAND}: skipping {clean_text(entry.get('name') or cid)} ({cid}), a paired simulator: "
+                f"{SIM_REMOVED}. {COMMAND} forget {cid} removes it.", sys.stderr)
     default = data.get("default") if isinstance(data, dict) else None
     return {"default": default if isinstance(default, str) and default in out else None, "consoles": out}
 
 
 def save_consoles(store):
-    write_private(state_path("consoles.json"), json.dumps(store, indent=2, sort_keys=True) + "\n")
+    data = dict(store, consoles={**SKIPPED_SIMS, **store["consoles"]})  # those are forget's to remove
+    write_private(state_path("consoles.json"), json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def read_pins():
@@ -4113,19 +3203,11 @@ def pair_reply(f, where):
     return r
 
 
-def paired_transport(message, where):
-    port = message.get("ssh_port", 22)
-    sim = message.get("sim", False)
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise Fail(f"{where}: invalid SSH port")
-    if not isinstance(sim, bool):
-        raise Fail(f"{where}: invalid simulator flag")
-    fields = {}
-    if port != 22:
-        fields["ssh_port"] = port
-    if sim:
-        fields["sim"] = True
-    return fields
+def not_a_sim(message, where):
+    """A simulator an older kit shared on the LAN says so ("sim": true, and
+    its own SSH port); there's nothing here to reach it with."""
+    if message.get("sim", False) is not False:
+        raise Fail(f"{where} is a simulator: {SIM_REMOVED}")
 
 
 def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
@@ -4150,7 +3232,7 @@ def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
             raise Fail(f"{where} answered without a nonce")
         if not isinstance(user, str) or not USER_RE.fullmatch(user):
             raise Fail(f"{where} answered with a user that can't be one")
-        transport = paired_transport(r, where)
+        not_a_sim(r, where)
         host_key = check_host_key(r.get("host_key"))
         pair_line(s, {"reveal": nc.hex()})
         r = pair_reply(f, where)
@@ -4162,7 +3244,7 @@ def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
             raise Fail(f"{where} didn't put the prompt on the TV")
     code = pair_code(key_blob(key), key_blob(host_key), cid, nc, bytes.fromhex(ns))
     return {"id": cid, "host_key": host_key, "user": user, "session": session,
-            "for_s": for_s, "code": code, **transport}
+            "for_s": for_s, "code": code}
 
 
 def pair_wait(addr, port, session, wait_s):
@@ -4183,10 +3265,8 @@ def pick_console(which, port, store):
         if not cid:
             return {"id": None, "name": which, "addrs": resolve_ips(which), "port": port or PAIR_PORT}
         e = store["consoles"].get(cid)
-        c = None
-        if not (e and e.get("sim")):
-            consoles, _, _ = discover(want=cid, store=store)
-            c = next((c for c in consoles if c["id"] == cid), None)
+        consoles, _, _ = discover(want=cid, store=store)
+        c = next((c for c in consoles if c["id"] == cid), None)
         if c is None:
             if e and clean_addrs(e.get("addrs") or []):
                 return {"id": cid, "name": clean_text(e.get("name") or cid),
@@ -4344,7 +3424,7 @@ def pair_begin(args):
          "addrs": c["addrs"], "port": c["port"], "host_key": st["host_key"], "user": st["user"],
          "session": st["session"], "salt": salt.hex(), "code_sha256": code_hash(salt, st["code"]),
          "key": priv, "pub": pub, "fingerprint": key_fingerprint(key), "expires": time.time() + st["for_s"],
-         "matched": False, **paired_transport(st, addr)}
+         "matched": False}
     write_private(state_path("pairing.json"), json.dumps(p, indent=2) + "\n")
     if sys.stdin.isatty() and not args.json:
         say(f"{p['name']} ({p['id']}) is asking on its TV whether to allow this computer, and shows a "
@@ -4414,9 +3494,7 @@ def pair_allow(args, p):
             drop_pairing()
         raise pair_error(r)
     try:
-        transport = paired_transport(p, state_path("pairing.json"))
-        if paired_transport(r, p["addr"]) != transport:
-            raise Fail("the console changed its SSH port or simulator flag during pairing")
+        not_a_sim(r, p["addr"])
     except Fail:
         unpin(p["id"])
         drop_pairing()
@@ -4431,7 +3509,7 @@ def pair_allow(args, p):
     store = load_consoles()
     store["consoles"][p["id"]] = {"name": clean_text(p["name"]) or p["id"], "user": user,
                                   "addrs": clean_addrs([p["addr"]] + list(p.get("addrs") or [])),
-                                  "port": int(p["port"]), "key": p["key"], "paired_at": int(time.time()), **transport}
+                                  "port": int(p["port"]), "key": p["key"], "paired_at": int(time.time())}
     if not store["default"]:
         store["default"] = p["id"]
     save_consoles(store)
@@ -4479,7 +3557,8 @@ def cmd_use(args):
     say(f"{store['consoles'][cid].get('name') or cid} ({cid}) is the default console now")
     project = find_project(".")
     if project:
-        project.cfg.update(target="console", console=cid)
+        project.cfg.pop("target", None)
+        project.cfg["console"] = cid
         with open(project.path, "w") as f:
             json.dump(project.cfg, f, indent=2)
             f.write("\n")
@@ -4490,16 +3569,16 @@ def cmd_use(args):
 def cmd_forget(args):
     store = load_consoles()
     cid = remembered(args.which, store) or (args.which if ID_RE.fullmatch(args.which) else None)
-    if not cid or (cid not in store["consoles"] and cid not in read_pins()):
+    sim = SKIPPED_SIMS.pop(cid, None)
+    if not cid or (cid not in store["consoles"] and cid not in read_pins() and sim is None):
         raise Fail(f"no paired console {args.which!r}")
-    gone = store["consoles"].pop(cid, None) or {}
+    gone = store["consoles"].pop(cid, None) or sim or {}
     if store["default"] == cid:
         store["default"] = None
     save_consoles(store)
     unpin(cid)
-    if gone.get("sim"):
-        say(f"forgot {gone.get('name') or cid} ({cid}). To revoke this computer's key, remove its "
-            "entry from ~/couchmix/dev-sim/authorized_keys inside the simulator.")
+    if sim is not None:
+        say(f"forgot the simulator {gone.get('name') or cid} ({cid})")
     else:
         say(f"forgot {gone.get('name') or cid} ({cid}); on the console, turning developer mode off and on "
             "takes this computer's key away")
@@ -4513,41 +3592,42 @@ AGENTS_END = "<!-- couchmix-dev agents: end -->"
 
 
 def agents_block():
-    """The simulator playtest loop, followed by optional hardware workflows."""
+    """Playtesting: in the engine on the desktop, and on the paired TV."""
     home = os.path.expanduser("~")
     tool = os.path.realpath(ARCHIVE or __file__)
     if tool.startswith(home + os.sep):
         tool = "~" + tool[len(home):]
     command = COMMAND
     return f"""{AGENTS_BEGIN}
-## Develop and playtest in the local simulator
+## Playtest
 
-From this game project, run the following commands in order. Explicit simulator
-targets keep the session local even when a hardware TV is paired.
+Playtest gameplay in the game's engine on the desktop, as the user does: build
+and run it there. To run the cart on the console, use the paired TV (below,
+how to find and pair it). From this game project, run these in order:
 
-    {command} up --target sim --no-open
-    {command} run --target sim
-    {command} input --pad 1 A right:500ms --json --target sim
-    {command} screenshot -o frame.png --json --target sim
-    {command} check --json --target sim
+    {command} run
+    {command} input --pad 1 A right:500ms --json
+    {command} screenshot -o frame.png --json
+    {command} check --json
 
-Inspect frame.png after sending input. Edit the game and repeat from `run`.
+`run` builds the project, copies the cart to the TV and plays it. Inspect
+frame.png after sending input. Edit the game and repeat from `run`.
 `check` rebuilds the project and exercises launch, Home pause/resume, saving
-on quit and the runtime memory budget. It stops the game when finished.
-`{command} logs --target sim --no-follow -n 100` reads the latest game log.
-Use `{command} stats --target sim --once --json` while the game is running.
-After playtesting, run `{command} down --target sim` to stop the VM.
+on quit and the runtime memory budget. It stops the game when finished;
+`check --board 2GB` or `--board 4GB` enforces a smaller board's budget.
+`{command} logs --no-follow -n 100` reads the latest game log.
+Use `{command} stats --once --json` while the game is running.
 
-`{command} doctor --json` checks local simulator prerequisites and caches.
-Use `{command} check --static --json` for a local manifest and ELF audit.
-If the CLI isn't on PATH, run it with Python 3.9 or later:
+Use `{command} check --static --json` for a local manifest and ELF audit
+that needs no TV. If the CLI isn't on PATH, run it with Python 3.9 or later:
 
     python3 {tool}
 
-## Use a hardware TV when requested
+## Find and pair the TV
 
-When the user asks you to find, pair with or use "my couchmix" (the console,
-the TV):
+These commands fail with "No Couchmix TV is paired" until a console is paired.
+When that happens, or the user asks you to find, pair with or use "my
+couchmix" (the console, the TV):
 
 1. **Find it:** `{command} find --json`. It prints
    `{{"consoles": [...], "tried": [...], "errors": [...], "hint": "..."}}`; each
@@ -4555,7 +3635,9 @@ the TV):
    Exit status 1 means none answered: tell the user the `hint` (it says
    whether nothing could be sent, say macOS Local Network access for your app,
    or nothing answered). `{command} find --json --wait 60` keeps looking
-   while the user plugs the console in or joins it to Wi-Fi.
+   while the user plugs the console in or joins it to Wi-Fi. A console the
+   user set up from a card prepared with `{command} prepare-card` pairs by
+   itself on the first `run`.
 2. **Do what `next` says:**
    - `ready`: it's paired. Go to step 4.
    - `pair`: go to step 3.
@@ -4584,15 +3666,11 @@ the TV):
      if the user wants.
 4. **Use it.** The first console paired is the default for every command;
    `{command} use <id>` picks another, and inside this project also points
-   its couchmix-dev.json at it. `--console <id>` picks one for one command,
-   and `--target console` overrides a couchmix-dev.json that says
-   `"target": "sim"`.
-   - `{command} push <game.cmx or a cart directory> --launch --target console`
-   - `{command} run --target console` builds this project, copies the cart and plays it
-     (`run --watch` does it again on every change, until stopped;
-     `--reset-save` moves the active save aside first).
-   - Use `--target console` with the playtest commands above to run them on the
-     TV. `check --board 2GB` or `--board 4GB` enforces a smaller board's budget.
+   its couchmix-dev.json at it. `--console <id>` picks one for one command.
+   - `{command} push <game.cmx or a cart directory> --launch` copies a cart and
+     plays it.
+   - `run --watch` builds and plays again on every change, until stopped;
+     `--reset-save` moves the active save aside first.
    - `{command} pack <cart dir> -o dist/game.cmx` packs a cart and sibling
      `.cmx.json` manifest for distribution.
    - `{command} serve` serves the game, cover, content packs and `catalog.json`
@@ -4649,10 +3727,10 @@ class Commands:
 
     def help_text(self):
         groups = [
-            ("Local dev", ("dev", "new", "init", "doctor", "upgrade", "uninstall", "completion", "up", "down")),
-            ("Playtest & inspect", ("run", "input", "screenshot", "logs", "stats", "check")),
-            ("Hardware TV & publishing", ("find", "pair", "prepare-card", "use", "forget", "push", "pack", "serve",
-                                          "publish")),
+            ("Develop", ("dev", "new", "init", "upgrade", "uninstall", "completion")),
+            ("Playtest & inspect on the TV", ("run", "input", "screenshot", "logs", "stats", "check")),
+            ("Pair a TV & publish", ("find", "pair", "prepare-card", "use", "forget", "push", "pack", "serve",
+                                     "publish")),
         ]
         grouped = {name for _, names in groups for name in names}
         groups.append(("Other commands", [name for name in self.descriptions if name not in grouped]))
@@ -4663,9 +3741,9 @@ class Commands:
 
 def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--target", choices=["sim", "console"], default=argparse.SUPPRESS,
-                        help="where the console is (default: the project's, else console if one is paired as "
-                             "the default, else sim)")
+    # The console is the only target. --target console is still taken (scripts
+    # pass it); --target sim says the simulator is gone.
+    common.add_argument("--target", choices=["sim", "console"], default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--console", metavar="ID|NAME|USER@HOST", default=argparse.SUPPRESS,
                         help="which console: a paired one's id or name, or USER@HOST over your own ssh "
                              "(defaults to $COUCHMIX_CONSOLE, the project's console, or the paired default)")
@@ -4689,22 +3767,18 @@ def main(argv=None):
     s.add_argument("--watch", action="append", help="files to watch, as a glob (** for any depth); repeat")
     s.add_argument("--force", action="store_true", help="write it again")
     s.add_argument("--agents", action="store_true",
-                   help="write the simulator playtest loop in AGENTS.md")
+                   help="write the TV playtest loop in AGENTS.md")
     s.set_defaults(fn=cmd_init)
 
-    s = sub.add_parser("new", parents=[here], help="start a new game: a starter that plays right away")
+    s = sub.add_parser("new", parents=[here], help="start a new game from a starter")
     s.add_argument("directory", nargs="?", metavar="DIR", help="the new game's directory (default: my-game)")
-    s.add_argument("--agents", action="store_true", help="write the simulator playtest loop in AGENTS.md")
+    s.add_argument("--agents", action="store_true", help="write the TV playtest loop in AGENTS.md")
     s.set_defaults(fn=cmd_new)
 
     # The development tools can deploy prepacked carts without the packer sources.
     full_kit = ARCHIVE or os.path.isfile(os.path.join(REPO, "console", "runner", "pack.py"))
     if full_kit:
         dev_modules()
-        s = sub.add_parser("doctor", parents=[here], help="check local simulator readiness")
-        s.add_argument("--json", action="store_true", help="report all checks as JSON")
-        s.add_argument("--install", action="store_true", help="download missing runtime and image for offline development")
-        s.set_defaults(fn=cmd_doctor)
         s = sub.add_parser("upgrade", help="install the latest Couchmix development kit")
         s.set_defaults(fn=cmd_upgrade)
         s = sub.add_parser("uninstall", help="remove the installed Couchmix CLI and its local data")
@@ -4732,27 +3806,7 @@ def main(argv=None):
                        help="with --build, copy required additional shared libraries from DIR; repeatable")
         s.set_defaults(fn=cmd_pack)
 
-    s = sub.add_parser("up", parents=[common], help="start the sim console")
-    s.add_argument("--lan", action=argparse.BooleanOptionalAction, default=None,
-                   help="publish simulator pairing and SSH on the LAN (default off on first start)")
-    s.add_argument("--lan-bind", metavar="ADDR", help="bind pairing and SSH to this IP address (implies --lan)")
-    s.add_argument("--idle-timeout", type=float, metavar="MINUTES",
-                   help="stop the idle simulator after this many minutes (default: 60, 0 keeps it running; also COUCHMIX_IDLE_TIMEOUT)")
-    s.add_argument("--no-open", action="store_true", help="leave the browser closed")
-    s.add_argument("--mode", help="the output, WxH (default 1920x1080, the Pi's)")
-    s.set_defaults(fn=cmd_up)
-
-    s = sub.add_parser("down", parents=[common], help="stop the sim console")
-    s.set_defaults(fn=cmd_down)
-
-    s = sub.add_parser("dev", parents=[common], help="start the sim or paired TV and watch the project with logs and stats")
-    power = s.add_mutually_exclusive_group()
-    power.add_argument("--ephemeral", action="store_true", help="stop the simulator when leaving its dev session (keeps saves)")
-    power.add_argument("--idle-timeout", type=float, metavar="MINUTES",
-                       help="stop the idle simulator this many minutes after leaving (default: 60, 0 keeps it running; also COUCHMIX_IDLE_TIMEOUT)")
-    s.add_argument("--no-open", action="store_true", help="leave the browser closed")
-    s.add_argument("--mode", help="simulator output size, WxH (default 1920x1080)")
-    s.add_argument("--viewer-port", type=int, help="send build events to the viewer on this loopback port")
+    s = sub.add_parser("dev", parents=[common], help="play the project on your paired TV, and watch it with logs and stats")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_dev)
 
@@ -4844,46 +3898,36 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.command == "completion":
         return cmd_completion(args, p, sub)
-    if full_kit and sys.platform == "win32" and args.command not in ("doctor", "uninstall"):
+    if full_kit and sys.platform == "win32" and args.command != "uninstall":
         from kit.host import WINDOWS_REQUIREMENT, windows_arch
         if windows_arch() != "x86_64":
             p.exit(1, f"{COMMAND}: {WINDOWS_REQUIREMENT}\n")
     args.target, args.console = getattr(args, "target", None), getattr(args, "console", None)
-    # Terminal close and service shutdown must unwind bootstrap, worker, and
+    # Terminal close and service shutdown must unwind worker and
     # session contexts just as an interactive interrupt does.
     import signal
-    handlers = {}
+    handlers, target = {}, None
     try:
         if threading.current_thread() is threading.main_thread():
             for sig in (getattr(signal, "SIGHUP", None), signal.SIGTERM):
                 if sig is not None:
                     handlers[sig] = signal.signal(sig, signal.default_int_handler)
+        if args.target == "sim":
+            raise Fail(SIM_REMOVED)
         if getattr(args, "dir", None):
             os.chdir(args.dir)
         if args.command in ("serve", "publish"):
             project = find_project(".")
-            if args.command == "serve" and project:
-                kind = args.target or ("console" if args.console else project.cfg.get("target"))
-                if kind not in (None, "console", "sim"):
-                    raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
+            store = load_consoles() if args.command == "serve" and project else None
+            which = store and chosen_console(args, project.cfg, store)
+            if which:
                 import lan_serve
-                which = None
-                if kind != "sim":
-                    store = load_consoles()
-                    which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
                 try:
                     token = lan_serve.project_token(project.dir, state_dir())
-                    if kind == "sim" or (kind is None and not which):
-                        tv = Sim()
-                    else:
-                        cid = remembered(which, store)
-                        if not cid:
-                            raise Fail("LAN publisher access requires a paired console; run couchmix pair first")
-                        tv = PinnedConsole(cid, store["consoles"][cid])
-                    if tv.name == "sim" or tv.is_sim:
-                        if args.bind not in (None, "127.0.0.1"):
-                            raise Fail("a simulator serves on the guest's loopback address (127.0.0.1)")
-                        return distribution.run(args, project, lan_token=token, sim=tv)
+                    cid = remembered(which, store)
+                    if not cid:
+                        raise Fail(f"LAN publisher access requires a paired console; run {COMMAND} pair first")
+                    tv = PinnedConsole(cid, store["consoles"][cid])
                     route = lan_serve.routed_address(tv)
                 except (OSError, ValueError) as e:
                     raise Fail(f"could not set up this publisher: {e}") from e
@@ -4895,7 +3939,7 @@ def main(argv=None):
                     raise Fail(f"--bind must be the address on the route to the paired console ({route})")
                 return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
-        if args.fn in (cmd_pack, cmd_dev, cmd_doctor, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init, cmd_new,
+        if args.fn in (cmd_pack, cmd_dev, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init, cmd_new,
                        cmd_find, cmd_pair, cmd_prepare_card, cmd_use, cmd_forget):
             return args.fn(args)
         project = find_project(".")
@@ -4906,7 +3950,7 @@ def main(argv=None):
         say(f"{COMMAND}: {e}", sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
-        if args.command == "run":
+        if args.command == "run" and target is not None:  # not while the first run was still choosing a TV
             say(f"\nstopped; the game is still running on the {args.target}")
         sys.exit(130)
     finally:

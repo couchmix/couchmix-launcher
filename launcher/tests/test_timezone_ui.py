@@ -8,12 +8,13 @@ regions and then its cities over it, a city chosen, and the clock drawn
 again at once in the new zone. In light and dark.
 
 Against the fake library supervisor, couchmix-bt's fake, the real
-couchmix-system with the sim's pretend nmcli, and tzdata's zones (the sim
-image has them). The pretend timedated points a link in tmp at the zone,
+couchmix-system with the sim's pretend nmcli, and tzdata's zones (the launcher
+test image has them). The pretend timedated points a link in tmp at the zone,
 and TZ in this process (the launcher's clock reads the zone as Qt does,
-afresh at each tick). Needs PySide6: in the sim, from the repo root,
+afresh at each tick). Needs PySide6: in the launcher test image
+(console/sim/Dockerfile.launcher), from the repo root,
 
-  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_timezone_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher couchmix-sim-launcher python3 -m unittest -v tests.test_timezone_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """

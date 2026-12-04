@@ -535,8 +535,7 @@ class Keeping(unittest.TestCase):
         self.assertEqual((self.randr.scales, self.scale()), ([("HDMI-A-1", 1)], 1.0))
 
     def test_a_mode_the_rules_leave_alone_gets_its_scale(self):
-        """The dev console's headless output, at 4K by its own --custom-mode,
-        which no rule picks."""
+        """A headless output at a custom 4K mode, which no rule picks."""
         self.randr.plug("headless")
         self.randr.outs[0].modes = [Mode(3840, 2160, 0)]
         self.randr.outs[0].current = Mode(3840, 2160, 0)

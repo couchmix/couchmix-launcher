@@ -28,7 +28,7 @@ JSON object per line:
   2. S->C {"ok": false, "error": "no_card"} when it hasn't that card, else
      {"ok": true, "id", "host_key", "user", "nonce": Ns, "mac":
      HMAC-SHA256(secret, "couchmix-card-v1\\n" Nc "\\n" Ns "\\n" id "\\n"
-     host_key "\\n" user)}, and "sim"/"ssh_port" as a pair reply has them.
+     host_key "\\n" user)}.
   3. C->S {"card_ack": HMAC-SHA256(secret, "couchmix-card-ack-v1\\n" Ns)}, sent
      only once the mac checks out; S->C {"ok": true}, and the console forgets
      the secret.
@@ -56,7 +56,7 @@ from cli_common import Fail, clean_text, say, state_path, write_private
 MARKER = "couchmix-boot.txt"
 MARKER_LINE = b"couchmix-boot 1"
 PUB, SECRET, WIFI, SYSTEM = "couchmix-dev.pub", "couchmix-dev.secret", "couchmix-wifi.json", "couchmix-system-dev"
-CARDS, DECLINED = "cards.json", "declined.json"
+CARDS = "cards.json"
 CARD_DAYS = 30
 CARD_S = CARD_DAYS * 86400
 CARDS_MAX = 8  # cards remembered at once: the newest
@@ -219,15 +219,6 @@ def mark_waited(cid):
         if c["card_id"] == cid:
             c["waited"] = True
     _save(cards)
-
-
-def declined():
-    """The consoles couchmix dev was told not to offer again, by id."""
-    return {i for i in _load(DECLINED, "declined", list) if isinstance(i, str) and ID_RE.fullmatch(i)}
-
-
-def decline(cid):
-    write_private(state_path(DECLINED), json.dumps({"declined": sorted(declined() | {cid})}, indent=2) + "\n")
 
 
 # ─── Finding the card ─────────────────────────────────────────────────────

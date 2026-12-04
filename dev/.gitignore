@@ -1,1 +1,3 @@
 __pycache__/
+# The kit's starter, played with build.py --desktop.
+/kit/starter/build/

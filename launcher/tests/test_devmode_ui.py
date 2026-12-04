@@ -11,9 +11,10 @@ dark, each on the window and readable, and Settings saying it's on.
 Against the fake library supervisor's design seed, couchmix-bt's fake,
 and the real couchmix-system, its devmode.py over the real root helper's
 logic (devhelper.py) behind a pretend systemctl and a pretend root
-filesystem. Needs PySide6: in the sim, from the repo root,
+filesystem. Needs PySide6: in the launcher test image
+(console/sim/Dockerfile.launcher), from the repo root,
 
-  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_devmode_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher couchmix-sim-launcher python3 -m unittest -v tests.test_devmode_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """

@@ -26,6 +26,8 @@ PKGS_CONSOLE=(
   pipewire pipewire-pulse wireplumber pipewire-bin
   bluez
   bubblewrap python3-seccomp
+  # addr2line: the supervisor symbolizes a developer cart's crash for couchmix dev.
+  binutils
   "${PKGS_RUNTIME[@]}"
 )
 PKGS_BUILD=(make gcc libc6-dev)

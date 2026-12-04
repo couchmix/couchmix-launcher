@@ -1,10 +1,8 @@
 """Uninstall a managed Couchmix CLI installation and its local data."""
 import ctypes
 from dataclasses import dataclass, field
-import json
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import stat
@@ -14,14 +12,9 @@ import tempfile
 import zipfile
 
 import cli_common
-import msb_host
-from . import artifacts, completion
+from . import completion
 
 PROFILE_PATH_LINE = 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH";; esac'
-SIM_OWNER_LABEL = "io.couchmix.dev-console"
-DEFAULT_VOLUME = "couchmix-dev-state"
-MSB_RUNTIME_DIRS = frozenset({"cache", "db", "logs", "sandboxes", "volumes"})
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 @dataclass
@@ -29,7 +22,6 @@ class UninstallPlan:
     install_dir: Path
     wrapper: Path = None
     cache_dirs: list = field(default_factory=list)
-    prune_empty_dirs: list = field(default_factory=list)
     config_dir: Path = None
     state_dirs: list = field(default_factory=list)
     shell_profiles: list = field(default_factory=list)
@@ -37,12 +29,6 @@ class UninstallPlan:
     completion_files: list = field(default_factory=list)
     completion_hooks: list = field(default_factory=list)
     windows_path: bool = False
-    msb: str = None
-    msb_home: Path = None
-    sandboxes: list = field(default_factory=list)  # list of (name, status)
-    volumes: list = field(default_factory=list)
-    images: list = field(default_factory=list)
-    remove_msb_home: bool = False
     warnings: list = field(default_factory=list)
 
 
@@ -71,16 +57,6 @@ def _is_within(child, parent):
 
 def _exists_or_symlink(path):
     return path.exists() or path.is_symlink()
-
-
-def _safe_custom_dir(path):
-    resolved = path.resolve()
-    if resolved == resolved.parent:
-        return False
-    home = Path.home().resolve()
-    if _same_path(resolved, home) or _is_within(home, resolved):
-        return False
-    return True
 
 
 def _wrapper_target(wrapper):
@@ -153,32 +129,8 @@ def _default_cache_root():
 
 
 def _discover_cache_dirs():
-    candidates = []
-    prune_empty = []
-    default_root = _default_cache_root()
-    if default_root is not None and _exists_or_symlink(default_root):
-        candidates.append(default_root)
-    custom_raw = os.environ.get("COUCHMIX_CACHE_DIR", "").strip()
-    if custom_raw:
-        custom = Path(custom_raw).expanduser()
-        if custom.is_dir() and not custom.is_symlink() and not any(_is_within(custom, existing) for existing in candidates):
-            msb_digests = set(msb_host.BUNDLES.values())
-            msb_root = custom / "microsandbox"
-            if msb_root.is_dir() and not msb_root.is_symlink() and not any(_is_within(msb_root, existing) for existing in candidates):
-                matched_msb = False
-                try:
-                    msb_entries = sorted(msb_root.iterdir())
-                except OSError:
-                    msb_entries = []
-                for child in msb_entries:
-                    if child.is_symlink() or not child.is_dir() or not _SHA256_RE.match(child.name):
-                        continue
-                    if child.name in msb_digests or (child / "msb").is_file() or (child / "msb.exe").is_file():
-                        candidates.append(child)
-                        matched_msb = True
-                if matched_msb:
-                    prune_empty.append(msb_root)
-    return candidates, prune_empty
+    root = _default_cache_root()
+    return [root] if root is not None and _exists_or_symlink(root) else []
 
 
 def _discover_state_dirs():
@@ -271,234 +223,15 @@ def _remove_windows_user_path(install_dir):
     return True
 
 
-def _pinned_console_images(app):
-    refs = set()
-    repos = set()
-    if app.is_file() and zipfile.is_zipfile(app):
-        try:
-            with zipfile.ZipFile(app) as archive:
-                if "kit/dev-console.json" in archive.namelist():
-                    pin = json.loads(archive.read("kit/dev-console.json"))
-                    ref = pin.get("reference")
-                    if isinstance(ref, str) and ref:
-                        refs.add(ref)
-                        if "@sha256:" in ref:
-                            repos.add(ref.partition("@")[0])
-        except (OSError, ValueError, zipfile.BadZipFile):
-            pass
-    override = os.environ.get("COUCHMIX_DEV_IMAGE", "").strip()
-    if override:
-        refs.add(override)
-        if "@sha256:" in override:
-            repos.add(override.partition("@")[0])
-    return refs, repos
-
-
-def _run_msb(binary, *args, timeout=30):
-    env = dict(os.environ, MSB_BACKEND="local", NO_COLOR="1")
-    return subprocess.run(
-        [str(binary), *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        env=env,
-    )
-
-
-def _find_msb_for_cleanup(msb_home, cache_dirs=()):
-    try:
-        found = msb_host.find_msb()
-        if found:
-            return found
-    except RuntimeError:
-        pass
-    # Virtualization checks (e.g. /dev/kvm) can fail even when local msb state
-    # exists on disk; fall back to checking cached or installed msb binaries.
-    binary = "msb.exe" if _is_windows() else "msb"
-    candidates = []
-    search_roots = [artifacts.cache_dir() / "microsandbox"]
-    for root in cache_dirs:
-        direct = root / binary
-        if direct.is_file():
-            candidates.append(direct)
-        search_roots.append(root / "microsandbox")
-    seen_roots = set()
-    for cache_msb in search_roots:
-        real = os.path.realpath(str(cache_msb))
-        if real in seen_roots or not cache_msb.is_dir():
-            continue
-        seen_roots.add(real)
-        try:
-            entries = sorted(cache_msb.iterdir())
-        except OSError:
-            continue
-        for entry in entries:
-            cand = entry / binary
-            if cand.is_file():
-                candidates.append(cand)
-    candidates.append(msb_home / "bin" / binary)
-    on_path = shutil.which(binary)
-    if on_path:
-        candidates.append(Path(on_path))
-    seen_cands = set()
-    for cand in candidates:
-        if not cand.is_file():
-            continue
-        real = os.path.realpath(str(cand))
-        if real in seen_cands:
-            continue
-        seen_cands.add(real)
-        try:
-            res = _run_msb(cand, "--version", timeout=10)
-            if res.returncode == 0 and res.stdout.strip().startswith("msb "):
-                return str(cand.resolve())
-        except (OSError, subprocess.SubprocessError):
-            continue
-    return None
-
-
-def _msb_managed_only(msb_binary, msb_home, cache_roots):
-    binary = "msb.exe" if _is_windows() else "msb"
-    if not any(_is_within(msb_binary, root) for root in cache_roots):
-        return False
-    if (msb_home / "bin").exists():
-        return False
-    on_path = shutil.which(binary)
-    if on_path and not any(_is_within(on_path, root) for root in cache_roots):
-        return False
-    return True
-
-
-def _msb_home_has_only_runtime_dirs(msb_home):
-    try:
-        entries = list(msb_home.iterdir())
-    except OSError:
-        return False
-    return all(entry.name in MSB_RUNTIME_DIRS for entry in entries)
-
-
-def _discover_simulator(app, plan):
-    msb_home = Path(os.environ.get("MSB_HOME") or Path.home() / ".microsandbox")
-    if not msb_home.exists():
-        return
-    msb = _find_msb_for_cleanup(msb_home, plan.cache_dirs)
-    if not msb:
-        plan.warnings.append(
-            f"Found microsandbox catalog at {msb_home} but no usable msb binary; "
-            f"any local simulator VM, volume, or image there will be left untouched."
-        )
-        return
-
-    plan.msb = msb
-    plan.msb_home = msb_home
-    try:
-        listed = _run_msb(msb, "--local", "list", "--format", "json")
-        if listed.returncode != 0:
-            detail = (listed.stderr or listed.stdout).strip()
-            plan.warnings.append(f"Could not inspect local simulator state ({detail or f'exit {listed.returncode}'}).")
-            return
-        records = json.loads(listed.stdout or "[]")
-        if not isinstance(records, list):
-            raise ValueError("unexpected sandbox list")
-
-        candidate_volumes = {DEFAULT_VOLUME}
-        env_volume = os.environ.get("COUCHMIX_DEV_VOLUME", "").strip()
-        if env_volume:
-            candidate_volumes.add(env_volume)
-        candidate_images, candidate_repos = _pinned_console_images(app)
-
-        other_sandboxes = 0
-        for entry in records:
-            name = entry.get("name") if isinstance(entry, dict) else None
-            if not name:
-                continue
-            inspected = _run_msb(msb, "--local", "inspect", "--format", "json", name)
-            if inspected.returncode != 0:
-                detail = (inspected.stderr or inspected.stdout).strip()
-                plan.warnings.append(
-                    f"Could not inspect simulator sandbox {name} ({detail or f'exit {inspected.returncode}'})."
-                )
-                other_sandboxes += 1
-                continue
-            info = json.loads(inspected.stdout)
-            labels = (info.get("config") or {}).get("labels") or {}
-            if labels.get(SIM_OWNER_LABEL) == "1":
-                status = str(info.get("status") or "").lower()
-                plan.sandboxes.append((name, status))
-                vol = labels.get(SIM_OWNER_LABEL + ".volume")
-                if isinstance(vol, str) and vol:
-                    candidate_volumes.add(vol)
-                img = labels.get(SIM_OWNER_LABEL + ".image")
-                if isinstance(img, str) and img:
-                    candidate_images.add(img)
-                    if "@sha256:" in img:
-                        candidate_repos.add(img.partition("@")[0])
-            else:
-                other_sandboxes += 1
-
-        vol_list = _run_msb(msb, "--local", "volume", "list", "--quiet")
-        other_volumes = 0
-        if vol_list.returncode == 0:
-            for line in vol_list.stdout.splitlines():
-                vol = line.strip()
-                if not vol:
-                    continue
-                if vol in candidate_volumes:
-                    plan.volumes.append(vol)
-                else:
-                    other_volumes += 1
-        else:
-            detail = (vol_list.stderr or vol_list.stdout).strip()
-            plan.warnings.append(f"Could not list simulator volumes ({detail or f'exit {vol_list.returncode}'}).")
-            other_volumes = 1
-
-        img_list = _run_msb(msb, "image", "list", "--quiet")
-        other_images = 0
-        if img_list.returncode == 0:
-            for line in img_list.stdout.splitlines():
-                img = line.strip()
-                if not img:
-                    continue
-                matched = img in candidate_images or any(
-                    img.startswith(repo + "@sha256:") or img.startswith(repo + ":")
-                    for repo in candidate_repos
-                )
-                if matched:
-                    plan.images.append(img)
-                else:
-                    other_images += 1
-        else:
-            detail = (img_list.stderr or img_list.stdout).strip()
-            plan.warnings.append(f"Could not list simulator images ({detail or f'exit {img_list.returncode}'}).")
-            other_images = 1
-
-        if other_sandboxes == 0 and other_volumes == 0 and other_images == 0:
-            if (_safe_custom_dir(msb_home)
-                    and _msb_managed_only(msb, msb_home, plan.cache_dirs)
-                    and _msb_home_has_only_runtime_dirs(msb_home)):
-                snaps = _run_msb(msb, "--local", "snapshot", "list", "--quiet")
-                ctx = _run_msb(msb, "context", "list", "--format", "json")
-                if snaps.returncode == 0 and not snaps.stdout.strip() and ctx.returncode == 0:
-                    ctx_data = json.loads(ctx.stdout or "{}")
-                    if not ctx_data.get("profiles") and ctx_data.get("saved_profile") is None:
-                        plan.remove_msb_home = True
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
-        plan.warnings.append(f"Could not inspect local simulator state ({error}).")
-
-
 def plan_uninstall(app):
     """Build a complete plan of everything `couchmix uninstall` will remove."""
     app_path = Path(app).resolve()
     install_dir, wrapper = _locate_managed_install(app_path)
     config = Path(cli_common.state_dir())
-    cache_dirs, prune_empty = _discover_cache_dirs()
     plan = UninstallPlan(
         install_dir=install_dir,
         wrapper=wrapper,
-        cache_dirs=cache_dirs,
-        prune_empty_dirs=prune_empty,
+        cache_dirs=_discover_cache_dirs(),
         config_dir=config if _exists_or_symlink(config) else None,
         state_dirs=_discover_state_dirs(),
     )
@@ -507,7 +240,14 @@ def plan_uninstall(app):
     else:
         plan.shell_profiles, plan.fish_path_file = _discover_unix_shell_paths()
     plan.completion_files, plan.completion_hooks = completion.discover_installed_completions(plan.warnings)
-    _discover_simulator(app_path, plan)
+    # Kits up to 0.1.x ran a simulator in microsandbox. Its VMs, volumes and
+    # images stay: removing them needs msb, which the kit no longer manages.
+    msb_home = Path(os.environ.get("MSB_HOME") or Path.home() / ".microsandbox")
+    if msb_home.is_dir():
+        plan.warnings.append(
+            f"{msb_home} (microsandbox, which the simulator in older kits used) stays. "
+            f"Remove it yourself if nothing else uses it."
+        )
     return plan
 
 
@@ -526,20 +266,6 @@ def format_plan(plan):
     for path in plan.state_dirs:
         if not _same_path(path, plan.install_dir):
             lines.append(f"  State:            {path}")
-    sim_parts = []
-    if plan.sandboxes:
-        names = ", ".join(f"{name} ({status})" if status else name for name, status in plan.sandboxes)
-        sim_parts.append(f"sandbox {names}" if len(plan.sandboxes) == 1 else f"sandboxes {names}")
-    if plan.volumes:
-        names = ", ".join(plan.volumes)
-        sim_parts.append(f"volume {names}" if len(plan.volumes) == 1 else f"volumes {names}")
-    if plan.images:
-        count = len(plan.images)
-        sim_parts.append("1 cached image" if count == 1 else f"{count} cached images")
-    if plan.remove_msb_home and plan.msb_home:
-        sim_parts.append(f"catalog {plan.msb_home}")
-    if sim_parts:
-        lines.append(f"  Simulator:        {', '.join(sim_parts)}")
     path_targets = [str(p) for p in plan.shell_profiles]
     if plan.fish_path_file:
         path_targets.append(str(plan.fish_path_file))
@@ -670,92 +396,27 @@ def _schedule_windows_self_delete(install_dir):
     )
 
 
-def _cleanup_simulator(plan, result):
-    if not plan.msb or not (plan.sandboxes or plan.volumes or plan.images or plan.remove_msb_home):
-        return
-    can_remove_home = plan.remove_msb_home
-
-    for name, status in plan.sandboxes:
-        force_remove = False
-        if status != "stopped":
-            try:
-                stopped = _run_msb(plan.msb, "--local", "stop", "-t", "30", name, timeout=40)
-                if stopped.returncode != 0:
-                    force_remove = True
-            except (OSError, subprocess.SubprocessError):
-                force_remove = True
-        remove_args = ("--local", "remove", "--force", name) if force_remove else ("--local", "remove", name)
-        try:
-            removed = _run_msb(plan.msb, *remove_args, timeout=60)
-            if removed.returncode != 0:
-                detail = (removed.stderr or removed.stdout).strip()
-                result.warnings.append(f"Could not remove simulator sandbox {name}: {detail or f'exit {removed.returncode}'}")
-                can_remove_home = False
-        except (OSError, subprocess.SubprocessError) as error:
-            result.warnings.append(f"Could not remove simulator sandbox {name}: {error}")
-            can_remove_home = False
-
-    for vol in plan.volumes:
-        try:
-            removed = _run_msb(plan.msb, "--local", "volume", "remove", vol, timeout=60)
-            if removed.returncode != 0:
-                detail = (removed.stderr or removed.stdout).strip()
-                result.warnings.append(f"Could not remove simulator volume {vol}: {detail or f'exit {removed.returncode}'}")
-                can_remove_home = False
-        except (OSError, subprocess.SubprocessError) as error:
-            result.warnings.append(f"Could not remove simulator volume {vol}: {error}")
-            can_remove_home = False
-
-    for img in plan.images:
-        try:
-            removed = _run_msb(plan.msb, "image", "remove", img, timeout=60)
-            if removed.returncode != 0:
-                detail = (removed.stderr or removed.stdout).strip()
-                result.warnings.append(f"Could not remove simulator image {img}: {detail or f'exit {removed.returncode}'}")
-                can_remove_home = False
-        except (OSError, subprocess.SubprocessError) as error:
-            result.warnings.append(f"Could not remove simulator image {img}: {error}")
-            can_remove_home = False
-
-    if can_remove_home and plan.msb_home and _exists_or_symlink(plan.msb_home):
-        try:
-            left_sbx = _run_msb(plan.msb, "--local", "list", "--format", "json")
-            left_vol = _run_msb(plan.msb, "--local", "volume", "list", "--quiet")
-            left_img = _run_msb(plan.msb, "image", "list", "--quiet")
-            if (left_sbx.returncode == 0 and json.loads(left_sbx.stdout or "[]") == []
-                    and left_vol.returncode == 0 and not left_vol.stdout.strip()
-                    and left_img.returncode == 0 and not left_img.stdout.strip()
-                    and _msb_home_has_only_runtime_dirs(plan.msb_home)):
-                _rmtree(plan.msb_home)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            result.warnings.append(f"Could not remove unused simulator catalog {plan.msb_home}: {error}")
-
-
 def execute_uninstall(plan):
     """Execute a previously built uninstall plan."""
     result = UninstallResult()
 
-    # 1. Clean up simulator resources while cached msb is still on disk.
-    _cleanup_simulator(plan, result)
-
-    # 2. Remove caches, paired console config, and lock/publish state.
-    # Never delete install_dir before step 4 (while we are still running from it).
+    # 1. Remove caches, paired console config, and lock/publish state.
+    # Never delete install_dir before step 3 (while we are still running from it).
     for cache in plan.cache_dirs:
         if not _same_path(cache, plan.install_dir) and not _is_within(plan.install_dir, cache):
-            _rmtree(cache)
-    for directory in plan.prune_empty_dirs:
-        try:
-            directory.rmdir()
-        except OSError:
-            pass
+            # An older kit's simulator may still be running from its cached
+            # msb, which Windows won't delete. Leave it and say so.
+            try:
+                _rmtree(cache)
+            except OSError as error:
+                result.warnings.append(f"Could not remove cache {cache}: {error}")
     if plan.config_dir:
         # Pending cards hold pairing secrets: gone even where the folder
         # itself stays (a link to it, or the install inside it).
-        for name in ("cards.json", "declined.json"):
-            try:
-                (plan.config_dir / name).unlink()
-            except (FileNotFoundError, NotADirectoryError):
-                pass
+        try:
+            (plan.config_dir / "cards.json").unlink()
+        except (FileNotFoundError, NotADirectoryError):
+            pass
     if plan.config_dir and not _same_path(plan.config_dir, plan.install_dir) and not _is_within(plan.install_dir, plan.config_dir):
         _rmtree(plan.config_dir)
     for state in plan.state_dirs:
@@ -765,7 +426,7 @@ def execute_uninstall(plan):
         elif not _is_within(plan.install_dir, state):
             _rmtree(state)
 
-    # 3. Revert shell / User PATH edits made by the installer. Unwritable
+    # 2. Revert shell / User PATH edits made by the installer. Unwritable
     # profile files or registry errors warn rather than stranding the uninstall.
     for path in plan.completion_files:
         try:
@@ -798,7 +459,7 @@ def execute_uninstall(plan):
             except OSError as error:
                 result.warnings.append(f"Could not update shell profile {profile}: {error}")
 
-    # 4. Remove the CLI installation itself last, and remove the POSIX wrapper
+    # 3. Remove the CLI installation itself last, and remove the POSIX wrapper
     # only after install_dir is gone so a failure never leaves an unreachable install.
     if _is_windows():
         _schedule_windows_self_delete(plan.install_dir)

@@ -30,7 +30,7 @@ Item {
     // (the pairing screen's spinner) only stops at a sync, which a frozen
     // window never has, so it would go on drawing behind the veil. Stopped
     // as the veil comes down, it's still by the freeze.
-    readonly property bool live: look === "content" && !frozen && !asleep && backend.viewerActive
+    readonly property bool live: look === "content" && !frozen && !asleep
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"

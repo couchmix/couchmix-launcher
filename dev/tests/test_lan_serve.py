@@ -36,68 +36,64 @@ class LocalTarget:
 
 
 class LANServe(unittest.TestCase):
-    def test_invalid_publisher_input_never_starts_the_simulator(self):
-        sim = mock.Mock()
+    def test_invalid_publisher_input_never_builds(self):
         project = SimpleNamespace(name="game", build_lock=nullcontext)
+        grant = mock.Mock()
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(distribution, "_build") as build, mock.patch("sys.stderr"):
                 self.assertEqual(distribution.run(SimpleNamespace(command="serve", port=65536), project,
-                                                  lan_token="a" * 32, sim=sim), 1)
+                                                  grant, "a" * 32), 1)
                 build.assert_not_called()
             with mock.patch.object(distribution, "_build", return_value=(None, {})), \
                     mock.patch.object(distribution, "_stage", side_effect=ValueError("missing cart")), \
                     self.assertRaisesRegex(ValueError, "missing cart"):
-                distribution._serve(SimpleNamespace(port=0), project, Path(tmp), None, "a" * 32, sim)
-        sim.ready.assert_not_called()
+                distribution._serve(SimpleNamespace(port=0), project, Path(tmp), grant, "a" * 32)
+            with self.assertRaisesRegex(ValueError, "needs its project token"):
+                distribution._serve(SimpleNamespace(port=0), project, Path(tmp), grant, None)
+        grant.assert_not_called()
 
-    def test_routed_address_uses_selected_ssh_port(self):
-        target = SimpleNamespace(addr="192.0.2.10", ssh_port=7922, reach=mock.Mock())
+    def test_routed_address_routes_to_the_consoles_ssh_port(self):
+        target = SimpleNamespace(addr="192.0.2.10", reach=mock.Mock())
         with mock.patch.object(socket, "socket") as create:
             sock = create.return_value.__enter__.return_value
             sock.getsockname.return_value = ("192.0.2.20", 43123)
             self.assertEqual(lan_serve.routed_address(target), "192.0.2.20")
-            sock.connect.assert_called_once_with(("192.0.2.10", 7922))
+            sock.connect.assert_called_once_with(("192.0.2.10", 22))
 
     def test_serve_target_selection(self):
         cli = load_tool()
-        project = SimpleNamespace(cfg={"target": "sim"}, dir="project")
+        project = SimpleNamespace(cfg={}, dir="project")
         store = {"default": "first", "consoles": {"first": {}, "second": {}}}
         with mock.patch.object(cli, "find_project", return_value=project), \
-                mock.patch.object(cli, "load_consoles", return_value=store) as consoles, \
-                mock.patch.object(cli, "Sim") as sim, \
+                mock.patch.object(cli, "load_consoles", return_value=store), \
+                mock.patch.object(cli, "remembered", side_effect=lambda which, store: which), \
                 mock.patch.object(cli, "PinnedConsole") as pinned, \
                 mock.patch.object(lan_serve, "routed_address", return_value="192.168.2.2"), \
                 mock.patch.object(lan_serve, "project_token", return_value="test-token"), \
                 mock.patch.object(distribution, "run", return_value=0) as run:
-            sim.return_value.name = "sim"
-            pinned.return_value.is_sim = False
             self.assertEqual(cli.main(["serve"]), 0)
-            consoles.assert_not_called()
-            self.assertEqual(run.call_args.kwargs, {"lan_token": "test-token", "sim": sim.return_value})
-
+            pinned.assert_called_once_with("first", {})
             self.assertEqual(cli.main(["serve", "--target", "console", "--console", "second"]), 0)
-            pinned.assert_called_once_with("second", {})
+            pinned.assert_called_with("second", {})
             args, selected, grant, token = run.call_args.args
             self.assertIs(selected, project)
             self.assertTrue(callable(grant))
             self.assertEqual((args.bind, token), ("192.168.2.2", "test-token"))
 
-            project.cfg["target"] = "console"
-            self.assertEqual(cli.main(["--target", "sim", "serve"]), 0)
-            self.assertEqual(run.call_args.kwargs, {"lan_token": "test-token", "sim": sim.return_value})
-            pinned.assert_called_once()
-
-            pinned.return_value.is_sim = True
-            self.assertEqual(cli.main(["serve", "--console", "second"]), 0)
-            self.assertEqual(run.call_args.kwargs, {"lan_token": "test-token", "sim": pinned.return_value})
-
-            project.cfg.clear()
+            # Nothing paired: served on the LAN, with nothing granted.
             store["default"] = None
+            pinned.reset_mock()
             self.assertEqual(cli.main(["serve"]), 0)
-            self.assertEqual(run.call_args.kwargs["sim"], sim.return_value)
+            self.assertEqual(len(run.call_args.args), 2)
+            self.assertEqual(run.call_args.kwargs, {})
+            pinned.assert_not_called()
+
+            with mock.patch.object(cli, "say") as say, self.assertRaises(SystemExit):
+                cli.main(["--target", "sim", "serve"])
+            self.assertIn("the simulator was removed", say.call_args.args[0])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux abstract Unix sockets")
-    def test_sim_serve_is_live_only_for_its_loopback_port_and_project(self):
+    def test_local_serve_is_live_only_for_its_loopback_port_and_project(self):
         from library import catalog, fetch
         token = "a1" * 16
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
@@ -108,8 +104,8 @@ class LANServe(unittest.TestCase):
             nested.parent.mkdir(parents=True)
             nested.write_bytes(bytes(range(256)))
             (root / "catalog.json").write_text('{"couchmix_catalog":1,"name":"sim","games":[]}')
-            with lan_serve.sim_server(LocalTarget("unused"), root, token, 0,
-                                      console_dir=str(DEV.parent / "console")) as (url, _):
+            with lan_serve.local_server(LocalTarget("unused"), root, token, 0,
+                                        console_dir=str(DEV.parent / "console")) as (url, _):
                 self.assertEqual(catalog.fetch_catalog(url)[0]["name"], "sim")
                 staged, = state.glob(".publisher-*/cmx/*/packs/volumes/part.bin")
                 self.assertEqual(staged.read_bytes(), nested.read_bytes())
@@ -124,8 +120,8 @@ class LANServe(unittest.TestCase):
                 catalog.fetch_catalog(url)
             self.assertEqual(caught.exception.kind, "access_denied")
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the Linux guest publisher in a subprocess")
-    def test_sim_port_conflict_fails_before_reading_any_assets(self):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the Linux console publisher in a subprocess")
+    def test_local_port_conflict_fails_before_reading_any_assets(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
             state = Path(tmp) / "couchmix"
             state.mkdir()
@@ -134,19 +130,19 @@ class LANServe(unittest.TestCase):
                 taken.bind(("127.0.0.1", 0))
                 taken.listen()
                 with self.assertRaisesRegex(ValueError, "port is already in use"), \
-                        lan_serve.sim_server(LocalTarget("unused"), output, "ab" * 16, taken.getsockname()[1],
-                                             console_dir=str(DEV.parent / "console")):
+                        lan_serve.local_server(LocalTarget("unused"), output, "ab" * 16, taken.getsockname()[1],
+                                               console_dir=str(DEV.parent / "console")):
                     self.fail("publisher should have failed")
             output.rglob.assert_not_called()
             self.assertEqual(list(state.iterdir()), [])
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the Linux guest publisher in a subprocess")
-    def test_sim_cleans_up_truncated_upload(self):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the Linux console publisher in a subprocess")
+    def test_local_cleans_up_truncated_upload(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
             state = Path(tmp) / "couchmix"
             state.mkdir()
             command = LocalTarget("unused").python(
-                "from library.dev_publisher import serve_sim\nserve_sim('11'*16, 0)")
+                "from library.dev_publisher import serve_local\nserve_local('11'*16, 0)")
             result = subprocess.run(command, input=b'["packs/set/a.bin",10]\n123',
                                     capture_output=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
@@ -154,7 +150,7 @@ class LANServe(unittest.TestCase):
             self.assertIn(b"incomplete staged file", result.stderr)
             self.assertEqual(list(state.iterdir()), [])
 
-    def test_sim_reports_guest_disk_failure_when_pipe_closes_during_upload(self):
+    def test_local_reports_disk_failure_when_pipe_closes_during_upload(self):
         target = mock.Mock()
         target.python.return_value = [sys.executable, "-c",
                                       "import sys; sys.stdout.buffer.write(b'upload\\nerror ENOSPC\\n')"]
@@ -163,7 +159,7 @@ class LANServe(unittest.TestCase):
             with (output / "big.cmx").open("wb") as file:
                 file.truncate(2 << 20)
             with self.assertRaisesRegex(ValueError, "insufficient space"), \
-                    lan_serve.sim_server(target, output, "ab" * 16, 0):
+                    lan_serve.local_server(target, output, "ab" * 16, 0):
                 self.fail("publisher should have reported the disk error")
 
     def test_stable_url_for_concurrent_project_serves(self):

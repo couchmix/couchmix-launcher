@@ -807,7 +807,7 @@ class CartServer:
                     os.link(Path(directory, file), root / file)
                     if name == names[0]:
                         os.link(root / file, root / "churn" / file)
-            url, _ = setup.enter_context(lan_serve.sim_server(LocalConsole(), root, token, port, console_dir=CONSOLE))
+            url, _ = setup.enter_context(lan_serve.local_server(LocalConsole(), root, token, port, console_dir=CONSOLE))
             self.base = url.rsplit("/", 1)[0]
             self.session = setup.pop_all()
 

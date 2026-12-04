@@ -1,4 +1,4 @@
-"""Serve one project over a live paired SSH or local simulator session."""
+"""Serve one project over a live paired SSH session, or to the console itself (the soak)."""
 from contextlib import contextmanager
 import errno
 import hashlib
@@ -47,7 +47,7 @@ def project_token(directory, state, *, create=True):
 def routed_address(target):
     target.reach()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect((target.addr, getattr(target, "ssh_port", 22)))
+        sock.connect((target.addr, 22))
         return sock.getsockname()[0]
 
 
@@ -66,12 +66,12 @@ hold(sys.argv[1])
 
 
 @contextmanager
-def sim_server(target, output, token, port, *, console_dir="/home/couch/couchmix-console"):
+def local_server(target, output, token, port, *, console_dir="/home/couch/couchmix-console"):
     remote = """import errno, sys
 sys.path.insert(0, sys.argv[3])
-from library.dev_publisher import serve_sim
+from library.dev_publisher import serve_local
 try:
-    serve_sim(sys.argv[1], int(sys.argv[2]))
+    serve_local(sys.argv[1], int(sys.argv[2]))
 except OSError as exc:
     print("error " + errno.errorcode.get(exc.errno, "unknown"), flush=True)
 except (ValueError, EOFError):
@@ -80,11 +80,11 @@ except (ValueError, EOFError):
     def reply(read_line):
         line = read_line()
         if line == b"error EADDRINUSE\n":
-            raise ValueError("the simulator publisher port is already in use; choose another --port")
+            raise ValueError("the local publisher port is already in use; choose another --port")
         if line in (b"error ENOSPC\n", b"error EDQUOT\n"):
-            raise ValueError("the simulator's state volume has insufficient space for this project")
+            raise ValueError("the console has insufficient space for this project")
         if not line or line.startswith(b"error "):
-            raise ValueError("the simulator could not stage the project; check its image and state volume")
+            raise ValueError("the console could not stage the project; check its software version and free space")
         return line
 
     def send(stream):
@@ -99,19 +99,19 @@ except (ValueError, EOFError):
 
     def upload(stream, read_line):
         if reply(read_line) != b"upload\n":
-            raise ValueError("the simulator image does not support project uploads with this CLI")
+            raise ValueError("the console software does not support project uploads with this CLI")
         try:
             send(stream)
         except OSError as exc:
             if not _closed_pipe(exc):
                 raise
-            reply(read_line)  # a guest disk failure may close stdin mid-upload
-            raise ValueError("the simulator disconnected while receiving the project") from None
+            reply(read_line)  # a disk failure may close stdin mid-upload
+            raise ValueError("the console disconnected while receiving the project") from None
         return reply(read_line)
 
     with _session(target.python(remote, token, str(port), console_dir), upload) as (line, proc):
         if not line.strip().isdigit() or not 0 < int(line) <= 65535:
-            raise ValueError("the simulator could not start the publisher; check its image and port")
+            raise ValueError("the console could not start the publisher; check its software version and port")
         yield f"http://127.0.0.1:{int(line)}/cmx/{token}/catalog.json", proc
 
 

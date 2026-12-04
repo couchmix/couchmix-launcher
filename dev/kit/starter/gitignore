@@ -3,3 +3,5 @@
 *.cmx
 *.cmx.json
 /cart/bin/.game.new
+# python3 build.py --desktop: the game built for this computer.
+/build/

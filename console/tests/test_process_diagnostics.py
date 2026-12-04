@@ -78,13 +78,6 @@ class CrashTrace(unittest.TestCase):
                 result = subprocess.run([probe], env=env, pass_fds=(heartbeat.fileno(),), capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    @unittest.skipUnless(shutil.which("qemu-aarch64") and shutil.which("aarch64-linux-gnu-gcc") and
-                         Path("/usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1").exists(),
-                         "needs QEMU user mode and an Arm64 cross-toolchain")
-    def test_arm64_wrapper_and_frame_chain_under_emulation(self):
-        self.check_trace("aarch64-linux-gnu-gcc", "qemu-aarch64 -L /usr/aarch64-linux-gnu -E LD_PRELOAD=/app/shim.so",
-                         ["-mno-omit-leaf-frame-pointer"])
-
     def check_trace(self, compiler, launcher, flags=()):
         if subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"],
                           capture_output=True).returncode:
@@ -408,7 +401,6 @@ class KillDeadlineTests(unittest.TestCase):
         self.sup.lock = threading.RLock()
         self.sup.write_pidfile = mock.Mock()
         self.sup.state, self.sup.slots, self.sup.later_slots = "running", {}, None
-        self.sup.sim_start_pid = 0
         self.sup.library = types.SimpleNamespace(active="default")
         self.sup.max_cart = 64 << 20
         with mock.patch.object(self.module, "process_stat", return_value=stat()):

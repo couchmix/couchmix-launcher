@@ -779,6 +779,12 @@ class HardeningAndAudioTest(unittest.TestCase):
         import check_rootfs
         pkgs_text = read("console", "pi", "steps", "packages.sh")
         self.assertIn("libpipewire-0.3-0t64", check_rootfs.shell_array(pkgs_text, "PKGS_RUNTIME"))
+        # A ")" in a comment doesn't end the array: the GLFW libraries after it count too.
+        runtime = check_rootfs.shell_array(pkgs_text, "PKGS_RUNTIME")
+        self.assertIn("libgles1", runtime)
+        self.assertIn("libgles1", check_rootfs.shell_array(pkgs_text, "PKGS_CONSOLE"))
+        self.assertEqual(check_rootfs.shell_array(pkgs_text, "PKGS_BUILD"), ["make", "gcc", "libc6-dev"])
+        self.assertEqual(check_rootfs.shell_array("A=(\n  x # (y)\n  z\n)\nB=(w)\n", "A"), ["x", "z"])
         check_src = read("image", "check", "check_rootfs.py")
         self.assertIn("50-couchmix-no-capture.conf", check_src)
         self.assertIn("50-couchmix-no-record.conf", check_src)

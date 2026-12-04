@@ -5,9 +5,9 @@ the pending cards remembered for 30 days, and the pairing a console proves
 it holds the card by. The console is a pretend one on 127.0.0.1 that
 follows the card protocol (system/couchmix_system/devmode.py's other end)
 by its own copy of the formulas, found over the pretend mDNS responder in
-test_find: the card's pairing, a reply without the secret, the TV offered
-once and a no remembered, several to choose from, and nothing asked when
-no one is at the keyboard.
+test_find: the card's pairing, a reply without the secret, the one TV
+found paired with its code, several to choose from, and a fast failure
+when no one is at the keyboard or nothing is found.
 
   python3 -m unittest discover -s dev/tests -p test_card.py -v
 """
@@ -32,7 +32,6 @@ from test_find import ID, HOST_KEY, Responder, State, cd, console, ed_key
 
 cd.dev_modules()
 from kit import card, completion, uninstall  # noqa: E402
-import msb_host  # noqa: E402
 
 CLIENT_KEY = ed_key("this computer", "Couchmix")
 
@@ -145,13 +144,13 @@ class Protocol(CardState):
 
     def test_exchange_pairs_and_acks(self):
         secret, entry = self.new_card()
-        f = self.fake(secret, reply2={"sim": True, "ssh_port": 2222})
+        f = self.fake(secret)
         seen = []
         got = card.exchange("127.0.0.1", f.port, entry, "laptop", seen.append)
         self.assertTrue(got["acked"] and f.acked)
         self.assertIsNone(f.secret, "the console forgot the secret")
         self.assertEqual((got["id"], got["host_key"], got["user"]), (ID, HOST_KEY, "couchmix"))
-        self.assertEqual(seen[0]["ssh_port"], 2222)
+        self.assertEqual(seen[0]["id"], ID)
         first = f.received[0]
         self.assertEqual(set(first), {"card", "card_id", "nonce", "name"})
         self.assertEqual((first["card_id"], first["name"]), (entry["card_id"], "laptop"))
@@ -367,12 +366,14 @@ class PrepareCard(CardState):
 
 
 class FirstRun(CardState):
-    """dev_target with nothing chosen: no --target, no default console."""
+    """dev_target with nothing chosen: no --console, no default console."""
 
     def setUp(self):
         super().setUp()
-        for target, value in ((msb_host, ("sim_host_issue", lambda: None)),
-                              (cd, ("FIRST_LOOK_S", 0.4)), (cd.socket, ("gethostname", lambda: "laptop"))):
+        real = cd.discover
+        for target, value in ((cd, ("FIRST_LOOK_S", 0.4)), (cd.socket, ("gethostname", lambda: "laptop")),
+                              (cd, ("discover", lambda **kw: real(**dict(kw, seconds=min(kw.get("seconds", 2.0),
+                                                                                         0.4)))))):
             p = mock.patch.object(target, *value)
             p.start()
             self.addCleanup(p.stop)
@@ -390,11 +391,19 @@ class FirstRun(CardState):
                 raise AssertionError(f"asked {prompt!r}")
             return answers.pop(0)
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.input", ask), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            t = cd.dev_target(argparse.Namespace(target=None, console=None), argparse.Namespace(cfg={}))
-        self.out, self.err, self.asked = out.getvalue(), err.getvalue(), asked
-        return t
+        try:
+            with mock.patch.object(sys, "stdin", stdin), mock.patch("builtins.input", ask), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                return cd.dev_target(argparse.Namespace(console=None), argparse.Namespace(cfg={}))
+        finally:
+            self.out, self.err, self.asked = out.getvalue(), err.getvalue(), asked
+
+    def no_tv(self, answers=None, tty=False):
+        """What the first run fails with: there's no TV to play on."""
+        with self.assertRaisesRegex(cd.Fail, "No Couchmix TV is paired. Playtest in your engine on the desktop; "
+                                    "to run it on a TV: .* prepare-card .* or .* pair") as failed:
+            self.target(answers, tty)
+        return str(failed.exception)
 
     def test_the_card_pairs_by_itself(self):
         secret, entry = self.new_card()
@@ -414,23 +423,23 @@ class FirstRun(CardState):
         self.assertIn("by the card", self.out)
         self.assertEqual(self.asked, [])
 
-    def test_the_card_also_pairs_where_the_simulator_cant_run(self):
-        secret, _ = self.new_card()
-        f = self.fake(secret)
-        self.responder(console(addr="127.0.0.1", port=f.port))
-        with mock.patch.object(msb_host, "sim_host_issue", lambda: "no KVM here."):
-            t = self.target()
-        self.assertIsInstance(t, cd.PinnedConsole)
-
     def test_a_console_without_the_secret_isnt_paired(self):
         secret, _ = self.new_card()
         f = self.fake(secret, forge=True)
         self.responder(console(addr="127.0.0.1", port=f.port))
-        t = self.target()
-        self.assertIsInstance(t, cd.Sim)
+        self.no_tv()
         self.assertIn("without knowing its secret", self.err)
         self.assertEqual(cd.read_pins(), {})
         self.assertEqual(len(card.pending()), 1)
+
+    def test_a_simulator_isnt_paired_by_a_card(self):
+        secret, _ = self.new_card()
+        f = self.fake(secret, reply2={"sim": True, "ssh_port": 2222})
+        self.responder(console(addr="127.0.0.1", port=f.port))
+        self.no_tv()
+        self.assertIn("is a simulator: the simulator was removed", self.err)
+        self.assertFalse(f.acked)
+        self.assertEqual(cd.load_consoles()["consoles"], {})
 
     def test_waits_once_for_a_new_cards_console(self):
         secret, _ = self.new_card(waited=False)
@@ -444,23 +453,15 @@ class FirstRun(CardState):
         self.new_card(waited=False)
         self.responder()
         with mock.patch.object(cd, "CARD_WAIT_S", 0.5):
-            self.assertIsInstance(self.target(tty=True), cd.Sim)
+            self.no_tv(tty=True)
         self.assertIn("didn't answer", self.err)
         self.assertTrue(card.pending()[0]["waited"])
         started = time.monotonic()
-        self.assertIsInstance(self.target(tty=True), cd.Sim)
-        self.assertLess(time.monotonic() - started, 0.4 + 1.5)
+        self.no_tv(tty=True)
+        self.assertLess(time.monotonic() - started, 2 * 0.4 + 1.5)
         self.assertNotIn("Waiting", self.out)
 
-    def test_offers_the_one_tv_and_remembers_a_no(self):
-        self.responder(console(name="Living room", addr="127.0.0.1"))
-        self.assertIsInstance(self.target(["n"], tty=True), cd.Sim)
-        self.assertEqual(self.asked, ["Found Living room on your network. Play on the TV? [Y/n] "])
-        self.assertEqual(card.declined(), {ID})
-        self.assertIsInstance(self.target([], tty=True), cd.Sim)
-        self.assertEqual(self.asked, [], "never asked again")
-
-    def test_yes_pairs_with_the_code_on_the_tv(self):
+    def test_the_one_tv_found_pairs_with_the_code_on_the_tv(self):
         self.responder(console(name="Living room", addr="127.0.0.1"))
         paired = []
 
@@ -468,67 +469,80 @@ class FirstRun(CardState):
             paired.append(args)
             self.remember(addrs=["127.0.0.1"])
         with mock.patch.object(cd, "pair_begin", pair_begin):
-            t = self.target([""], tty=True)
+            t = self.target([], tty=True)
         self.assertIsInstance(t, cd.PinnedConsole)
+        self.assertEqual(self.asked, [], "no question before the pairing")
         self.assertEqual(paired[0].console, ID)
         self.assertEqual(paired[0].found["addrs"], ["127.0.0.1"], "paired where it was found, not looked for again")
 
-    def test_several_are_a_choice_with_the_simulator(self):
+    def test_several_are_a_numbered_choice(self):
         other = "bbbbbbbbbbbb"
         self.responder(console(name="Living room", addr="127.0.0.1"),
                        console(other, name="Den", host="den.local", addr="127.0.0.2"))
-        self.assertIsInstance(self.target(["", "7", "3"], tty=True), cd.Sim)
-        self.assertIn("  3. The simulator, on this computer", self.out)
-        self.assertEqual(len(self.asked), 3)
-        self.assertEqual(card.declined(), {ID, other})
+        with self.assertRaisesRegex(cd.Fail, "select one of the listed TV numbers"):
+            self.target(["7"], tty=True)
+        self.assertEqual(self.asked, ["Select a TV by number: "])
+        self.assertIn("  2. ", self.out)
+        self.assertNotIn("simulator", self.out)
 
     def test_several_choose_one(self):
         other = "bbbbbbbbbbbb"
         self.responder(console(name="Living room", addr="127.0.0.1"),
                        console(other, name="Den", host="den.local", addr="127.0.0.2"))
-        with mock.patch.object(cd, "pair_begin", lambda args: self.remember(other, addrs=["127.0.0.2"])):
+        with mock.patch.object(cd, "pair_begin", lambda args: self.remember(args.console, addrs=["127.0.0.2"])):
             t = self.target(["2"], tty=True)
-        self.assertEqual(t.id, other)
+        listed = [line.split("(")[-1].rstrip(")") for line in self.out.splitlines() if line.startswith("  ")]
+        self.assertEqual(sorted(listed), sorted([ID, other]))
+        self.assertEqual(t.id, listed[1])
 
-    def test_nobody_at_the_keyboard_gets_the_simulator(self):
-        self.responder(console(addr="127.0.0.1"))
-        self.assertIsInstance(self.target(), cd.Sim)
-        self.assertEqual(card.declined(), set())
-
-    def test_a_chosen_target_or_console_doesnt_look(self):
+    def test_a_chosen_console_doesnt_look(self):
         with mock.patch.object(cd, "discover", side_effect=AssertionError("looked")):
-            self.assertIsInstance(cd.dev_target(argparse.Namespace(target="sim", console=None),
-                                                argparse.Namespace(cfg={})), cd.Sim)
-            self.assertIsInstance(cd.dev_target(argparse.Namespace(target=None, console=None),
-                                                argparse.Namespace(cfg={"target": "sim"})), cd.Sim)
+            for args, cfg in ((argparse.Namespace(console="couchmix@tv.local"), {}),
+                              (argparse.Namespace(console=None), {"console": "couchmix@tv.local"})):
+                t = cd.dev_target(args, argparse.Namespace(cfg=cfg))
+                self.assertEqual((type(t), t.host), (cd.Console, "couchmix@tv.local"))
 
-    def test_a_console_that_cant_pair_in_first_time_setup_isnt_offered(self):
+    def test_a_console_that_cant_pair_in_first_time_setup_says_so(self):
         # One that can pair during the setup says dev: setup is one that can't.
         self.responder(console(state="setup", addr="127.0.0.1"))
         [c] = cd.discover(seconds=0.4, auto=False)[0]
         self.assertEqual(c["next"], "finish_setup")
-        self.assertIsInstance(self.target([], tty=True), cd.Sim)
+        self.assertIn("it's in first-time setup: finish that on the TV first", self.no_tv([], tty=True))
         self.assertEqual(self.asked, [])
 
-    def test_a_paired_console_isnt_offered(self):
+    def test_the_only_paired_tv_becomes_the_default(self):
+        # Its default forgotten, or the old default a simulator: no look,
+        # no NO_TV, keyboard or not.
         self.remember(addrs=["127.0.0.1"], default=False)
-        self.responder(console(addr="127.0.0.1"))
-        self.assertIsInstance(self.target([], tty=True), cd.Sim)
-        self.assertEqual(self.asked, [])
+        with mock.patch.object(cd, "discover", side_effect=AssertionError("looked")):
+            t = self.target()
+        self.assertEqual((type(t), t.id), (cd.PinnedConsole, ID))
+        self.assertEqual(cd.load_consoles()["default"], ID)
+        self.assertIn("the only paired TV, is the default console now", self.err)
 
-    def test_a_pairing_that_fails_uses_the_simulator(self):
+    def test_several_paired_tvs_and_no_default_say_use(self):
+        other = "bbbbbbbbbbbb"
+        self.remember(addrs=["127.0.0.1"], default=False)
+        self.remember(other, addrs=["127.0.0.2"], default=False, name="Den")
+        for tty in (False, True):
+            with self.subTest(tty=tty), mock.patch.object(cd, "discover", side_effect=AssertionError("looked")), \
+                    self.assertRaisesRegex(cd.Fail, f"2 TVs are paired but none is the default: .*use ID, "
+                                           f"or --console ID \\({ID}, {other}\\)"):
+                self.target(tty=tty)
+        self.assertIsNone(cd.load_consoles()["default"])
+
+    def test_a_pairing_that_fails_says_why(self):
         self.responder(console(name="Living room", addr="127.0.0.1"))
         refused = cd.pair_error({"ok": False, "error": "in_setup"})
-        with mock.patch.object(cd, "pair_begin", side_effect=refused):
-            self.assertIsInstance(self.target([""], tty=True), cd.Sim)
-        self.assertIn("didn't pair with Living room: The console is still in first-time setup", self.err)
-        self.assertIn(f"pair --console {ID}", self.err)
-        self.assertEqual(card.declined(), set(), "not a no: asked again next time")
+        with mock.patch.object(cd, "pair_begin", side_effect=refused), \
+                self.assertRaisesRegex(cd.Fail, "The console is still in first-time setup"):
+            self.target([], tty=True)
 
     def test_nobody_at_the_keyboard_and_no_card_doesnt_look(self):
+        self.responder(console(addr="127.0.0.1"))
         with mock.patch.object(cd, "discover", side_effect=AssertionError("looked")):
             started = time.monotonic()
-            self.assertIsInstance(self.target(), cd.Sim)
+            self.no_tv()
         self.assertLess(time.monotonic() - started, 0.3)
 
     def test_a_card_ends_the_look_at_the_first_answer(self):
@@ -541,21 +555,23 @@ class FirstRun(CardState):
         self.assertIsInstance(t, cd.PinnedConsole)
         self.assertLess(time.monotonic() - started, 2.0)
 
-    def test_where_the_simulator_cant_run_it_looks_once(self):
+    def test_without_a_card_it_looks_once(self):
         self.responder(console(addr="127.0.0.1"))
-        real = cd.discover
-        with mock.patch.object(msb_host, "sim_host_issue", lambda: "no KVM here."), \
-                mock.patch.object(cd, "discover", side_effect=lambda **kw: real(**dict(kw, seconds=0.4))) as look, \
-                self.assertRaisesRegex(cd.Fail, "pair the TV first"):
-            self.target()
+        look = mock.Mock(wraps=cd.discover)
+        with mock.patch.object(cd, "discover", look), \
+                mock.patch.object(cd, "pair_begin", lambda args: self.remember(addrs=["127.0.0.1"])):
+            self.target([], tty=True)
         self.assertEqual(look.call_count, 1)
+        self.assertNotIn("auto", look.call_args.kwargs, "the whole look: a sweep too, when mDNS finds nothing")
 
     def test_a_console_that_refuses_the_card_says_why(self):
         secret, _ = self.new_card(waited=False)
         f = self.fake(secret, refuse="not_nearby")
         self.responder(console(addr="127.0.0.1", port=f.port))
-        with mock.patch.object(cd, "CARD_WAIT_S", 1.0):
-            self.assertIsInstance(self.target(["n"], tty=True), cd.Sim)  # then the code on the TV is offered
+        with mock.patch.object(cd, "CARD_WAIT_S", 1.0), \
+                mock.patch.object(cd, "pair_begin", lambda args: self.remember(addrs=["127.0.0.1"])):
+            t = self.target([], tty=True)  # then the code on the TV
+        self.assertEqual(t.id, ID)
         self.assertEqual(self.err.count("only pairs with a computer on its own network"), 1, self.err)
         self.assertIn("It didn't pair", self.err)
         self.assertEqual(len(f.received), 1, "a refusal isn't asked again")
@@ -564,7 +580,7 @@ class FirstRun(CardState):
         secret, _ = self.new_card()
         f = self.fake(secret, refuse="bad_request")
         self.responder(console(addr="127.0.0.1", port=f.port))
-        self.assertIsInstance(self.target(), cd.Sim)
+        self.no_tv()
         self.assertIn("from before cards", self.err)
 
     def test_the_console_keeps_the_card_until_this_computer_has_remembered_it(self):

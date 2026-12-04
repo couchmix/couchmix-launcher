@@ -26,8 +26,8 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/timezone.py` | The time zone: looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
 | `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
-| `sim/` | The headless simulator's wlopm and in-process Wi-Fi test doubles. Container checks cover NetworkManager, PipeWire, EDID parsing, Wi-Fi country setup and developer mode. |
-| `tests/` | Unit tests, `wlr-randr/`: what `wlr-randr --json` prints for four kinds of TV and the sim's headless output, and `iw/`: the Pi's iw (a scan, its domain, its devices; names and addresses changed). `nm_mock.py` is python-dbusmock's NetworkManager template, made to join and fail like NetworkManager, for `test_network.py` against the real nmcli (`sim/nm/`). |
+| `sim/` | In-process Wi-Fi test doubles (`fake_nmcli.py`, `fake_iw.py`) and container checks for NetworkManager, PipeWire, EDID parsing, Wi-Fi country setup and developer mode. |
+| `tests/` | Unit tests, `wlr-randr/`: what `wlr-randr --json` prints for four kinds of TV and the container harness's headless output, and `iw/`: the Pi's iw (a scan, its domain, its devices; names and addresses changed). `nm_mock.py` is python-dbusmock's NetworkManager template, made to join and fail like NetworkManager, for `test_network.py` against the real nmcli (`sim/nm/`). |
 | `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink), `check_tick.py` (the volume step's tick against the same recording: one per step, none stacked while a direction is held), `check_restart.py` (a real Restart over a game with a save, timed) and `check_display.py` (the physical KMS scanout plane across mode changes, Home/Resume and screen wake; see Defaults). |
 
 ## Defaults
@@ -432,5 +432,3 @@ python3 ~/couchmix-system/pi/check_restart.py after   # once it's back
 A sink's monitor hears what goes into the sink, before its volume and mute,
 unless `monitor.channel-volumes` is on: `check_sound.py` turns it on for the
 recording and off after.
-
-In the dev console (`couchmix up`), [`dev/console/start`](../dev/console/start) starts it.

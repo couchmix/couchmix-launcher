@@ -16,6 +16,10 @@ With none of them, the game still plays as it came: the cart has it built
 already, and .build-stamp says from which sources. A build only has to
 happen once src/ changes. Options: --force builds even then, and
 --with native, cross or container picks the way.
+
+--desktop builds the game for this computer instead, with its own C
+compiler and SDL3 (found by pkg-config), into build/desktop/, and plays it
+there: the keyboard and any controller play. The cart stays as it is.
 """
 import argparse
 import hashlib
@@ -33,6 +37,7 @@ ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
 PROGRAM = ROOT / "cart" / "bin" / "game"
 STAMP = ROOT / ".build-stamp"
+DESKTOP = ROOT / "build" / "desktop" / ("game.exe" if os.name == "nt" else "game")
 
 # Debug information and frame pointers: a crash shows where in src/ it was.
 # 16 KiB pages are what the Pi 5's kernel needs.
@@ -88,9 +93,9 @@ def fingerprint():
     return h.hexdigest()
 
 
-def compile_args(output):
+def compile_args(output, ldflags=LDFLAGS):
     c_files = [name for name in sources() if name.endswith(".c")]
-    return [*CFLAGS, *LDFLAGS, "-o", output, *c_files]
+    return [*CFLAGS, *ldflags, "-o", output, *c_files]
 
 
 def run(command, **options):
@@ -126,9 +131,9 @@ def cross():
     return compiler(["aarch64-linux-gnu-gcc"], sdl) if sdl is not None else None
 
 
-def compiler(cc, sdl):
+def compiler(cc, sdl, ldflags=LDFLAGS):
     def build(out):
-        command = [*cc, *compile_args(str(out)), *sdl, *LIBS]
+        command = [*cc, *compile_args(str(out), ldflags), *sdl, *LIBS]
         print(" ".join(command), flush=True)
         if run(command).returncode != 0:
             raise Failed("the compiler stopped")
@@ -176,6 +181,33 @@ def container():
 WAYS = {"native": native, "cross": cross, "container": container}
 
 
+def desktop():
+    """Build src/ for this computer and play it: what the game is like
+    before it goes to the TV. Its exit status."""
+    cc = os.environ.get("CC") or next((c for c in ("cc", "gcc", "clang") if shutil.which(c)), "cc")
+    sdl = pkg_config(["pkg-config"])
+    missing = []
+    if not shutil.which(cc):
+        missing.append("a C compiler (cc, or name one in CC)")
+    if sdl is None:
+        missing.append("SDL3's development files and pkg-config")
+    if missing:
+        raise Failed(f"Can't build for this computer: --desktop needs {' and '.join(missing)}.\n"
+                     "  macOS: brew install sdl3 pkgconf (and xcode-select --install for the compiler)\n"
+                     "  Debian or Ubuntu: sudo apt install gcc libsdl3-dev pkgconf\n"
+                     "  Fedora: sudo dnf install gcc SDL3-devel pkgconf\n"
+                     "  Windows: MSYS2's UCRT64 shell, then pacman -S mingw-w64-ucrt-x86_64-gcc\n"
+                     "    mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-pkgconf\n"
+                     "The game's console build (python3 build.py) doesn't need these.")
+    # No 16 KiB page alignment: that's for the console's linker, and not
+    # every computer's takes it.
+    DESKTOP.parent.mkdir(parents=True, exist_ok=True)
+    out = DESKTOP.relative_to(ROOT).as_posix()
+    compiler([cc], sdl, ldflags=[])(out)
+    print(f"Playing {out} (close its window to stop)", flush=True)
+    return run([str(DESKTOP)]).returncode
+
+
 def toolchain(way=None):
     """(its name, a function that builds the program at a path), or
     (None, None) when there's no way to build here."""
@@ -191,7 +223,15 @@ def main():
     parser.add_argument("--force", action="store_true", help="build even if src/ hasn't changed")
     parser.add_argument("--with", dest="way", choices=list(WAYS),
                         help="build this way, not the first that works")
+    parser.add_argument("--desktop", action="store_true",
+                        help="build for this computer into build/desktop/ and play it there")
     args = parser.parse_args()
+    if args.desktop:
+        try:
+            return desktop()
+        except Failed as e:
+            print(e, file=sys.stderr)
+            return 1
     want = fingerprint()
     try:
         have = STAMP.read_text(encoding="ascii").strip()

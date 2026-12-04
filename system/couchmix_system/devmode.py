@@ -31,10 +31,6 @@ each way:
      "host", "id", "fingerprint"} or {"ok": false, "error": "declined" |
      "expired" | "unknown_session"}. An outcome is kept KEPT_S.
 
-A LAN simulator advertises "sim": true and its nonstandard "ssh_port" in
-replies 2 and 5 (and in the card's reply). The simulator
-keeps its host key, machine ID and authorized_keys in ~/couchmix/dev-sim.
-
 The computer works out the same code and checks it against the one the
 person reads off the TV; only then does it pin the host key and tell them
 to choose Allow. Its nonce is committed to before it sees ours, so
@@ -58,8 +54,7 @@ card, and the console the one it went into:
      whose id isn't that one (the same either way, so a wrong id learns
      nothing); else {"ok": true, "id", "host_key", "user", "nonce": Ns,
      "mac": hex HMAC-SHA256(secret, "couchmix-card-v1\n" Nc "\n" Ns "\n" id
-     "\n" host_key "\n" user)}, with "sim" and "ssh_port" as reply 2 has
-     them.
+     "\n" host_key "\n" user)}.
   3. C->S {"card_ack": hex HMAC-SHA256(secret, "couchmix-card-ack-v1\n"
      Ns)}, once it has checked the mac and pinned the host key. Checked
      here in constant time (bad_ack, and the secret stays: whatever is in
@@ -101,10 +96,10 @@ anyway, so it says system access is on.
 
 In the state ("devmode"):
   {"available": bool (the helper is installed), "on": bool, "locked": null |
-   "setup.sh" | "sudo group" | "sim", "busy": null | "on" | "off", "how": null | "ui" |
+   "setup.sh" | "sudo group", "busy": null | "on" | "off", "how": null | "ui" |
    "boot" | "default", "ssh": "active" | "inactive" | ... | null, "keys": n,
    "user", "host", "system": bool (sudo: the helper's state.json says so, or
-   locked other than "sim"), "system_how": null | "card" | "upgrade" |
+   locked), "system_how": null | "card" | "upgrade" |
    "setup.sh" | "sudo group" | what the helper said,
    "extras": "none" | "installed" | "failed",
    "extras_error", "error": null | why the last on or off didn't work,
@@ -150,7 +145,6 @@ NAME_MAX = 40
 NETWORKS_S = 30.0  # the console's own networks read again at most this often (nearby)
 LISTEN_RETRY_S = (5.0, 60.0)  # a listener that couldn't bind, tried again
 LINE_MAX = devhelper.KEY_LINE_MAX + 512
-SIM_SSH_POLL_S = 15.0  # notice a simulator sshd restart without frequent pre-auth connections
 JOB_S = 120.0  # systemctl start's wait for the helper (on and off)
 HELPER = "/usr/local/libexec/couchmix-devmode"
 UNIT = "couchmix-devmode@{}.service"
@@ -368,11 +362,10 @@ class Pairer:
     console_id() the id; changed() is news; card the Card, or None."""
 
     def __init__(self, sel, after, on_key, changed, log, user, host, refusal, console_id, port=PORT,
-                 host_key=HOST_KEY, clock=time.monotonic, bind="", nonce=secrets.token_bytes, ssh_port=22, sim=False,
-                 card=None):
+                 host_key=HOST_KEY, clock=time.monotonic, bind="", nonce=secrets.token_bytes, card=None):
         self.sel, self.after, self.on_key, self.changed, self.log = sel, after, on_key, changed, log
         self.user, self.host, self.refusal, self.console_id = user, host, refusal, console_id
-        self.ssh_port, self.sim, self.card = ssh_port, sim, card
+        self.card = card
         self.host_key, self.clock, self.bind, self.nonce = host_key, clock, bind, nonce
         self.want_port = self.port = port  # 0: any (tests), and port is the one it got
         self.wanted = False
@@ -409,7 +402,7 @@ class Pairer:
         p = self.pending
         return {"listening": self.listening, "port": self.port, "error": self.error,
                 "pending": {"code": p["code"], "fingerprint": p["key"].fingerprint(), "comment": p["key"].comment,
-                            "name": p["name"], "peer": "" if self.sim else p["peer"],
+                            "name": p["name"], "peer": p["peer"],
                             "for_s": max(0, math.ceil(p["until"] - self.clock()))} if p else None,
                 "last": self.last}
 
@@ -616,15 +609,6 @@ class Pairer:
         self.renew(s)
 
     # ── the messages ──
-    def connection_fields(self):
-        """Optional fields shared by the hello and the final approved result."""
-        fields = {}
-        if self.ssh_port != 22:
-            fields["ssh_port"] = self.ssh_port
-        if self.sim:
-            fields["sim"] = True
-        return fields
-
     def hello(self, c, msg):
         """Message 1: the computer's key and its commitment. The refusals
         that cost nothing first, then the try (counted), then the key."""
@@ -668,7 +652,7 @@ class Pairer:
                       "id": cid, "ns": ns}
         self.log("devmode_pair_try", peer=peer, result="hello", fingerprint=key.fingerprint(), comment=key.comment)
         return {"ok": True, "id": cid, "host_key": self.host_key_line(host),
-                "nonce": ns.hex(), "user": self.user, **self.connection_fields()}
+                "nonce": ns.hex(), "user": self.user}
 
     def host_key_line(self, host):
         return f"{host.kind} {base64.b64encode(host.blob).decode()}"
@@ -705,7 +689,7 @@ class Pairer:
         c["hello"] = {"secret": secret, "ns": ns, "name": clean_name(name or "")}
         self.log("devmode_card_try", peer=peer, result="hello", name=c["hello"]["name"])
         return {"ok": True, "id": console, "host_key": hk, "user": self.user, "nonce": ns,
-                "mac": card_mac(secret, nc, ns, console, hk, self.user), **self.connection_fields()}
+                "mac": card_mac(secret, nc, ns, console, hk, self.user)}
 
     def card_done(self, c, msg):
         """The card's message 3: the computer holds the secret too, and has
@@ -819,7 +803,7 @@ class Pairer:
                  name=p["name"], added=added)
         self.outcome("added", key, p["name"], added)
         self.settle(p["session"], {"ok": True, "added": added, "user": self.user, "host": self.host,
-                                   "id": self.console_id(), "fingerprint": fp, **self.connection_fields()})
+                                   "id": self.console_id(), "fingerprint": fp})
         self.changed()
         return True, None
 
@@ -847,15 +831,13 @@ class DevMode:
     """The state, the jobs that turn it on and off (on a thread of their
     own: systemctl waits for the helper), and the Pairer, which listens
     while it's on (sync, on the loop). The card's secret is beside the
-    keys: ~/.config/couchmix/dev-card-secret for ~/.ssh/authorized_keys,
-    and in a simulator's directory, there."""
+    keys: ~/.config/couchmix/dev-card-secret for ~/.ssh/authorized_keys."""
 
     def __init__(self, run, log, changed, sel, after, keys_path=None, paths=None, helper=HELPER, port=PORT,
                  host=None, user=None, groups=None, clock=time.monotonic, bind="", host_key=HOST_KEY,
-                 console_id=lambda: None, nonce=secrets.token_bytes, sim=False, ssh_port=22, card_path=None):
+                 console_id=lambda: None, nonce=secrets.token_bytes, card_path=None):
         self.run, self.log, self.changed = run, log, changed
         self.after = after
-        self.sim = sim
         self.paths = paths or devhelper.Paths()
         self.helper = helper
         self.user = user or pwd.getpwuid(os.getuid()).pw_name
@@ -866,31 +848,19 @@ class DevMode:
         self.status = {}
         self.busy = None
         self.error = None
-        self.polling = False
         if card_path is None:
             keys_dir = os.path.dirname(self.keys_path)
-            card_path = os.path.join(keys_dir, "dev-card-secret") if sim else \
-                os.path.join(os.path.dirname(keys_dir), CARD_SECRET.removeprefix("~" + os.sep))
+            card_path = os.path.join(os.path.dirname(keys_dir), CARD_SECRET.removeprefix("~" + os.sep))
         self.card = Card(card_path, log)
         self.card_checking = False  # check_card's round started (by the first sync)
         self.pairer = Pairer(sel, after, self.add_key, changed, log, self.user, self.host, self.refusal, console_id,
-                             port, host_key, clock, bind, nonce, ssh_port=ssh_port, sim=sim, card=self.card)
+                             port, host_key, clock, bind, nonce, card=self.card)
         self.thread = None
 
     # ── the state ──
     def read(self):
         """Read the current SSH service state and authorized key count."""
-        if self.sim:
-            try:
-                with socket.create_connection(("127.0.0.1", self.pairer.ssh_port), timeout=0.2):
-                    ssh = "active"
-            except OSError:
-                ssh = "inactive"
-            st = {"available": True, "on": True, "locked": "sim", "ssh": ssh,
-                  "keys": devhelper.count_keys(self.keys_path), "how": None, "system": False, "system_how": None,
-                  "extras": "none", "extras_error": None, "helper_error": None}
-        else:
-            st = self.read_hardware()
+        st = self.read_hardware()
         with self.lock:
             self.status = st
         return st
@@ -920,18 +890,6 @@ class DevMode:
         if why:
             st["extras"], st["extras_error"] = "none", None  # setup.sh's, not developer mode's
         return st
-
-    def poll(self):
-        self.polling = False
-        before = self.status
-        if self.read() != before:
-            self.changed()
-        self.schedule_poll()
-
-    def schedule_poll(self):
-        if self.sim and not self.polling:
-            self.polling = True
-            self.after(SIM_SSH_POLL_S, self.poll)
 
     def sync(self):
         """On the loop, whenever the state may have moved: the pairing
@@ -967,7 +925,6 @@ class DevMode:
         with self.lock:
             st = dict(self.status)
             busy, error = self.busy, self.error
-        self.schedule_poll()
         return {**st, "busy": busy, "error": error, "user": self.user, "host": self.host,
                 "pair": self.pairer.wire()}
 

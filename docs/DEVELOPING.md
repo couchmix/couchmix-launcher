@@ -24,8 +24,8 @@ how to get it onto the TV while you work on it.
    - **Developer mode**, on from the console's first boot. On your
      computer, on the same network, run `couchmix find` and `couchmix pair`
      (choose Allow on the TV), then `couchmix push game.cmx --launch`. From
-     a project, use `couchmix dev --target console` to rebuild and relaunch on
-     every change ([dev/README.md](../dev/README.md)).
+     a project, use `couchmix dev` to rebuild and relaunch on every change
+     ([dev/README.md](../dev/README.md)).
 4. Press Home on the controller at any time to come back to the launcher.
 
 ## The cart
@@ -186,6 +186,13 @@ small SDL2, SDL3 and GLES examples.
 
 ## Working on a game
 
+Playtest in your engine on the desktop; `couchmix dev` runs it on your TV.
+Gameplay is quickest to tune where your engine runs it, in its editor or a
+desktop build. The TV is where you see the cart as the console runs it:
+its frame rate and memory on the board, the screen and sound, and real
+controllers. Running a cart needs a console: a Pi 5 or ROCK 5C with the
+Couchmix image, paired with your computer.
+
 Install the standalone development kit on Apple Silicon macOS, Linux (x64 or
 ARM64), or Windows x64. To start from scratch, make a new game and play it:
 
@@ -195,12 +202,15 @@ cd my-game
 couchmix dev
 ```
 
-`couchmix new` writes a small SDL3 game in C where every controller is a
-player, with its cart already built for the console, so it plays before
-you've installed a compiler. Edit `src/main.c` and save, and `couchmix dev`
-rebuilds and restarts it; that build needs Docker or Podman, or an aarch64
-compiler with SDL3 (the project's README says how). It's a starting point,
-not a requirement: any engine works the same way.
+`couchmix new` writes a small SDL3 game in C where every controller, and
+the keyboard, is a player, with its cart already built for the console, so
+it plays on your TV before you've installed a cross compiler. Edit
+`src/main.c` and save, and `couchmix dev` rebuilds and restarts it; that
+build needs Docker or Podman, or an aarch64 compiler with SDL3 (the
+project's README says how). `python3 build.py --desktop` builds it for
+your computer instead, with its own compiler and SDL3, and plays it in a
+window. It's a starting point, not a requirement: any engine works the
+same way.
 
 For a game you already have, initialize Couchmix in its project and start
 the live development loop:
@@ -211,21 +221,23 @@ couchmix init --cart build/cart --agents
 couchmix dev
 ```
 
-With no TV configured, `couchmix dev` run from a terminal first looks for
-consoles on the network for about two seconds (until the first answer, with
-a card to pair by), before the simulator starts. A console whose card
-`couchmix prepare-card` readied on this computer pairs by itself and becomes
-the default; one found that isn't paired is offered once ("Play on the
-TV?"). Otherwise, and at once when nobody is at the keyboard, it selects
-the local browser simulator and installs the pinned microsandbox runtime if
-needed. `prepare-card` writes the card's FAT partition from any computer: a
-Raspberry Pi 5 card's boot partition, or on a ROCK 5C card the `COUCHMIX`
-partition the image adds beside Armbian's ext4 root (a card flashed before
-the image had it has none: flash it again). For hardware without a card, join the console to the development
-computer's network (Developer mode is on from first boot and can be toggled in
-Settings > About), and run `couchmix pair`, `couchmix dev --target console`, or
-press `t` during `couchmix dev`. [dev/README.md](../dev/README.md#first-run-on-a-tv)
-walks through a first run: flash, `couchmix prepare-card`, boot, `couchmix dev`.
+[dev/README.md](../dev/README.md#first-run-on-a-tv) walks through a first
+run: flash, `couchmix prepare-card`, boot, `couchmix dev`. `prepare-card`
+writes the card's FAT partition from any computer: a Raspberry Pi 5 card's
+boot partition, or on a ROCK 5C card the `COUCHMIX` partition the image
+adds beside Armbian's ext4 root (a card flashed before the image had it
+has none: flash it again). With no TV configured, `couchmix dev` first
+looks for the console holding a card `couchmix prepare-card` readied on
+this computer (about two seconds, or until a console that could hold it
+answers); that console pairs by itself and becomes the default. Otherwise,
+run from a terminal, it searches the network as `couchmix pair` does: one
+console found that isn't paired goes straight into pairing, and with
+several you choose one by number. With none found, or with nobody at the
+keyboard, it stops and says how to get one: `couchmix prepare-card` for a
+freshly flashed card, or `couchmix pair`. For hardware without a card, join
+the console to the development computer's network (Developer mode is on
+from first boot and can be toggled in Settings > About), and run
+`couchmix pair` or `couchmix dev`.
 
 For an existing game, `couchmix init` records its build command, cart path
 and watch globs. `couchmix run --watch` provides the scriptable development
@@ -234,13 +246,11 @@ loop. The checkout entrypoint `dev/couchmix-dev` accepts the same commands.
 Pairing is once per computer: the TV shows a 6-digit code, `pair` checks
 it against its own, and only when they match does it tell you to choose
 Allow. After that the console is your default, found by its id wherever
-the network puts it. `couchmix init --agents` writes the simulator playtest
-loop and hardware pairing instructions to `AGENTS.md`.
+the network puts it. `couchmix init --agents` writes the TV playtest loop
+(run, input, screenshot, logs, stats and check on the paired console) and
+the pairing steps to `AGENTS.md`.
 
-`couchmix up --target sim` starts the pinned local console under microsandbox
-and opens the browser TV at `http://127.0.0.1:5901/`.
-[dev/README.md](../dev/README.md) has the details, and covers working on a
-hardware console.
+[dev/README.md](../dev/README.md) covers working on a console.
 
 ## Updating a published game (`.cmx.json`)
 

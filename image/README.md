@@ -62,8 +62,8 @@ console's (`steps/dev.sh`: service restarts). Around them, only what's the image
 - the console's user, `couchmix` (UID 1000 — Raspberry Pi OS's placeholder `pi`
   renamed by `userconf` on `rpi`, or created directly on `armbian-rk3588` with Armbian's
   first-login prompt disabled), with no password and not in `sudo` or `adm`;
-- Couchmix's runtime code. Tests, benches, sample carts and simulator files
-  stay in the checkout. The deploy scripts apply the same exclusions;
+- Couchmix's runtime code. Tests, benches, sample carts and the container
+  test harnesses (`sim/`) stay in the checkout. The deploy scripts apply the same exclusions;
 - `couchmix-boot.txt` on the card's FAT partition (`CARD_MNT`), whose first
   line is exactly `couchmix-boot 1`: neither base OS says Couchmix anywhere
   there, and the dev kit's `couchmix prepare-card` finds the card by it. On

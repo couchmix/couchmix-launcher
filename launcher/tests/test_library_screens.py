@@ -3,9 +3,10 @@
 drawn in light and dark modes and checked for what they show and where:
 nothing off the screen, the focus where the console says.
 
-Needs PySide6: in the sim, from the repo root,
+Needs PySide6: in the launcher test image
+(console/sim/Dockerfile.launcher), from the repo root,
 
-  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_library_screens
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher couchmix-sim-launcher python3 -m unittest -v tests.test_library_screens
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """

@@ -1,9 +1,11 @@
 /* A starter Couchmix game: every controller that's connected is a little
  * blob on the TV. Move with the left stick or the D-pad, A hops (with
- * confetti and a boing), B changes colour.
+ * confetti and a boing), B changes colour. A keyboard is a player too:
+ * the arrows or WASD move, Space or Enter hops, X changes colour.
  *
  * Edit this file and save: couchmix dev rebuilds the game and starts it
  * again on the TV. build.py builds it; README.md says what that needs.
+ * python3 build.py --desktop plays it on this computer.
  *
  * It draws with SDL3's renderer on a small 640x360 screen that SDL scales
  * up to the TV, and prints its news on stdout, which couchmix dev shows.
@@ -34,7 +36,8 @@ static const Colour PALETTE[] = {
 #define COLOURS ((int)(sizeof PALETTE / sizeof PALETTE[0]))
 
 typedef struct {
-    SDL_Gamepad *pad; /* NULL: a free place */
+    bool here;        /* false: a free place */
+    SDL_Gamepad *pad; /* NULL: the keyboard's player */
     SDL_JoystickID id;
     int colour;
     float x, y;           /* the feet, on the floor */
@@ -126,28 +129,47 @@ static Player *player_of(SDL_JoystickID id)
     return NULL;
 }
 
+static Player *keyboard_player(void)
+{
+    for (int i = 0; i < MAX_PLAYERS; i++)
+        if (players[i].here && !players[i].pad)
+            return &players[i];
+    return NULL;
+}
+
+/* A new player in the first free place, popping in somewhere on the floor. */
+static Player *arrive(void)
+{
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        Player *p = &players[i];
+        if (p->here)
+            continue;
+        *p = (Player){.here = true, .colour = i % COLOURS, .squash = 1};
+        p->x = 80 + (float)SDL_rand(W - 160);
+        p->y = FLOOR + 60 + (float)SDL_rand(H - FLOOR - 100);
+        confetti(p->x, p->y - RADIUS, 30, PALETTE[p->colour]);
+        return p;
+    }
+    return NULL;
+}
+
 static void join(SDL_JoystickID id)
 {
     if (player_of(id))
         return;
-    for (int i = 0; i < MAX_PLAYERS; i++) {
-        Player *p = &players[i];
-        if (p->pad)
-            continue;
-        if (!(p->pad = SDL_OpenGamepad(id))) {
-            printf("game: can't open a controller: %s\n", SDL_GetError());
-            return;
-        }
-        p->id = id;
-        p->colour = i % COLOURS;
-        p->x = 80 + (float)SDL_rand(W - 160);
-        p->y = FLOOR + 60 + (float)SDL_rand(H - FLOOR - 100);
-        p->z = p->vz = p->look_x = p->look_y = p->age = 0;
-        p->squash = 1;
-        printf("game: player %d joined (%s)\n", i + 1, SDL_GetGamepadName(p->pad));
-        confetti(p->x, p->y - RADIUS, 30, PALETTE[p->colour]);
+    SDL_Gamepad *pad = SDL_OpenGamepad(id);
+    if (!pad) {
+        printf("game: can't open a controller: %s\n", SDL_GetError());
         return;
     }
+    Player *p = arrive();
+    if (!p) {
+        SDL_CloseGamepad(pad);
+        return;
+    }
+    p->pad = pad;
+    p->id = id;
+    printf("game: player %d joined (%s)\n", (int)(p - players) + 1, SDL_GetGamepadName(pad));
 }
 
 static void leave(SDL_JoystickID id)
@@ -158,7 +180,23 @@ static void leave(SDL_JoystickID id)
     printf("game: player %d left\n", (int)(p - players) + 1);
     confetti(p->x, p->y - RADIUS, 20, (Colour){140, 130, 170});
     SDL_CloseGamepad(p->pad);
+    p->here = false;
     p->pad = NULL;
+}
+
+static void hop(Player *p)
+{
+    if (p->z > 0)
+        return;
+    p->vz = 330;
+    boing((int)(p - players));
+    confetti(p->x, p->y - RADIUS, 24, PALETTE[p->colour]);
+}
+
+static void recolour(Player *p)
+{
+    p->colour = (p->colour + 1) % COLOURS;
+    confetti(p->x, p->y - RADIUS * 2 - p->z, 12, PALETTE[p->colour]);
 }
 
 static void press(SDL_JoystickID id, Uint8 button)
@@ -166,32 +204,67 @@ static void press(SDL_JoystickID id, Uint8 button)
     Player *p = player_of(id);
     if (!p)
         return;
-    if (button == SDL_GAMEPAD_BUTTON_SOUTH && p->z == 0) { /* A: hop */
-        p->vz = 330;
-        boing((int)(p - players));
-        confetti(p->x, p->y - RADIUS, 24, PALETTE[p->colour]);
-    } else if (button == SDL_GAMEPAD_BUTTON_EAST) { /* B: another colour */
-        p->colour = (p->colour + 1) % COLOURS;
-        confetti(p->x, p->y - RADIUS * 2 - p->z, 12, PALETTE[p->colour]);
+    if (button == SDL_GAMEPAD_BUTTON_SOUTH) /* A */
+        hop(p);
+    else if (button == SDL_GAMEPAD_BUTTON_EAST) /* B */
+        recolour(p);
+}
+
+/* A keyboard plays as well as a controller: the first key it gets brings
+ * its player in, so on a computer with no controller it's player 1. */
+static void key(SDL_Scancode code)
+{
+    int is_hop = code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_RETURN;
+    int is_colour = code == SDL_SCANCODE_X;
+    int is_move = code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_LEFT
+                  || code == SDL_SCANCODE_RIGHT || code == SDL_SCANCODE_W || code == SDL_SCANCODE_A
+                  || code == SDL_SCANCODE_S || code == SDL_SCANCODE_D;
+    if (!is_hop && !is_colour && !is_move)
+        return;
+    Player *p = keyboard_player();
+    if (!p) {
+        if (!(p = arrive()))
+            return;
+        printf("game: player %d joined (keyboard)\n", (int)(p - players) + 1);
     }
+    if (is_hop)
+        hop(p);
+    else if (is_colour)
+        recolour(p);
+}
+
+/* Where a player's stick, D-pad or keys point: -1 to 1 each way. */
+static void direction(const Player *p, float *ax, float *ay)
+{
+    if (!p->pad) {
+        /* Keys by where they are, so WASD is WASD on any layout. */
+        const bool *down = SDL_GetKeyboardState(NULL);
+        *ax = (float)((down[SDL_SCANCODE_RIGHT] || down[SDL_SCANCODE_D])
+                      - (down[SDL_SCANCODE_LEFT] || down[SDL_SCANCODE_A]));
+        *ay = (float)((down[SDL_SCANCODE_DOWN] || down[SDL_SCANCODE_S])
+                      - (down[SDL_SCANCODE_UP] || down[SDL_SCANCODE_W]));
+        return;
+    }
+    *ax = SDL_GetGamepadAxis(p->pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
+    *ay = SDL_GetGamepadAxis(p->pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
+    if (fabsf(*ax) < 0.2f)
+        *ax = 0;
+    if (fabsf(*ay) < 0.2f)
+        *ay = 0;
+    *ax += SDL_GetGamepadButton(p->pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
+           - SDL_GetGamepadButton(p->pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+    *ay += SDL_GetGamepadButton(p->pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)
+           - SDL_GetGamepadButton(p->pad, SDL_GAMEPAD_BUTTON_DPAD_UP);
 }
 
 static void update(float dt)
 {
     for (int i = 0; i < MAX_PLAYERS; i++) {
         Player *p = &players[i];
-        if (!p->pad)
+        if (!p->here)
             continue;
-        float ax = SDL_GetGamepadAxis(p->pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
-        float ay = SDL_GetGamepadAxis(p->pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
-        if (fabsf(ax) < 0.2f)
-            ax = 0;
-        if (fabsf(ay) < 0.2f)
-            ay = 0;
-        ax += SDL_GetGamepadButton(p->pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
-              - SDL_GetGamepadButton(p->pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
-        ay += SDL_GetGamepadButton(p->pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)
-              - SDL_GetGamepadButton(p->pad, SDL_GAMEPAD_BUTTON_DPAD_UP);
+        float ax, ay;
+        direction(p, &ax, &ay);
         float len = sqrtf(ax * ax + ay * ay);
         if (len > 1)
             ax /= len, ay /= len;
@@ -295,7 +368,7 @@ static void draw(SDL_Renderer *r)
     /* The players, back to front. */
     int order[MAX_PLAYERS], n = 0;
     for (int i = 0; i < MAX_PLAYERS; i++)
-        if (players[i].pad) {
+        if (players[i].here) {
             int j = n++;
             while (j > 0 && players[order[j - 1]].y > players[i].y) {
                 order[j] = order[j - 1];
@@ -314,10 +387,10 @@ static void draw(SDL_Renderer *r)
 
     if (n == 0 && fmodf(now, 1.2f) < 0.8f) {
         SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
-        text(r, W / 2.0f, 240, 2, "Connect a controller");
+        text(r, W / 2.0f, 240, 2, "Connect a controller or press Space");
     }
     SDL_SetRenderDrawColor(r, 130, 120, 170, 255);
-    text(r, W / 2.0f, H - 14, 1, "Stick or D-pad: move    A: hop    B: colour");
+    text(r, W / 2.0f, H - 14, 1, "Stick, D-pad or arrows: move   A or Space: hop   B or X: colour");
     SDL_RenderPresent(r);
 }
 
@@ -361,6 +434,8 @@ int main(void)
                 leave(ev.gdevice.which);
             } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 press(ev.gbutton.which, ev.gbutton.button);
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                key(ev.key.scancode);
             }
         }
         Uint64 t = SDL_GetTicksNS();

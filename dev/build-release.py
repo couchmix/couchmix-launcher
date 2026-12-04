@@ -10,13 +10,9 @@ import subprocess
 import sys
 import urllib.request
 import zipfile
-from kit_source import DEFAULT_REPOSITORY as REPO, INSTALLERS, image_repository, installer_bytes, repository_name
+from kit_source import DEFAULT_REPOSITORY as REPO, INSTALLERS, installer_bytes, repository_name
 
 DEV = Path(__file__).resolve().parent
-INDEX = {"application/vnd.oci.image.index.v1+json",
-         "application/vnd.docker.distribution.manifest.list.v2+json"}
-MANIFEST = {"application/vnd.oci.image.manifest.v1+json",
-            "application/vnd.docker.distribution.manifest.v2+json"}
 # couchmix new's starter: its sources, and the cart built from them.
 STARTER = {"kit/starter/src/main.c", "kit/starter/build.py", "kit/starter/.build-stamp",
            "kit/starter/cart/manifest.json", "kit/starter/cart/bin/game"}
@@ -36,125 +32,21 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def image_pin(tag, raw, read_config, revision=None, repository=REPO):
-    tag_name = version(tag)
-    image = f"{image_repository(repository)}:{tag_name}"
-    index = json.loads(raw)
-    if index.get("schemaVersion") != 2 or index.get("mediaType") not in INDEX:
-        raise ValueError(f"{image} needs a multi-architecture image index")
-    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-    pinned = f"{image_repository(repository)}@{digest}"
-    platforms = {}
-    for entry in index["manifests"]:
-        platform = entry.get("platform", {})
-        arch = platform.get("architecture")
-        if platform.get("os") != "linux" or arch not in ("amd64", "arm64"):
-            continue  # e.g. build attestations
-        child = entry.get("digest", "")
-        if (entry.get("mediaType") not in MANIFEST or not re.fullmatch(r"sha256:[a-f0-9]{64}", child)
-                or arch in platforms):
-            raise ValueError(f"{image} has an invalid or ambiguous linux/{arch} descriptor")
-        config = json.loads(read_config(entry))
-        if (config.get("os"), config.get("architecture")) != ("linux", arch):
-            raise ValueError(f"{image} config disagrees with its linux/{arch} descriptor")
-        labels = (config.get("config") or {}).get("Labels") or {}
-        if revision and labels.get("org.opencontainers.image.revision") != revision:
-            raise ValueError(f"{image} linux/{arch} was built from another source revision")
-        platforms[arch] = child
-    if set(platforms) != {"amd64", "arm64"}:
-        raise ValueError(f"{image} needs both linux/amd64 and linux/arm64 images")
-    return {"tag": tag_name, "image": image, "digest": digest, "reference": pinned,
-            "platforms": {"linux/" + arch: child for arch, child in sorted(platforms.items())}}
-
-
-def resolve_image(tag, repository=REPO):
-    image = f"{image_repository(repository)}:{version(tag)}"
-
-    def inspect(ref, *options):
-        return subprocess.check_output(["skopeo", "inspect", "--no-creds", "--raw", *options, "docker://" + ref], timeout=90)
-
-    raw = inspect(image)
-    pin = image_pin(tag, raw, lambda entry: inspect(f"{image_repository(repository)}@{entry['digest']}", "--config"),
-                    repository=repository)
-    if inspect(pin["reference"]) != raw:
-        raise ValueError(f"{image} index cannot be verified by digest")
-    return pin
-
-
-def existing_digest(tag, repository=REPO):
-    """Only the registry's explicit missing-manifest response means the version is free."""
-    image = image_repository(repository)
-    # GHCR can report denied for both a missing package and a private one.
-    # Confirm the package itself exists and allows anonymous access first.
-    visible = subprocess.run(["skopeo", "list-tags", "--no-creds", "docker://" + image],
-                             capture_output=True, timeout=90)
-    if visible.returncode:
-        detail = visible.stderr.decode("utf-8", "replace").strip()
-        raise ValueError(f"cannot list {image} anonymously: {detail}. Bootstrap the dev-console package "
-                         "and set visibility to Public as described in dev/README.md, then retry.")
-    ref = f"docker://{image}:{version(tag)}"
-    response = subprocess.run(["skopeo", "inspect", "--no-creds", "--raw", ref], capture_output=True, timeout=90)
-    if response.returncode:
-        error = response.stderr.decode("utf-8", "replace").strip()
-        if re.search(r"\bmanifest unknown\b", error, re.IGNORECASE):
-            return ""
-        raise ValueError(f"could not check {ref}: {error}")
-    return "sha256:" + hashlib.sha256(response.stdout).hexdigest()
-
-
-def local_image(tag, layout, expected_digest=None, revision=None, repository=REPO):
-    """Pin a candidate from the same OCI layout that the tag workflow publishes."""
-    def blob(descriptor):
-        digest = descriptor.get("digest", "")
-        if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
-            raise ValueError("invalid OCI descriptor digest")
-        path = layout / "blobs/sha256" / digest.split(":")[1]
-        data = path.read_bytes()
-        if len(data) != descriptor["size"] or hashlib.sha256(data).hexdigest() != path.name:
-            raise ValueError(f"OCI blob differs from its descriptor: {path.name}")
-        return data
-
-    entries = json.loads((layout / "index.json").read_bytes())["manifests"]
-    if len(entries) != 1 or entries[0]["mediaType"] not in INDEX:
-        raise ValueError("expected one multi-architecture console index in the OCI layout")
-    if expected_digest is not None and entries[0]["digest"] != expected_digest:
-        raise ValueError("candidate OCI index differs from the selected workflow digest")
-    return image_pin(tag, blob(entries[0]), lambda entry: blob(json.loads(blob(entry))["config"]), revision, repository)
-
-
-def promote_image(tag, layout, pin, repository=REPO):
-    """Publish exclusively from the tested layout; never replace a different version."""
-    existing = existing_digest(tag, repository)
-    if existing and existing != pin["digest"]:
-        raise ValueError(f"{pin['image']} already points to a different OCI index")
-    if not existing:
-        subprocess.run(["skopeo", "copy", "--all", "--preserve-digests", f"oci:{layout}",
-                        "docker://" + pin["image"]], check=True, timeout=1200)
-    for ref in (pin["image"], pin["reference"]):
-        try:
-            raw = subprocess.check_output(["skopeo", "inspect", "--no-creds", "--raw", "docker://" + ref], timeout=90)
-        except subprocess.CalledProcessError as error:
-            raise ValueError(f"{ref} must allow anonymous pulls. Check GHCR package visibility, then rerun.") from error
-        if "sha256:" + hashlib.sha256(raw).hexdigest() != pin["digest"]:
-            raise ValueError(f"{ref} differs from the tested OCI index")
-
-
-def build(tag, dist, image, repository=REPO):
+def build(tag, dist, repository=REPO):
     ver = version(tag)
     repository = repository_name(repository)
     dist.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, DEV / "build-zipapp.py", "--version", ver, "--repository", repository,
-                    "--image-pin", json.dumps(image, sort_keys=True), "-o", dist / "couchmix.pyz"], check=True)
+                    "-o", dist / "couchmix.pyz"], check=True)
     subprocess.run([sys.executable, DEV / "render-installers.py", "--tag", tag, "--dist-dir", dist,
                     "--repository", repository], check=True)
 
 
-def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revision=None):
+def publish(tag, dist, repository=REPO):
     from distribution import _gh, _release, _verified_assets
     repository = repository_name(repository)
     if _gh("api", f"repos/{repository}", "--jq", ".visibility") != "public":
         raise ValueError(f"{repository} must be public for anonymous installer downloads")
-    image = local_image(tag, layout, expected_digest, revision, repository) if layout else resolve_image(tag, repository)
     names = {*INSTALLERS, "couchmix.pyz"}
     if set(path.name for path in dist.iterdir()) != names:
         raise ValueError("release artifact set is incomplete or contains unexpected files")
@@ -166,16 +58,13 @@ def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revis
         if ("kit/repository.txt" not in app.namelist()
                 or app.read("kit/repository.txt").decode("utf-8").strip() != repository):
             raise ValueError(f"CLI repository does not match {repository}")
-        if ("kit/dev-console.json" not in app.namelist()
-                or json.loads(app.read("kit/dev-console.json")) != image):
-            raise ValueError("CLI is missing the matching dev-console.json pin")
         if not STARTER <= set(app.namelist()):
             raise ValueError("CLI is missing couchmix new's starter project")
     for name in INSTALLERS:
         if (dist / name).read_bytes() != installer_bytes(name, tag, hashes["couchmix.pyz"], repository):
             raise ValueError(f"{name} does not install the verified CLI")
     identity = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
-    notes = f"Couchmix development kit {tag}\n\nConsole image: {image['reference']}\n\nKit SHA-256: {identity}"
+    notes = f"Couchmix development kit {tag}\n\nKit SHA-256: {identity}"
     # The source repository already has the triggering git tag. A dedicated
     # artifacts repository gets its release tag on its own default branch.
     verify_tag = ["--verify-tag"] if repository.lower() == REPO.lower() else []
@@ -191,10 +80,6 @@ def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revis
         raise ValueError(f"{tag} belongs to a different release")
     if release and not release["isDraft"] and verified(release) != names:
         raise ValueError("published release is incomplete")
-    # Once a public index exists, any failed release upload can be retried
-    # from these same bytes, even if rebuilding this commit would differ.
-    if layout:
-        promote_image(tag, layout, image, repository)
     if release is None or release["isDraft"]:
         if release is None:
             flags = ["--prerelease"] if "-" in tag else []
@@ -227,25 +112,14 @@ def verify_downloads(repository, tag, hashes):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--existing-image", action="store_true", help="print the published index digest, or empty if absent")
-    mode.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
-    parser.add_argument("--image-layout", type=Path, help="embed the index from a local release OCI layout")
-    parser.add_argument("--expected-image-digest", help="immutable index selected and tested by this workflow")
-    parser.add_argument("--source-revision", help="required source revision label on both guest images")
+    parser.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument("--repository", default=os.environ.get("COUCHMIX_RELEASE_REPOSITORY") or REPO, help="public GitHub OWNER/REPO for the versioned release assets")
     args = parser.parse_args()
     try:
-        if (args.expected_image_digest or args.source_revision) and not args.image_layout:
-            parser.error("--expected-image-digest and --source-revision require --image-layout")
-        if args.existing_image:
-            print(existing_digest(args.tag, args.repository))
-        elif args.publish:
-            publish(args.tag, args.dist_dir, args.repository, args.image_layout, args.expected_image_digest, args.source_revision)
+        if args.publish:
+            publish(args.tag, args.dist_dir, args.repository)
         else:
-            image = (local_image(args.tag, args.image_layout, args.expected_image_digest, args.source_revision, args.repository)
-                     if args.image_layout else resolve_image(args.tag, args.repository))
-            build(args.tag, args.dist_dir, image, args.repository)
+            build(args.tag, args.dist_dir, args.repository)
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         sys.exit(f"development kit release: {error}")

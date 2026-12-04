@@ -1,5 +1,4 @@
-"""CLI diagnostics and private state shared by the simulator and console commands."""
-from contextvars import ContextVar
+"""CLI diagnostics and private state shared by the console commands."""
 import errno
 import os
 import sys
@@ -13,15 +12,18 @@ class Fail(Exception):
     """Something to tell the developer, then stop."""
 
 
-bootstrap_display = ContextVar("bootstrap_display", default=None)
-
-
 def say(msg, stream=None):
-    display = bootstrap_display.get()
-    if display is not None and display.tty and not display.closed and (stream or sys.stdout).isatty():
-        display.log(msg)
-        return
     print(msg, file=stream or sys.stdout, flush=True)
+
+
+def checked_port(value, name):
+    try:
+        port = int(value)
+        if not 1 <= port <= 65535:
+            raise ValueError
+        return port
+    except (TypeError, ValueError):
+        raise Fail(f"{name} must be a port between 1 and 65535") from None
 
 
 def clean_text(s, cap=NAME_MAX):
