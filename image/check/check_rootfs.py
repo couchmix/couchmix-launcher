@@ -592,13 +592,17 @@ def check_packages(img, repo, records, family):
     if has_build_record:
         build_only = open(os.path.join(records, "build-only-packages.txt")).read().split()
     kept = sorted(p for p in set(build_only) if p in have)
-    has_dkms = family == "armbian-rk3588" and "dkms" in have
+    # Both Armbian (dkms) and Raspberry Pi OS Lite trixie (linux-headers-*)
+    # ship make, gcc, and libc6-dev in the base image; customize.sh only removes
+    # packages PKGS_BUILD itself added (recorded in build-only-packages.txt).
+    has_base_toolchain = ("dkms" in have
+                          or any(p.startswith("linux-headers-") for p in have))
     check("the build's packages gone, but libraries the image uses",
-          (bool(build_only) or (has_build_record and has_dkms))
+          has_build_record and (bool(build_only) or has_base_toolchain)
           and all(not p.endswith("-dev") and p not in build for p in kept),
           f"{len(build_only) - len(kept)} removed, kept {', '.join(kept)}" if has_build_record else "no record")
     for p in build:
-        if p.endswith("-dev") and not has_dkms:
+        if p.endswith("-dev") and (p in build_only or not has_base_toolchain):
             check(f"no {p}", p not in have)
     check("openssh-server installed (developer mode starts it)", "openssh-server" in have)
     for p in ("sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"):

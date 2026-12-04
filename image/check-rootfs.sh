@@ -16,8 +16,18 @@ REPO=$(pwd)
 rm -f "$DIR/$NAME.git-files.txt"
 # git's files at the image's revision (couchmix-launcher-<board>-<date>-<rev>), for the code
 # in it: when that revision is a commit here and the image wasn't -dirty.
-rev=${NAME##*-}
-if [[ $rev =~ ^[0-9a-f]{12}$ ]] && git cat-file -e "$rev^{commit}" 2> /dev/null; then
+rev=
+for b in "$REPO"/image/boards/*.conf; do
+  prefix="couchmix-launcher-$(basename "$b" .conf)-"
+  if [[ $NAME == "$prefix"* ]]; then
+    rest=${NAME#"$prefix"}
+    if [[ $rest =~ ^[0-9]{8}-(.+)$ ]]; then
+      rev=${BASH_REMATCH[1]}
+    fi
+    break
+  fi
+done
+if [ -n "$rev" ] && [[ $rev != *-dirty ]] && git cat-file -e "$rev^{commit}" 2> /dev/null; then
   git ls-tree -r --name-only "$rev" console launcher system > "$DIR/$NAME.git-files.txt"
 else
   echo "== $NAME isn't a commit here (or was -dirty): its code isn't compared with git's"

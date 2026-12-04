@@ -860,5 +860,140 @@ class HardeningAndAudioTest(unittest.TestCase):
 
 
 
+class RootfsChecksTest(unittest.TestCase):
+    def setUp(self):
+        check_dir = os.path.join(REPO, "image", "check")
+        if check_dir not in sys.path:
+            sys.path.insert(0, check_dir)
+        import check_rootfs
+        self.cr = check_rootfs
+        self.cr.results.clear()
+        self.addCleanup(self.cr.results.clear)
+        self.tmp = tempfile.mkdtemp(prefix="cm-rootfs-checks-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def _run_check_packages(self, extra_pkgs=(), build_only=None, family="rpi"):
+        import contextlib
+        import io
+
+        case_dir = tempfile.mkdtemp(dir=self.tmp)
+        root = os.path.join(case_dir, "root")
+        boot = os.path.join(root, "boot")
+        os.makedirs(os.path.join(root, "var", "lib", "dpkg"), exist_ok=True)
+        os.makedirs(boot, exist_ok=True)
+
+        steps = read("console", "pi", "steps", "packages.sh")
+        pkgs = list(self.cr.shell_array(steps, "PKGS_CONSOLE"))
+        if family == "armbian-rk3588":
+            pkgs += self.cr.shell_array(steps, "PKGS_ARMBIAN_RK3588")
+        pkgs += [l.strip() for l in read("launcher", "packages.txt").splitlines()
+                 if l.strip() and not l.startswith("#")]
+        pkgs += ["openssh-server", "sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"]
+        pkgs += list(extra_pkgs)
+
+        status_path = os.path.join(root, "var", "lib", "dpkg", "status")
+        with open(status_path, "w") as f:
+            for p in dict.fromkeys(pkgs):
+                f.write(f"Package: {p}\nStatus: install ok installed\nVersion: 1.0\n\n")
+
+        records = os.path.join(case_dir, "records")
+        os.makedirs(records, exist_ok=True)
+        if build_only is not None:
+            with open(os.path.join(records, "build-only-packages.txt"), "w") as f:
+                if build_only:
+                    f.write("\n".join(build_only) + "\n")
+
+        img = self.cr.Image(root, boot)
+        self.cr.results.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.cr.check_packages(img, REPO, records, family)
+        return list(self.cr.results), out.getvalue()
+
+    def test_rpi_base_toolchain_allows_empty_build_only_record(self):
+        got, out = self._run_check_packages(
+            extra_pkgs=("linux-headers-rpi-2712", "libc6-dev"),
+            build_only=[],
+        )
+        self.assertEqual(got.count("FAIL"), 0, out)
+
+    def test_rpi_without_base_toolchain_fails_with_libc6_dev_present(self):
+        got, out = self._run_check_packages(
+            extra_pkgs=("libc6-dev",),
+            build_only=[],
+        )
+        self.assertIn("FAIL the build's packages gone, but libraries the image uses", out)
+        self.assertIn("FAIL no libc6-dev", out)
+        self.assertEqual(got.count("FAIL"), 2, out)
+
+    def test_missing_build_only_record_fails_even_with_linux_headers(self):
+        got, out = self._run_check_packages(
+            extra_pkgs=("linux-headers-rpi-2712", "libc6-dev"),
+            build_only=None,
+        )
+        self.assertIn("FAIL the build's packages gone, but libraries the image uses: no record", out)
+        self.assertEqual(got.count("FAIL"), 1, out)
+
+    def test_dev_package_in_build_only_still_present_fails_even_with_linux_headers(self):
+        got, out = self._run_check_packages(
+            extra_pkgs=("linux-headers-rpi-2712", "libc6-dev"),
+            build_only=["libc6-dev"],
+        )
+        self.assertIn("FAIL the build's packages gone, but libraries the image uses", out)
+        self.assertIn("FAIL no libc6-dev", out)
+        self.assertEqual(got.count("FAIL"), 2, out)
+
+    def test_non_empty_build_only_with_runtime_lib_kept_passes(self):
+        got, out = self._run_check_packages(
+            extra_pkgs=("libfoo0",),
+            build_only=["make", "gcc", "libc6-dev", "libfoo0"],
+        )
+        self.assertEqual(got.count("FAIL"), 0, out)
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_check_rootfs_revision_extraction(self):
+        script = read("image", "check-rootfs.sh")
+        m = re.search(r"^rev=\n.*?^fi$", script, re.M | re.S)
+        self.assertIsNotNone(m, "revision extraction block in image/check-rootfs.sh")
+        block = m.group(0)
+
+        cases = [
+            ("couchmix-launcher-pi5-20261204-2e4fff53fd09", "2e4fff53fd09", True),
+            ("couchmix-launcher-pi5-20261204-v0.1.0-13-g2e4fff53fd09", "v0.1.0-13-g2e4fff53fd09", True),
+            ("couchmix-launcher-rock5c-20261204-v0.2.0", "v0.2.0", True),
+            ("couchmix-launcher-rock5c-20261204-v0.2.0-rc.1", "v0.2.0-rc.1", True),
+            ("couchmix-launcher-unknown-20261204-v0.2.0", "", False),
+            ("couchmix-launcher-pi5-20261204-v0.2.0-dirty", "v0.2.0-dirty", False),
+        ]
+        for name, expected_rev, expect_git_files in cases:
+            with self.subTest(name=name):
+                out_dir = tempfile.mkdtemp(dir=self.tmp)
+                bash_src = (
+                    f'REPO="{REPO}"\n'
+                    f'DIR="{out_dir}"\n'
+                    f'NAME="{name}"\n'
+                    'git() {\n'
+                    '  case "$1" in\n'
+                    '    cat-file) return 0 ;;\n'
+                    '    ls-tree) printf "%s\\n" "$4" ;;\n'
+                    '  esac\n'
+                    '}\n'
+                    + block
+                    + '\nprintf "REV=%s\\n" "$rev"\n'
+                )
+                r = subprocess.run(["bash", "-c", bash_src], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(f"REV={expected_rev}\n", r.stdout)
+                git_files = os.path.join(out_dir, f"{name}.git-files.txt")
+                if expect_git_files:
+                    self.assertTrue(os.path.isfile(git_files), r.stdout)
+                    with open(git_files) as f:
+                        self.assertEqual(f.read().strip(), expected_rev)
+                    self.assertNotIn("isn't a commit here", r.stdout)
+                else:
+                    self.assertFalse(os.path.exists(git_files), r.stdout)
+                    self.assertIn("isn't a commit here", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
