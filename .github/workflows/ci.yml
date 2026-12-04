@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit-and-shim:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build and Python test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make python3-seccomp python3-evdev
+          python3 -c "import seccomp, evdev"
+      - name: Run test suites with sanitizers
+        run: ./test --sanitize
+
+  launcher-qt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build console simulator and launcher test images
+        run: |
+          docker build -t couchmix-sim -f console/sim/Dockerfile console
+          docker build -t couchmix-sim-launcher -f console/sim/Dockerfile.launcher launcher
+      - name: Verify PySide6 and run launcher tests
+        run: |
+          docker run --rm couchmix-sim-launcher python3 -c "import PySide6"
+          docker run --rm -v "$PWD":/repo:ro -w /repo -e PYTHONPATH=launcher:console couchmix-sim-launcher python3 -m unittest discover -s launcher/tests
+
+  pipewire-sim:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build PipeWire simulator image
+        run: docker build -t couchmix-pipewire-test system/sim/pipewire
+      - name: Run PipeWire checks
+        run: docker run --rm -v "$PWD":/repo:ro -v "$PWD/system":/system:ro couchmix-pipewire-test sh /system/sim/pipewire/check.sh

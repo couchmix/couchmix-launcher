@@ -28,3 +28,17 @@ launcher even when a game stops responding.
   count on, and the developer loop.
 - [Claim the shared Pi](CLAUDE.md#claim-the-pi-before-you-use-it) before deploying
   or running checks on it.
+
+## Testing
+
+Run the local test suites from the repository root:
+
+```sh
+./test
+```
+
+Use `--list` to see available suites, `--suite <name>` (or positional suite names) to run a subset, `--fail-fast` to stop on the first failure, and `--sanitize` to run the C shim tests under sanitizers in a temporary directory.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
