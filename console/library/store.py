@@ -43,6 +43,21 @@ Profiles: up to PROFILE_MAX, each with a name and avatar.
 profiles.json keeps the profiles and the active ID. A profile's saves are
 saves/<id>/; the first one's id is "default" (PROFILE_FIRST). Launches,
 and the saves and history in replies, are the active profile's.
+
+Add-ons: a record is a game's or an add-on's ("kind", from its manifest
+once the worker has read it; None before, and a record from before
+add-ons is a game's). "manifest_id" is the manifest's "id"; the library
+still keys everything by the link's gid, and two games may share an id.
+An add-on's "parent" is the gid of the installed game it attached to,
+picked by the fetch worker before the download (--context) and never
+changed after; a record added from a game's page is pinned to it from the
+start, and stays pinned through a refusal (on that game's page, to Retry).
+One that couldn't attach on its own, added again with a parent, is pinned
+then. "addon_for" is the game id its manifest names. An attached add-on isn't in the library's list but in its game's
+("addons" in cmd_game); one that couldn't attach (no parent) is a failed
+tile of its own, to Retry or Delete. Removing a game removes its add-ons
+(reconcile finishes the job after a crash), and an add-on has no saves,
+shader cache or playtime of its own: its game reads it at /addons.
 """
 
 import collections
@@ -92,7 +107,14 @@ def save_files(path):
 
 # A profile's id names a directory under saves/: never ".", ".." or a path.
 PROFILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+GID = re.compile(r"[0-9a-f]{16}")  # urls.game_id
 PLAYED = ("last_played", "playtime_s", "play_count")
+
+
+def record_kind(rec):
+    """"game" or "addon": a record from before add-ons, or one whose
+    manifest hasn't been read yet, is a game's."""
+    return "addon" if rec.get("kind") == "addon" else "game"
 
 
 def valid_profile_id(pid):
@@ -497,6 +519,10 @@ class Library:
         self.sup.events.write("library_changed", id=gid)
         self.sup.broadcast({"event": "library_changed", "id": gid})
 
+    def notify_parent(self, parent):
+        if parent and parent in self.games:
+            self.changed(parent)
+
     def new_record(self, entered, url, gid):
         stem = urls.file_stem(url)
         return {"id": gid, "url": entered, "normalized_url": url, "state": "not_installed",
@@ -511,7 +537,8 @@ class Library:
                 "unplayable": None, "partial": None, "update": None,
                 "played": {},
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None,
-                "failures": 0, "launch_pending": False}
+                "failures": 0, "launch_pending": False,
+                "kind": None, "manifest_id": None, "parent": None}
 
     def apply_meta(self, rec, meta):
         """Copy display metadata fields onto a library record."""
@@ -527,9 +554,17 @@ class Library:
                 rec["cover"] = cov
 
     def apply_validation(self, rec, res):
-        """Copy what the game page shows from a validation result."""
+        """Copy what the game page shows from a validation result, and what
+        the cart is (its kind and id), once its manifest has been read."""
         self.apply_meta(rec, res.get("meta") or {})
         rec["validation"] = res
+        if res.get("kind") in ("game", "addon"):
+            rec["kind"] = res["kind"]
+            if res.get("id"):
+                rec["manifest_id"] = res["id"]
+            rec["addon_for"] = res.get("addon_for") if res["kind"] == "addon" else None
+            if res["kind"] == "game":
+                rec["parent"] = None
 
     def set_unplayable(self, rec, reason, detail, source):
         rec["state"] = "unplayable"
@@ -565,10 +600,111 @@ class Library:
                "update": upd,
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
-               "partial": rec.get("partial")}
+               "partial": rec.get("partial"),
+               "kind": record_kind(rec)}
         if self.dl and self.dl.gid == gid:
             out["download"] = self.download_view(self.dl)
         return out
+
+    def addon_summary(self, rec):
+        """An add-on as its game's page lists it."""
+        gid = rec["id"]
+        upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
+        out = {"id": gid, "manifest_id": rec.get("manifest_id"), "name": rec.get("name"),
+               "version": rec.get("version"), "release": rec.get("release"), "creator": rec.get("creator"),
+               "description": rec.get("description"), "state": rec["state"], "size": rec.get("size"),
+               "added": rec.get("added"), "installed_at": rec.get("installed_at"),
+               "error": rec.get("error"), "unplayable": rec.get("unplayable"), "update": upd,
+               "partial": rec.get("partial"), "cover_file": self.cover_file(rec), "download": None}
+        if self.dl and self.dl.gid == gid:
+            out["download"] = self.download_view(self.dl)
+        return out
+
+    # ── add-ons ──
+    def addons_of(self, gid):
+        """The add-ons attached (or pinned) to the game gid, by name."""
+        found = [r for r in self.games.values() if r.get("parent") == gid and r.get("kind") != "game"]
+        return sorted(found, key=lambda r: (str(r.get("name") or "").casefold(), r["id"]))
+
+    def attached(self, rec):
+        """An add-on its game lists: not a tile of its own."""
+        return bool(rec.get("parent")) and rec.get("kind") != "game"
+
+    def parent_running(self, rec):
+        """An add-on whose game is launching, running or paused: its tree
+        is bound into that game's jail."""
+        parent = rec.get("parent")
+        return bool(parent) and rec.get("kind") != "game" and self.sup.running_game_id() == parent
+
+    def busy_addon(self, gid):
+        """An add-on of the game gid that's downloading or updating, or None:
+        one attached to it, or one not attached yet that an earlier try
+        found is for its id. A first download's kind isn't known until its
+        manifest is in (the metadata line, a moment), and nothing is held
+        up on a guess."""
+        dl = self.dl
+        rec = self.games.get(dl.gid) if dl is not None else None
+        if rec is None:
+            return None
+        if self.attached(rec):  # or pinned there, before its manifest is in
+            return rec if rec["parent"] == gid else None
+        if rec.get("kind") != "addon":
+            return None
+        game = self.games.get(gid) or {}
+        want = rec.get("addon_for") or (rec.get("validation") or {}).get("addon_for")
+        return rec if want and game.get("manifest_id") == want else None
+
+    def fetch_context(self, rec):
+        """What the worker picks an add-on's game from (fetch.py --context):
+        the installed games, the add-ons each has, and rec's pin."""
+        games, attached = [], {}
+        for r in self.games.values():
+            if r["id"] == rec["id"]:
+                continue
+            entry = {"gid": r["id"], "manifest_id": r.get("manifest_id"), "name": r.get("name")}
+            if r.get("kind") == "addon":
+                if r.get("parent"):
+                    attached.setdefault(r["parent"], []).append(entry)
+            elif not r.get("parent") and r["state"] == "installed":
+                games.append(entry)  # one from before ids too: a pin to it says so
+        return {"games": games, "attached": attached, "parent": rec.get("parent")}
+
+    def repin(self, rec, parent):
+        """Pin rec to the game parent if it's an add-on that isn't on any
+        game's page yet and isn't downloading: True if it was."""
+        if rec.get("parent") or rec.get("kind") == "game" or rec["state"] not in ("failed", "not_installed"):
+            return False
+        if rec["id"] == parent or (self.dl and self.dl.gid == rec["id"]):
+            return False
+        rec["parent"] = parent
+        self.write(rec)
+        self.sup.events.write("addon_pinned", id=rec["id"], parent=parent)
+        return True
+
+    def context_path(self, gid):
+        """The worker's --context: in the runtime directory, a tmpfs, so
+        nothing is written to the card for it."""
+        return os.path.join(self.sup.args.runtime_dir, f"couchmix-fetch-{gid}.context.json")
+
+    def attach_problem(self, rec):
+        """Why an installed add-on isn't attached to a game that's there
+        and is its game, or None (a game's record: always None)."""
+        if record_kind(rec) != "addon":
+            return None
+        for_id = (rec.get("validation") or {}).get("addon_for")
+        parent = self.games.get(rec.get("parent") or "")
+        if parent is None or record_kind(parent) != "game" or parent.get("parent"):
+            return f"this add-on is for {for_id or 'a game'}, which isn't installed"
+        if for_id and parent.get("manifest_id") != for_id:
+            return f"this add-on is for {for_id}, not for {parent.get('name') or parent['id']}"
+        return None
+
+    def detach(self, rec, detail):
+        """An installed add-on whose game is gone: its tree goes, and it's a
+        failed tile of its own until a Retry finds the game again."""
+        self.remove_tree(rec["id"])
+        rec.update(state="failed", parent=None, installed_at=None, update=None, partial=None,
+                   error={"kind": "addon_needs_game", "retryable": True, "detail": detail})
 
     @staticmethod
     def download_view(dl):
@@ -586,17 +722,38 @@ class Library:
         except urls.BadURL as e:
             return {"ok": False, "error": "bad_url", "reason": e.reason, "detail": e.detail}
         gid = urls.game_id(url)
+        parent = msg.get("parent")
+        if parent is not None:
+            # From a game's page: the add-on attaches to that game.
+            p = self.games.get(parent) if isinstance(parent, str) else None
+            if p is None or record_kind(p) != "game" or p.get("parent"):
+                return {"ok": False, "error": "no_such_game", "detail": "there's no such game to add it to"}
         if gid in self.games:
             rec = self.games[gid]
+            if parent is not None and self.repin(rec, parent):
+                # An add-on that couldn't attach on its own (two copies of
+                # its game, say), added again from the game it's for.
+                started = self.start_download(gid)
+                self.changed(gid)
+                self.changed(parent)
+                out = {"ok": True, "id": gid, "duplicate": False, "name": rec.get("name"),
+                       "started": started.get("ok", False)}
+                if not started.get("ok"):
+                    out["not_started"] = started.get("error")
+                    if "busy" in started:
+                        out["busy"] = started["busy"]
+                return out
             return {"ok": True, "id": gid, "duplicate": True, "state": rec["state"], "name": rec.get("name")}
         os.makedirs(self.dir(gid), exist_ok=True)
         self.writer.dirty(self.root)
         rec = self.new_record(entered.strip(), url, gid)
+        rec["parent"] = parent
         self.games[gid] = rec
         self.write(rec)
         self.sup.events.write("game_added", id=gid, url=url)
         started = self.start_download(gid)
         self.changed(gid)
+        self.notify_parent(parent)
         out = {"ok": True, "id": gid, "duplicate": False, "name": rec["name"],
                "started": started.get("ok", False)}
         if not started.get("ok"):
@@ -606,7 +763,8 @@ class Library:
         return out
 
     def cmd_library(self, msg):
-        games = sorted(self.games.values(),
+        # An attached add-on is on its game's page, not a tile of its own.
+        games = sorted((r for r in self.games.values() if not self.attached(r)),
                        key=lambda r: (-(self.played_by(r).get("last_played") or 0), -(r.get("added") or 0)))
         return {"ok": True, "games": [self.summary(r) for r in games]}
 
@@ -631,6 +789,18 @@ class Library:
         game["download"] = None
         if self.dl and self.dl.gid == gid:
             game["download"] = self.download_view(self.dl)
+        game["kind"] = record_kind(rec)
+        game["manifest_id"] = rec.get("manifest_id")
+        game["parent"] = rec.get("parent")
+        game["addon_for"] = (rec.get("validation") or {}).get("addon_for")
+        game["parent_running"] = self.parent_running(rec)
+        if self.attached(rec) or game["kind"] == "addon":
+            parent = self.games.get(rec.get("parent") or "")
+            game["parent_name"] = parent.get("name") if parent else None
+            game["addons"] = []
+        else:
+            game["parent_name"] = None
+            game["addons"] = [self.addon_summary(r) for r in self.addons_of(gid)]
         return {"ok": True, "game": game}
 
     def cmd_download(self, msg):
@@ -641,6 +811,7 @@ class Library:
         r = self.start_download(gid)
         if r.get("ok"):
             self.changed(gid)
+            self.notify_parent(rec.get("parent"))
         return r
 
     def cmd_cancel_download(self, msg):
@@ -683,6 +854,7 @@ class Library:
         self.write(rec)
         self.sup.broadcast({"event": "update_check", "id": gid, "state": "checking", "update": rec["update"]})
         self.changed(gid)
+        self.notify_parent(rec.get("parent"))
 
         a = self.sup.args
         cmd = [
@@ -741,6 +913,8 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         if self.dl and self.dl.gid == gid:
             return {"ok": False, "error": "downloading", "detail": "cancel the download first"}
+        if self.parent_running(rec):
+            return {"ok": False, "error": "running", "detail": "quit the game first"}
         upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
         has_upd_partial = bool(
             rec["state"] == "installed"
@@ -765,6 +939,7 @@ class Library:
             self.write(rec)
             self.sup.events.write("download_discarded", id=gid, freed=freed)
             self.changed(gid)
+            self.notify_parent(rec.get("parent"))
             return {"ok": True, "freed": freed}
         freed = (self.partial(gid) or {}).get("got") or 0
         unlink(self.part(gid))
@@ -777,14 +952,35 @@ class Library:
         self.write(rec)
         self.sup.events.write("download_discarded", id=gid, freed=freed)
         self.changed(gid)
+        self.notify_parent(rec.get("parent"))
         return {"ok": True, "freed": freed}
 
     def cmd_remove(self, msg):
         gid = msg.get("id")
         if gid not in self.games:
             return {"ok": False, "error": "no_such_game"}
-        if self.sup.running_game_id() == gid:
+        if self.sup.running_game_id() == gid or self.parent_running(self.games[gid]):
             return {"ok": False, "error": "running", "detail": "quit the game first"}
+        # A game's add-ons go with it, first: a crash part way leaves the
+        # game and fewer add-ons, or add-ons without their game, which
+        # reconcile removes.
+        parent = self.games[gid].get("parent")
+        addons = [r["id"] for r in self.addons_of(gid)]
+        for aid in addons:
+            self.forget(aid)
+        self.forget(gid)
+        for aid in addons:
+            self.changed(aid)
+        self.changed(gid)
+        self.notify_parent(parent)
+        return {"ok": True, "save_kept": any(save_files(self.save_dir(gid, p["id"]))[0] for p in self.profiles),
+                "addons_removed": addons}
+
+    def forget(self, gid):
+        """A record and everything of its in the library (its saves aside):
+        its download or update check stopped, its download, its directory
+        renamed aside in one go, its shader cache."""
+        parent = self.games[gid].get("parent")
         self.cancel_update_check(gid)
         self.drop_download(gid)
         unlink(self.part(gid))
@@ -804,9 +1000,7 @@ class Library:
         self.drop_cache(gid)
         del self.games[gid]
         self.sup.failures.pop(gid, None)
-        self.sup.events.write("removed", id=gid)
-        self.changed(gid)
-        return {"ok": True, "save_kept": any(save_files(self.save_dir(gid, p["id"]))[0] for p in self.profiles)}
+        self.sup.events.write("removed", id=gid, parent=parent)
 
     def cmd_clear_save(self, msg):
         gid = msg.get("id")
@@ -849,7 +1043,9 @@ class Library:
         return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": (used + st.f_bavail) * st.f_frsize,
                 "reserve": self.sup.args.download_reserve, "carts_bytes": carts,
                 "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads),
-                "caches_bytes": du(self.caches_root), "games": len(self.games)}
+                "caches_bytes": du(self.caches_root),
+                # Games only: an add-on's bytes are in carts_bytes, with its game's.
+                "games": sum(1 for r in self.games.values() if record_kind(r) == "game")}
 
     # ── profiles ──
     def load_profiles(self):
@@ -1274,10 +1470,11 @@ class Library:
             "update": rec["update"],
         })
         self.changed(gid)
+        self.notify_parent(rec.get("parent"))
     # ── downloads ──
     def start_download(self, gid):
         rec = self.games[gid]
-        if self.sup.running_game_id() == gid:
+        if self.sup.running_game_id() == gid or self.parent_running(rec):
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
@@ -1298,7 +1495,7 @@ class Library:
 
     def start_update(self, gid):
         rec = self.games[gid]
-        if self.sup.running_game_id() == gid:
+        if self.sup.running_game_id() == gid or self.parent_running(rec):
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
@@ -1317,6 +1514,7 @@ class Library:
         self.write(rec)
         self.event(dl, "connecting")
         self.changed(gid)
+        self.notify_parent(rec.get("parent"))
         self.writer.after(lambda: self.spawn(dl))
         return {"ok": True}
 
@@ -1334,6 +1532,14 @@ class Library:
                    "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
                    "--caps", json.dumps(self.sup.caps, sort_keys=True)]
             cmd += ["--front-flag", self.front_flag()]
+            try:
+                ctx = self.context_path(gid)
+                with open(ctx, "w") as f:
+                    json.dump(self.fetch_context(rec), f)
+                cmd += ["--context", ctx]
+            except OSError as e:
+                # Without it an add-on finds no game (addon_needs_game, to retry).
+                self.sup.events.write("fetch_context_failed", id=gid, error=str(e))
             if dl.updating:
                 cmd.append("--replace")
                 if rec.get("sha256"):
@@ -1426,15 +1632,17 @@ class Library:
                 pass
         self.dl = None
         self.write_pidfile()
+        unlink(self.context_path(gid))
         self.sup.events.write("download_dropped", id=gid)
         self.event(dl, "cancelled")
 
     def event(self, dl, state, error=None, progress=False):
         """progress: the same state as the last event, further on."""
         dl.last_event = time.monotonic()
+        rec = self.games.get(dl.gid) or {}
         msg = {"event": "download", "id": dl.gid, "state": state, "got": dl.got, "total": dl.total,
                "rate": dl.rate, "checked": dl.checked, "to_check": dl.to_check, "error": error,
-               "updating": dl.updating}
+               "updating": dl.updating, "parent": rec.get("parent")}
         # Progress can be skipped for a client that's behind; the next one
         # says the same and more. State changes can't.
         self.sup.broadcast(msg, droppable=state == "downloading" or progress)
@@ -1468,6 +1676,21 @@ class Library:
                     rec["release"] = msg["release"]
                 if msg.get("cover") is not None:
                     rec["cover"] = msg["cover"]
+                if msg.get("kind") in ("game", "addon"):
+                    # What it is, and an add-on's game, as the worker picked
+                    # it (None if it couldn't: it fails next). A pin stays
+                    # put: a refusal leaves it on its game's page, for a
+                    # Retry there once that game is ready.
+                    before = rec.get("parent")
+                    parent = None
+                    if msg["kind"] == "addon":
+                        parent = before or msg.get("parent")
+                    addon_for = msg.get("addon_for") if msg["kind"] == "addon" else None
+                    rec.update(kind=msg["kind"], manifest_id=msg.get("manifest_id"),
+                               addon_for=addon_for if isinstance(addon_for, str) else None,
+                               parent=parent if parent in self.games else None)
+                    for p in {before, rec["parent"]} - {None}:
+                        self.changed(p)
                 self.write(rec)
                 self.changed(dl.gid)
             return
@@ -1488,6 +1711,7 @@ class Library:
         if self.dl is dl:
             self.dl = None
             self.write_pidfile()
+        unlink(self.context_path(dl.gid))
         rec = self.games.get(dl.gid)
         if dl.dropped or rec is None:
             return
@@ -1578,6 +1802,10 @@ class Library:
                 }
         elif state == "installed" and inst is not None:
             self.apply_validation(rec, msg.get("validation") or {})
+            if record_kind(rec) == "addon" and not rec.get("parent"):
+                parent = msg.get("parent") or inst.get("parent")
+                if isinstance(parent, str) and parent in self.games:
+                    rec["parent"] = parent
             rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
                        manifest_sha256=msg.get("manifest_sha256", inst.get("manifest_sha256")),
                        release=msg.get("release", inst.get("release")),
@@ -1617,9 +1845,19 @@ class Library:
             rec.update(state="not_installed", error=err, partial=self.partial(dl.gid))
         else:
             rec.update(state="failed", error=err, partial=self.partial(dl.gid))
+        before_parent = rec.get("parent")
+        if not dl.updating and rec["state"] == "installed":
+            # Its game may have gone while it downloaded.
+            problem = self.attach_problem(rec)
+            if problem:
+                self.detach(rec, problem)
+                state, err = "failed", rec["error"]
+                dl.state = state
         self.write(rec)
         self.event(dl, state, err)
         self.changed(dl.gid)
+        for p in {before_parent, rec.get("parent")} - {None}:
+            self.notify_parent(p)
 
     def _sidecar_updating(self, gid):
         try:
@@ -1876,14 +2114,17 @@ class Library:
             rec.update(state="not_installed", installed_at=None)
             self.write(rec)
             self.changed(gid)
+            self.notify_parent(rec.get("parent"))
             return "not_installed", "the game's files are missing; download it again"
         inst = self.installed_info(gid)
         program = ((rec.get("validation") or {}).get("program") or {}).get("path")
+        has_program = record_kind(rec) == "addon" or self.tree_file(gid, program)  # an add-on has none
         if (inst is None or (rec.get("sha256") and inst["sha256"] != rec["sha256"])
-                or not self._manifest_exists(gid) or not self.tree_file(gid, program)):
+                or not self._manifest_exists(gid) or not has_program):
             self.discard_changed_cart(rec)
             self.write(rec)
             self.changed(gid)
+            self.notify_parent(rec.get("parent"))
             return "cart_changed", CART_CHANGED
         return None
 
@@ -1992,6 +2233,7 @@ class Library:
             self.reconcile_one(rec, notes)
             if json.dumps(rec, sort_keys=True) != before:
                 self.write(rec)
+        self.reconcile_addons(notes)
         for f in sorted(os.listdir(self.downloads)):
             gid = f.split(".", 1)[0]
             if gid not in self.games or ".tmp" in f:
@@ -2027,6 +2269,31 @@ class Library:
         for what, detail in notes:
             self.sup.events.write("reconcile", what=what, detail=detail)
         return notes
+
+    def reconcile_addons(self, notes):
+        """Once every record is read: an add-on whose game's record is gone
+        (a removal the console went down in the middle of) goes too, and
+        an installed one that isn't attached to its game is detached. One
+        whose game's directory is still there, its record unreadable (an
+        "orphan", left for a person), is left as it is with it."""
+        kept = set()
+        for rec in list(self.games.values()):
+            parent = rec.get("parent")
+            if parent and parent not in self.games and rec.get("kind") != "game":
+                if isinstance(parent, str) and GID.fullmatch(parent) and os.path.isdir(self.dir(parent)):
+                    kept.add(rec["id"])
+                    notes.append(("addon_parent_orphan", f"{rec['id']}: {parent}"))
+                    continue
+                self.forget(rec["id"])
+                notes.append(("addon_orphan_removed", rec["id"]))
+        for rec in self.games.values():
+            if rec["id"] in kept:
+                continue
+            problem = self.attach_problem(rec) if rec["state"] == "installed" else None
+            if problem:
+                self.detach(rec, problem)
+                self.write(rec)
+                notes.append(("addon_detached", rec["id"]))
 
     def reconcile_caches(self, notes):
         """Shader caches with nothing to run them: a removed game's or one
@@ -2139,6 +2406,10 @@ class Library:
                 notes.append(("invalid_cart_removed", f"{gid}: {refusal[0]}"))
                 return
             self.apply_validation(rec, res)
+            if record_kind(rec) == "addon" and not rec.get("parent"):
+                parent = inst.get("parent")
+                if isinstance(parent, str) and GID.fullmatch(parent):
+                    rec["parent"] = parent
             installed_at = inst.get("installed_at")
             redirects = inst.get("redirects")
             if not isinstance(redirects, list) or not all(isinstance(u, str) for u in redirects):

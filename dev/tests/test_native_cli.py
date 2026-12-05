@@ -368,7 +368,7 @@ class NativeCLI(unittest.TestCase):
 
     def test_windows_authored_project_paths_are_canonical_in_cart(self):
         tree = self.root / "cart"
-        make_tree(str(tree), manifest={"couchmix": 1, "exec": [r"bin\game"]})
+        make_tree(str(tree), manifest={"couchmix": 1, "id": "com.example.game", "exec": [r"bin\game"]})
         (self.root / "couchmix-dev.json").write_text(json.dumps({
             "cart": "cart", "watch": [r"cart\**\*"], "build": "example"}))
         project = self.cli.find_project(self.root)

@@ -26,7 +26,7 @@ import time
 import unittest
 from unittest import mock
 
-from test_library_kit import DEFAULT_MANIFEST, CONSOLE, PNG, cart, write_cart as kit_write_cart
+from test_library_kit import ADDON_MANIFEST, DEFAULT_MANIFEST, CONSOLE, PNG, cart, write_cart as kit_write_cart
 
 from library import catalog, store, urls, validate
 
@@ -820,6 +820,313 @@ class Covers(StoreCase):
         self.assertIn(("cart_adopted", adopted), notes)
         self.assertEqual(self.cover_file(adopted), os.path.join(lib.dir(adopted), "cover.jpg"))
         self.assertEqual(self.cover_file(known), os.path.join(lib.dir(known), "cover.png"))
+
+
+# Stands in for fetch.py to say what --context it was given, as an
+# "offline" failure's detail.
+CONTEXT_WORKER = """#!/usr/bin/env python3
+import json, sys
+a = sys.argv
+ctx = json.load(open(a[a.index("--context") + 1])) if "--context" in a else None
+print(json.dumps({"state": "failed", "error": {"kind": "offline", "retryable": True, "detail": json.dumps(ctx)}}))
+"""
+
+LEVELS = cart(program=False, files=[("levels/1.dat", b"ice")])
+
+
+class Addons(StoreCase):
+    """Add-ons in the library: what the worker is told to pick a game
+    from, a record attached to its game (or a failed tile of its own), the
+    grid and the game page, removing a game with its add-ons (and
+    reconcile finishing that after a crash), and an add-on left alone
+    while its game is running."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.game("blocks", state="installed", cart=True)
+
+    def record(self, name, parent=None, state="not_installed"):
+        url = urls.normalize(self.url(name))
+        gid = urls.game_id(url)
+        os.makedirs(self.lib.dir(gid))
+        rec = self.lib.new_record(url, url, gid)
+        rec.update(state=state, parent=parent)
+        with self.sup.lock:
+            self.lib.games[gid] = rec
+            self.lib.write(rec)
+        return gid
+
+    def run_download(self, gid, lines, final, updating=False):
+        """A worker's lines and outcome, as read_worker hands them on."""
+        with self.sup.lock:
+            dl = self.lib.dl = store.Download(gid, updating=updating)
+            for m in lines:
+                self.lib.on_line(dl, m)
+            dl.final = final
+            self.lib.on_exit(dl, 0)
+        return self.lib.games.get(gid)
+
+    def metadata(self, parent, kind="addon", name="Winter Levels"):
+        return {"state": "metadata", "meta": {"name": name, "name_source": "manifest", "version": "1.0.0",
+                                              "players": None, "notes": []},
+                "manifest": ADDON_MANIFEST, "size": len(LEVELS), "release": 1, "cover": None, "kind": kind,
+                "manifest_id": ADDON_MANIFEST["id"] if kind == "addon" else DEFAULT_MANIFEST["id"],
+                "addon_for": DEFAULT_MANIFEST["id"] if kind == "addon" else None, "parent": parent}
+
+    def installed_addon(self, name="winter", parent=None, manifest=ADDON_MANIFEST):
+        """An add-on downloaded and attached to the base game, as the worker
+        does it."""
+        gid = self.record(name)
+        parent = parent or self.base
+        res, sha = install(self.lib, gid, LEVELS, manifest)
+        rec = self.run_download(gid, [self.metadata(parent)], {
+            "state": "installed", "size": len(LEVELS), "sha256": sha, "validation": res, "parent": parent})
+        self.assertEqual(rec["state"], "installed", rec)
+        return gid
+
+    def test_what_the_worker_picks_from(self):
+        self.sup.args.fetch_python = os.path.join(self.root, "context-fetch")
+        with open(self.sup.args.fetch_python, "w") as f:
+            f.write(CONTEXT_WORKER)
+        os.chmod(self.sup.args.fetch_python, 0o755)
+        attached = self.installed_addon()
+        self.game("not-yet", state="failed")
+        r, _ = self.cmd("add", url=self.url("spring"), parent=self.base)
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(self.wait_download_end())
+        with self.sup.lock:
+            rec = self.lib.games[r["id"]]
+            ctx = json.loads(rec["error"]["detail"])
+        self.assertEqual(ctx, {
+            "games": [{"gid": self.base, "manifest_id": DEFAULT_MANIFEST["id"], "name": "Test Cart"}],
+            "attached": {self.base: [{"gid": attached, "manifest_id": ADDON_MANIFEST["id"],
+                                      "name": "Winter Levels"}]},
+            "parent": self.base})
+        self.assertFalse(os.path.exists(self.lib.context_path(r["id"])), "gone with its worker")
+        # A pin must be a game that's there.
+        self.assertEqual(self.cmd("add", url=self.url("x"), parent="nope")[0]["error"], "no_such_game")
+        self.assertEqual(self.cmd("add", url=self.url("x"), parent=attached)[0]["error"], "no_such_game")
+
+    def test_attached_to_its_game(self):
+        gid = self.installed_addon()
+        with self.sup.lock:
+            rec = self.lib.games[gid]
+            self.assertEqual((rec["kind"], rec["manifest_id"], rec["parent"]),
+                             ("addon", ADDON_MANIFEST["id"], self.base))
+            self.assertEqual(self.lib.games[self.base]["kind"], "game")
+        lib = self.cmd("library")[0]
+        self.assertEqual([g["id"] for g in lib["games"]], [self.base], "on its game's page, not a tile")
+        self.assertEqual(lib["games"][0]["kind"], "game")
+        game = self.cmd("game", id=self.base)[0]["game"]
+        self.assertEqual((game["kind"], game["manifest_id"], game["parent"]),
+                         ("game", DEFAULT_MANIFEST["id"], None))
+        [a] = game["addons"]
+        self.assertEqual({k: a[k] for k in ("id", "manifest_id", "name", "version", "state", "size", "download")},
+                         {"id": gid, "manifest_id": ADDON_MANIFEST["id"], "name": "Winter Levels",
+                          "version": "1.0.0", "state": "installed", "size": len(LEVELS), "download": None})
+        addon = self.cmd("game", id=gid)[0]["game"]
+        self.assertEqual((addon["kind"], addon["parent"], addon["parent_name"], addon["addons"],
+                          addon["addon_for"]), ("addon", self.base, "Test Cart", [], DEFAULT_MANIFEST["id"]))
+        self.assertIsNone(self.lib.check_installed(gid), "an add-on has no program to look for")
+        st = self.cmd("storage")[0]
+        self.assertEqual(st["games"], 1)
+        self.assertEqual(st["carts_bytes"], sum(self.lib.tree_bytes(r) for r in self.lib.games.values()))
+
+    def test_one_that_couldnt_attach_is_a_tile_of_its_own(self):
+        gid = self.record("lost")
+        err = {"kind": "addon_needs_game", "retryable": True, "detail": "install com.example.game first"}
+        rec = self.run_download(gid, [self.metadata(None)], {"state": "failed", "error": err})
+        self.assertEqual((rec["kind"], rec["parent"], rec["state"], rec["error"]), ("addon", None, "failed", err))
+        lib = self.cmd("library")[0]["games"]
+        self.assertEqual({g["id"]: (g["kind"], g["state"]) for g in lib},
+                         {self.base: ("game", "installed"), gid: ("addon", "failed")})
+        self.assertEqual(self.cmd("game", id=self.base)[0]["game"]["addons"], [])
+
+    def test_a_pinned_one_waits_on_its_games_page(self):
+        r, _ = self.cmd("add", url=self.url("pinned"), parent=self.base)
+        self.assertTrue(self.wait_download_end())
+        gid = r["id"]
+        self.assertEqual(self.lib.games[gid]["parent"], self.base)
+        self.assertNotIn(gid, [g["id"] for g in self.cmd("library")[0]["games"]])
+        self.assertEqual([a["id"] for a in self.cmd("game", id=self.base)[0]["game"]["addons"]], [gid])
+        # It was a game's link: a tile of its own, saying so.
+        err = {"kind": "addon_wrong_game", "retryable": False, "detail": "this is a game, not an add-on"}
+        rec = self.run_download(gid, [self.metadata(None, kind="game")], {"state": "failed", "error": err})
+        self.assertEqual((rec["kind"], rec["parent"]), ("game", None))
+        self.assertIn(gid, [g["id"] for g in self.cmd("library")[0]["games"]])
+
+    def test_a_refusal_keeps_the_pin(self):
+        """Pinned to a game that isn't ready: refused, and still on that
+        game's page for a Retry there, never re-pointed."""
+        gid = self.record("pinned", parent=self.base)
+        err = {"kind": "addon_needs_game", "retryable": True, "detail": "this add-on is for com.example.game"}
+        rec = self.run_download(gid, [self.metadata(None)], {"state": "failed", "error": err})
+        self.assertEqual((rec["kind"], rec["parent"], rec["state"]), ("addon", self.base, "failed"))
+        self.assertNotIn(gid, [g["id"] for g in self.cmd("library")[0]["games"]])
+        self.assertEqual([a["id"] for a in self.cmd("game", id=self.base)[0]["game"]["addons"]], [gid])
+        with self.sup.lock:
+            self.assertEqual(self.lib.fetch_context(rec)["parent"], self.base)
+
+    def test_added_again_from_its_game_its_pinned_there(self):
+        """One that couldn't pick a game (two copies of it): added again
+        with a parent, it's pinned to that one and downloads again."""
+        gid = self.record("loose", state="failed")
+        with self.sup.lock:
+            self.lib.games[gid].update(kind="addon", error={"kind": "addon_ambiguous", "retryable": False})
+        r, _ = self.cmd("add", url=self.url("loose"), parent=self.base)
+        self.assertEqual((r["ok"], r["id"], r["duplicate"], r["started"]), (True, gid, False, True), r)
+        self.assertTrue(self.wait_download_end())
+        with self.sup.lock:
+            self.assertEqual(self.lib.games[gid]["parent"], self.base)
+        self.assertEqual(self.sup.events.kinds("addon_pinned")[-1]["parent"], self.base)
+        # Pinned already: a duplicate, as any link that's here.
+        other = self.game("other", state="installed", cart=True)
+        r, _ = self.cmd("add", url=self.url("loose"), parent=other)
+        self.assertTrue(r["duplicate"])
+        with self.sup.lock:
+            self.assertEqual(self.lib.games[gid]["parent"], self.base)
+        # A game's link is never pinned.
+        r, _ = self.cmd("add", url=self.url("other"), parent=self.base)
+        self.assertTrue(r["duplicate"])
+        self.assertIsNone(self.lib.games[other]["parent"])
+
+    def test_an_add_on_not_attached_yet_holds_up_its_game(self):
+        """An add-on downloading again, not attached yet: its game, known
+        by id from the try before, waits for it; another game doesn't."""
+        gid = self.record("retrying", state="downloading")
+        other = self.game("other", state="installed", cart=True)
+        with self.sup.lock:
+            self.lib.games[other]["manifest_id"] = "com.example.other"
+            self.lib.dl = store.Download(gid)
+            self.assertIsNone(self.lib.busy_addon(self.base), "its kind isn't known yet")
+            self.lib.games[gid].update(kind="addon", addon_for=DEFAULT_MANIFEST["id"])
+            self.assertEqual(self.lib.busy_addon(self.base)["id"], gid)
+            self.assertIsNone(self.lib.busy_addon(other))
+            self.lib.dl = None
+
+    def test_a_game_from_before_ids_is_one_to_pin_to(self):
+        """In the worker's context with no id, so a pin to it can say an
+        update is what it needs."""
+        gid = self.record("pin-old", parent=self.base)
+        with self.sup.lock:
+            self.lib.games[self.base]["manifest_id"] = None
+            ctx = self.lib.fetch_context(self.lib.games[gid])
+        self.assertEqual(ctx["games"], [{"gid": self.base, "manifest_id": None, "name": "Test Cart"}])
+
+    def test_its_game_gone_by_the_time_its_installed(self):
+        gid = self.record("late")
+        res, sha = install(self.lib, gid, LEVELS, ADDON_MANIFEST)
+        with self.sup.lock:
+            self.lib.games[self.base]["manifest_id"] = "com.example.another"
+        rec = self.run_download(gid, [self.metadata(self.base)], {
+            "state": "installed", "size": len(LEVELS), "sha256": sha, "validation": res, "parent": self.base})
+        self.assertEqual((rec["state"], rec["parent"], rec["error"]["kind"]), ("failed", None, "addon_needs_game"))
+        self.assertIsNone(self.lib.installed_info(gid), "its tree went")
+
+    def test_removing_a_game_removes_its_add_ons(self):
+        a1 = self.installed_addon("a1")
+        a2 = self.installed_addon("a2", manifest={**ADDON_MANIFEST, "id": "com.example.spring"})
+        other = self.game("other", state="installed", cart=True)
+        with self.sup.lock:
+            self.lib.dl = store.Download(a2)  # its update under way
+        r, _ = self.cmd("remove", id=self.base)
+        self.assertEqual((r["ok"], sorted(r["addons_removed"])), (True, sorted([a1, a2])))
+        self.assertEqual(set(self.lib.games), {other})
+        self.assertIsNone(self.lib.dl)
+        self.assertTrue(self.lib.writer.flush(10))
+        self.assertEqual(sorted(n for n in os.listdir(self.lib.root) if not n.startswith(".")), [other])
+        removed = {e["id"]: e["parent"] for e in self.sup.events.kinds("removed")}
+        self.assertEqual(removed, {a1: self.base, a2: self.base, self.base: None})
+
+    def test_removing_an_add_on_is_only_it(self):
+        gid = self.installed_addon()
+        before = len(self.sup.events.kinds("library_changed"))
+        r, _ = self.cmd("remove", id=gid)
+        self.assertTrue(r["ok"])
+        self.assertEqual(set(self.lib.games), {self.base})
+        self.assertEqual(self.cmd("game", id=self.base)[0]["game"]["addons"], [])
+        changed = [e["id"] for e in self.sup.events.kinds("library_changed")[before:]]
+        self.assertIn(self.base, changed)
+
+    def test_reconcile_adopts_add_on_parent_from_installed_json(self):
+        """A crash after installed.json lands but before game.json records
+        the parent: reconcile adopts the install and keeps its parent."""
+        gid = self.record("adopted", state="downloading")
+        install(self.lib, gid, LEVELS, ADDON_MANIFEST, parent=self.base)
+        self.assertTrue(self.lib.writer.flush(10))
+        lib = self.lib = store.Library(self.sup)
+        notes = lib.reconcile()
+        self.assertIn(("cart_adopted", gid), notes)
+        self.assertNotIn(("addon_detached", gid), notes)
+        self.assertEqual((lib.games[gid]["state"], lib.games[gid]["parent"]), ("installed", self.base))
+        self.assertIsNotNone(lib.installed_info(gid))
+
+    def test_reconcile_finishes_a_removal(self):
+        """The game's directory went and the console with it before its
+        add-ons': they go at the start; and an installed add-on whose
+        game isn't there to attach to is detached."""
+        gone = self.installed_addon("gone")
+        kept = self.installed_addon("kept")
+        other = self.game("other", state="installed", cart=True)
+        stray = self.installed_addon("stray")
+        with self.sup.lock:
+            self.lib.games[stray]["parent"] = None
+            self.lib.write(self.lib.games[stray])
+            self.lib.games[gone]["parent"] = "0" * 16  # a game whose directory has gone
+            self.lib.write(self.lib.games[gone])
+        self.assertTrue(self.lib.writer.flush(10))
+        lib = self.lib = store.Library(self.sup)
+        notes = lib.reconcile()
+        self.assertIn(("addon_orphan_removed", gone), notes)
+        self.assertIn(("addon_detached", stray), notes)
+        self.assertEqual(set(lib.games), {self.base, kept, other, stray})
+        self.assertEqual((lib.games[stray]["state"], lib.games[stray]["error"]["kind"]),
+                         ("failed", "addon_needs_game"))
+        self.assertEqual(lib.games[kept]["state"], "installed")
+        self.assertTrue(lib.writer.flush(10))
+        self.assertFalse(os.path.exists(lib.dir(gone)))
+        # And a record from before add-ons is a game's.
+        with open(lib.record_path(other)) as f:
+            old = json.load(f)
+        for k in ("kind", "manifest_id", "parent"):
+            old.pop(k)
+        self.assertEqual(lib.summary(old)["kind"], "game")
+
+    def test_reconcile_leaves_an_unreadable_games_add_ons(self):
+        """A game whose game.json can't be read is an orphan, left for a
+        person, cart and all: its add-ons are left with it."""
+        gid = self.installed_addon()
+        self.assertTrue(self.lib.writer.flush(10))
+        with open(self.lib.record_path(self.base), "w") as f:
+            f.write("{cut short")
+        lib = self.lib = store.Library(self.sup)
+        notes = lib.reconcile()
+        self.assertIn(("addon_parent_orphan", f"{gid}: {self.base}"), notes)
+        self.assertNotIn(("addon_detached", gid), notes)
+        self.assertEqual((lib.games[gid]["state"], lib.games[gid]["parent"]), ("installed", self.base))
+        self.assertIsNotNone(lib.installed_info(gid))
+
+    def test_left_alone_while_its_game_runs(self):
+        gid = self.installed_addon()
+        with self.sup.lock:
+            self.lib.games[gid]["update"] = {"state": "paused", "partial": {"got": 1, "total": 2}}
+        self.sup.running_game_id = lambda: self.base
+        for cmd in ("update", "remove", "discard_download"):
+            r, _ = self.cmd(cmd, id=gid)
+            self.assertEqual((r["ok"], r["error"]), (False, "running"), cmd)
+        pinned = self.record("pending", parent=self.base, state="not_installed")
+        r, _ = self.cmd("download", id=pinned)
+        self.assertEqual((r["ok"], r["error"]), (False, "running"), "download")
+        self.assertEqual(self.cmd("remove", id=self.base)[0]["error"], "running")
+        self.sup.running_game_id = lambda: None
+        self.assertTrue(self.cmd("remove", id=gid)[0]["ok"])
+
+    def test_an_update_gives_a_game_its_id(self):
+        with self.sup.lock:
+            self.lib.games[self.base]["manifest_id"] = None
+            res = dict(self.lib.games[self.base]["validation"])
+        self.lib.apply_validation(self.lib.games[self.base], res)
+        self.assertEqual(self.lib.games[self.base]["manifest_id"], DEFAULT_MANIFEST["id"])
 
 
 class Trees(unittest.TestCase):

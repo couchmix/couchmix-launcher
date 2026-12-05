@@ -16,11 +16,14 @@ symlink or special file. The manifest: read from the sibling .cmx.json (or
 passed as manifest_obj) by runner/manifest.py, as the runner reads it at
 launch. The program: exec[0] is an ELF64 aarch64 program (bad_elf) dynamically
 linked (static_binary) with the console's loader, its PT_LOAD segments aligned
-for 16 KiB pages, and so is every lib/*.so* the cart bundles.
+for 16 KiB pages, and so is every lib/*.so* the cart bundles. An add-on
+(manifest "addon") is data for a game: it has no program, so none of that
+is checked, and it unpacks with no file executable.
 
 validate() never raises for a bad cart: it returns a dict (ok, reason,
 detail, size, manifest, meta, program, save_max, files,
-unpacked_total).
+unpacked_total, kind, id, addon_for). An add-on's program and save_max are
+None.
 
     python3 validate.py CART.cmx [URL]          prints the result as JSON
     python3 validate.py CART.cmx --extract DIR  validates, then unpacks
@@ -112,16 +115,20 @@ def page_meta(obj, url):
     built before the manifest's rules are checked, so a refused cart's page
     still has its name."""
     m = obj if isinstance(obj, dict) else {}
+    addon = mf.manifest_kind(m) == mf.ADDON
     notes = []
     name, source = _line(m.get("name"), 100), "manifest"
     if not name:
         name, source = (urls.file_stem(url) if url else ""), "url"
         if not name:
-            name, source = "Untitled game", "default"
+            name, source = "Untitled add-on" if addon else "Untitled game", "default"
     players = m.get("players", 1)
     whole = isinstance(players, int) and not isinstance(players, bool) or (
         isinstance(players, float) and players.is_integer())
-    if whole and 1 <= players <= 8:
+    if addon:
+        # Nobody plays an add-on: it has no players of its own.
+        players = None
+    elif whole and 1 <= players <= 8:
         players = int(players)
     else:
         # The console takes anything else as 1.
@@ -144,7 +151,7 @@ def runtime_refusal(obj):
     if not isinstance(obj, dict):
         return None
     try:
-        mf.Manifest(obj)
+        mf.Manifest(obj, require_id=False)
     except Refused as r:
         if r.reason in RUNTIME_REASONS:
             return r.reason, r.detail
@@ -394,6 +401,35 @@ class _Member:
         self.f.close()
 
 
+def _check_program(z, files, dirs, m, caps, res):
+    """A game's program, and the libraries it bundles, checked as ELF."""
+    exe = m.program
+    what = f"the program {exe}"
+    info = files.get(exe)
+    if info is None:
+        raise Refused("bad_exec", f"{what} is a directory" if exe in dirs else
+                                  f"the cartridge has no {exe}, the program its manifest names")
+    if info.file_size > caps["program_bytes"]:
+        raise Refused("file_too_large", f"the program {exe!r} unpacks to {mib(info.file_size)}; "
+                                        f"the limit is {mib(caps['program_bytes'])}")
+    member = _Member(z, info, what)
+    try:
+        elf = mf.elf_info(member.read, info.file_size, what)
+    finally:
+        member.close()
+    res["program"] = {"exec": m.exec, "path": exe, "bytes": info.file_size,
+                      "compressed_bytes": info.compress_size, **elf}
+    mf.check_interp(elf, what)
+    for rel, lib_info in sorted(files.items()):
+        if rel != exe and mf.is_bundled_lib(rel):
+            lib_what = f"the library {rel}"
+            lib_member = _Member(z, lib_info, lib_what)
+            try:
+                mf.check_shared_lib(lib_member.read, lib_info.file_size, lib_what)
+            finally:
+                lib_member.close()
+
+
 def validate(path, url=None, caps=None, full=True, progress=None, source=None,
              manifest_obj=None, manifest_path=None):
     """Validate a .cmx against its external .cmx.json manifest. Never raises
@@ -406,7 +442,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None,
     t0 = time.monotonic()
     res = {"ok": False, "reason": None, "detail": None, "size": None, "full": full, "took_s": None,
            "manifest": None, "meta": None, "program": None, "save_max": None,
-           "files": None, "unpacked_total": None}
+           "files": None, "unpacked_total": None, "kind": None, "id": None, "addon_for": None}
     z = None
     try:
         try:
@@ -425,32 +461,12 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None,
         res["manifest"] = obj
         meta = res["meta"] = page_meta(obj, url)
         m = mf.Manifest(obj)
+        res["kind"], res["id"], res["addon_for"] = m.kind, m.id, m.addon_for
         res["save_max"] = meta["save_max"] = m.save_max
-        exe = m.exec[0]
-        what = f"the program {exe}"
-        info = files.get(exe)
-        if info is None:
-            raise Refused("bad_exec", f"{what} is a directory" if exe in dirs else
-                                      f"the cartridge has no {exe}, the program its manifest names")
-        if info.file_size > caps["program_bytes"]:
-            raise Refused("file_too_large", f"the program {exe!r} unpacks to {mib(info.file_size)}; "
-                                            f"the limit is {mib(caps['program_bytes'])}")
-        member = _Member(z, info, what)
-        try:
-            elf = mf.elf_info(member.read, info.file_size, what)
-        finally:
-            member.close()
-        res["program"] = {"exec": m.exec, "path": exe, "bytes": info.file_size,
-                          "compressed_bytes": info.compress_size, **elf}
-        mf.check_interp(elf, what)
-        for rel, lib_info in sorted(files.items()):
-            if rel != exe and mf.is_bundled_lib(rel):
-                lib_what = f"the library {rel}"
-                lib_member = _Member(z, lib_info, lib_what)
-                try:
-                    mf.check_shared_lib(lib_member.read, lib_info.file_size, lib_what)
-                finally:
-                    lib_member.close()
+        if not m.is_addon:
+            _check_program(z, files, dirs, m, caps, res)
+        elif not files:
+            raise Refused("bad_tree", "the add-on has no files")  # as Manifest.check_files
         if full:
             _inflate_all(z, progress)
         res["ok"] = True
@@ -536,13 +552,16 @@ def _fsync_path(path):
 
 
 def extract(path, dest, progress=None, metrics=None, *,
-            exec_path=None, manifest_obj=None, manifest_path=None):
+            exec_path=None, manifest_obj=None, manifest_path=None, data_only=None):
     """Unpack the cart at path, already validated, into dest, which mustn't
     exist (its parent must). Regular files and directories only, nothing
     else is made: files 0755 when their zip mode has an exec bit or they're
-    the program (exec[0]), 0644 otherwise; directories 0755. Every file and
-    directory is fsynced before it returns. The tree's rules are checked
-    again on the way, and each file's CRC as it's read.
+    the program (exec[0]), 0644 otherwise; directories 0755. data_only makes
+    every file 0644, whatever its zip mode: an add-on's, which nothing runs.
+    Left None, it's taken from the manifest (true for an add-on) unless
+    exec_path is given. Every file and directory is fsynced before it
+    returns. The tree's rules are checked again on the way, and each file's
+    CRC as it's read.
 
     progress(done, total) is called as it goes, in bytes unpacked. Returns
     {"files", "dirs", "bytes"}. Raises Refused (zip_damaged, bad_tree, a
@@ -585,11 +604,13 @@ def extract(path, dest, progress=None, metrics=None, *,
 
     done, files, dirs = 0, {}, set()
     try:
-        if exec_path is not None:
-            exe = exec_path
-        else:
+        exe = exec_path
+        if exec_path is None and not data_only:
             raw_man = _load_manifest(path, CAPS, manifest_obj=manifest_obj, manifest_path=manifest_path)
-            exe = mf.Manifest(raw_man).exec[0]
+            man = mf.Manifest(raw_man, require_id=False)
+            exe = man.program
+            if data_only is None:
+                data_only = man.is_addon
         with zipfile.ZipFile(path) as z:
             infos = z.infolist()
             files, dirs = _check_tree(infos)
@@ -608,8 +629,9 @@ def extract(path, dest, progress=None, metrics=None, *,
                         continue
                     name = i.filename
                     # The program and anything its zip marks executable
-                    # run; everything else is data.
-                    mode = 0o755 if (i.external_attr >> 16) & 0o111 or name == exe else 0o644
+                    # run; everything else is data, and all of an add-on.
+                    run = not data_only and ((i.external_attr >> 16) & 0o111 or name == exe)
+                    mode = 0o755 if run else 0o644
                     target = os.path.join(dest, *name.split("/"))
                     fd = timed("file_create_s", os.open, target,
                                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)

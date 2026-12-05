@@ -68,6 +68,8 @@ def audit_tree(path, *, bundle_from=()):
     root = Path(path)
     entries = pack.entries(root)
     cart = pack.check(root)
+    if cart.is_addon:  # data for a game: no program, nothing to link
+        return {"program": None, "machine": None, "interp": None, "needed": [], "bundled": []}
     program = _elf(root / cart.program, program=True)
     libraries = {rel: Path(full) for rel, full, _ in entries if manifest.is_bundled_lib(rel)}
     present = {Path(rel).name: full for rel, full in libraries.items() if Path(rel).parent == Path("lib")}
@@ -140,6 +142,8 @@ def audit_archive(path):
         if digest.hexdigest() != expected["sha256"]:
             raise ValueError("cart SHA-256 differs from its sibling manifest")
     program = result["program"]
+    if program is None:  # an add-on: data, nothing to link
+        return {"program": None, "machine": None, "interp": None, "needed": [], "bundled": []}
     needed, bundled = set(program["needed"]), set()
     with zipfile.ZipFile(path) as cart:
         for item in cart.infolist():

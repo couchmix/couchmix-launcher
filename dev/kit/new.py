@@ -14,6 +14,7 @@ import os
 import re
 import shlex
 import shutil
+import unicodedata
 
 from cli_common import Fail, clean_text, say
 
@@ -53,8 +54,26 @@ def game_title(directory):
     return " ".join(w[:1].upper() + w[1:] for w in words) or "My Game"
 
 
-def create(directory):
-    """Write the starter project into directory (new, or empty): its path."""
+def game_id(directory):
+    """The manifest's id, from the directory's name: my-game is local.my-game.
+    "local." says it's nobody's published name yet; --id gives the real one."""
+    text = unicodedata.normalize("NFKD", clean_text(directory)).encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:100].strip("-")
+    return f"local.{slug or DEFAULT_DIR}"
+
+
+def checked_id(ident):
+    """ident if it's an id a manifest takes, else Fail saying why."""
+    from runner import manifest
+    problem = manifest.id_problem(ident, "--id")
+    if problem:
+        raise Fail(problem)
+    return ident
+
+
+def create(directory, ident=None):
+    """Write the starter project into directory (new, or empty): its path.
+    Its manifest's id is ident, or one made from the directory's name."""
     path = os.path.abspath(directory)
     try:
         if os.path.lexists(path) and not os.path.isdir(path):
@@ -68,6 +87,7 @@ def create(directory):
     title = game_title(os.path.basename(path))
     manifest = json.loads(files["cart/manifest.json"])
     manifest["name"] = title
+    manifest["id"] = ident or game_id(os.path.basename(path))
     files["cart/manifest.json"] = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     files["README.md"] = files["README.md"].replace(b"@TITLE@", title.encode("utf-8"))
     made = not os.path.isdir(path)
@@ -97,7 +117,8 @@ def run(args, init, command):
     """Make the project, then init(path, agents) records it as one (what
     couchmix init does), and say what to do next."""
     directory = args.directory or DEFAULT_DIR
-    path = create(directory)
+    ident = getattr(args, "id", None)
+    path = create(directory, checked_id(ident) if ident is not None else None)
     init(path, args.agents)
     title = game_title(os.path.basename(path))
     say(f"Made {title} in {directory}: every controller on the couch is a little blob that hops.")

@@ -63,7 +63,7 @@ KINDS = ("offline", "host_not_found", "publisher_unavailable", "not_found", "acc
          "secure_connection_failed", "too_many_redirects", "not_a_cart", "too_large",
          "no_space", "interrupted", "invalid_cart")
 RETRYABLE = ("offline", "host_not_found", "publisher_unavailable", "interrupted", "no_space",
-             "secure_connection_failed")
+             "secure_connection_failed", "addon_needs_game")
 DETAILS = {
     "offline": "no network route",
     "host_not_found": "DNS lookup failed",
@@ -77,6 +77,11 @@ DETAILS = {
     "no_space": "needs 2.4 GiB more and 256 MiB kept free; 1.9 GiB is free",
     "interrupted": "the connection closed early",
     "invalid_cart": "built for runtime couchmix-2; this console has couchmix-1",
+    "addon_needs_game": "this add-on is for com.example.blocks: install that game first",
+    "addon_ambiguous": "more than one copy of Blocks is installed: delete the extra copy, then Retry",
+    "addon_id_taken": "Blocks already has Winter Levels, an add-on with the id com.example.winter-levels",
+    "addon_wrong_game": "this add-on is for com.example.blocks, not for Snowline",
+    "identity_changed": "the new manifest's id is com.example.other, not com.example.blocks",
 }
 SPEED = 2_000_000  # bytes a second
 

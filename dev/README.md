@@ -43,6 +43,9 @@ compiler with SDL3 on Linux aarch64, an aarch64 cross compiler with SDL3 for
 arm64 on Linux, or Docker or Podman, where it makes a small Debian image with
 both the first time. The project's README says how to install each.
 `couchmix new --agents` also writes `AGENTS.md`, as `init --agents` does.
+The cart's manifest gets the id `local.<DIR>` (`local.my-game`); give your
+game its own with `--id com.example.my-game`, or edit `cart/manifest.json`,
+before you publish it.
 
 For a game you already have, initialize a game project and start the
 development loop:
@@ -246,6 +249,14 @@ same checkout. The CLI rebuilds the game and resumes an identical upload or
 starts a draft for the changed assets. Abandoned drafts stay private. If
 another publisher wins the same catalog generation, rerun to merge that
 release before publishing.
+
+An add-on (a manifest with `"addon": {"for": "<the game's id>"}` in place
+of `exec`; see [Add-ons](../docs/DEVELOPING.md#add-ons)) is a project like
+any other: `pack`, `check --static`, `serve` and `publish` take it, and
+`pack` warns about any game-only field it sets (`runtime`, `env`, `save`,
+`players`, `native_scale`), which the console ignores on an add-on.
+`dev`, `run`, `push` and the runtime `check` can't run one yet: serve or
+publish it, and add it on the TV by its link with its game installed.
 
 ### Everyday use
 

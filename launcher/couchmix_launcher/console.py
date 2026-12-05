@@ -12,6 +12,10 @@ applies, so nothing ever needs cancelling.
 
 Screens (while no game is in front, or one is suspended): home, all
 (All games), game (Game info), add, pairing, settings.
+A game with add-ons has an Add-ons button on Game info: a list of them,
+over the page (the picker), and A on one opens its own Game info, which B
+leaves for the list again. An add-on is never a tile, unless it couldn't
+find its game.
 Home starts with Continue Playing: the suspended game first, then the library's games,
 recently played first, and dev carts, up to HOME_MAX, followed by Library.
 Up focuses Home in the header. Right moves through Library, Search, the
@@ -162,6 +166,8 @@ REASONS = {
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
+    "bad_id": "couldn't be started: its cartridge has no valid id",
+    "bad_addon": "is an add-on, so it's played from inside its game",
 }
 # How a game ended that needs no toast: the player chose it.
 QUIET_ENDS = ("quit", "exited", "cancelled")
@@ -548,6 +554,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page_sel = None  # the focused button's label
         self.page_idx = 0
         self.page_from = "home"  # where B on Game info goes
+        # An add-on's page opened from its game's list: (the game's id, its
+        # record), where B goes back to.
+        self.page_up = None
+        # Add-ons met in the game replies and download events, which the
+        # library doesn't list: {id: {"name", "parent"}}.
+        self.addons_seen = {}
         self.background = "auto"
         self.local_hour = time.localtime().tm_hour
         self.confirm = None  # {"cmd", "id", "name"} while asking
@@ -560,7 +572,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.test = None
         # A list over Settings while it's up: {"kind", "idx", "first"}, kind
         # "modes" (the TV's), "screen_off" (Screen off after) or "pad" (a
-        # pad's Test and Forget, with its "address" and "key").
+        # pad's Test and Forget, with its "address" and "key"). Over Game
+        # info, kind "addons": the game's add-ons.
         self.picker = None
         self.kb = None  # the on-screen keyboard, on the add screen
         self.add_draft = None  # what was typed when B left the keyboard
@@ -762,16 +775,38 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def name_of(self, gid):
         rec = self.game_rec(gid)
-        return lib.display_name(rec) if rec else "The game"
+        if rec:
+            return lib.display_name(rec)
+        seen = self.addons_seen.get(gid) or {}
+        return safe(seen["name"], 120) if string(seen.get("name")) else "The game"
+
+    def see_addons(self, rec):
+        """Remember the add-ons a game reply names, or is."""
+        gid = string(rec.get("id"))
+        if gid and lib.is_addon(rec):
+            seen = self.addons_seen.setdefault(gid, {})
+            seen.update({k: rec[k] for k in ("name", "parent") if string(rec.get(k))})
+        for a in lib.addons_of(rec):
+            seen = self.addons_seen.setdefault(a["id"], {})
+            seen["parent"] = gid
+            if string(a.get("name")):
+                seen["name"] = a["name"]
+
+    def known(self, gid):
+        """Whether gid is a game in the library list, or an add-on a game's
+        page named: one whose name can be said."""
+        if not string(gid):
+            return False
+        return bool(self.game_rec(gid) or string((self.addons_seen.get(gid) or {}).get("name")))
 
     def other_game(self, gid):
-        """The name of the game that's in the way (the one downloading)."""
-        rec = self.game_rec(gid) if gid else None
-        return lib.display_name(rec) if rec else "Another game"
+        """The name of the game (or add-on) that's in the way (the one
+        downloading)."""
+        return self.name_of(gid) if self.known(gid) else "Another game"
 
     def title_of(self, msg):
         gid = msg.get("game") or msg.get("id")
-        if gid and self.game_rec(gid):
+        if self.known(gid):
             return self.name_of(gid)
         cart = string(msg.get("cart"))
         return pretty_cart(cart) if cart else "The game"
@@ -1174,7 +1209,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.join_screen_closed()
             self.wifi = None
         self.pform = None
-        self.page = self.page_rec = None
+        self.page = self.page_rec = self.page_up = None
         self.bar = None
         self.browsing_tabs = False
 
@@ -1249,7 +1284,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         rec = self.game_rec(gid) or {}
         st = lib.state_of(rec, self.downloads.get(gid))
         self.log("tile_press", id=gid, state=st, blocked=gid in self.blocked)
-        if st == "installed" and gid not in self.blocked:
+        if st == "installed" and gid not in self.blocked and not lib.is_addon(rec):
             if self.paused_key():
                 return self.ask_switch(key, self.name_of(gid))
             return self.start_play(gid)
@@ -1521,20 +1556,29 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return q.pop(0) if q else None
 
     # ── Game info ──
-    def open_game(self, gid):
+    def open_game(self, gid, up=False):
         """Game info: the facts, why it can't be played, and its buttons
-        (page_actions). B goes back where it was opened from."""
-        if self.screen in ("home", "all"):
-            self.page_from = self.screen
+        (page_actions). B goes back where it was opened from: up, an
+        add-on's from its game's list, to that list."""
+        if up and self.page and self.screen == "game":
+            game = self.page_rec or {"id": self.page}
+            self.page_up = (self.page, game)
+            found = next((a for a in lib.addons_of(game) if a["id"] == gid), {"id": gid})
+            rec = {**found, "kind": "addon", "parent": self.page, "parent_name": lib.display_name(game)}
+        else:
+            self.page_up = None
+            rec = self.game_rec(gid) or {"id": gid}
+            if self.screen in ("home", "all"):
+                self.page_from = self.screen
+            if self.page_from == "all":
+                self.all_key = ("game", gid)
+            elif self.page_from != "catalog":
+                self.row_key = ("game", gid)
+                self.place_pending = None
         self.page = gid
-        self.page_rec = dict(self.game_rec(gid) or {"id": gid})
+        self.page_rec = dict(rec)
         self.page_sel = None
         self.page_idx = 0
-        if self.page_from == "all":
-            self.all_key = ("game", gid)
-        elif self.page_from != "catalog":
-            self.row_key = ("game", gid)
-            self.place_pending = None
         self.set_screen("game")
         self.send_game_cmd("game", gid)
         err = lib.error_of(self.page_rec, self.downloads.get(gid))
@@ -1542,9 +1586,19 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  error=err.get("kind") if err else None)
 
     def close_game(self):
+        self.confirm = None  # a question about this game has no answer now
+        up, self.page_up = self.page_up, None
+        if up and self.screen == "game":
+            # An add-on's page: back to its game's, the list open on it.
+            left, (gid, rec) = self.page, up
+            self.page, self.page_rec = gid, rec
+            self.page_sel = "Add-ons"
+            self.send_game_cmd("game", gid)
+            self.log("game_open", id=gid, state=rec.get("state"), error=None, back_from=left)
+            self.open_picker("addons", focus=left)
+            return
         self.page = None
         self.page_rec = None
-        self.confirm = None  # a question about this game has no answer now
         self.set_screen(self.page_from)
         if self.page_from == "catalog":
             self.request_catalog_page()
@@ -1560,14 +1614,25 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         Close game is in its Options menu. While it closes, nothing."""
         gid = self.page
         rec = self.page_rec or {}
+        more = [("Add-ons", "addons")] if lib.addons_of(rec) and not lib.is_addon(rec) else []
         if ("game", gid) == self.paused_key():
             if self.quitting():
                 return []
-            return [("Resume", "resume")]
+            return [("Resume", "resume")] + more
+        if self.addon_locked():
+            return []  # its game is suspended, and has it: refused until it's closed
         acts = lib.actions(rec, self.downloads.get(gid))
         if gid in self.blocked:
-            return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
-        return acts
+            acts = [("Play anyway", "play") if a[1] == "play" else a for a in acts]
+        # The list of add-ons after what A on the tile does, before Delete.
+        at = next((i for i, a in enumerate(acts) if a[1] == "remove"), len(acts))
+        return acts[:at] + more + acts[at:]
+
+    def addon_locked(self):
+        """Is Game info's add-on in the suspended game? Its files are in
+        that game's sandbox: nothing changes it until the game's closed."""
+        rec = self.page_rec or {}
+        return lib.is_addon(rec) and bool(rec.get("parent")) and ("game", rec["parent"]) == self.paused_key()
 
     def page_index(self, acts=None):
         """The focused button. When it goes away (Clear save data, once
@@ -1600,6 +1665,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         gid = self.page
         if cmd == "resume":
             self.resume("game_info")
+        elif cmd == "addons":
+            self.open_picker("addons")
         elif cmd == "play" and self.paused_key():
             self.ask_switch(("game", gid), self.name_of(gid))
         elif cmd == "play":
@@ -1621,6 +1688,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Delete, Clear save data or Discard download asks first; Discard
         download says how much goes (a big game's is gigabytes)."""
         self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
+        if cmd == "remove":
+            # What goes with it (its add-ons), or what it's in (an add-on's
+            # game). A tile's record doesn't say: ask for the whole of it.
+            rec = self.page_rec if self.page == gid and self.page_rec else (self.game_rec(gid) or {"id": gid})
+            self.confirm["rec"] = rec
+            if "addons" not in rec and not lib.is_addon(rec):
+                self.send_game_cmd("game", gid)
         if cmd == "discard_download":
             rec = self.page_rec if self.page == gid and self.page_rec else (self.game_rec(gid) or {})
             self.confirm["size"] = lib.kept_size(rec)
@@ -2347,7 +2421,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif self.screen == "wifijoin":
             self.join_screen_closed()
             self.wifi = None
-        self.page = self.page_rec = None
+        self.page = self.page_rec = self.page_up = None
         self.pair_pads = {}
         self.pair_error = None
         self.no_pad_armed = False
@@ -3067,7 +3141,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 # and that says it better than the bare detail would.
                 self.log("launch_refused", reason=msg.get("reason"), detail=msg.get("detail"))
             else:
-                self.say(safe(msg.get("detail") or msg.get("error") or "That game didn't start.", 200))
+                # A download in the way (the game's, or one of its add-ons').
+                detail = string(msg.get("detail"))
+                self.say(safe(lib.sentence(detail) if detail else msg.get("error") or "That game didn't start.", 200))
         elif rt and not msg.get("ok") and rt not in ("library", "reset_failures", "refocus"):
             reason = string(msg.get("reason"))
             self.say(safe(msg.get("detail") or msg.get("error") or REASONS.get(reason, reason)
@@ -3122,8 +3198,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not msg.get("ok"):
             gone = asked or msg.get("id")
             if self.page and gone == self.page and self.screen == "game":
+                addon = lib.is_addon(self.page_rec)
+                if self.page_up:
+                    up_gid, up_rec = self.page_up
+                    self.page_up = (up_gid, {**up_rec, "addons": [a for a in lib.addons_of(up_rec) if a["id"] != gone]})
                 self.close_game()
-                self.say("That game isn't in the library anymore.")
+                self.say("That add-on isn't in the library anymore." if addon
+                         else "That game isn't in the library anymore.")
             return
         rec = msg.get("game")
         if not isinstance(rec, dict):
@@ -3132,8 +3213,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not gid:
             return
         self.sync_download(rec)
+        self.see_addons(rec)
         if gid == self.page:
             self.page_rec = rec
+            if (self.picker or {}).get("kind") == "addons" and not self.addon_items():
+                self.picker = None
+        if self.page_up and self.page_up[0] == gid:
+            self.page_up = (gid, rec)
+        if self.confirm and self.confirm.get("cmd") == "remove" and self.confirm.get("id") == gid:
+            self.confirm["rec"] = rec
         for i, g in enumerate(self.games):
             if g.get("id") == gid:
                 self.games[i] = {
@@ -3150,6 +3238,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         upd = msg.get("update") if isinstance(msg.get("update"), dict) else None
         if self.page == gid and self.page_rec is not None:
             self.page_rec["update"] = upd
+        elif self.page_rec is not None:
+            for a in lib.addons_of(self.page_rec):
+                if a["id"] == gid:
+                    a["update"] = upd
         for g in self.games:
             if g.get("id") == gid:
                 g["update"] = upd
@@ -3200,15 +3292,24 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("command_refused", cmd=cmd, id=gid, error=msg.get("error"), detail=msg.get("detail"))
             return
         rec = self.game_rec(gid) if gid else None
-        name = lib.display_name(rec) if rec else "the game"
+        name = lib.display_name(rec) if rec else self.name_of(gid) if gid in self.addons_seen else "the game"
         if cmd == "remove":
             kept = " Its save data is kept." if msg.get("save_kept") else ""
+            gone = [a for a in msg.get("addons_removed") or [] if string(a)] \
+                if isinstance(msg.get("addons_removed"), list) else []
             self.games = [g for g in self.games if g.get("id") != gid]
+            if self.page_up:
+                # An add-on's page: its game's list loses it.
+                up_gid, up_rec = self.page_up
+                self.page_up = (up_gid, {**up_rec, "addons": [a for a in lib.addons_of(up_rec) if a["id"] != gid]})
             if self.page == gid:
                 self.close_game()
             if self.opts and self.opts["key"] == ("game", gid):
                 self.opts = None
-            self.say(f"Deleted {name}.{kept}")
+            for a in [gid] + gone:
+                self.addons_seen.pop(a, None)
+            also = f" and its {lib.plural(len(gone), 'add-on')}" if gone else ""
+            self.say(f"Deleted {name}{also}.{kept}")
         elif cmd == "clear_save":
             rec = self.game_rec(gid)
             if rec:
@@ -3236,6 +3337,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if prev and prev.get("state") == st:
             return
         err = msg["error"] or {}
+        parent = string(msg.get("parent"))
+        if parent:
+            # An add-on, which the library doesn't list: its name, for the
+            # toast at the end.
+            seen = self.addons_seen.setdefault(gid, {})
+            if seen.get("parent") != parent and not string(seen.get("name")) and not self.game_rec(gid):
+                self.send_game_cmd("game", gid)
+            seen["parent"] = parent
         self.log("download_seen", id=gid, state=st, got=msg.get("got"), total=msg.get("total"),
                  error=err.get("kind"))
         if st in ("failed", "interrupted") and self.page == gid and self.screen == "game":
@@ -3247,6 +3356,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 updating = bool(msg.get("updating"))
                 if st == "up_to_date":
                     self.say(f"{name} is up to date.")
+                elif st == "installed" and parent and not updating:
+                    self.say(f"Added {name} to {self.name_of(parent)}.")
                 elif st == "installed":
                     self.say(f"Updated {name}." if updating else f"{name} is ready to play.")
                 elif err.get("kind") == "no_space":
@@ -3428,6 +3539,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {"tone": "bad", "status": "It kept failing, so it was blocked. Play anyway tries again.",
                     "icon": "bad", "detail": "", "progress": -2.0}
         tone, sentence, detail, frac = lib.status(rec, dl)
+        if self.addon_locked():
+            detail = f"Close {self.name_of(rec['parent'])} to update or delete it."
         icon = {"busy": "busy", "bad": "bad"}.get(tone, "")
         return {"tone": tone, "status": safe(sentence, 300), "icon": icon, "detail": safe(detail or "", 300),
                 "progress": -2.0 if frac is None else float(frac)}
@@ -3441,18 +3554,28 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         rec = self.page_rec or {"id": self.page}
         dl = self.downloads.get(self.page)
         missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
-        # How long it's been played and when: nothing for a game never
-        # played.
-        facts = [("Creator", rec.get("creator")),
-                 ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
-                 ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
-                 ("Players", lib.players_text(rec))]
-        facts.append(("Save data", lib.save_fact(rec)))
+        addon = lib.is_addon(rec)
+        if addon:
+            # Played from inside its game: no playtime, players or save.
+            if not string(rec.get("parent_name")) and self.page_up:
+                rec = {**rec, "parent_name": lib.display_name(self.page_up[1])}
+            facts = [("Creator", rec.get("creator")),
+                     ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl))]
+        else:
+            # How long it's been played and when: nothing for a game never
+            # played.
+            facts = [("Creator", rec.get("creator")),
+                     ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
+                     ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
+                     ("Players", lib.players_text(rec))]
+            facts.append(("Save data", lib.save_fact(rec)))
+            facts.append(("Add-ons", ", ".join(lib.display_name(a) for a in lib.addons_of(rec))))
         facts.append(("Address", rec.get("url") or rec.get("normalized_url")))
         acts = self.page_actions()
         page_notes = [safe(n, 300) for n in lib.notes(rec)]
         return {
             "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec.get("cover_file")),
+            "subtitle": safe(lib.addon_title(rec), 200) if addon else "",
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": page_notes,
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
@@ -3562,6 +3685,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {"kind": "confirm", "title": safe(f"Discard the update for {self.confirm['name']}?", 300),
                     "body": f"{size_text}Updating it again starts from the beginning.",
                     "yes": "Discard", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "remove":
+            c = self.confirm
+            rec = {**(c.get("rec") or {}), "name": c["name"]}
+            game = self.game_rec(string(rec.get("parent")) or "")
+            title, body, yes = lib.remove_words(rec, lib.display_name(game) if game else None)
+            return {"kind": "confirm", "title": safe(title, 300), "body": safe(body, 400), "yes": yes, "no": "Cancel"}
         if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             size = self.confirm.get("size")
@@ -4175,6 +4304,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "addons":
+            return self.addon_items()
         if kind == "background":
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
@@ -4204,21 +4335,22 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.background
         if kind == "screen_off":
             return self.screen_setting()
-        if kind in ("pad", "net"):
+        if kind in ("pad", "net", "addons"):
             return None
         if kind in ("tzregion", "tzcity"):
             return self.tz_chosen(kind)
         o = self.output() or {}
         return (o.get("override") or {}).get("id") or "auto"
 
-    def open_picker(self, kind="modes", **more):
+    def open_picker(self, kind="modes", focus=None, **more):
+        """The list for kind, on the one chosen, or on focus."""
         self.picker = {"kind": kind, **more}  # what picker_items reads for a pad's list
         items = self.picker_items(kind)
         if not items:
             self.picker = None
             return
         ids = [i for i, _, _ in items]
-        chosen = self.picker_chosen(kind)
+        chosen = self.picker_chosen(kind) if focus is None else focus
         at = ids.index(chosen) if chosen in ids else 0
         self.picker.update(idx=at, first=max(0, min(at - PICKER_SHOWN // 2, len(items) - PICKER_SHOWN)))
         self.log("picker_open", list=kind, items=len(items), focus=at)
@@ -4249,7 +4381,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             p, self.picker = self.picker, None
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
-            if p["kind"] == "background":
+            if p["kind"] == "addons":
+                self.open_game(chosen, up=True)
+            elif p["kind"] == "background":
                 self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
@@ -4273,6 +4407,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def picker_title(self):
         p = self.picker or {}
+        if p.get("kind") == "addons":
+            return safe(f"Add-ons for {self.name_of(self.page)}", 80)
         if p.get("kind") == "background":
             return "Room background"
         if p.get("kind") == "screen_off":
@@ -4288,7 +4424,23 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return "TV mode"
 
     def picker_on_screen(self):
+        if (self.picker or {}).get("kind") == "addons":
+            return self.screen == "game"
         return self.screen in ("settings", "setuptv")
+
+    def addon_items(self):
+        """Game info's list of its game's add-ons: (id, name, its version,
+        size and state)."""
+        if self.screen != "game" or lib.is_addon(self.page_rec):
+            return []
+        out = []
+        for a in lib.addons_of(self.page_rec):
+            dl = self.downloads.get(a["id"])
+            if dl is None and isinstance(a.get("download"), dict):
+                dl = clean_download(a["download"], a["id"])
+            name, detail = lib.addon_row(a, dl)
+            out.append((a["id"], name, detail))
+        return out
 
     def picker_view(self):
         """{title, rows: [{label, detail, check, focused}], more: "1-7 of

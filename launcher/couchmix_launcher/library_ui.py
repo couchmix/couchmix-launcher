@@ -17,6 +17,13 @@ has been validated, and players is None when the manifest's value isn't 1
 to 4 (absent already became 1). A game refused at validation or by the
 supervisor carries unplayable: {reason, detail, source}; the save is
 {state, last_saved}.
+
+An add-on is a record of its own (kind "addon"), attached to the game it's
+for (parent, that game's id; parent_name on the full record). It's never a
+tile: its game's page lists it (the full record's addons, summaries of
+each), and its own page is Game info without Play, save data or players.
+One that couldn't attach has no parent, and is a failed tile until a Retry
+finds its game.
 """
 
 import datetime
@@ -42,6 +49,15 @@ ERRORS = {
     "no_space": "Not enough free space. Delete a game to make room.",
     "interrupted": "The download was cut off. Resume picks up where it stopped.",
     "invalid_cart": "This file isn't a cartridge this console can play.",
+    # An add-on, and the game it's for.
+    "addon_needs_game": "Install the game this add-on is for first, then choose Retry.",
+    "addon_ambiguous": "More than one copy of the game this add-on is for is installed. "
+                       "Delete the extra copy, then choose Retry.",
+    "addon_id_taken": "That game already has this add-on, from another link.",
+    "addon_wrong_game": "This isn't an add-on for that game.",
+    # An update that names a different game or add-on, or a game that
+    # became an add-on.
+    "identity_changed": "The new version is a different game or add-on, so it wasn't installed.",
 }
 ERROR_DEFAULT = "The download didn't work."
 
@@ -73,6 +89,8 @@ UNPLAYABLE = {
     "cart_changed": "The installed copy changed on disk, so it was taken out. Download it again.",
     "hash_mismatch": "The downloaded cartridge didn't match the manifest's checksum.",
     "rollback": "This update is older than the version already installed.",
+    "bad_id": "This cartridge's id is missing or isn't valid.",
+    "bad_addon": "This cartridge's add-on details aren't valid.",
 }
 UNPLAYABLE_DEFAULT = "This game can't run on this console."
 
@@ -117,6 +135,9 @@ CONFIRM = {
                          "{size}Downloading it again starts from the beginning.", "Discard"),
 }
 DISCARD_SIZE = "It's {size} so far. "
+# Delete on an add-on (remove_words): {game} is the game it's in.
+REMOVE_ADDON = ("Delete the add-on {name}?", "It's taken out of {game}. You can add it again from its link.",
+                "Delete")
 
 
 # ── small formatters ──
@@ -297,7 +318,66 @@ def has_save(rec):
     return save_state(rec)[0] == "saved"
 
 
-def _sentence(s):
+# ── add-ons ──
+
+def is_addon(rec):
+    """An add-on's record: its kind says so, or it was added to a game (a
+    parent), which a game never has, before its manifest was read."""
+    return isinstance(rec, dict) and (rec.get("kind") == "addon" or bool(rec.get("parent")))
+
+
+def addons_of(rec):
+    """A game's add-ons, from its full record: summaries with an id."""
+    a = rec.get("addons") if isinstance(rec, dict) else None
+    return [x for x in a if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"]] \
+        if isinstance(a, list) else []
+
+
+def addon_title(rec):
+    """The line under an add-on's name: which game it's for."""
+    parent = rec.get("parent_name")
+    if isinstance(parent, str) and parent.strip():
+        return f"Add-on for {parent.strip()}"
+    return "Add-on"
+
+
+def addon_row(a, dl=None):
+    """An add-on in its game's list: (name, what's known of it: version,
+    size and state)."""
+    st = state_of(a, dl)
+    if st == "downloading":
+        word = row_status(dl)
+    elif st == "installed":
+        word = "Update available" if update_info(a).get("state") == "available" else "Installed"
+    else:
+        word = {"failed": "Download failed", "unplayable": "Can't be used",
+                "not_installed": "Paused" if resumable(a) else "Not installed"}.get(st, "Not installed")
+    v = a.get("version")
+    version = str(v).strip() if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ""
+    parts = [version, fmt_size(a.get("size")) or "", word]
+    return display_name(a), "  ·  ".join(p for p in parts if p)
+
+
+def remove_words(rec, parent_name=None):
+    """Delete's question for a game or add-on: (title, body, yes). An
+    add-on says it's one; a game with add-ons says they go too."""
+    name = display_name(rec)
+    if is_addon(rec):
+        title, body, yes = REMOVE_ADDON
+        game = rec.get("parent_name") or parent_name
+        if not (isinstance(game, str) and game.strip()):
+            body = "You can add it again from its link."
+        return title.format(name=name), body.format(game=game), yes
+    title, body, yes = CONFIRM["remove"]
+    n = len(addons_of(rec))
+    if n == 1:
+        body = f"Its add-on, {display_name(addons_of(rec)[0])}, is deleted too. " + body
+    elif n:
+        body = f"Its {n} add-ons are deleted too. " + body
+    return title.format(name=name), body, yes
+
+
+def sentence(s):
     s = s.strip()
     if not s:
         return s
@@ -312,7 +392,7 @@ def notes(rec):
     for n in rec.get("notes") if isinstance(rec.get("notes"), list) else []:
         n = str(n) if n else ""
         if n:
-            out.append(_sentence(n))
+            out.append(sentence(n))
     # Plain http if it was asked for, or if a redirect went there (urllib
     # follows https -> http without a word).
     def scheme(k):
@@ -415,7 +495,7 @@ def command_error(msg, name_of=lambda gid: "Another game"):
     if isinstance(err, str) and err in COMMAND_ERRORS:
         return COMMAND_ERRORS[err].format(busy=name_of(msg.get("busy")))
     detail = msg.get("detail")
-    return _sentence(detail) if isinstance(detail, str) and detail.strip() else COMMAND_DEFAULT
+    return sentence(detail) if isinstance(detail, str) and detail.strip() else COMMAND_DEFAULT
 
 
 def checked_percent(dl):
@@ -524,6 +604,7 @@ def status(rec, dl=None):
     Progress is None unless downloading, then a fraction, or -1 when the
     size isn't known yet."""
     st = state_of(rec, dl)
+    ready = "Installed" if is_addon(rec) else "Ready to play"
     if st == "downloading":
         frac, text = progress(dl)
         detail = transfer_detail(dl) if dl and dl.get("state") == "downloading" else None
@@ -547,13 +628,13 @@ def status(rec, dl=None):
                 detail = None
             return "dim", "Update paused.", detail, None
         if ust == "up_to_date":
-            return "ok", "Ready to play. Up to date.", None, None
+            return "ok", f"{ready}. Up to date.", None, None
         if ust == "unknown":
-            return "ok", "Ready to play.", "This server doesn't report updates.", None
+            return "ok", f"{ready}.", "This server doesn't report updates.", None
         if ust == "failed":
             err = upd.get("error") or {}
             return "bad", f"Update failed: {error_sentence(err)}", error_detail(err), None
-        return "ok", "Ready to play.", None, None
+        return "ok", f"{ready}.", None, None
     if st == "failed":
         e = error_of(rec, dl) or {}
         return "bad", error_sentence(e), error_detail(e), None
@@ -572,6 +653,8 @@ def status(rec, dl=None):
         return "dim", "Download paused", f"{saved} of {total} saved" if total else f"{saved} saved", None
     if dl and dl.get("state") == "cancelled":
         return "dim", "Download paused", None, None
+    if is_addon(rec):
+        return "dim", "Not installed. Download it to add it to its game.", None, None
     if has_save(rec):
         return "dim", "Not installed. Its save data is kept for when you download it again.", None, None
     return "dim", "Not installed. Download it to play.", None, None
@@ -598,11 +681,15 @@ def actions(rec, dl=None):
     over A on a tile, its Options menu and Game info (console.py's
     option_items and page_actions). Delete is the supervisor's remove: the
     game and its cart, not its save. Discard download deletes what a
-    stopped download kept: a Cancel keeps it, to resume."""
+    stopped download kept: a Cancel keeps it, to resume. An add-on is
+    played from inside its game, and has no save: no Play, no Clear save
+    data."""
     st = state_of(rec, dl)
+    addon = is_addon(rec)
     out = []
     if st == "installed":
-        out.append(("Play", "play"))
+        if not addon:
+            out.append(("Play", "play"))
         if is_updatable(rec):
             upd = update_info(rec)
             ust = upd.get("state")
@@ -633,7 +720,7 @@ def actions(rec, dl=None):
     if st in ("failed", "not_installed") and resumable(rec):
         out.append(("Discard download", "discard_download"))
     out.append(("Delete", "remove"))
-    if has_save(rec):
+    if has_save(rec) and not addon:
         out.append(("Clear save data", "clear_save"))
     return out
 

@@ -128,8 +128,9 @@ Item {
         shown: root.look === "launching"
     }
 
-    // The TV's modes, over Settings (under a dialog: the Keep question
-    // follows a choice, once the picker has closed).
+    // The TV's modes over Settings, or a game's add-ons over Game info
+    // (under a dialog: the Keep question follows a choice, once the picker
+    // has closed).
     Picker {
         id: picker
         anchors.fill: parent

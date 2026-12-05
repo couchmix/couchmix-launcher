@@ -1,5 +1,6 @@
 {
   "couchmix": 1,
+  "id": "couchmix.probe",
   "name": "probe",
   "version": "0.1.0",
   "exec": [

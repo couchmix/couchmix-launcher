@@ -25,7 +25,7 @@ launcher even when a game stops responding.
 - [Build and flash the console SD card image](image/README.md) (`pi5` or `rock5c`).
 - [Set up a development Pi 5](console/README.md#on-a-pi-5) or [Radxa ROCK 5C](console/README.md#on-a-radxa-rock-5c).
 - [Make a game for it](docs/DEVELOPING.md): the cart format, what a game can
-  count on, and the developer loop.
+  count on, add-ons, and the developer loop.
 - [Claim the shared Pi](CLAUDE.md#claim-the-pi-before-you-use-it) before deploying
   or running checks on it.
 

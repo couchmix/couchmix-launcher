@@ -71,7 +71,8 @@ class States(unittest.TestCase):
     def test_a_sentence_for_every_error_kind(self):
         kinds = ["offline", "host_not_found", "publisher_unavailable", "not_found", "access_denied",
                  "secure_connection_failed", "too_many_redirects", "not_a_cart", "too_large",
-                 "no_space", "interrupted", "invalid_cart"]
+                 "no_space", "interrupted", "invalid_cart", "addon_needs_game", "addon_ambiguous",
+                 "addon_id_taken", "addon_wrong_game", "identity_changed"]
         self.assertEqual(sorted(lib.ERRORS), sorted(kinds))
         self.assertEqual(lib.error_sentence("not_a_cart"), "This address is a web page, not a cartridge.")
         self.assertEqual(lib.error_sentence("something_new"), lib.ERROR_DEFAULT)
@@ -82,7 +83,7 @@ class States(unittest.TestCase):
         # The library's and the supervisor's reasons, each its own plain
         # sentence but the zip's.
         own = ["format_unsupported", "runtime_unsupported", "bad_exec", "bad_env", "bad_elf", "static_binary",
-               "bad_tree", "save_too_large", "missing_library", "jail_failed"]
+               "bad_tree", "save_too_large", "missing_library", "jail_failed", "bad_id", "bad_addon"]
         zips = ["not_a_zip", "zip_damaged", "zip_ambiguous", "zip_unsupported", "too_large", "file_too_large",
                 "manifest_damaged"]
         for kind in own + zips:
@@ -446,6 +447,119 @@ class StoreRecords(unittest.TestCase):
         for err in ("not_installed",):
             self.assertIn(err, lib.COMMAND_ERRORS)
             self.assertTrue(lib.command_error({"error": err}))
+
+
+
+def addon(state="installed", **kw):
+    """An add-on's full record, attached to Blocks (b1)."""
+    return {"id": "w1", "name": "Winter Levels", "state": state, "kind": "addon", "parent": "b1",
+            "parent_name": "Blocks", "version": "1.0.0", "size": 48_211_968, "url": "https://x.example/w.cmx.json",
+            **kw}
+
+
+class Addons(unittest.TestCase):
+    """An add-on is played from inside its game: no Play, no save data;
+    the rest as a game's."""
+
+    def labels(self, rec, dl=None):
+        return [a[0] for a in lib.actions(rec, dl)]
+
+    def test_what_makes_one(self):
+        self.assertTrue(lib.is_addon(addon()))
+        self.assertTrue(lib.is_addon({"id": "w1", "parent": "b1"}), "added to a game, before its manifest was read")
+        self.assertTrue(lib.is_addon({"id": "w1", "kind": "addon", "parent": None}), "one that couldn't attach")
+        for rec in ({"id": "b1"}, {"id": "b1", "kind": "game"}, {"id": "b1", "kind": None, "parent": None}, None):
+            self.assertFalse(lib.is_addon(rec), rec)
+
+    def test_no_play_and_no_save_data(self):
+        self.assertEqual(self.labels(addon(has_save=True, save={"state": "saved"})), ["Check for updates", "Delete"])
+        self.assertEqual(self.labels(addon(update={"state": "available", "version": "1.1.0"})), ["Update", "Delete"])
+        part = {"state": "paused", "partial": {"got": 5, "total": 10}}
+        self.assertEqual(self.labels(addon(update=part)), ["Resume update", "Discard update", "Delete"])
+        self.assertEqual(self.labels(addon(state="not_installed")), ["Download", "Delete"])
+        self.assertEqual(self.labels(addon(state="failed", error={"kind": "addon_needs_game"})), ["Retry", "Delete"])
+        self.assertEqual(self.labels(addon(state="downloading"), {"state": "downloading", "got": 1, "total": 9}),
+                         ["Pause download", "Delete"])
+        self.assertEqual(self.labels(addon(state="unplayable")), ["Delete"])
+        # A game keeps them.
+        self.assertEqual(self.labels({"id": "b1", "state": "installed", "has_save": True}),
+                         ["Play", "Check for updates", "Delete", "Clear save data"])
+
+    def test_status_says_installed_not_ready_to_play(self):
+        self.assertEqual(lib.status(addon())[:2], ("ok", "Installed."))
+        self.assertEqual(lib.status(addon(update={"state": "up_to_date"}))[1], "Installed. Up to date.")
+        self.assertEqual(lib.status(addon(update={"state": "unknown"}))[1], "Installed.")
+        self.assertEqual(lib.status(addon(state="not_installed"))[1],
+                         "Not installed. Download it to add it to its game.")
+        self.assertEqual(lib.status({"id": "b1", "state": "installed"})[1], "Ready to play.")
+
+    def test_the_line_under_its_name(self):
+        self.assertEqual(lib.addon_title(addon()), "Add-on for Blocks")
+        self.assertEqual(lib.addon_title(addon(parent=None, parent_name=None)), "Add-on")
+        self.assertEqual(lib.addon_title(addon(parent_name="  ")), "Add-on")
+
+    def test_its_row_in_its_games_list(self):
+        self.assertEqual(lib.addon_row(addon()), ("Winter Levels", "1.0.0  ·  48.2 MB  ·  Installed"))
+        self.assertEqual(lib.addon_row(addon(update={"state": "available"}))[1],
+                         "1.0.0  ·  48.2 MB  ·  Update available")
+        self.assertEqual(lib.addon_row(addon(state="downloading", version=None, size=None),
+                                       {"state": "downloading", "got": 25, "total": 100}),
+                         ("Winter Levels", "Downloading 25%"))
+        self.assertEqual(lib.addon_row(addon(state="failed", version=True))[1], "48.2 MB  ·  Download failed")
+        self.assertEqual(lib.addon_row(addon(state="unplayable"))[1], "1.0.0  ·  48.2 MB  ·  Can't be used")
+        self.assertEqual(lib.addon_row({"id": "w2", "state": "not_installed", "partial": {"got": 3}}),
+                         ("Untitled game", "Paused"))
+
+    def test_a_games_list_of_them(self):
+        a = [{"id": "w1", "name": "W"}, {"name": "no id"}, "junk", {"id": ""}]
+        self.assertEqual(lib.addons_of({"addons": a}), [{"id": "w1", "name": "W"}])
+        self.assertEqual(lib.addons_of({"addons": None}), [])
+        self.assertEqual(lib.addons_of(None), [])
+
+    def test_delete_says_what_goes(self):
+        title, body, yes = lib.remove_words(addon())
+        self.assertEqual((title, body, yes), ("Delete the add-on Winter Levels?",
+                                              "It's taken out of Blocks. You can add it again from its link.",
+                                              "Delete"))
+        self.assertEqual(lib.remove_words(addon(parent_name=None), "Blocks")[1],
+                         "It's taken out of Blocks. You can add it again from its link.")
+        self.assertEqual(lib.remove_words(addon(parent=None, parent_name=None))[1],
+                         "You can add it again from its link.")
+        plain = lib.CONFIRM["remove"][1]
+        game = {"id": "b1", "name": "Blocks"}
+        self.assertEqual(lib.remove_words(game), ("Delete Blocks?", plain, "Delete"))
+        self.assertEqual(lib.remove_words({**game, "addons": [addon()]})[1],
+                         "Its add-on, Winter Levels, is deleted too. " + plain)
+        self.assertEqual(lib.remove_words({**game, "addons": [addon(), addon(id="h1")]})[1],
+                         "Its 2 add-ons are deleted too. " + plain)
+
+    def test_why_one_didnt_download(self):
+        e = {"kind": "addon_needs_game", "retryable": True,
+             "detail": "this add-on is for com.example.blocks: install that game first"}
+        self.assertEqual(lib.status(addon(state="failed", parent=None, error=e)),
+                         ("bad", lib.ERRORS["addon_needs_game"], e["detail"], None))
+        self.assertIn("Install the game", lib.ERRORS["addon_needs_game"])
+        for kind in ("addon_ambiguous", "addon_id_taken", "addon_wrong_game", "identity_changed"):
+            self.assertEqual(lib.error_sentence({"kind": kind}), lib.ERRORS[kind])
+        # A cart refused for its id or its add-on details.
+        for reason in ("bad_id", "bad_addon"):
+            self.assertEqual(lib.error_sentence({"kind": "invalid_cart", "reason": reason}), lib.UNPLAYABLE[reason])
+            self.assertEqual(lib.unplayable_sentence({"reason": reason}), lib.UNPLAYABLE[reason])
+        # An update that turned into something else.
+        upd = {"state": "failed", "phase": "check", "error": {"kind": "identity_changed", "detail": "id changed"}}
+        self.assertEqual(lib.status(addon(update=upd))[1:3],
+                         (f"Update failed: {lib.ERRORS['identity_changed']}", "id changed"))
+        self.assertEqual(lib.status({"id": "b1", "state": "installed", "update": upd})[1],
+                         f"Update failed: {lib.ERRORS['identity_changed']}")
+
+    def test_every_download_error_the_worker_has(self):
+        """Each kind the fetch worker fails with says its own thing."""
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "console"))
+        try:
+            from library import fetch
+        except ImportError as e:
+            self.skipTest(f"the console's fetch worker doesn't import here: {e}")
+        self.assertEqual(sorted(fetch.RETRYABLE), sorted(lib.ERRORS))
 
 
 if __name__ == "__main__":

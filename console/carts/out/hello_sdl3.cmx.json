@@ -1,5 +1,6 @@
 {
   "couchmix": 1,
+  "id": "couchmix.hello-sdl3",
   "name": "hello_sdl3",
   "version": "0.1.0",
   "exec": [

@@ -12,6 +12,11 @@ one), a tmpfs /tmp, the GPU's nodes, its pads (the clones in
 /dev/couchmix-pads, as /dev/input), the Wayland and PipeWire PulseAudio
 (pulse/native) sockets, the shim, and nothing else. No capabilities, and a
 seccomp filter on top. Needs bubblewrap and python3-seccomp.
+
+Its add-ons (docs/DEVELOPING.md, "Add-ons") are read-only at
+/addons/<add-on id>: /addons is there for every game, maybe empty,
+COUCHMIX_ADDONS_DIR says where, and it's never on LD_LIBRARY_PATH: an
+add-on is data.
 """
 
 import errno
@@ -22,7 +27,7 @@ import select
 import threading
 import time
 
-from runner import wayland
+from runner import manifest as mf, wayland
 
 try:
     import seccomp
@@ -50,6 +55,9 @@ CACHE_CAP = 256 << 20
 # a game never sees a real pad or a keyboard.
 PADS_DIR = "/dev/couchmix-pads"
 APP_ID = "couchmix-game"
+# A game's add-ons: each read-only at /addons/<its id>. At most ADDONS_MAX.
+JAIL_ADDONS = "/addons"
+ADDONS_MAX = 32
 
 # Where the shim is looked for, first found wins.
 SHIM_PLACES = (
@@ -193,6 +201,26 @@ def _memfd(name, data):
     return fd
 
 
+def checked_addons(addons):
+    """A game's add-ons as Jail takes them ({"id", "root"}), each with a valid id, a root (made absolute,
+    as the game's is) and no id twice, sorted by id, at most ADDONS_MAX.
+    Anything else is the caller's mistake: ValueError."""
+    out, seen = [], set()
+    for a in addons or ():
+        if not isinstance(a, dict) or not mf.valid_id(a.get("id")):
+            raise ValueError(f"not an add-on with a valid id: {a!r:.120}")
+        root = a.get("root")
+        if not isinstance(root, str) or not root:
+            raise ValueError(f"add-on {a['id']}: it has no root")
+        if a["id"] in seen:
+            raise ValueError(f"add-on {a['id']} given twice")
+        seen.add(a["id"])
+        out.append({**a, "root": os.path.abspath(root)})
+    if len(out) > ADDONS_MAX:
+        raise ValueError(f"{len(out)} add-ons; a game gets {ADDONS_MAX} at most")
+    return sorted(out, key=lambda a: a["id"])
+
+
 def prepare_cache_dir(cache_dir):
     """Ensure cache_dir has separate mesa/ and xdg/ subdirectories."""
     mesa_dir = os.path.join(cache_dir, "mesa")
@@ -208,7 +236,10 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None):
+                 die_with_parent=True, cache_dir=None, addons=None):
+        if getattr(man, "is_addon", False):
+            raise man.not_a_game()  # an add-on is data for a game, not one to run
+        self.addons = checked_addons(addons)
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
@@ -269,6 +300,8 @@ class Jail:
             # /dev/input with inotify instead.
             "SDL_JOYSTICK_DISABLE_UDEV": "1",
             "COUCHMIX_SAVE_DIR": "/save", "COUCHMIX_SAVE_MAX": str(self.man.save_max),
+            # Its add-ons, read-only, each in a directory named by its id.
+            "COUCHMIX_ADDONS_DIR": JAIL_ADDONS,
             # The shim gives every window the game makes this app id, SDL's
             # or not (GLFW sets none): labwc's rules and the supervisor's
             # focus and close find the game's window by it.
@@ -344,6 +377,11 @@ class Jail:
             a += ["--ro-bind-try", p, p]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
               "--ro-bind", self.root, "/app"]
+        # Read-only with the rest of the jail's root (--remount-ro, below).
+        a += ["--dir", JAIL_ADDONS]
+        for addon in self.addons:
+            # -try: one gone since it was picked is missing, not in the way.
+            a += ["--ro-bind-try", addon["root"], f"{JAIL_ADDONS}/{addon['id']}"]
         if self.has_writable_save:
             a += ["--bind", self.save_dir, "/save"]
         else:

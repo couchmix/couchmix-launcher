@@ -52,6 +52,7 @@ class Starter(unittest.TestCase):
         self.assertLessEqual(set(report["needed"]), audit.RUNTIME_LIBS)
         manifest = json.loads((STARTER / "cart/manifest.json").read_text())
         self.assertEqual(manifest["exec"], ["bin/game"])
+        self.assertEqual(manifest["id"], "local.my-game")
 
     def test_the_game_says_how_to_change_it(self):
         source = (STARTER / "src/main.c").read_text()
@@ -96,7 +97,9 @@ class New(unittest.TestCase):
         self.assertEqual(json.loads((project / "couchmix-dev.json").read_text()),
                          {"name": "Space-Game", "build": "python3 build.py", "cart": "cart",
                           "watch": ["src/**/*"]})
-        self.assertEqual(json.loads((project / "cart/manifest.json").read_text())["name"], "Space Game")
+        made = json.loads((project / "cart/manifest.json").read_text())
+        self.assertEqual((made["name"], made["id"]), ("Space Game", "local.space-game"))
+        self.assertEqual(list(made)[:2], ["couchmix", "id"])
         self.assertIn("# Space Game\n", (project / "README.md").read_text())
         self.assertTrue((project / ".gitignore").is_file())
         self.assertFalse((project / "AGENTS.md").exists())
@@ -231,6 +234,22 @@ class New(unittest.TestCase):
         self.assertNotIn("cd ", r.stdout)
         self.assertEqual(json.loads((self.dir / "here/couchmix-dev.json").read_text())["name"], "here")
         self.assertTrue((self.dir / "here/AGENTS.md").is_file())
+
+    def test_the_id(self):
+        from kit import new
+        from runner import manifest
+        for name, ident in (("my-game", "local.my-game"), ("Space Game", "local.space-game"),
+                            ("Café_Racer 2", "local.cafe-racer-2"), ("--", "local.my-game")):
+            with self.subTest(name=name):
+                self.assertEqual(new.game_id(name), ident)
+        self.assertTrue(manifest.valid_id(new.game_id("x" * 300)))
+        r = self.tool("new", "game", "--id", "com.example.space")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads((self.dir / "game/cart/manifest.json").read_text())["id"], "com.example.space")
+        r = self.tool("new", "other", "--id", "Space")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--id 'Space' isn't lowercase", r.stderr)
+        self.assertFalse((self.dir / "other").exists())
 
     def test_from_the_zipapp(self):
         # What build.py --desktop leaves when the kit's own starter is

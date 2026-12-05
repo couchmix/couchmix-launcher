@@ -47,6 +47,7 @@ def receipt_limit(path):
 
 STAGED_PREFIX = ".push-"
 STAGED_SUFFIX = ".tmp"
+ADDON_NOT_YET = "add-ons can't be run as dev carts yet: add it to its game from a link instead"
 
 
 def stale_preparations(base, carts_dir=None):
@@ -420,6 +421,10 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
                 return cached
     validation = validate.validate(path, manifest_path=mpath, caps=caps, full=False)
     progress()
+    if validation["ok"] and validation["kind"] == "addon":
+        # Data for a game, with nothing to run: testing one under its game
+        # in developer mode is still to come.
+        validation = {**validation, "ok": False, "reason": "bad_addon", "detail": ADDON_NOT_YET}
     if not validation["ok"]:
         return validation, None
     home = os.path.join(base, ".installed-v1")

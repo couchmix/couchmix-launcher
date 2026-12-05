@@ -105,6 +105,17 @@ class AuditAndArtifacts(unittest.TestCase):
                     pass
             spawn.assert_not_called()
 
+    def test_an_addon_has_nothing_to_link(self):
+        # Data for a game: its bin/game is just a file, and isn't looked at.
+        tree = self.root / "addon"
+        make_tree(tree, program=b"not an ELF", manifest={
+            "couchmix": 1, "id": "com.example.levels", "addon": {"for": "com.example.game"}})
+        none = {"program": None, "machine": None, "interp": None, "needed": [], "bundled": []}
+        self.assertEqual(audit.audit_tree(tree), none)
+        cart = self.root / "levels.cmx"
+        pack.pack(str(tree), str(cart))
+        self.assertEqual(audit.audit_archive(cart), none)
+
     def test_transitive_dt_needed_and_lib_alignment(self):
         tree = self.root / "tree"
         make_tree(tree, program=elf(needed=("libengine.so.1",)))

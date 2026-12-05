@@ -110,6 +110,7 @@ def refresh(root, url, allow_private):
         meta = validate.page_meta(remote["manifest"], url)
         cover, retry = preview_cover(directory, reader, remote, previous)
         record = dict(url=url, name=meta["name"], description=meta["description"],
+                      kind=remote["kind"], addon_for=remote["addon_for"],
                       cover=cover, cover_retry=retry, cover_url=remote["cover_url"], final_url=info["final_url"],
                       base_url=info["base_url"], manifest_sha256=remote["manifest_sha256"],
                       etag=info["etag"] or info["weak_etag"],
@@ -165,9 +166,12 @@ class CatalogMetadata:
         if record:
             cover = record.get("cover")
             cover_path = self.root / urls.game_id(url) / cover if cover else None
+            # An add-on's row can say so (Browse's "Add-on"); installing
+            # one is the same add as a game's.
             data = dict(name=record["name"], description=record.get("description"),
                         cover_file=str(cover_path) if cover_path and cover_path.is_file() else None,
-                        available=True)
+                        available=True, kind="addon" if record.get("kind") == "addon" else "game",
+                        addon_for=record.get("addon_for") if record.get("kind") == "addon" else None)
         with self.lock:
             if self.closed:
                 return

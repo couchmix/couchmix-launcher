@@ -1,2 +1,2 @@
-{"couchmix": 1, "name": "hello_gl", "version": "0.1.0", "exec": ["bin/hello_gl"],
+{"couchmix": 1, "id": "couchmix.hello-gl", "name": "hello_gl", "version": "0.1.0", "exec": ["bin/hello_gl"],
 "description": "A GL ES 2 triangle."}

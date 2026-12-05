@@ -196,7 +196,8 @@ class CatalogScreen:
             status = "This catalog has no games yet."
         elif not cards:
             status = "Loading games…"
-        choice = "Game info" if entry and (entry.get("state") or self.game_rec(entry["id"])) else "Add game"
+        add = "Add add-on" if entry.get("kind") == "addon" else "Add game"  # an add-on attaches to its game
+        choice = "Game info" if entry and (entry.get("state") or self.game_rec(entry["id"])) else add
         return {
             "title": self.safe_text(rec.get("name") or "Catalog"),
             "description": self.safe_text(rec.get("description") or ""),

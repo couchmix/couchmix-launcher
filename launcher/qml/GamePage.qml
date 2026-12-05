@@ -1,8 +1,10 @@
 // Game info, laid out as Settings is. At the top, the game's cover (its tile, without the name),
-// its name, and the state it's in with the icon its tile's badge has.
+// its name (an add-on's, then the game it's for), and the state it's in
+// with the icon its tile's badge has.
 // Under that, at left, its buttons as Settings' rows, 480 px wide: what A
 // on its tile does first (Resume, Play, Play anyway, Download, Pause
-// download), then Delete and Clear save data (console.page_actions). At
+// download), then Add-ons (a game's list, over the page in the picker),
+// Delete and Clear save data (console.page_actions). At
 // right, from 720 px, the facts the record has (none it doesn't), then any
 // notes.
 import QtQuick
@@ -17,7 +19,7 @@ Fader {
     readonly property int sel: info.focus || 0
     readonly property real edge: surface.contentInset
     readonly property real side: 200 * u  // the cover
-    readonly property real below: 400 * u  // the buttons and the facts start here
+    readonly property real below: Math.max(400 * u, about.y + about.height + 24 * u)  // the buttons and the facts start here
     readonly property real rowGap: 8 * u
     readonly property real rowH: Math.min(84 * u, (floor - below - (actions.length - 1) * rowGap)
                                                   / Math.max(1, actions.length))
@@ -66,6 +68,21 @@ Fader {
             elide: Text.ElideRight
             maximumLineCount: 1
             TextMetrics { id: nameMetrics; font: gameName.font; text: gameName.text }
+        }
+
+        // An add-on's: the game it's for ("Add-on for Blocks").
+        Text {
+            objectName: "pageSubtitle"
+            width: parent.width
+            visible: text !== ""
+            textFormat: Text.PlainText
+            text: page.info.subtitle || ""
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.semibold
+            font.pixelSize: 30 * page.u
+            elide: Text.ElideRight
+            maximumLineCount: 1
         }
 
         Item {

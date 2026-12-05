@@ -103,9 +103,12 @@ def no_present_program():
 
 # ─── carts ────────────────────────────────────────────────────────────────
 
-DEFAULT_MANIFEST = {"couchmix": 1, "name": "Test Cart", "version": "1.2.3", "exec": ["bin/game"],
-                    "runtime": "couchmix-1"}
+DEFAULT_MANIFEST = {"couchmix": 1, "id": "com.example.game", "name": "Test Cart", "version": "1.2.3",
+                    "exec": ["bin/game"], "runtime": "couchmix-1"}
 NATIVE_MANIFEST = DEFAULT_MANIFEST
+# An add-on for DEFAULT_MANIFEST's game: data, no program.
+ADDON_MANIFEST = {"couchmix": 1, "id": "com.example.winter-levels", "name": "Winter Levels", "version": "1.0.0",
+                  "addon": {"for": "com.example.game"}}
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(24)
 DATE = (2026, 1, 1, 0, 0, 0)
 
@@ -335,8 +338,8 @@ def put_tree(directory, name, manifest=DEFAULT_MANIFEST, program=None, files=())
 
 def bwrap_args(argv):
     """bwrap's arguments as the fake reads them: {"env": --setenv's,
-    "binds": destination -> source (--bind, --ro-bind, --dev-bind),
-    "ro": the --ro-bind destinations, "flags": the arguments that take no
+    "binds": destination -> source (--bind, --ro-bind[-try], --dev-bind),
+    "ro": the --ro-bind[-try] destinations, "flags": the arguments that take no
     value, "cmd": what runs in the jail}. argv is bwrap's arguments, without
     its name."""
     env, binds, ro, flags, cmd, i = {}, {}, set(), [], [], 0
@@ -348,9 +351,9 @@ def bwrap_args(argv):
         n = BWRAP_ARITY.get(a, 0)
         if a == "--setenv":
             env[argv[i + 1]] = argv[i + 2]
-        elif a in ("--bind", "--ro-bind", "--dev-bind"):
+        elif a in ("--bind", "--ro-bind", "--ro-bind-try", "--dev-bind"):
             binds[argv[i + 2]] = argv[i + 1]
-            if a == "--ro-bind":
+            if a in ("--ro-bind", "--ro-bind-try"):
                 ro.add(argv[i + 2])
         elif n == 0:
             flags.append(a)

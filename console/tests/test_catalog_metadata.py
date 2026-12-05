@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from test_library_kit import DEFAULT_MANIFEST, PNG, cart_manifest_bytes
+from test_library_kit import ADDON_MANIFEST, DEFAULT_MANIFEST, PNG, cart_manifest_bytes
 from fault_server import FaultServer
 from library import catalog_metadata, urls
 
@@ -35,6 +35,23 @@ class PreviewTests(unittest.TestCase):
         catalog_metadata.refresh(self.root_cache, self.url, True)
         self.assertEqual(self.srv.requests(self.path)[-1]["if_none_match"], data["etag"])
         self.assertEqual([r["path"] for r in self.srv.requests()], [self.path, "/poster.png", self.path])
+
+    def test_an_add_on_says_so(self):
+        """An add-on's manifest previews as one ("Add-on" in Browse), and
+        a game's as a game."""
+        addon = self.srv.url("/winter.cmx.json")
+        self.srv.put("/winter.cmx.json", cart_manifest_bytes(b"levels", ADDON_MANIFEST))
+        sup = SimpleNamespace(args=SimpleNamespace(allow_private=True), broadcast=lambda _: None)
+        previews = catalog_metadata.CatalogMetadata(SimpleNamespace(root=self.root / "library", sup=sup))
+        try:
+            for url in (addon, self.url):
+                catalog_metadata.refresh(self.root_cache, url, True)
+                previews._cache(url, catalog_metadata.read_record(self.root_cache / urls.game_id(url), url), 60)
+            self.assertEqual((previews.get(addon)["kind"], previews.get(addon)["addon_for"],
+                              previews.get(addon)["name"]), ("addon", "com.example.game", "Winter Levels"))
+            self.assertEqual((previews.get(self.url)["kind"], previews.get(self.url)["addon_for"]), ("game", None))
+        finally:
+            previews.close()
 
     def test_restart_uses_cached_metadata_offline_and_bad_entry_is_independent(self):
         catalog_metadata.refresh(self.root_cache, self.url, True)

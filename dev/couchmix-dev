@@ -809,6 +809,11 @@ class Project:
     def there(self):
         return os.path.isdir(self.cart) if self.tree else os.path.isfile(self.cart)
 
+    def refuse_addon(self, hint=""):
+        """Fail when the cart is an add-on (as built so far: a build may
+        write its manifest yet)."""
+        refuse_addon(self.cart, os.path.relpath(self.cart, self.dir), hint)
+
     @contextmanager
     def build_lock(self, tick=None):
         """Serialize CLI writes to the same cart until release staging finishes."""
@@ -963,6 +968,31 @@ def pack_tree(tree, name, label=None, stored_limit=None, large_first=False, hash
             raise Fail(f"can't pack {label}: {e}") from None
         raise
     return out, d
+
+
+def addon_for(cart):
+    """The id of the game a cart (a tree, or a .cmx beside its .cmx.json)
+    is an add-on for, or None: a game, or no manifest to read yet."""
+    path = os.path.join(cart, "manifest.json") if os.path.isdir(cart) else cart + ".json"
+    manifest, _ = runner_modules()
+    try:
+        with open(path, "rb") as f:
+            obj = json.loads(f.read(manifest.MANIFEST_MAX + 1).decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if manifest.manifest_kind(obj) != manifest.ADDON:
+        return None
+    return clean_text(obj["addon"].get("for") if isinstance(obj["addon"], dict) else None, 128) or "a game"
+
+
+def refuse_addon(cart, label, hint=""):
+    """Fail when the cart is an add-on: there's no game in it to run, and a
+    dev cart can't be put inside its game yet."""
+    game = addon_for(cart)
+    if game:
+        raise Fail(f"{label} is an add-on for {game}: add-ons can't be run as dev carts yet. "
+                   f"Publish it ({COMMAND} publish, or {COMMAND} serve on your network) and add it "
+                   f"on the TV by its link{hint}")
 
 
 def find_project(start):
@@ -1500,6 +1530,7 @@ def cmd_dev(args):
     if not project:
         raise Fail(f"No {PROJECT_FILE} here or above. Open your game directory and run {COMMAND} init, "
                    f"then {COMMAND} dev. Or start a new game: {COMMAND} new my-game.")
+    project.refuse_addon()
     target = dev_target(args, project)
     target.reach()
     try:
@@ -1725,6 +1756,7 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         say(out.rstrip())
     built = f"built in {took:.2f} s, " if project.build_cmd else ""
     try:
+        project.refuse_addon()
         options = delta_pack_options(agent) if project.tree else {}
         hashes = runner_modules()[1].PackHashes() if options else None
         src, tmp = project.packed(hashes=hashes, tick=agent.poll_keys, **options)
@@ -2273,6 +2305,8 @@ def cart_audit(project, *, bundle_from=None, tick=None):
 # classes (see supervisor.resolve_memory_max and test_gpu_memory). Firmware
 # reservations vary; the running scope supplies its own exact limit.
 CHECK_BUDGETS = {board: mib << 20 for board, mib in (("2GB", 1177), ("4GB", 3020), ("8GB", 3584))}
+# What a check of an add-on can still do.
+STATIC_HINT = f"; {COMMAND} check --static checks its files"
 
 
 def record_check_memory(report, memory):
@@ -2296,6 +2330,7 @@ def record_check_memory(report, memory):
 
 
 def check_runtime(agent, project, report, board=None, *, tick=None):
+    project.refuse_addon(STATIC_HINT)
     options = delta_pack_options(agent) if project.tree else {}
     hashes = runner_modules()[1].PackHashes() if options else None
     source, temp = project.packed(hashes=hashes, tick=tick, **options)
@@ -2408,12 +2443,17 @@ def cmd_check(args):
         project = find_project(".")
         if not project:
             raise Fail(f"no {PROJECT_FILE} here or above")
+        if not args.static:
+            project.refuse_addon(STATIC_HINT)
         target = None if args.static else make_target(args, project.cfg)
         if project.build_cmd:
             ok, output, _ = project.build()
             if not ok:
                 raise Fail(output.strip())
         report["static"] = cart_audit(project)
+        game = addon_for(project.cart)
+        if game:
+            report["addon_for"] = game
         if target is not None:
             target.reach()
             agent = Agent(target)
@@ -3772,6 +3812,7 @@ def main(argv=None):
 
     s = sub.add_parser("new", parents=[here], help="start a new game from a starter")
     s.add_argument("directory", nargs="?", metavar="DIR", help="the new game's directory (default: my-game)")
+    s.add_argument("--id", help="the manifest's id, like com.example.my-game (default: local.<DIR's name>)")
     s.add_argument("--agents", action="store_true", help="write the TV playtest loop in AGENTS.md")
     s.set_defaults(fn=cmd_new)
 
@@ -3934,6 +3975,11 @@ def main(argv=None):
                        cmd_find, cmd_pair, cmd_prepare_card, cmd_use, cmd_forget):
             return args.fn(args)
         project = find_project(".")
+        # Before choosing a TV: an add-on isn't run on one.
+        if args.fn is cmd_run and project:
+            project.refuse_addon()
+        elif args.fn is cmd_push:
+            refuse_addon(args.cart, args.cart)
         target = make_target(args, project.cfg if project else {})
         return args.fn(args, target, project)
     except Fail as e:

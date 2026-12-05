@@ -79,6 +79,9 @@ def _repack(cart, output, obj):
 
 def _stage(project, output, obj, release):
     from runner import manifest, pack
+    # An add-on's game-only fields: published as they are, but ignored.
+    for warning in pack.warnings(manifest.Manifest(obj)):
+        print(f"couchmix: warning: {warning}", file=sys.stderr)
     cart = Path(project.cart)
     stem = f"{project.name}-r{release}"
     filename = stem + ".cmx"
@@ -290,7 +293,8 @@ def _carry_manifests(repo, previous, catalog, stable, output):
         if body.get("cover"):
             body["cover"] = urljoin(previous_base + rel, body["cover"])
         raw = _json(body)
-        manifest.parse_remote(raw, previous_base + rel)
+        # Published already, perhaps before "id" was required.
+        manifest.parse_remote(raw, previous_base + rel, require_id=False)
         existing.write_bytes(raw)
 
 
@@ -476,7 +480,7 @@ def _prepare(repo, project, owner, previous, remote, local, tmp):
     last = local_release
     if previous and any(asset["name"] == stable for asset in previous["assets"]):
         old = manifest.read_file(_download(repo, previous, stable, tmp))
-        last = max(last, manifest.Manifest(old).release or 0)
+        last = max(last, manifest.Manifest(old, require_id=False).release or 0)
     number = last + 1
     # One successor tag per catalog generation. Concurrent Couchmix writers
     # compete for the same release instead of promoting two different snapshots.

@@ -5,16 +5,34 @@ The supervisor runs one of these per download, in a systemd scope with a low
 CPU weight and a memory cap, and reads its stdout: one JSON object per line.
 
   {"state": "connecting"}
-  {"state": "metadata", "meta": {...}, "manifest": {...}, "size": N|null, "release": N|null, "cover": "cover.png"|null}
+  {"state": "metadata", "meta": {...}, "manifest": {...}, "size": N|null, "release": N|null, "cover": "cover.png"|null,
+   "kind": "game"|"addon", "manifest_id": "com.example.blocks", "addon_for": id|null, "parent": gid|null}
   {"state": "downloading", "got": N, "total": N|null, "rate": bytes/s}   <= ~4/s
   {"state": "verifying", "got": N, "total": N, "checked": N, "to_check": N}   <= ~4/s
   {"state": "installed", "size", "sha256", "etag", "weak_etag", "last_modified",
-   "final_url", "cart_url", "release", "cover", "redirects", "insecure", "validation"}
+   "final_url", "cart_url", "release", "cover", "redirects", "insecure", "validation",
+   "parent"}   parent: an add-on's game's gid, as metadata said (null for a game, or an update)
   {"state": "failed"|"interrupted", "error": {"kind", "retryable", "detail", ...}, "got", "total"}
   {"state": "cancelled", "got", "total"}
 
 The last line is the outcome; the exit code says the same thing (0
 installed/up_to_date/checked, 1 failed, 2 interrupted, 3 cancelled).
+
+An add-on (manifest "addon") attaches to an installed game whose manifest
+"id" is its "addon"."for". The store says which games there are in
+--context, a JSON file: {"games": [{"gid", "manifest_id", "name"}], the
+installed games; "attached": {parent gid: [{"gid", "manifest_id", "name"}]},
+the add-ons each already has; "parent": a gid or null, the game this
+record is pinned to}. The worker picks the game once the manifest is in,
+before the cart's download, and says it as metadata's "parent"; or fails:
+addon_needs_game (no such game installed; retryable, once it is),
+addon_ambiguous (more than one copy of it, and no pin), addon_id_taken
+(the game has an add-on with this id already), addon_wrong_game (pinned
+to a game this isn't an add-on for, or pinned and a game, not an add-on).
+An update (--replace) and --check-update refuse a manifest whose kind,
+"addon"."for" or "id" isn't the installed manifest.json's (an installed
+one with no id may gain one): identity_changed, and the installed version
+stays.
 
 Files:
   downloads/<id>.part            the .cmx download so far
@@ -80,9 +98,12 @@ RETRYABLE = {
     "not_found": False, "access_denied": False, "secure_connection_failed": False,
     "too_many_redirects": False, "not_a_cart": False, "too_large": False,
     "no_space": True, "interrupted": True, "invalid_cart": False,
+    "addon_needs_game": True, "addon_ambiguous": False, "addon_id_taken": False,
+    "addon_wrong_game": False, "identity_changed": False,
 }
 
-DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space"}
+DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space", "addon_ambiguous", "addon_id_taken",
+                "addon_wrong_game", "identity_changed"}
 
 SLOW_RATE = 8 * MiB
 PACE_LOOK = 0.25
@@ -476,6 +497,9 @@ class Fetch:
         self.hops = []
         self.prior_hops = []
         self.prior_insecure = False
+
+        self.context = load_context(getattr(a, "context", None))
+        self.parent = None  # an add-on's game, once resolve_parent has picked it
 
         self.updating = bool(getattr(a, "replace", False))
         self.allow_private = bool(getattr(a, "allow_private", False))
@@ -906,6 +930,7 @@ class Fetch:
             if status == "not_modified":
                 raise Fail("publisher_unavailable", "the server returned HTTP 304 for an unconditional manifest request")
 
+        self.check_identity(remote)
         cmp = mf.compare_update(
             getattr(self.a, "current_sha256", None),
             getattr(self.a, "current_release", None),
@@ -958,6 +983,76 @@ class Fetch:
         )
         return 0
 
+    def installed_manifest(self):
+        """library/<id>/manifest.json, what the update would replace, or
+        None with none there (no tree: the store only updates an installed
+        one). One there that can't be read can't vouch for the update:
+        identity_changed."""
+        if not os.path.lexists(self.manifest_file):
+            return None
+        try:
+            obj = mf.read_file(self.manifest_file, label="installed manifest.json")
+            if not isinstance(obj, dict):
+                raise mf.Refused("manifest_invalid", "it isn't a JSON object")
+            return obj
+        except OSError as e:
+            why = e.strerror or str(e)
+        except mf.Refused as r:
+            why = r.detail
+        raise Fail("identity_changed", f"the installed manifest.json can't be read ({why}), so the update "
+                                       "can't be checked against it: delete this and add it again")
+
+    def check_identity(self, remote):
+        """An update is the same game or add-on: identity_changed if not."""
+        why = mf.identity_change(self.installed_manifest(), remote["manifest"])
+        if why:
+            raise Fail("identity_changed", why)
+
+    def resolve_parent(self, remote):
+        """The installed game an add-on attaches to, from --context: (its
+        gid, None), or (None, the Fail to end with). A game has none."""
+        ctx = self.context
+        pinned = ctx.get("parent") if isinstance(ctx.get("parent"), str) else None
+        games = [g for g in ctx.get("games") or () if isinstance(g, dict) and isinstance(g.get("gid"), str)]
+        if remote["kind"] != mf.ADDON:
+            if pinned:
+                g = next((g for g in games if g["gid"] == pinned), {})
+                return None, Fail("addon_wrong_game", "this is a game, not an add-on for "
+                                  f"{_name(g, 'that game')}: Retry adds it as a game of its own")
+            return None, None
+        want = remote["addon_for"]
+        if pinned:
+            matches = [g for g in games if g["gid"] == pinned]
+            if not matches:
+                return None, Fail("addon_needs_game", f"this add-on is for {want}, which isn't installed")
+            mid = matches[0].get("manifest_id")
+            if mid is None:
+                # Installed before games had ids: an update that adds one
+                # says whether it's this add-on's game.
+                return None, Fail("addon_needs_game", f"this add-on is for {want}, and "
+                                  f"{_name(matches[0], 'that game')} doesn't say which game it is yet: "
+                                  "update it, then Retry")
+            if mid != want:
+                return None, Fail("addon_wrong_game",
+                                  f"this add-on is for {want}, not for {_name(matches[0], 'that game')}")
+        else:
+            matches = [g for g in games if g.get("manifest_id") == want]
+            if not matches:
+                old = any(g.get("manifest_id") is None for g in games)
+                return None, Fail("addon_needs_game", f"this add-on is for {want}: install that game first"
+                                  + (" (one installed before games had ids needs an update)" if old else ""))
+            if len(matches) > 1:
+                return None, Fail("addon_ambiguous", f"more than one copy of {_name(matches[0], want)} is "
+                                  "installed: delete the extra copy, then Retry")
+        parent = matches[0]
+        attached = ctx.get("attached") if isinstance(ctx.get("attached"), dict) else {}
+        for other in attached.get(parent["gid"]) or ():
+            if (isinstance(other, dict) and other.get("manifest_id") == remote["id"]
+                    and other.get("gid") != self.a.id):
+                return None, Fail("addon_id_taken", f"{_name(parent, want)} already has "
+                                  f"{_name(other, remote['id'])}, an add-on with the id {remote['id']}")
+        return parent["gid"], None
+
     def _apply_remote_manifest(self, remote, info):
         self.manifest_obj = remote["manifest"]
         self.manifest_sha256 = remote["manifest_sha256"]
@@ -993,12 +1088,19 @@ class Fetch:
         if status == "not_modified":
             if cond and info["final_url"] == cond_for_url and info["base_url"] == sc.get("manifest_base_url"):
                 orig_is_http = urllib.parse.urlsplit(self.url).scheme.lower() == "http"
-                remote = mf.parse_remote(
-                    sc["manifest"],
-                    base_url=sc["manifest_base_url"],
-                    allow_http=orig_is_http,
-                    max_cart_bytes=self.max_bytes,
-                )
+                try:
+                    remote = mf.parse_remote(
+                        sc["manifest"],
+                        base_url=sc["manifest_base_url"],
+                        allow_http=orig_is_http,
+                        max_cart_bytes=self.max_bytes,
+                    )
+                except mf.Refused as r:
+                    # Kept from before today's rules (an "id" now required),
+                    # and the publisher's copy is the same.
+                    res = {"ok": False, "reason": r.reason, "detail": r.detail, "manifest": sc["manifest"],
+                           "meta": validate.page_meta(sc["manifest"], self.url)}
+                    raise Fail("invalid_cart", r.detail, reason=r.reason, validation=res) from None
                 info = {
                     "etag": sc.get("manifest_etag"),
                     "weak_etag": sc.get("manifest_weak_etag"),
@@ -1016,6 +1118,7 @@ class Fetch:
                                keep_part=True)
 
         if self.updating:
+            self.check_identity(remote)
             cmp = mf.compare_update(
                 getattr(self.a, "current_sha256", None),
                 getattr(self.a, "current_release", None),
@@ -1046,6 +1149,14 @@ class Fetch:
                 return None
 
         self._apply_remote_manifest(remote, info)
+        # An add-on's game, picked before its cart is fetched. An update's
+        # was picked at its install, and check_identity keeps it the same.
+        refused = None
+        if not self.updating:
+            self.parent, refused = self.resolve_parent(remote)
+        elif remote["kind"] == mf.ADDON:
+            pinned = self.context.get("parent")
+            self.parent = pinned if isinstance(pinned, str) and pinned else None
 
         # Fetch optional cover and notify supervisor of metadata right away
         self.cover_name, self.cover_note = self._fetch_cover(self.cover_url, self.cover_note)
@@ -1062,7 +1173,13 @@ class Fetch:
                 size=self.expected_size,
                 release=self.release,
                 cover=self.cover_name,
+                kind=remote["kind"],
+                manifest_id=remote["id"],
+                addon_for=remote["addon_for"],
+                parent=self.parent,
             )
+        if refused is not None:
+            raise refused
 
         if have and sc:
             if (sc.get("cart_url") == self.target_url
@@ -1391,6 +1508,7 @@ class Fetch:
             "redirects": list(self.manifest_hops) + list(self.hops),
             "insecure": self.insecure(),
             "installed_at": time.time(),
+            "parent": self.parent,
             "validation": res,
         }
 
@@ -1508,7 +1626,7 @@ class Fetch:
                release=self.release,
                cover=self.cover_name,
                redirects=list(self.manifest_hops) + list(self.hops),
-               insecure=self.insecure(), validation=res)
+               insecure=self.insecure(), validation=res, parent=self.parent)
         return 0
 
     def install(self, res, size, sha, base, to_check):
@@ -1532,7 +1650,9 @@ class Fetch:
             self.check_progress(base + (done * size // total if total else size), to_check)
 
         try:
-            validate.extract(self.part, self.root_part, manifest_obj=self.manifest_obj, progress=unpacking)
+            # An add-on's files are data: none of them executable.
+            validate.extract(self.part, self.root_part, manifest_obj=self.manifest_obj, progress=unpacking,
+                             data_only=mf.manifest_kind(self.manifest_obj) == mf.ADDON)
         except validate.Refused as r:
             raise Fail("invalid_cart", r.detail, reason=r.reason,
                        validation={**res, "ok": False, "reason": r.reason, "detail": r.detail}) from None
@@ -1554,6 +1674,27 @@ class Fetch:
                 for u in [self.url, self.target_url, *self.manifest_hops, *self.prior_hops, *self.hops]
             )
         )
+
+
+def load_context(path):
+    """--context's JSON (resolve_parent), or {} for none or a bad one."""
+    if not path:
+        return {}
+    try:
+        with open(path, "rb") as f:
+            ctx = json.loads(f.read())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return ctx if isinstance(ctx, dict) else {}
+
+
+def _name(entry, default):
+    """A context entry's name for a detail, else its id, else default."""
+    for k in ("name", "manifest_id"):
+        v = entry.get(k) if isinstance(entry, dict) else None
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:100]
+    return default
 
 
 def _parse_caps(raw):
@@ -1593,6 +1734,8 @@ def main():
     p.add_argument("--current-last-modified", default=None)
     p.add_argument("--current-release", type=int, default=None)
     p.add_argument("--current-final-url", default=None)
+    p.add_argument("--context", default=None,
+                   help="a JSON file: the installed games an add-on may attach to (resolve_parent)")
     a = p.parse_args()
     if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
         p.error("--url must be normalized and --id must be its id")

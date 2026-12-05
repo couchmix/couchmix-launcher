@@ -242,7 +242,9 @@ class CatalogStore:
                 rec = self.library.games.get(gid)
                 if rec:
                     meta = {"name": rec["name"], "description": rec.get("description"),
-                            "state": rec["state"], "cover_file": self.library.cover_file(rec)}
+                            "state": rec["state"], "cover_file": self.library.cover_file(rec),
+                            "kind": "addon" if rec.get("kind") == "addon" else "game",
+                            "addon_for": (rec.get("validation") or {}).get("addon_for")}
                 else:
                     meta = self.metadata.get(url)
                 rows.append({**entry, "id": gid, **meta})

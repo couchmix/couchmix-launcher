@@ -35,7 +35,7 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import (DEFAULT_MANIFEST, PNG, CONSOLE, MiB, big_zip, bomb_cart, cart,
+from test_library_kit import (ADDON_MANIFEST, DEFAULT_MANIFEST, PNG, CONSOLE, MiB, big_zip, bomb_cart, cart,
                               cart_manifest_bytes, elf)
 
 from fault_server import FaultServer
@@ -1733,6 +1733,218 @@ socket.socket.connect = fake_connect
         inst3 = self.installed()
         self.assertEqual(inst3["cart_url"], abs_cart_url)
         self.assertEqual(inst3["final_url"], self.srv.url("/blob/abs-idx?sig=abs"))
+
+
+class Addons(FetchBase):
+    """An add-on's game, picked from the store's --context once the
+    manifest is in and before the cart is fetched; its files unpacked as
+    data; and an update that would make a game or add-on something else
+    refused (identity_changed), with the installed one kept."""
+
+    GAME_ID = DEFAULT_MANIFEST["id"]
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.levels = cart(program=False, files=[("levels/", b""), ("levels/1.dat", b"ice", 0o100755),
+                                                ("readme.txt", b"twenty levels")])
+        cls.put_cart("/winter.cmx", cls.levels, ADDON_MANIFEST)
+
+    def setUp(self):
+        super().setUp()
+        self.put_cart("/winter.cmx", self.levels, ADDON_MANIFEST)
+        self.put_cart("/game.cmx", self.small)
+
+    def context(self, games=(), attached=None, parent=None):
+        path = os.path.join(self.tmp, "context.json")
+        with open(path, "w") as f:
+            json.dump({"games": [{"gid": g, "manifest_id": i, "name": n} for g, i, n in games],
+                       "attached": attached or {}, "parent": parent}, f)
+        return ("--context", path)
+
+    def run_addon(self, *ctx, path="/winter.cmx.json"):
+        return self.run_worker(self.srv.url(path), extra=self.context(*ctx) if ctx else ())
+
+    def metadata(self, r):
+        [m] = [ln for ln in r.lines if ln["state"] == "metadata"]
+        return m
+
+    def assertRefused(self, r, kind):
+        self.assertFailed(r, kind)
+        self.assertEqual(self.srv.requests("/winter.cmx"), [], "decided before the cart's download")
+
+    def test_attaches_to_its_installed_game(self):
+        r = self.run_addon([("g1", self.GAME_ID, "Blocks"), ("g2", "com.example.other", "Other")])
+        self.assertInstalled(r, self.levels)
+        m = self.metadata(r)
+        self.assertEqual((m["kind"], m["manifest_id"], m["addon_for"], m["parent"]),
+                         ("addon", ADDON_MANIFEST["id"], self.GAME_ID, "g1"))
+        self.assertEqual(r.last["parent"], "g1")
+        self.assertEqual(self.installed()["parent"], "g1")
+        v = self.installed()["validation"]
+        self.assertEqual((v["kind"], v["id"], v["addon_for"], v["program"]),
+                         ("addon", ADDON_MANIFEST["id"], self.GAME_ID, None))
+        # Data: nothing in it can be run, whatever its zip said.
+        for rel, want in (("levels/1.dat", 0o644), ("readme.txt", 0o644), ("levels", 0o755)):
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root(), rel)).st_mode), want, rel)
+
+    def test_needs_its_game(self):
+        for ctx in ((), ([("g2", "com.example.other", "Other")],)):
+            self.srv.clear()
+            self.put_cart("/winter.cmx", self.levels, ADDON_MANIFEST)
+            r = self.run_addon(*ctx)
+            self.assertRefused(r, "addon_needs_game")
+            self.assertTrue(r.error["retryable"], "Retry, once the game is installed")
+            self.assertIn(self.GAME_ID, r.error["detail"])
+            m = self.metadata(r)
+            self.assertEqual((m["kind"], m["parent"], m["meta"]["name"]), ("addon", None, "Winter Levels"))
+
+    def test_more_than_one_copy_of_its_game(self):
+        games = [("g1", self.GAME_ID, "Blocks"), ("g2", self.GAME_ID, "Blocks")]
+        r = self.run_addon(games)
+        self.assertRefused(r, "addon_ambiguous")
+        self.assertIn("more than one copy of Blocks", r.error["detail"])
+        # Added from one of them: that one.
+        r = self.run_addon(games, None, "g2")
+        self.assertInstalled(r, self.levels)
+        self.assertEqual(self.metadata(r)["parent"], "g2")
+
+    def test_its_id_taken_on_that_game(self):
+        games = [("g1", self.GAME_ID, "Blocks")]
+        taken = {"g1": [{"gid": "w0", "manifest_id": ADDON_MANIFEST["id"], "name": "Old Winter"}]}
+        r = self.run_addon(games, taken)
+        self.assertRefused(r, "addon_id_taken")
+        self.assertIn("Old Winter", r.error["detail"])
+        # Another game's, or another id, is no matter.
+        r = self.run_addon(games, {"g9": taken["g1"], "g1": [{"gid": "w1", "manifest_id": "com.example.x"}]})
+        self.assertInstalled(r, self.levels)
+
+    def test_pinned_to_the_wrong_game(self):
+        r = self.run_addon([("g1", "com.example.other", "Other")], None, "g1")
+        self.assertRefused(r, "addon_wrong_game")
+        self.assertIn("not for Other", r.error["detail"])
+        # A game's link given as an add-on: a game, not added as one.
+        r = self.run_addon([("g1", self.GAME_ID, "Blocks")], None, "g1", path="/game.cmx.json")
+        self.assertFailed(r, "addon_wrong_game")
+        self.assertEqual(self.srv.requests("/game.cmx"), [])
+        self.assertEqual(self.metadata(r)["kind"], "game")
+        # Its pinned game gone: needs it.
+        r = self.run_addon([], None, "g1")
+        self.assertRefused(r, "addon_needs_game")
+        # Pinned to a game from before ids: it's there, and an update is
+        # what it needs.
+        r = self.run_addon([("g1", None, "Blocks")], None, "g1")
+        self.assertRefused(r, "addon_needs_game")
+        self.assertIn("Blocks doesn't say which game it is yet: update it", r.error["detail"])
+        r = self.run_addon([("g1", None, "Blocks")])
+        self.assertRefused(r, "addon_needs_game")
+        self.assertIn("needs an update", r.error["detail"])
+
+    def test_a_game_needs_no_context(self):
+        r = self.run_worker(self.srv.url("/game.cmx.json"))
+        self.assertInstalled(r, self.small)
+        m = self.metadata(r)
+        self.assertEqual((m["kind"], m["manifest_id"], m["addon_for"], m["parent"]),
+                         ("game", self.GAME_ID, None, None))
+        self.assertIsNone(r.last["parent"])
+
+    def updates(self, first, then, first_manifest=DEFAULT_MANIFEST):
+        """Install first (cart bytes) from /id.cmx.json, serve then
+        (a manifest) there, and run a --check-update and a --replace."""
+        self.put_cart("/id.cmx", first, first_manifest, release=1)
+        ctx = self.context([("g1", self.GAME_ID, "Blocks")])
+        r = self.run_worker(self.srv.url("/id.cmx.json"), extra=ctx)
+        self.assertInstalled(r, first)
+        v2 = cart(program=False, files=[("levels/2.dat", b"v2")]) if then.get("addon") else \
+            cart(files=[("payload/v2.txt", b"v2")])
+        self.put_cart("/id.cmx", v2, then, release=2)
+        cur = ("--current-sha256", r.last["sha256"], "--current-manifest-sha256", r.last["manifest_sha256"],
+               "--current-release", "1")
+        check = self.run_worker(self.srv.url("/id.cmx.json"), extra=("--check-update", *cur))
+        update = self.run_worker(self.srv.url("/id.cmx.json"), extra=("--replace", *cur, *ctx))
+        return r, check, update
+
+    def assertKept(self, r, first, *results):
+        for x in results:
+            self.assertEqual((x.state, x.kind, x.error["retryable"]), ("failed", "identity_changed", False), x)
+        self.assertEqual(self.installed()["sha256"], r.last["sha256"])
+        self.assertTree(first)
+
+    def test_an_update_keeps_what_it_is(self):
+        def again():
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            self.setUp()
+
+        for then in ({**DEFAULT_MANIFEST, "id": "com.example.another"},
+                     {**ADDON_MANIFEST, "id": self.GAME_ID}):
+            with self.subTest(then=then):
+                again()
+                r, check, update = self.updates(self.small, then)
+                self.assertKept(r, self.small, check, update)
+                self.assertTrue(check.error["detail"].startswith("the update"), check.error)
+        # An add-on can't move to another game.
+        again()
+        r, check, update = self.updates(self.levels, {**ADDON_MANIFEST, "addon": {"for": "com.example.other"}},
+                                        ADDON_MANIFEST)
+        self.assertKept(r, self.levels, check, update)
+        self.assertIn("com.example.other", update.error["detail"])
+
+    def test_an_unreadable_installed_manifest_cant_vouch_for_an_update(self):
+        r, check, update = self.updates(self.small, {**DEFAULT_MANIFEST, "name": "v2"})
+        self.assertEqual(update.state, "installed", update)
+        with open(os.path.join(self.game_dir(), "manifest.json"), "w") as f:
+            f.write('{"couchmix": 1, "exe')  # cut short
+        last = update.last
+        self.put_cart("/id.cmx", cart(program=False, files=[("levels/3.dat", b"v3")]), ADDON_MANIFEST, release=3)
+        cur = ("--current-sha256", last["sha256"], "--current-manifest-sha256", last["manifest_sha256"],
+               "--current-release", "2")
+        for extra in (("--check-update", *cur), ("--replace", *cur)):
+            x = self.run_worker(self.srv.url("/id.cmx.json"), extra=extra)
+            self.assertEqual((x.state, x.kind), ("failed", "identity_changed"), x)
+            self.assertIn("can't be read", x.error["detail"])
+        self.assertEqual(self.installed()["sha256"], last["sha256"])
+
+    def test_an_id_may_come_with_an_update(self):
+        # Installed before "id" was required: the update may give it one.
+        r, check, update = self.updates(self.small, {**DEFAULT_MANIFEST, "name": "v2"})
+        self.assertEqual(update.state, "installed", update)
+        old = {k: v for k, v in DEFAULT_MANIFEST.items() if k != "id"}
+        with open(os.path.join(self.game_dir(), "manifest.json"), "w") as f:
+            json.dump(old, f)
+        self.put_cart("/id.cmx", cart(files=[("payload/v3.txt", b"v3")]), {**DEFAULT_MANIFEST, "name": "v3"},
+                      release=3)
+        last = update.last
+        u3 = self.run_worker(self.srv.url("/id.cmx.json"), extra=(
+            "--replace", "--current-sha256", last["sha256"], "--current-manifest-sha256", last["manifest_sha256"],
+            "--current-release", "2"))
+        self.assertEqual(u3.state, "installed", u3)
+
+    def test_addon_update_preserves_parent_in_installed_json_and_refuses_symlink_manifest(self):
+        self.put_cart("/id.cmx", self.levels, ADDON_MANIFEST, release=1)
+        ctx = self.context([("g1", self.GAME_ID, "Blocks")], parent="g1")
+        r = self.run_worker(self.srv.url("/id.cmx.json"), extra=ctx)
+        self.assertInstalled(r, self.levels)
+        self.assertEqual(self.installed()["parent"], "g1")
+        v2 = cart(program=False, files=[("levels/2.dat", b"v2")])
+        self.put_cart("/id.cmx", v2, {**ADDON_MANIFEST, "version": "2.0.0"}, release=2)
+        cur = ("--current-sha256", r.last["sha256"], "--current-manifest-sha256", r.last["manifest_sha256"],
+               "--current-release", "1")
+        u = self.run_worker(self.srv.url("/id.cmx.json"), extra=("--replace", *cur, *ctx))
+        self.assertInstalled(u, v2)
+        self.assertEqual(self.installed()["parent"], "g1")
+        # Replacing installed manifest.json with a symlink must not be followed.
+        target = os.path.join(self.tmp, "other.json")
+        with open(target, "w") as f:
+            json.dump(ADDON_MANIFEST, f)
+        man_path = os.path.join(self.game_dir(), "manifest.json")
+        os.unlink(man_path)
+        os.symlink(target, man_path)
+        self.put_cart("/id.cmx", cart(program=False, files=[("levels/3.dat", b"v3")]),
+                      {**ADDON_MANIFEST, "version": "3.0.0"}, release=3)
+        x = self.run_worker(self.srv.url("/id.cmx.json"), extra=(
+            "--check-update", "--current-sha256", u.last["sha256"],
+            "--current-manifest-sha256", u.last["manifest_sha256"], "--current-release", "2"))
+        self.assertEqual((x.state, x.kind), ("failed", "identity_changed"), x)
 
 
 class ZzCoverage(FetchBase):

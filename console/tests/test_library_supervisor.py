@@ -32,7 +32,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from test_library_kit import (DEFAULT_MANIFEST, CONSOLE, PNG, SUPERVISOR, MiB, Supervisor, cart,
+from test_library_kit import (ADDON_MANIFEST, DEFAULT_MANIFEST, CONSOLE, PNG, SUPERVISOR, MiB, Supervisor, cart,
                               cart_manifest_bytes, countcart, countcart_count, fake_pids, fake_runner,
                               fake_starts, fake_wlrctl, fake_wlrctl_calls, jail_works, patch_declared_size,
                               put_cart, put_tree, set_fake_mode)
@@ -588,6 +588,142 @@ class Add(Base):
         self.assertTrue(self.c.call("carts_changed")["ok"])
         self.assertIsNotNone(other.wait_event("carts_changed", m, timeout=5))
         other.close()
+
+
+class Addons(Base):
+    """An add-on end to end: added by its link, attached to its installed
+    game before its cart is fetched, on that game's page and not in the
+    grid, read-only at /addons/<id> in the game's jail; never launched
+    itself, and gone with its game."""
+
+    LEVELS = cart(program=False, files=[("levels/1.dat", b"ice")])
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.put_cart("/winter.cmx", cls.LEVELS, ADDON_MANIFEST)
+        cls.put_cart("/slow-winter.cmx", big(1 * MiB, seed=b"winter"),
+                     {**ADDON_MANIFEST, "id": "com.example.slow-winter"})
+        cls.put_cart("/hard.cmx", cart(program=False, files=[("rules.txt", b"hard")]),
+                     {**ADDON_MANIFEST, "id": "alice.hard-mode", "name": "Hard Mode"})
+
+    def installed_pair(self):
+        game = self.install("/game.cmx")
+        addon = self.install("/winter.cmx")
+        return game, addon
+
+    def test_it_reaches_its_game(self):
+        game, addon = self.installed_pair()
+        hard = self.install("/hard.cmx")
+        self.assertEqual([g["id"] for g in self.c.call("library")["games"]], [game])
+        page = self.game(game)
+        self.assertEqual(sorted(a["id"] for a in page["addons"]), sorted([addon, hard]))
+        a = self.game(addon)
+        self.assertEqual((a["kind"], a["parent"], a["manifest_id"]), ("addon", game, ADDON_MANIFEST["id"]))
+        # Not a game to launch.
+        m = self.c.mark()
+        r = self.c.call("launch", game=addon)
+        self.assertEqual((r["ok"], r["reason"]), (False, "bad_addon"), r)
+        self.assertIsNotNone(self.c.wait_event("rejected", m, game=addon))
+        self.assertEqual(self.starts(), [])
+        # Its game gets it.
+        self.launch_and_quit(game, run_for=0.3)
+        [a] = self.starts()
+        self.assertEqual(a["binds"]["/addons/com.example.winter-levels"], self.sup.cart_path(addon))
+        self.assertEqual(a["binds"]["/addons/alice.hard-mode"], self.sup.cart_path(hard))
+        self.assertTrue({"/addons/com.example.winter-levels", "/addons/alice.hard-mode"} <= a["ro"])
+        self.assertEqual(a["env"]["COUCHMIX_ADDONS_DIR"], "/addons")
+        self.assertNotIn("/addons", a["env"]["LD_LIBRARY_PATH"])
+        launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+        self.assertEqual(launch["addons"], ["alice.hard-mode", "com.example.winter-levels"])
+        # No play of its own.
+        self.assertEqual(self.game(addon)["play_count"], 0)
+
+    def test_one_that_isnt_right_is_skipped(self):
+        game, addon = self.installed_pair()
+        with open(os.path.join(self.sup.dirs["library"], addon, "manifest.json"), "w") as f:
+            json.dump({**ADDON_MANIFEST, "addon": {"for": "com.example.other"}}, f)
+        self.launch_and_quit(game, run_for=0.3)
+        [a] = self.starts()
+        self.assertFalse([d for d in a["binds"] if d.startswith("/addons")])
+        skipped = [e for e in self.sup.events() if e["kind"] == "addon_skipped"]
+        self.assertEqual([(e["game"], e["addon"], e["reason"]) for e in skipped], [(game, addon, "bad_addon")])
+        # Also skipped when installed.json doesn't match the record's checksum.
+        hard = self.install("/hard.cmx")
+        inst_path = os.path.join(self.sup.dirs["library"], hard, "installed.json")
+        with open(inst_path) as f:
+            inst = json.load(f)
+        inst["sha256"] = "0" * 64
+        with open(inst_path, "w") as f:
+            json.dump(inst, f)
+        self.launch_and_quit(game, run_for=0.3)
+        a = self.starts()[-1]
+        self.assertFalse([d for d in a["binds"] if d.startswith("/addons")])
+        skipped = [e for e in self.sup.events() if e["kind"] == "addon_skipped" and e["addon"] == hard]
+        self.assertEqual([(e["game"], e["addon"], e["reason"]) for e in skipped], [(game, hard, "cart_changed")])
+
+    def test_without_its_game_then_with_it(self):
+        m = self.c.mark()
+        addon = self.add("/winter.cmx")["id"]
+        ev = self.wait_download(addon, m)
+        self.assertEqual((ev["state"], ev["error"]["kind"], ev["error"]["retryable"]),
+                         ("failed", "addon_needs_game", True), ev)
+        tile = {g["id"]: g for g in self.c.call("library")["games"]}[addon]
+        self.assertEqual((tile["kind"], tile["state"], tile["name"]), ("addon", "failed", "Winter Levels"))
+        self.assertEqual(self.srv.requests("/winter.cmx"), [])
+        game = self.install("/game.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("download", id=addon)["ok"])
+        self.assertEqual(self.wait_download(addon, m)["state"], "installed")
+        self.assertEqual([g["id"] for g in self.c.call("library")["games"]], [game])
+        self.assertEqual(self.game(addon)["parent"], game)
+
+    def test_gone_with_its_game(self):
+        game, addon = self.installed_pair()
+        r = self.c.call("remove", id=game)
+        self.assertEqual((r["ok"], r["addons_removed"]), (True, [addon]))
+        self.assertEqual(self.c.call("library")["games"], [])
+        self.assertEqual(self.c.call("game", id=addon)["error"], "no_such_game")
+        self.c.call("sync")
+        self.assertFalse(os.path.exists(os.path.join(self.sup.dirs["library"], addon)))
+
+    def test_its_game_waits_for_its_download(self):
+        game = self.install("/game.cmx")
+        self.srv.always("/slow-winter.cmx", {"rate": 128 * 1024})
+        m = self.c.mark()
+        addon = self.add("/slow-winter.cmx")["id"]
+        self.assertIsNotNone(self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == addon
+                                         and e.get("state") == "downloading", m, 15))
+        r = self.c.call("launch", game=game)
+        self.assertEqual((r["ok"], r["error"]), (False, "downloading"), r)
+        self.c.call("cancel_download", id=addon)
+        self.wait_download(addon, m)
+
+    def test_an_update_cant_change_what_it_is(self):
+        self.put_cart("/ident.cmx", cart())
+        game = self.install("/ident.cmx")
+        self.put_cart("/ident.cmx", cart(files=[("payload/v2", b"2")]), {**DEFAULT_MANIFEST, "id": "com.example.x"},
+                      release=2)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("check_update", id=game)["ok"])
+        ev = self.c.wait(lambda e: e.get("event") == "update_check" and e.get("id") == game
+                         and e.get("state") != "checking", m, 20)
+        self.assertEqual((ev["state"], ev["update"]["error"]["kind"]), ("failed", "identity_changed"), ev)
+        self.assertEqual(self.game(game)["state"], "installed")
+
+    def test_a_dev_cart_add_on(self):
+        self.dev_cart("levels.cmx", self.LEVELS, ADDON_MANIFEST)
+        rejected = self.rejected_cart("levels.cmx")
+        self.assertEqual(rejected["reason"], "bad_addon")
+        self.assertIn("dev carts", rejected["detail"])
+        # And a dev cart that's a game gets an empty /addons.
+        self.dev_cart("probe.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="probe.cmx")["preparing"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.c.wait_event("state", m, 15, state="idle")
+        self.assertEqual(self.starts()[-1]["env"]["COUCHMIX_ADDONS_DIR"], "/addons")
 
 
 class Failures(Base):

@@ -22,7 +22,7 @@ import unittest
 import zipfile
 import zlib
 
-from test_library_kit import (DEFAULT_MANIFEST, EM_X86_64, MiB, PNG, SDL2, CARTS, CONSOLE, big_zip,
+from test_library_kit import (ADDON_MANIFEST, DEFAULT_MANIFEST, EM_X86_64, MiB, PNG, SDL2, CARTS, CONSOLE, big_zip,
                               bomb_cart, cart, deflate, elf, no_present_program, patch_declared_size, raw_zip,
                               console_cart, static_program, write, write_cart, x86_program)
 
@@ -659,6 +659,70 @@ class ProgramRules(Base):
         self.assertIn("lib/libx86.so", r["detail"])
 
 
+class Addons(Base):
+    """An add-on's cart: data for a game, so no program to check, and the
+    zip's and the tree's rules all the same."""
+
+    def data(self, **kw):
+        return cart(program=False, files=[("levels/", b""), ("levels/1.json", b"{}"),
+                                          ("tools/run.sh", b"#!/bin/sh\n", 0o100755),
+                                          ("bin/game", b"not an ELF", 0o100755)], **kw)
+
+    def test_accepted_with_no_program(self):
+        r = self.accepted(self.data(), manifest_data=ADDON_MANIFEST)
+        self.assertEqual((r["kind"], r["id"], r["addon_for"]),
+                         ("addon", "com.example.winter-levels", "com.example.game"))
+        self.assertEqual((r["program"], r["save_max"], r["meta"]["save_max"], r["meta"]["players"]),
+                         (None, None, None, None))
+        self.assertEqual((r["meta"]["name"], r["meta"]["notes"]), ("Winter Levels", []))
+        self.assertEqual(r["files"], 3)
+
+    def test_a_game_says_what_it_is(self):
+        r = self.accepted(cart())
+        self.assertEqual((r["kind"], r["id"], r["addon_for"]), ("game", "com.example.game", None))
+
+    def test_game_only_fields_are_ignored(self):
+        r = self.accepted(self.data(), manifest_data={**ADDON_MANIFEST, "players": 99, "runtime": "x",
+                                                       "save": {"max_bytes": -1}, "env": {"LD_X": "1"}})
+        self.assertEqual((r["save_max"], r["meta"]["players"], r["meta"]["notes"]), (None, None, []))
+
+    def test_tree_and_zip_rules_still_apply(self):
+        self.refused(cart(program=False, files=[("a/link", b"/etc", stat.S_IFLNK | 0o777)]), "bad_tree",
+                     manifest_data=ADDON_MANIFEST)
+        self.refused(cart(program=False, files=[("A.txt", b"1"), ("a.txt", b"2")]), "zip_ambiguous",
+                     manifest_data=ADDON_MANIFEST)
+        self.refused(cart(program=False, files=[("big", b"x" * 100)]), "file_too_large",
+                     manifest_data=ADDON_MANIFEST, caps={"entry_bytes": 10})
+        self.refused(cart(program=False, files=[("../x", b"")]), "bad_tree", manifest_data=ADDON_MANIFEST)
+        # Directories alone: no files, as the packer says.
+        r = self.refused(cart(program=False, files=[("levels/", b"")]), "bad_tree", manifest_data=ADDON_MANIFEST)
+        self.assertIn("no files", r["detail"])
+
+    def test_refusals(self):
+        r = self.refused(self.data(), "bad_id", manifest_data={**ADDON_MANIFEST, "id": None})
+        self.assertEqual(r["meta"]["name"], "Winter Levels")
+        self.refused(cart(), "bad_id", manifest_data=manifest(id="Blocks"))
+        self.refused(cart(), "bad_addon", manifest_data={**DEFAULT_MANIFEST, "addon": {"for": "com.example.x"}})
+        self.refused(self.data(), "bad_addon", manifest_data={**ADDON_MANIFEST, "addon": {"for": "nope"}})
+        self.assertEqual(validate.page_meta({"addon": {"for": "a.b"}}, None)["name"], "Untitled add-on")
+
+    def test_extract_makes_no_file_executable(self):
+        F, D = stat.S_IFREG, stat.S_IFDIR
+        want = {"levels": (D, 0o755), "levels/1.json": (F, 0o644), "tools": (D, 0o755),
+                "tools/run.sh": (F, 0o644), "bin": (D, 0o755), "bin/game": (F, 0o644)}
+        dest = os.path.join(self.dir, "root")
+        # Taken from the manifest...
+        validate.extract(self.path(self.data(), manifest_data=ADDON_MANIFEST), dest)
+        self.assertEqual(Extract.tree(None, dest), want)
+        shutil.rmtree(dest)
+        # ...or asked for, whatever the manifest says.
+        validate.extract(self.path(self.data()), dest, data_only=True)
+        self.assertEqual(Extract.tree(None, dest), want)
+        shutil.rmtree(dest)
+        validate.extract(self.path(self.data(), manifest_data=ADDON_MANIFEST), dest, data_only=False)
+        self.assertEqual(Extract.tree(None, dest)["tools/run.sh"], (F, 0o755))
+
+
 class RuntimeRefusal(unittest.TestCase):
     """validate.runtime_refusal: what the store judges again at a start."""
 
@@ -670,6 +734,11 @@ class RuntimeRefusal(unittest.TestCase):
         # Anything else isn't a refusal for what the console has.
         for obj in (manifest(exec=None), manifest(couchmix=None), None, [], "x"):
             self.assertIsNone(validate.runtime_refusal(obj))
+        # Installed before ids were required: still judged for its runtime.
+        self.assertEqual(validate.runtime_refusal(manifest(id=None, runtime="couchmix-2"))[0], "runtime_unsupported")
+        self.assertIsNone(validate.runtime_refusal(manifest(id=None)))
+        # An add-on has no runtime to refuse.
+        self.assertIsNone(validate.runtime_refusal({**ADDON_MANIFEST, "runtime": "couchmix-2"}))
 
 
 class Extract(Base):

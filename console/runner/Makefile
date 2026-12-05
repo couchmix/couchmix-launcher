@@ -126,7 +126,7 @@ test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test \
 tests/walls/bin/walls: tests/walls.c
 	mkdir -p tests/walls/bin
 	$(CC) $(CFLAGS) -o $@ $< $$(pkg-config --cflags --libs sdl2)
-	printf '{"couchmix": 1, "name": "Walls", "exec": ["bin/walls"]}\n' > tests/walls/manifest.json
+	printf '{"couchmix": 1, "id": "couchmix.test.walls", "name": "Walls", "exec": ["bin/walls"]}\n' > tests/walls/manifest.json
 
 walls: tests/walls/bin/walls
 
@@ -135,7 +135,7 @@ walls: tests/walls/bin/walls
 tests/toplevel/bin/toplevel: tests/toplevel.c
 	mkdir -p tests/toplevel/bin
 	$(CC) $(CFLAGS) -o $@ $< -ldl -Wl,--no-as-needed -lEGL
-	printf '{"couchmix": 1, "name": "Toplevel", "exec": ["bin/toplevel"]}\n' > tests/toplevel/manifest.json
+	printf '{"couchmix": 1, "id": "couchmix.test.toplevel", "name": "Toplevel", "exec": ["bin/toplevel"]}\n' > tests/toplevel/manifest.json
 
 toplevel: tests/toplevel/bin/toplevel
 
@@ -144,7 +144,7 @@ toplevel: tests/toplevel/bin/toplevel
 tests/density/bin/density: tests/density.c
 	mkdir -p tests/density/bin
 	$(CC) $(CFLAGS) -o $@ $< $$(pkg-config --cflags --libs sdl2)
-	printf '{"couchmix": 1, "name": "Density", "exec": ["bin/density"]}\n' > tests/density/manifest.json
+	printf '{"couchmix": 1, "id": "couchmix.test.density", "name": "Density", "exec": ["bin/density"]}\n' > tests/density/manifest.json
 
 density: tests/density/bin/density
 

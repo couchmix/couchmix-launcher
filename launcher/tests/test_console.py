@@ -865,6 +865,320 @@ class GameInfo(Base):
         self.assertEqual(c.toasts_said[-1], "Discarded the update for Alpha.")
 
 
+def addon(aid, name, state="installed", **kw):
+    """An add-on as its game's page lists it (store.py addon_summary)."""
+    return {"id": aid, "manifest_id": f"com.example.{aid}", "name": name, "version": "1.0", "size": 2_000_000,
+            "state": state, "download": None, **kw}
+
+
+BLOCKS_ADDONS = [addon("w1", "Winter Levels"), addon("h2", "Hard Mode", state="not_installed")]
+
+
+class Addons(Base):
+    """A game's add-ons: an Add-ons button on its page lists them, each with
+    a page of its own (no Play, no save data) that B leaves for the list."""
+
+    console_class = LauncherMenus
+
+    def blocks(self, addons=BLOCKS_ADDONS, **kw):
+        return {**game("a1", "Alpha"), "kind": "game", "parent": None, "addons": [dict(a) for a in addons], **kw}
+
+    def open(self, addons=BLOCKS_ADDONS, **kw):
+        c = self.connect(**kw)
+        c.open_game("a1")
+        c.on_sup({"reply_to": "game", "ok": True, "game": self.blocks(addons)})
+        return c
+
+    def labels(self):
+        return [a[0] for a in self.c.page_actions()]
+
+    def to_list(self):
+        """Game info's Add-ons, pressed."""
+        self.c.page_sel = "Add-ons"
+        self.press("confirm")
+        self.assertEqual(self.c.picker["kind"], "addons")
+
+    def addon_page(self, aid="w1", **kw):
+        """An add-on's page, as the store answers for it."""
+        a = next(x for x in BLOCKS_ADDONS if x["id"] == aid)
+        rec = {**game(aid, a["name"]), **a, "kind": "addon", "parent": "a1", "parent_name": "Alpha",
+               "addons": [], **kw}
+        self.c.on_sup({"reply_to": "game", "ok": True, "game": rec})
+
+    def test_a_game_with_add_ons_lists_them(self):
+        c = self.open()
+        self.assertEqual(self.labels(), ["Play", "Check for updates", "Add-ons", "Delete"])
+        facts = {f["label"]: f["value"] for f in c.page_view()["facts"]}
+        self.assertEqual(facts["Add-ons"], "Winter Levels, Hard Mode")
+        self.assertEqual(c.page_view()["subtitle"], "")
+        self.to_list()
+        v = c.picker_view()
+        self.assertEqual(v["title"], "Add-ons for Alpha")
+        self.assertEqual([(r["label"], r["detail"], r["focused"], r["check"]) for r in v["rows"]],
+                         [("Winter Levels", "1.0  ·  2.0 MB  ·  Installed", True, False),
+                          ("Hard Mode", "1.0  ·  2.0 MB  ·  Not installed", False, False)])
+        # Its download moves along in the list.
+        c.on_sup({"event": "download", "id": "h2", "state": "downloading", "got": 1, "total": 4, "parent": "a1"})
+        self.assertEqual(c.picker_view()["rows"][1]["detail"], "1.0  ·  2.0 MB  ·  Downloading 25%")
+        # B closes the list, on the page still.
+        self.press("back")
+        self.assertEqual((c.picker, c.screen, c.page), (None, "game", "a1"))
+
+    def test_none_no_button(self):
+        c = self.open(addons=[])
+        self.assertEqual(self.labels(), ["Play", "Check for updates", "Delete"])
+        self.assertNotIn("Add-ons", [f["label"] for f in c.page_view()["facts"]])
+
+    def test_an_add_ons_page_and_back_to_the_list(self):
+        c = self.open()
+        self.to_list()
+        self.press("down", "confirm")
+        self.assertEqual((c.screen, c.page, c.picker), ("game", "h2", None))
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "h2"})
+        v = c.page_view()
+        self.assertEqual((v["name"], v["subtitle"]), ("Hard Mode", "Add-on for Alpha"),
+                         "from the list's summary, before the store answers")
+        self.assertEqual(v["actions"], ["Download", "Delete"])
+        self.addon_page("h2")
+        v = c.page_view()
+        self.assertEqual(v["subtitle"], "Add-on for Alpha")
+        self.assertEqual([f["label"] for f in v["facts"]], ["Version", "Size", "Address"],
+                         "no playtime, players or save data")
+        self.assertEqual(c.page_status_view()["status"], "Not installed. Download it to add it to its game.")
+        self.assertEqual(c.all_key, None, "an add-on isn't a tile to come back to")
+        # B: its game's page, the list open on it.
+        self.press("back")
+        self.assertEqual((c.screen, c.page, c.picker["kind"]), ("game", "a1", "addons"))
+        self.assertEqual([r["focused"] for r in c.picker_view()["rows"]], [False, True])
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "a1"})
+        self.press("back")
+        self.assertEqual(self.labels()[c.page_index()], "Add-ons")
+        # And B again leaves the game's page.
+        self.press("back")
+        self.assertEqual(c.screen, "home")
+
+    def test_an_installed_add_on_has_no_play_or_clear_save(self):
+        c = self.open()
+        self.to_list()
+        self.press("confirm")
+        self.addon_page("w1", has_save=True, save={"state": "saved"})
+        self.assertEqual(self.labels(), ["Check for updates", "Delete"])
+        self.assertEqual(c.page_status_view()["status"], "Installed.")
+        self.press("confirm")
+        self.assertEqual(self.sup.last("check_update"), {"cmd": "check_update", "id": "w1"})
+        self.assertIsNone(c.launch_cmd)
+
+    def test_delete_an_add_on(self):
+        c = self.open()
+        self.to_list()
+        self.press("confirm")
+        self.addon_page("w1")
+        self.press("down", "confirm")
+        d = c.dialog_view()
+        self.assertEqual((d["title"], d["body"], d["focus"]),
+                         ("Delete the add-on Winter Levels?",
+                          "It's taken out of Alpha. You can add it again from its link.", "no"))
+        self.press("left", "confirm")
+        self.assertEqual(self.sup.last("remove"), {"cmd": "remove", "id": "w1"})
+        c.on_sup({"reply_to": "remove", "ok": True, "save_kept": False, "addons_removed": []})
+        self.assertEqual(c.toasts_said[-1], "Deleted Winter Levels.")
+        self.assertEqual((c.screen, c.page), ("game", "a1"), "back to its game")
+        self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["Hard Mode"], "not listed anymore")
+
+    def test_delete_the_last_one_leaves_no_list(self):
+        c = self.open(addons=BLOCKS_ADDONS[:1])
+        self.to_list()
+        self.press("confirm")
+        self.addon_page("w1")
+        c.ask_confirm("remove", "w1")
+        self.press("left", "confirm")
+        c.on_sup({"reply_to": "remove", "ok": True})
+        self.assertEqual((c.screen, c.page, c.picker, c.picker_view()), ("game", "a1", None, {}))
+        self.assertNotIn("Add-ons", self.labels())
+
+    def test_refused_while_its_game_runs(self):
+        c = self.open()
+        self.to_list()
+        self.press("confirm")
+        self.addon_page("w1")
+        c.ask_confirm("remove", "w1")
+        self.press("left", "confirm")
+        c.on_sup({"reply_to": "remove", "ok": False, "error": "running", "detail": "quit the game first"})
+        self.assertEqual(c.toasts_said[-1], lib.COMMAND_ERRORS["running"])
+        self.assertEqual((c.screen, c.page), ("game", "w1"))
+
+    def test_nothing_to_change_while_its_game_is_suspended(self):
+        c = self.connect(state="running")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.open_game("a1")
+        c.on_sup({"reply_to": "game", "ok": True, "game": self.blocks()})
+        self.assertEqual(self.labels(), ["Resume", "Add-ons"], "the list can be looked at")
+        self.to_list()
+        self.press("confirm")
+        self.addon_page("w1")
+        self.assertEqual(self.labels(), [])
+        self.assertEqual(c.page_status_view()["detail"], "Close Alpha to update or delete it.")
+        self.press("confirm")
+        self.assertEqual(self.sup.cmds().count("remove") + self.sup.cmds().count("check_update"), 0)
+        self.press("back")
+        self.assertEqual(c.page, "a1")
+
+    def test_deleting_a_game_says_its_add_ons_go_too(self):
+        c = self.open()
+        c.ask_confirm("remove", "a1")
+        self.assertEqual(c.dialog_view()["body"],
+                         "Its 2 add-ons are deleted too. " + lib.CONFIRM["remove"][1])
+        self.press("left", "confirm")
+        c.on_sup({"reply_to": "remove", "ok": True, "save_kept": True, "addons_removed": ["w1", "h2"]})
+        self.assertEqual(c.toasts_said[-1], "Deleted Alpha and its 2 add-ons. Its save data is kept.")
+        self.assertEqual(c.screen, "home")
+
+    def test_from_its_tile_the_store_says_what_goes(self):
+        """A tile's record doesn't list add-ons: Delete asks for the whole
+        record, and the question says so once it's in."""
+        c = self.connect()
+        c.row_key = ("game", "a1")
+        self.press("start")
+        self.press("down", "confirm")
+        self.assertEqual(c.confirm["cmd"], "remove")
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "a1"})
+        self.assertEqual(c.dialog_view()["body"], lib.CONFIRM["remove"][1])
+        c.on_sup({"reply_to": "game", "ok": True, "game": self.blocks(BLOCKS_ADDONS[:1])})
+        self.assertEqual(c.dialog_view()["body"],
+                         "Its add-on, Winter Levels, is deleted too. " + lib.CONFIRM["remove"][1])
+
+    def test_an_add_on_that_couldnt_find_its_game(self):
+        """A failed tile of its own: A retries; its page says what to do."""
+        err = {"kind": "addon_needs_game", "retryable": True,
+               "detail": "this add-on is for com.example.blocks: install that game first"}
+        lone = {**game("w1", "Winter Levels", state="failed", error=err), "kind": "addon", "parent": None}
+        c = self.connect(games=GAMES + [lone])
+        tile = next(t for t in c.all_tiles() if t["key"] == "game:w1")
+        self.assertEqual(tile["badge"], "Download failed")
+        c.choose(("game", "w1"))
+        self.assertEqual(self.sup.last("download"), {"cmd": "download", "id": "w1"})
+        c.open_game("w1")
+        st, v = c.page_status_view(), c.page_view()
+        self.assertEqual((st["status"], st["detail"]), (lib.ERRORS["addon_needs_game"], err["detail"]))
+        self.assertEqual((v["subtitle"], v["actions"]), ("Add-on", ["Retry", "Delete"]))
+        c.ask_confirm("remove", "w1")
+        self.assertEqual(c.dialog_view()["body"], "You can add it again from its link.")
+
+    def test_an_installed_add_on_tile_never_plays(self):
+        stray = {**game("w1", "Winter Levels"), "kind": "addon", "parent": None}
+        c = self.connect(games=GAMES + [stray])
+        c.choose(("game", "w1"))
+        self.assertIsNone(c.launch_cmd)
+        self.assertEqual((c.screen, c.page), ("game", "w1"))
+
+    def test_added_by_link_it_turns_out_to_be_an_add_on(self):
+        c = self.connect()
+        c.open_add_link()
+        c.type_text("https://x.example/winter.cmx.json", paste=True)
+        self.press("start")
+        c.on_sup({"reply_to": "add", "ok": True, "id": "w1", "duplicate": False, "started": True})
+        self.assertEqual((c.screen, c.page), ("game", "w1"))
+        self.assertEqual(c.page_view()["subtitle"], "")
+        # Its manifest is read: an add-on for Alpha, which lists it now.
+        c.on_sup({"event": "download", "id": "w1", "state": "connecting", "parent": "a1"})
+        c.on_sup({"event": "library_changed"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": [dict(g) for g in GAMES]})
+        c.on_sup({"reply_to": "game", "ok": True, "game": {
+            **game("w1", "Winter Levels", state="downloading"), "kind": "addon", "parent": "a1",
+            "parent_name": "Alpha", "addons": []}})
+        self.assertEqual((c.screen, c.page), ("game", "w1"), "still on its page")
+        self.assertEqual(c.page_view()["subtitle"], "Add-on for Alpha")
+        self.assertEqual(self.labels(), ["Pause download", "Delete"])
+        self.assertNotIn("game:w1", [t["key"] for t in c.all_tiles()])
+
+    def test_done_downloading_says_which_game_has_it(self):
+        c = self.connect()
+        c.on_sup({"event": "download", "id": "w1", "state": "downloading", "got": 1, "total": 9, "parent": "a1"})
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "w1"}, "its name, which no tile has")
+        c.on_sup({"reply_to": "game", "ok": True, "game": {
+            **game("w1", "Winter Levels", state="downloading"), "kind": "addon", "parent": "a1",
+            "parent_name": "Alpha", "addons": []}})
+        c.on_sup({"event": "download", "id": "w1", "state": "installed", "got": 9, "total": 9, "parent": "a1"})
+        self.assertEqual(c.toasts_said[-1], "Added Winter Levels to Alpha.")
+        c.on_sup({"event": "download", "id": "w1", "state": "failed", "parent": "a1",
+                  "error": {"kind": "identity_changed"}, "updating": True})
+        self.assertEqual(c.toasts_said[-1], "Winter Levels didn't update.")
+
+    def test_an_add_on_that_left_the_library(self):
+        c = self.open()
+        self.to_list()
+        self.press("confirm")
+        self.addon_page("w1")
+        c.refresh_details()
+        c.on_sup({"reply_to": "game", "ok": False, "error": "no_such_game"})
+        self.assertEqual(c.toasts_said[-1], "That add-on isn't in the library anymore.")
+        self.assertEqual((c.screen, c.page), ("game", "a1"))
+        self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["Hard Mode"],
+                         "the gone add-on is pruned before reopening the list")
+        # If the last add-on disappears while its picker is open, the picker closes cleanly.
+        c.on_sup({"reply_to": "game", "ok": True, "game": self.blocks(addons=[])})
+        self.assertIsNone(c.picker)
+        self.assertEqual(c.picker_view(), {})
+
+    def test_add_on_update_check_updates_parent_list(self):
+        c = self.open()
+        self.to_list()
+        c.on_sup({"event": "update_check", "id": "w1", "state": "available",
+                  "update": {"state": "available", "version": "2.0"}})
+        self.assertEqual(c.picker_view()["rows"][0]["detail"], "1.0  ·  2.0 MB  ·  Update available")
+
+    def test_launch_refusals_say_why(self):
+        c = self.connect()
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "bad_addon", "detail": None})
+        self.assertEqual(c.toasts_said[-1], "Alpha is an add-on, so it's played from inside its game.")
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "bad_id", "detail": None})
+        self.assertEqual(c.toasts_said[-1], "Alpha couldn't be started: its cartridge has no valid id.")
+        c.play({"cmd": "launch", "game": "a1"})
+        c.on_sup({"reply_to": "launch", "ok": False, "error": "downloading",
+                  "detail": "wait for Winter Levels to finish downloading"})
+        self.assertEqual(c.toasts_said[-1], "Wait for Winter Levels to finish downloading.")
+
+    def test_an_add_on_in_the_way_is_named(self):
+        """Not a tile, but its game's page named it: the toasts say which."""
+        c = self.open()
+        c.on_sup({"reply_to": "download", "ok": False, "error": "busy", "busy": "w1"})
+        self.assertEqual(c.toasts_said[-1], "Winter Levels is downloading. Wait for it to finish, or cancel it first.")
+        c.on_sup({"reply_to": "download", "ok": False, "error": "busy", "busy": "zz"})
+        self.assertEqual(c.toasts_said[-1], "Another game is downloading. Wait for it to finish, or cancel it first.")
+        c.on_sup({"event": "rejected", "game": "w1", "reason": "bad_addon", "detail": None})
+        self.assertEqual(c.toasts_said[-1], "Winter Levels is an add-on, so it's played from inside its game.")
+
+    def test_a_catalogs_add_ons(self):
+        """Browse: one to add says so, and one attached already (not in the
+        library list, only its catalog row knows its state) opens its page
+        instead of being added again."""
+        c = self.connect()
+        c.open_catalog("cat1")
+        self.assertEqual(self.sup.last("catalog")["id"], "cat1")
+        c.on_sup({"reply_to": "catalog", "ok": True, "offset": 0,
+                  "catalog": {"id": "cat1", "name": "Studio", "count": 2},
+                  "games": [{"id": "s9", "manifest": "https://x.example/s9.cmx.json", "name": "Spring Levels",
+                             "kind": "addon", "addon_for": "com.example.blocks", "available": True},
+                            {"id": "w1", "manifest": "https://x.example/w1.cmx.json", "name": "Winter Levels",
+                             "kind": "addon", "addon_for": "com.example.blocks", "state": "installed"}]})
+        self.assertIsNone(c.game_rec("w1"), "attached: not in the library list")
+        self.assertTrue(c.catalog_view()["confirmHint"].endswith("Add add-on"))
+        self.press("right")
+        v = c.catalog_view()
+        self.assertTrue(v["confirmHint"].endswith("Game info"))
+        self.assertEqual(v["cards"][1]["badge"], "Installed")
+        self.press("confirm")
+        self.assertEqual((c.screen, c.page), ("game", "w1"))
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "w1"})
+        self.assertIsNone(self.sup.last("add"), "not added again")
+        self.press("back")
+        self.assertEqual(c.screen, "catalog")
+        c.catalog_index = 0
+        self.press("confirm")
+        self.assertEqual(self.sup.last("add"),
+                         {"cmd": "add", "url": "https://x.example/s9.cmx.json", "kind": "game"})
+
+
 class Launching(Base):
     def test_clear_first_then_launch(self):
         c = self.connect()

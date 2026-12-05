@@ -39,7 +39,7 @@ cart, built for the console as below.
 |---|---|
 | `src/main.c` | The game: C and SDL3 |
 | `build.py` | The build: `src/` into `cart/bin/game`, or with `--desktop` into `build/desktop/` |
-| `cart/` | The cart: `manifest.json` (its name, and the program to run) and `bin/game` |
+| `cart/` | The cart: `manifest.json` (its id and name, and the program to run) and `bin/game` |
 | `.build-stamp` | Which sources `cart/bin/game` was built from |
 | `couchmix-dev.json` | For `couchmix`: the build command, the cart, and what to watch |
 
@@ -74,6 +74,9 @@ couchmix-sdl3-build:1` (or `docker rmi`) removes it.
 
 - `couchmix check --static` audits the cart the way the console will.
 - `couchmix pack cart --build -o dist/game.cmx` packs it for sharing.
+  Before you share it, give it an `id` of its own in `cart/manifest.json`
+  (it starts as `local.<directory>`): add-ons find the game by it, and it
+  can't change once players have the game.
 - [Making games for Couchmix](https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md)
   is what a game can count on: the screen, controllers, sound and saves.
   The console has SDL2 and SDL3 (with their image and TTF libraries), GLES

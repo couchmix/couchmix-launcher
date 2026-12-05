@@ -254,7 +254,7 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
     obj = manifest.loads(sidecar)
     man = manifest.Manifest(obj)
     man.check_files((name, item["size"]) for name, item in files.items())
-    if files[man.program]["mode"] != 0o755:
+    if man.program is not None and files[man.program]["mode"] != 0o755:
         raise ValueError("delta executable must have mode 0755")
     commit = obj.get("cart")
     if (not isinstance(commit, dict) or type(commit.get("size")) is not int

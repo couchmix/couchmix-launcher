@@ -100,7 +100,8 @@ class Distribution(unittest.TestCase):
         self.tree = self.root / "build/cart"
         self.cover = png_bytes()
         self.obj = {
-            "couchmix": 1, "name": "Game", "exec": ["bin/game"], "release": 1, "cover": "cover.png",
+            "couchmix": 1, "id": "com.example.game", "name": "Game", "exec": ["bin/game"], "release": 1,
+            "cover": "cover.png",
         }
         make_tree(self.tree, manifest=self.obj, files=[("cover.png", self.cover)])
         (self.root / "manifest.json").write_text(json.dumps(self.obj))
@@ -495,6 +496,42 @@ class Distribution(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 distribution.run(args, self.project, lan_grant=grant, lan_token=token)
         self.assertEqual(events[1], ("exit", events[0][1]))
+
+    def test_an_addon_publishes_like_a_game(self):
+        # Just another cart and .cmx.json: its files lose their exec bits,
+        # and what only a game means is said, and left as it is.
+        from runner import manifest
+        self.obj = {"couchmix": 1, "id": "com.example.winter", "name": "Winter", "release": 1,
+                    "cover": "cover.png", "players": 2, "addon": {"for": "com.example.game"}}
+        for m in (self.tree / "manifest.json", self.root / "manifest.json"):
+            m.write_text(json.dumps(self.obj))
+        remote = GitHub()
+        with patch.object(distribution, "_gh", remote.gh), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(distribution.run(self.publishing, self.project), 0)
+        self.assertIn('warning: "players" is only for a game; the console ignores it on an add-on',
+                      said.getvalue())
+        assets = remote.releases[remote.latest]["assets"]
+        raw = assets["game.cmx.json"]
+        parsed = manifest.parse_remote(raw, "https://github.com/example/game/releases/latest/download/game.cmx.json")
+        self.assertEqual((parsed["kind"], parsed["id"], parsed["addon_for"]),
+                         ("addon", "com.example.winter", "com.example.game"))
+        self.assertEqual(json.loads(raw)["release"], 2)
+        cart = assets[parsed["cart"]["url"].rsplit("/", 1)[1]]
+        with zipfile.ZipFile(io.BytesIO(cart)) as z:
+            self.assertEqual(z.getinfo("bin/game").external_attr >> 16 & 0o777, 0o644)
+        self.assertEqual(json.loads(assets["catalog.json"])["games"], [{"manifest": "game.cmx.json"}])
+        # Packed already: staged again through the console's validator.
+        from runner import pack
+        prepacked = str(self.root / "winter.cmx")
+        with contextlib.redirect_stderr(io.StringIO()):
+            pack.pack(str(self.tree), prepacked)
+        project = SimpleNamespace(name="winter", dir=str(self.root), cart=prepacked, tree=False)
+        staged = self.root / "staged"
+        staged.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()):
+            distribution._stage(project, staged, json.loads(Path(prepacked + ".json").read_bytes()), 3)
+        self.assertEqual(manifest.read_file(staged / "winter.cmx.json")["addon"], {"for": "com.example.game"})
 
     def test_prepacked_cart_is_restaged_deflated(self):
         from runner import pack

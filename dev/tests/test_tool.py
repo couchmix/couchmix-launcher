@@ -103,7 +103,8 @@ def make_tree(d, program=None, manifest=None, files=()):
     files, [(relative path, bytes)]."""
     os.makedirs(os.path.join(d, "bin"), exist_ok=True)
     with open(os.path.join(d, "manifest.json"), "w") as f:
-        json.dump(manifest or {"couchmix": 1, "name": "Tree Game", "exec": ["bin/game"]}, f)
+        json.dump(manifest or {"couchmix": 1, "id": "com.example.game", "name": "Tree Game",
+                               "exec": ["bin/game"]}, f)
     prog = os.path.join(d, "bin", "game")
     with open(prog, "wb") as f:
         f.write(elf() if program is None else program)
@@ -113,6 +114,10 @@ def make_tree(d, program=None, manifest=None, files=()):
         with open(os.path.join(d, rel), "wb") as f:
             f.write(data)
     return d
+
+
+ADDON = {"couchmix": 1, "id": "com.example.winter", "name": "Winter", "players": 2,
+         "addon": {"for": "com.example.game"}}
 
 
 def agent_namespace():
@@ -246,6 +251,35 @@ class Offline(unittest.TestCase):
         p = cmdev.Project(path)
         self.assertEqual(p.watch, ["cart/**/*"])
         self.assertEqual(sorted(p.scan()), ["cart/bin/game", "cart/manifest.json", "cart/payload/assets/level.txt"])
+
+    def test_an_addon_is_packed_and_checked_but_not_run(self):
+        # Data for a game: pack and check --static take it; what would run
+        # it on the TV says to publish it instead, before choosing a TV.
+        make_tree(os.path.join(self.dir, "cart"), manifest=ADDON)
+        with open(os.path.join(self.dir, "couchmix-dev.json"), "w") as f:
+            json.dump({"cart": "cart"}, f)
+        r = self.tool("pack", "cart", "-o", "out/winter.cmx")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('warning: "players" is only for a game; the console ignores it on an add-on', r.stderr)
+        self.assertIn("Winter (an add-on for com.example.game)", r.stdout)
+        r = self.tool("check", "--static", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        report = json.loads(r.stdout)
+        self.assertEqual((report["ok"], report["addon_for"], report["static"]["program"]),
+                         (True, "com.example.game", None))
+        said = "is an add-on for com.example.game: add-ons can't be run as dev carts yet"
+        r = self.tool("check", "--json")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(said, json.loads(r.stdout)["error"])
+        self.assertIn("check --static checks its files", json.loads(r.stdout)["error"])
+        for args in (("run",), ("dev",), ("push", "cart"), ("push", "out/winter.cmx"),
+                     ("run", "--console", "me@nowhere.invalid")):
+            with self.subTest(args=args):
+                r = self.tool(*args)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(said, r.stderr)
+                self.assertIn("publish", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
 
     def test_a_failed_build_says_why(self):
         scratch.make(self.dir, "123456")
@@ -925,6 +959,23 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.save(), b"saved by run 1", "the restart wrote the save first")
         self.assertEqual(self.sup.played, [b"good 1", b"good 2"])
 
+    def test_an_addon_isnt_sent(self):
+        # The build may make the cart an add-on only now: said, nothing
+        # sent, and the game that's running keeps running.
+        make_tree(os.path.join(self.dir, "cart"))
+        p = self.project("", "good", "cart")
+        a = self.agent()
+        ok, last, _ = cmdev.cycle(a, p, None)
+        self.assertTrue(ok, self.lines)
+        n = len(self.sup.cmds)
+        with open(os.path.join(self.dir, "cart", "manifest.json"), "w") as f:
+            json.dump(ADDON, f)
+        self.assertEqual(cmdev.cycle(a, p, last), (False, last, False))
+        self.assertIn("cart is an add-on for com.example.game: add-ons can't be run as dev carts yet",
+                      self.lines[-1])
+        self.assertIn("the game keeps running", self.lines[-1])
+        self.assertEqual(self.sup.cmds[n:], [])
+
     def test_no_build_and_no_cart_yet(self):
         for cart in ("g.cmx", "cart"):
             p = self.project("", "good", cart)
@@ -1060,7 +1111,7 @@ class Cycle(unittest.TestCase):
 
     def test_delta_sends_external_cover_once_and_updates_it_after_an_edit(self):
         tree = make_tree(os.path.join(self.dir, "reef"),
-                         manifest={"couchmix": 1, "exec": ["bin/game"], "cover": "art.png"},
+                         manifest={"couchmix": 1, "id": "com.example.game", "exec": ["bin/game"], "cover": "art.png"},
                          files=[("art.png", b"\x89PNG\r\n\x1a\nart")])
         src, tmp = cmdev.pack_tree(tree, "reef.cmx", stored_limit=1 << 20)
         self.addCleanup(shutil.rmtree, tmp)
@@ -1080,7 +1131,7 @@ class Cycle(unittest.TestCase):
     def test_cover_only_edits_reach_the_shelf_while_the_game_keeps_running(self):
         png = b"\x89PNG\r\n\x1a\n"
         tree = make_tree(os.path.join(self.dir, "cart"),
-                         manifest={"couchmix": 1, "exec": ["bin/game"], "cover": "art.png"},
+                         manifest={"couchmix": 1, "id": "com.example.game", "exec": ["bin/game"], "cover": "art.png"},
                          files=[("art.png", png + b"1")])
         project = self.project("", "good", "cart")
         agent = self.agent()

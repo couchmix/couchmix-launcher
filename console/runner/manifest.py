@@ -4,12 +4,27 @@ and the runner read them (docs/DEVELOPING.md, "The cart").
 A cart's metadata and execution contract live in a sibling .cmx.json file
 outside the .cmx zip archive:
 
-  {"couchmix": 1, "release": 2, "name": ..., "version": ..., "creator": ...,
-   "description": ..., "cover": "cover.png", "players": 2,
-   "exec": ["bin/game", "--fullscreen"], "env": {"GAME_DATA": "/app/assets"},
-   "runtime": "couchmix-1", "save": {"max_bytes": 67108864},
-   "native_scale": false,
+  {"couchmix": 1, "id": "com.example.blocks", "release": 2, "name": ...,
+   "version": ..., "creator": ..., "description": ..., "cover": "cover.png",
+   "players": 2, "exec": ["bin/game", "--fullscreen"],
+   "env": {"GAME_DATA": "/app/assets"}, "runtime": "couchmix-1",
+   "save": {"max_bytes": 67108864}, "native_scale": false,
    "cart": {"url": "game.cmx", "sha256": "<64 hex chars>", "size": 12345678}}
+
+An add-on (docs/DEVELOPING.md, "Add-ons") is a cart of data for a game: it
+has "addon" in place of "exec", naming its game's id, and the game sees it
+read-only under /addons. It has no program, and the game-only fields
+(runtime, env, save, players, native_scale) mean nothing on it:
+
+  {"couchmix": 1, "id": "com.example.winter-levels", "release": 1,
+   "name": "Winter Levels", "version": "1.0.0", "cover": "cover.png",
+   "addon": {"for": "com.example.blocks"},
+   "cart": {"url": "winter-levels-1.0.0.cmx", "sha256": "...", "size": 48211968}}
+
+"id" names the game or add-on, lowercase and dotted ("com.example.blocks",
+"alice.hard-mode"). It's what an add-on's "for" names and where the game
+finds it (/addons/<id>); the library still keys a cart by its link, so two
+copies of one id from different links are two games.
 
 Every cart runs offline. The library's validator checks a cart against its
 manifest at install; the supervisor checks them again at each launch.
@@ -39,6 +54,11 @@ MAX_ENV = 32
 MAX_ARG_LEN = 4096
 MANIFEST_MAX = 64 * 1024
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$")
+ID_MAX = 128
+GAME, ADDON = "game", "addon"
+# What only a game's manifest means: an add-on's are ignored (pack warns).
+GAME_ONLY = ("runtime", "env", "save", "players", "native_scale")
 
 # The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
 EM_AARCH64 = 183
@@ -165,10 +185,38 @@ def _whole(v):
     return isinstance(v, int) and not isinstance(v, bool) or isinstance(v, float) and v.is_integer()
 
 
-class Manifest:
-    """What the runner needs from a manifest, checked."""
+def id_problem(v, what='"id"'):
+    """Why v isn't a cart id, or None when it is one."""
+    if not isinstance(v, str) or not v:
+        return f"{what} isn't a name like \"com.example.blocks\""
+    if len(v) > ID_MAX:
+        return f"{what} is over {ID_MAX} characters"
+    if ID_RE.fullmatch(v) is None:
+        return (f"{what} {v[:ID_MAX]!r} isn't lowercase letters, digits and dashes in two or more "
+                "dotted parts, like \"com.example.blocks\"")
+    return None
 
-    def __init__(self, obj):
+
+def valid_id(v):
+    return id_problem(v) is None
+
+
+def manifest_kind(obj):
+    """"addon" or "game", for a manifest that has passed Manifest(); a
+    guess for any other dict (whichever of "addon" and "exec" it has)."""
+    return ADDON if isinstance(obj, dict) and obj.get("addon") is not None and obj.get("exec") is None else GAME
+
+
+class Manifest:
+    """What the runner needs from a manifest, checked: a game's (kind
+    "game", with a program) or an add-on's (kind "addon", is_addon, with
+    addon_for its game's id and no program).
+
+    require_id=False reads a manifest installed before "id" was required:
+    a missing or bad id is None then, instead of refused. Everything new
+    (a download, a pack, a dev push) is read with it required."""
+
+    def __init__(self, obj, *, require_id=True):
         fmt = obj.get("couchmix")
         if isinstance(fmt, bool) or not isinstance(fmt, (int, float)):
             raise Refused("manifest_damaged", "the manifest has no \"couchmix\" format number")
@@ -177,6 +225,49 @@ class Manifest:
         name = obj.get("name")
         self.name = name if isinstance(name, str) else None
 
+        ident = obj.get("id")
+        problem = 'the manifest has no "id" (a name like "com.example.blocks")' if ident is None \
+            else id_problem(ident)
+        if problem and require_id:
+            raise Refused("bad_id", problem)
+        self.id = None if problem else ident
+
+        addon = obj.get("addon")
+        if addon is not None and obj.get("exec") is not None:
+            raise Refused("bad_addon", "the manifest has both \"exec\" and \"addon\": "
+                                       "a cart is a game or an add-on, not both")
+        if addon is not None:
+            if not isinstance(addon, dict):
+                raise Refused("bad_addon", "\"addon\" isn't an object")
+            problem = id_problem(addon.get("for"), '"addon"."for"')
+            if problem:
+                raise Refused("bad_addon", f"{problem}: it names the id of the game the add-on is for")
+            self.kind = ADDON
+            self.addon_for = addon["for"]
+            # The game-only fields mean nothing here: not read, not refused.
+            self.ignored = [k for k in GAME_ONLY if k in obj]
+            self.runtime = None
+            self.exec = None
+            self.env = {}
+            self.save_max = None
+            self.native_scale = False
+        else:
+            self.kind = GAME
+            self.addon_for = None
+            self.ignored = []
+            self._game(obj)
+
+        release = obj.get("release")
+        if release is not None:
+            if not _whole(release) or int(release) < 1:
+                raise Refused("manifest_damaged", '"release" must be a positive whole number')
+            release = int(release)
+        self.release = release
+
+        cover = obj.get("cover")
+        self.cover = cover if isinstance(cover, str) and cover.strip() else None
+
+    def _game(self, obj):
         runtime = obj.get("runtime", NATIVE)
         if not isinstance(runtime, str):
             raise Refused("manifest_damaged", "\"runtime\" isn't a string")
@@ -229,39 +320,68 @@ class Manifest:
             raise Refused("manifest_damaged", "\"native_scale\" isn't true or false")
         self.native_scale = native
 
-        release = obj.get("release")
-        if release is not None:
-            if not _whole(release) or int(release) < 1:
-                raise Refused("manifest_damaged", '"release" must be a positive whole number')
-            release = int(release)
-        self.release = release
-
-        cover = obj.get("cover")
-        self.cover = cover if isinstance(cover, str) and cover.strip() else None
+    @property
+    def is_addon(self):
+        return self.kind == ADDON
 
     @property
     def program(self):
-        """The program's path in the tree."""
-        return self.exec[0]
+        """The program's path in the tree; None for an add-on, which has none."""
+        return None if self.is_addon else self.exec[0]
 
     def check_files(self, files):
         """The tree's (rel, size) pairs checked against the manifest: the
-        program there and not empty. Returns the bytes the files take."""
-        total = 0
+        program there and not empty, or for an add-on, some file at all (an
+        empty zip isn't a cart). Returns the bytes the files take."""
+        total = count = 0
         found = False
         for rel, size in files:
             total += size
+            count += 1
             if rel == self.program:
                 found = True
                 if not size:
                     raise Refused("bad_exec", f"the program {rel} is empty")
-        if not found:
+        if self.is_addon and not count:
+            raise Refused("bad_tree", "the add-on has no files")
+        if not self.is_addon and not found:
             raise Refused("bad_exec", f"the program {self.program} is missing")
         return total
 
+    def not_a_game(self):
+        """The Refused for running an add-on on its own."""
+        return Refused("bad_addon", f"this is an add-on for {self.addon_for}, not a game: "
+                                    "it's played from inside its game")
+
     def host_exec(self):
         """The game's command in the jail: its exec, from /app."""
+        if self.is_addon:
+            raise self.not_a_game()
         return ["/app/" + self.exec[0], *self.exec[1:]]
+
+
+def identity_change(old_obj, new_obj):
+    """Why a manifest can't replace an installed one (an update), or None:
+    a game can't become an add-on or the other way, an add-on can't change
+    its game, and an id can't change once there is one. old_obj is read as
+    installed (it may predate "id"), new_obj must have passed Manifest."""
+    if not isinstance(old_obj, dict):
+        return None
+    old_kind, new_kind = manifest_kind(old_obj), manifest_kind(new_obj)
+    if old_kind != new_kind:
+        return (f"the update turns this {'add-on' if old_kind == ADDON else 'game'} into "
+                f"{'an add-on' if new_kind == ADDON else 'a game'}")
+    if old_kind == ADDON:
+        old_addon = old_obj.get("addon")
+        new_addon = new_obj.get("addon")
+        old_for = old_addon.get("for") if isinstance(old_addon, dict) else None
+        new_for = new_addon.get("for") if isinstance(new_addon, dict) else None
+        if old_for != new_for:
+            return f"the update moves this add-on from {str(old_for)[:ID_MAX]} to {str(new_for)[:ID_MAX]}"
+    old_id = old_obj.get("id")
+    if valid_id(old_id) and old_id != new_obj.get("id"):
+        return f"the update changes the id from {old_id} to {str(new_obj.get('id'))[:ID_MAX]}"
+    return None
 
 
 # ─── the program ──────────────────────────────────────────────────────────
@@ -437,12 +557,15 @@ def manifest_sha256(obj):
     return hashlib.sha256(canonical).hexdigest()
 
 
-def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None):
+def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None, require_id=True):
     """Parse and validate a remote .cmx.json manifest.
 
     Validates all execution rules (Manifest), required cart.sha256, optional
     cart.url (defaulting to the sibling .cmx when base_url ends in .cmx.json),
     optional cart.size, and optional cover URL (non-fatal note if invalid).
+    The result says what the cart is: "kind" ("game" or "addon"), "id", and
+    "addon_for" (an add-on's game's id, else None). require_id=False is
+    Manifest's, for a manifest published before "id" was required.
     """
     from library import urls
 
@@ -450,7 +573,7 @@ def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None)
     if not isinstance(obj, dict):
         raise Refused("manifest_damaged", "manifest isn't a JSON object")
 
-    m = Manifest(obj)
+    m = Manifest(obj, require_id=require_id)
 
     cart = obj.get("cart")
     if not isinstance(cart, dict):
@@ -504,6 +627,9 @@ def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None)
         "base_url": base_url,
         "release": m.release,
         "save_max": m.save_max,
+        "kind": m.kind,
+        "id": m.id,
+        "addon_for": m.addon_for,
         "cart": {
             "url": cart_url,
             "sha256": sha,

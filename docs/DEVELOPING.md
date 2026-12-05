@@ -33,7 +33,9 @@ how to get it onto the TV while you work on it.
 A published game is a `.cmx` zip archive (stored or deflate) paired with a
 sibling `.cmx.json` manifest outside the archive, and an optional cover image
 hosted at the path or URL named in `cover`. Every engine ships the same way:
-SDL, raylib, Bevy, LÖVE, Defold, Godot, or your own.
+SDL, raylib, Bevy, LÖVE, Defold, Godot, or your own. An add-on for a game
+(more levels, say) is a cart too, with data and no program
+([Add-ons](#add-ons)).
 
 ```
 game.cmx.json      manifest, display metadata, cover URL/path, and cart checksum
@@ -47,6 +49,7 @@ game.cmx           zip of the game's tree (no manifest.json inside):
 ```json
 {
   "couchmix": 1,
+  "id": "com.example.blocks",
   "release": 2,
   "name": "Blocks",
   "version": "1.2.0",
@@ -68,8 +71,10 @@ game.cmx           zip of the game's tree (no manifest.json inside):
 | Field | Meaning |
 |---|---|
 | `couchmix` | The cart format. Always `1`. |
+| `id` | Required. The game's name for add-ons and for you, lowercase and dotted: two or more parts of letters, digits and dashes, at most 128 characters (below). |
 | `release` | Optional positive whole number for monotonic downgrade protection on updates. |
-| `exec` | The command line. Its first item is the program, a path inside the `.cmx`; at most 32 items. |
+| `exec` | The command line. Its first item is the program, a path inside the `.cmx`; at most 32 items. An add-on has `addon` instead. |
+| `addon` | Only on an add-on: `{"for": "<its game's id>"}` ([Add-ons](#add-ons)). |
 | `env` | Up to 32 variables of the game's own (below). |
 | `runtime` | `"couchmix-1"`, the default: the libraries the game can count on (below). |
 | `name`, `version`, `creator`, `description` | The game's page. Without `name`, the link's file name is used. |
@@ -81,6 +86,12 @@ game.cmx           zip of the game's tree (no manifest.json inside):
 | `cart.url` | Optional relative path or absolute URL to the `.cmx` archive (defaults to stripping `.json` from a `.cmx.json` URL). An HTTPS manifest cannot point to an HTTP cartridge. |
 | `cart.size` | Optional positive byte length checked against the server and download size. |
 
+- `id` is the game's for good: an update can't change it. Use a domain
+  you own, reversed (`com.example.blocks`), or a name that's yours
+  (`alice.blocks`). `couchmix new` writes `local.<directory>`: give the
+  game its real one before you publish it (`couchmix new --id`, or edit
+  the manifest). The console still keeps each game by its link, so two
+  links to carts with one id are two games.
 - The program must be an **ELF64 aarch64 executable, dynamically linked**
   with `/lib/ld-linux-aarch64.so.1` as its interpreter. Static binaries
   are refused, because the console sees a game's frames through the
@@ -115,6 +126,10 @@ Every game runs in the same jail (bubblewrap and a seccomp filter):
   watches it: each change that settles is synced to the card, and going
   over `save.max_bytes` (or 10,000 files) ends the game. Clear save in the
   game's options moves it aside.
+- **Its add-ons:** `/addons` (also `COUCHMIX_ADDONS_DIR`), read-only:
+  one directory for each add-on the player has added for this game, named
+  by the add-on's `id`. It's there, maybe empty, for every game
+  ([Add-ons](#add-ons)).
 - **Caches:** `/tmp` is a 256 MiB tmpfs that's emptied after every run.
   Mesa's shader cache persists between runs on its own, so don't
   duplicate it into `/save`.
@@ -276,6 +291,113 @@ swaps the new tree into place atomically, clears the old shader cache, and
 leaves `/save` untouched. If anything fails, the previous version stays
 installed and playable.
 
+An update is the same game: its `id` can't change, and a game can't become
+an add-on or the other way (`identity_changed`). A game installed before
+`id` was required keeps working; its next release needs an `id`, and may
+add one.
+
+## Add-ons
+
+An add-on is extra content for a game: levels, tracks, skins, a story
+chapter. It's a cart of data, with no program, published and added the
+same way as a game, and the game it's for sees its files when it runs.
+A game can't download anything itself (it has no network), so this is how
+it gets new content after it's installed.
+
+```json
+{
+  "couchmix": 1,
+  "id": "com.example.winter-levels",
+  "release": 1,
+  "name": "Winter Levels",
+  "version": "1.0.0",
+  "creator": "Example Studio",
+  "description": "Twenty new ice levels for Blocks.",
+  "cover": "cover.png",
+  "addon": {"for": "com.example.blocks"},
+  "cart": {
+    "url": "winter-levels-1.0.0.cmx",
+    "sha256": "<64 lowercase hex chars>",
+    "size": 48211968
+  }
+}
+```
+
+- `addon` takes the place of `exec`: a manifest with both is refused
+  (`bad_addon`). `addon.for` is the `id` of the game it's for. Other keys
+  in `addon` are ignored, for later versions of the format.
+- `id`, `release`, `name`, `version`, `creator`, `description`, `cover`
+  and `cart` mean what they do for a game. `runtime`, `env`, `save`,
+  `players` and `native_scale` are a game's: the console ignores them on
+  an add-on, and `couchmix pack` warns about them.
+- The `.cmx` is the add-on's files, checked as a game's are (no symlinks,
+  the same size limits) except that nothing in it runs: there's no program
+  to check, and its files are installed without exec bits. It needs at
+  least one file.
+- Anyone can make an add-on for any game: one names a game by its `id`,
+  and there's nothing more to it.
+
+**Making and publishing one.** Lay its files out in a directory with a
+`manifest.json`, as for a game, and `couchmix pack DIR --no-build -o
+dist/winter-levels.cmx`. A project whose cart is an add-on works with
+`couchmix pack`, `check --static`, `serve` and `publish` like a game's.
+`couchmix dev`, `run`, `push` and the runtime `check` can't run an add-on
+yet (they say so): serve or publish it, and add it on the TV by its link.
+
+**How players add one.** Like a game: **Add a game** with its link (the
+QR code, or typed), or from a catalog. The console reads the manifest
+before it downloads the cart, and finds the game it's for among the
+installed games by `id`. The add-on doesn't get a tile of its own: it
+belongs to that game, updates like one (**Check for updates**, with the
+same rules for `release` and identity: its `id` and `addon.for` can't
+change), and goes when the game is deleted. It can't be updated or
+removed while its game is playing, and the game can't be started while
+one of its add-ons is downloading. It fails to add when:
+
+- the game isn't installed (`addon_needs_game`): install it, then Retry.
+  A game installed before manifests had an `id` doesn't say which game
+  it is: an update that adds its `id` fixes that;
+- more than one copy of the game is installed, from different links
+  (`addon_ambiguous`): delete the extra copy, then Retry;
+- the game already has an add-on with the same `id` from another link
+  (`addon_id_taken`).
+
+**What the game sees.** Every game runs with a read-only `/addons`, and
+`COUCHMIX_ADDONS_DIR=/addons`:
+
+```
+/addons/com.example.winter-levels/   the add-on's .cmx, as it was packed
+```
+
+The directory names are the add-ons' ids, and that's all the console
+says about them: its manifest isn't there. Anything the game needs to
+know about an add-on (a display name, a format version) goes in the
+add-on's own files.
+Each launch checks the game's add-ons again: one whose files are damaged
+or whose manifest isn't for this game any more is left out (the game
+still starts), and a game gets at most 32. `/addons` is never on
+`LD_LIBRARY_PATH`: an add-on is data for the game to read, not code.
+
+- **Scan for add-ons; don't expect them by name.** A game only gets new
+  content this way if it already looks through `/addons` and loads what
+  it finds in a format it understands. An
+  add-on made after the game shipped, by you or anyone else, is found
+  only if the game looks for any add-on, not a list of names it knew
+  when it was built.
+- **Put a format version in the add-on's own data.** The console doesn't
+  check that an add-on suits the version of the game that's installed.
+  Give your add-on data a version of its own and have the game skip (and
+  say so) what it can't read.
+- **Being in `/addons` proves nothing about a purchase.** Anyone can make
+  or copy an add-on for any game, and the console doesn't sell or check
+  anything. Don't use an add-on's presence as a licence.
+- **Saves are the game's.** An add-on has no `/save` of its own, no
+  shader cache and no playtime. Keep what the player did with an add-on
+  in the game's `/save`, and cope when the add-on isn't there next time.
+- To try an add-on on your computer, point `COUCHMIX_ADDONS_DIR` at a
+  directory laid out the same way when you run the game there. On the
+  console, developer mode carts get an empty `/addons`.
+
 ## Publishing a catalog
 
 Publish `catalog.json` at a stable HTTP(S) URL to share an ordered list of
@@ -333,13 +455,20 @@ The game's page says why, in a sentence. The reasons:
 |---|---|
 | `bad_elf` | Not an aarch64 ELF, the wrong loader, or segments not aligned for 16 KiB pages (in the program or a `lib/*.so*`). |
 | `static_binary` | Link dynamically. |
+| `bad_id` | `id` is missing, or isn't lowercase and dotted, like `com.example.blocks`. |
 | `bad_exec` | `exec` doesn't name a file in the cart. |
+| `bad_addon` | The manifest has both `exec` and `addon`, or `addon.for` isn't an id; or an add-on was started on its own, or run as a dev cart. |
 | `bad_env` | `env` sets something the console owns. |
-| `bad_tree` | A symlink or a special file in the cart. |
+| `bad_tree` | A symlink or a special file in the cart, or an add-on with no files. |
 | `runtime_unsupported` | A `runtime` other than `couchmix-1`. |
 | `manifest_damaged` | `.cmx.json` isn't valid, exceeds 64 KiB, or has an invalid `cart.url` / `cart.sha256` / `release` / field. |
 | `hash_mismatch` | The downloaded `.cmx` byte count or SHA-256 didn't match `.cmx.json`. |
 | `rollback` | `.cmx.json` specifies a `release` older than the installed copy. |
+| `identity_changed` | An update changes the `id`, turns a game into an add-on or back, or moves an add-on to another game. The installed version stays. |
+| `addon_needs_game` | The add-on's game (`addon.for`) isn't installed. Install it and Retry. |
+| `addon_ambiguous` | More than one copy of the add-on's game is installed, from different links. |
+| `addon_id_taken` | The game already has an add-on with this `id`, from another link. |
+| `addon_wrong_game` | The link is a game's where an add-on was expected, or an add-on for another game. |
 | `missing_library` | The program needs a library neither the console nor `lib/` has. |
 | `save_too_large` | `/save` went over `save.max_bytes`. |
 | `file_too_large`, `too_large` | A file over 512 MiB (the program over 256 MiB), or a cart over 16 GiB. |

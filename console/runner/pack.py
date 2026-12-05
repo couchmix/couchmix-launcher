@@ -8,7 +8,10 @@ program (aarch64 dynamically linked ELF and any bundled lib/*.so*), packs the
 game files into OUT.cmx (without manifest.json), and writes OUT.cmx.json
 beside it with cart.url, cart.sha256, and cart.size populated. If "cover" is a
 relative path present in DIR, it is copied beside OUT.cmx.json instead of being
-packed into the zip. Standard library only.
+packed into the zip. An add-on (manifest "addon", no "exec") is data: no
+program is checked, its files are packed with no exec bits, and the game-only
+fields it sets are warned about, since the console ignores them. Standard
+library only.
 """
 
 import argparse
@@ -108,6 +111,8 @@ def _checked_tree(src, obj, manifest_path):
     m = manifest.Manifest(obj)
     files = entries(src, exclude=("manifest.json",) if manifest_path is None else ())
     m.check_files((rel, os.path.getsize(full)) for rel, full, _ in files)
+    if m.is_addon:
+        return m, files
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
         raise manifest.Refused("bad_exec", f"the program {m.exec[0]} isn't a file in the tree")
@@ -181,7 +186,7 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
     member_hashes = {}
     with zipfile.ZipFile(tmp, "w", method) as z:
         for rel, full, mode in files:
-            executable = mode & 0o111 or rel == m.exec[0]
+            executable = not m.is_addon and (mode & 0o111 or rel == m.program)
             zi = stored_info(rel, os.path.getsize(full), 0o755 if executable else 0o644)
             zi.compress_type = method
             # ZipFile.open uses the level on the entry when passed a ZipInfo.
@@ -234,7 +239,7 @@ def positive_release(value):
 
 
 def add_arguments(p):
-    p.add_argument("src", help="the tree: manifest.json (or --manifest) and the program it names")
+    p.add_argument("src", help="the tree: manifest.json (or --manifest) and the program it names (an add-on has none)")
     p.add_argument("-o", "--output", required=True, help="the .cmx to write (also writes <output>.json)")
     p.add_argument("--manifest", dest="manifest_path",
                    help="manifest JSON file to read instead of <src>/manifest.json")
@@ -242,6 +247,11 @@ def add_arguments(p):
                    help="URL to record in cart.url (default: output basename)")
     p.add_argument("--release", type=positive_release, default=None,
                    help="positive integer release number for monotonic update protection")
+
+
+def warnings(m):
+    """What the packer says about a manifest it packs anyway."""
+    return [f'"{k}" is only for a game; the console ignores it on an add-on' for k in m.ignored]
 
 
 def run(a):
@@ -254,8 +264,11 @@ def run(a):
     except (OSError, ValueError) as e:
         print(f"couchmix-pack: {e}", file=sys.stderr)
         return 1
+    for w in warnings(m):
+        print(f"couchmix-pack: warning: {w}", file=sys.stderr)
     sidecar = manifest.sidecar_path(a.output)
-    print(f"{a.output}: {m.name or os.path.basename(a.src)}, {os.path.getsize(a.output)} bytes")
+    kind = f" (an add-on for {m.addon_for})" if m.is_addon else ""
+    print(f"{a.output}: {m.name or os.path.basename(a.src)}{kind}, {os.path.getsize(a.output)} bytes")
     print(f"{sidecar}: manifest written")
     return 0
 

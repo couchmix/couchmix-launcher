@@ -25,7 +25,11 @@ Commands (client -> supervisor):
   Pass its basename as delta_plan for the missing SHA-256s, put each blob there
   under its SHA-256, then pass the basename as staged_delta. Both prepares
   require the expected combined archive and manifest SHA-256.
-  {"cmd": "launch", "game": id}        start a game from the library
+  {"cmd": "launch", "game": id}        start a game from the library (never an
+                                       add-on: bad_addon; refused "downloading"
+                                       while it or one of its add-ons downloads).
+                                       Its installed add-ons are at /addons
+                                       (game_addons)
   {"cmd": "launch", "cart": "x.cmx"}   start a dev archive from --carts.
                                        Returns {preparing: true, pid: null,
                                        prepare_within_s: 120}. State and
@@ -91,7 +95,14 @@ Commands (client -> supervisor):
                                        which makes a game's pads and says
                                        pads_ready
   {"cmd": "reset_failures", "cart": "x.cmx"} or {"game": id}
-  {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the game download
+  {"cmd": "add", "url": ..., "parent"?: id}
+                                       -> {id, duplicate}; starts the game download.
+                                       An add-on attaches to the installed game
+                                       its manifest names (store.py, "Add-ons");
+                                       parent pins it to that game, for a client
+                                       that picks one (the launcher doesn't yet).
+                                       Pinning an add-on already here that isn't
+                                       attached starts its download again
                                        or follows a catalog.json URL / org/repo
   {"cmd": "follow_catalog", "url": ...} -> {id, catalog, duplicate}; asynchronous
   {"cmd": "catalogs"}                  subscription summaries, including counts
@@ -102,11 +113,19 @@ Commands (client -> supervisor):
   {"cmd": "unfollow_catalog", "id": ...} remove the subscription and its snapshot
   {"cmd": "library"}                   every game: id, name, state, size,
                                        has_save, last_played, playtime_s,
-                                       play_count (the active profile's), the
-                                       active profile's last played first
+                                       play_count (the active profile's), kind
+                                       ("game", or "addon" for an add-on that
+                                       couldn't attach), the active profile's
+                                       last played first. Attached add-ons
+                                       aren't listed: they're on their game's page
   {"cmd": "game", "id": ...}           the full record, for the game page; the
                                        save and history at the top are the
-                                       active profile's, played has everyone's
+                                       active profile's, played has everyone's.
+                                       kind, manifest_id, parent, parent_name,
+                                       addon_for, parent_running, and a game's
+                                       addons: [{id, manifest_id, name, version,
+                                       release, state, size, update, download,
+                                       error, partial, cover_file, ...}]
   {"cmd": "download", "id": ...}       download, retry or resume
   {"cmd": "check_update", "id": ...}   check an installed game for updates
   {"cmd": "update", "id": ...}         download and apply an update in place (keeps saves)
@@ -114,7 +133,10 @@ Commands (client -> supervisor):
   {"cmd": "discard_download", "id": ...}  deletes what a stopped download kept
                                        -> {freed}; refused while it downloads
   {"cmd": "remove", "id": ...}         removes the record too; keeps the saves
-                                       (save_kept: any profile has one)
+                                       (save_kept: any profile has one). A
+                                       game's add-ons go with it (addons_removed);
+                                       an add-on, update or discard of one, is
+                                       refused ("running") while its game runs
   {"cmd": "clear_save", "id": ...}     moves the active profile's save aside,
                                        never deletes it
   {"cmd": "sync"}                      replies once every library write and
@@ -158,7 +180,8 @@ Events (supervisor -> every client):
       (its I line); its window maps with its first frame, which can be
       moments or seconds later (a big engine loading its data)
   {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
-  {"event": "download", "id", "state", "got", "total", "rate", "error", "updating"}
+  {"event": "download", "id", "state", "got", "total", "rate", "error", "updating", "parent"}
+      parent: an add-on's game, once it has one;
       state: connecting, downloading, verifying, installed, up_to_date, failed,
       cancelled or interrupted; error: {kind, retryable, detail}; ~4/s at most
   {"event": "update_check", "id", "state", "update"}
@@ -389,7 +412,7 @@ HEARTBEAT_LINE_MAX = 4096  # longer is junk: skipped as it's read (heartbeat_lin
 # A dev cart's refusals that say what kind of program it is, kept as the
 # validator gives them; any other is "malformed".
 DEV_REASONS = ("format_unsupported", "runtime_unsupported",
-               "save_too_large")
+               "save_too_large", "bad_addon")
 
 # Lines in a run's log that say why a game never started: the dynamic
 # loader's, and bwrap's own (the jail couldn't be built).
@@ -832,6 +855,7 @@ class Game:
         self.save_path = save_path
         self.cache_path = cache_path  # its shader cache, the jail's /var/cache/mesa
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
+        self.addons = []  # what's at its /addons (Supervisor.game_addons)
         self.stem = stem  # its run's files in runs/, <stem>.log and .frames
         self.started_wall = time.time()
         self.launch_id = f"{stem or 'launch'}-{time.monotonic_ns()}"
@@ -1192,7 +1216,8 @@ class Supervisor:
 
     @staticmethod
     def _read_manifest_nofollow(tree):
-        return cartmanifest.Manifest(tree_manifest(tree))
+        # An installed tree may be older than "id": it plays without one.
+        return cartmanifest.Manifest(tree_manifest(tree), require_id=False)
 
     def dev_covers(self, carts):
         """{cart: its cover image's absolute path} for the listed dev carts
@@ -1598,6 +1623,10 @@ class Supervisor:
         rec = self.library.games.get(gid)
         if not rec:
             return None, None, "no such game"
+        if store.record_kind(rec) == "addon":
+            parent = self.library.games.get(rec.get("parent") or "") or {}
+            return rec, None, ("bad_addon", f"this is an add-on for {parent.get('name') or 'a game'}, "
+                                            "not a game: it's played from inside its game")
         if rec["state"] == "unplayable":
             u = rec.get("unplayable") or {}
             return rec, None, ("unplayable", u.get("detail") or u.get("reason") or "this game can't run here")
@@ -1607,6 +1636,49 @@ class Supervisor:
         if problem:
             return rec, None, problem
         return rec, {"bytes": rec.get("size")}, None
+
+    def game_addons(self, gid, man):
+        """What the game gid gets at /addons: each installed add-on attached
+        to it whose tree is there and whose manifest is still an add-on for
+        this game's id, as the jail takes them, by id, at most
+        jail.ADDONS_MAX. One that isn't is skipped and said
+        (addon_skipped), never in the game's way. Under the lock: a
+        manifest read each, nothing more."""
+        lib = self.library
+        rec = lib.games.get(gid) or {}
+        want = man.id or rec.get("manifest_id")
+        out, seen = [], set()
+        for a in lib.addons_of(gid):
+            if a["state"] != "installed" or store.record_kind(a) != "addon":
+                continue  # downloading, failed: not one to give it
+            tree = lib.cart(a["id"])
+            try:
+                obj = tree_manifest(tree)
+                am = cartmanifest.Manifest(obj)
+                if not am.is_addon or am.addon_for != want:
+                    raise cartmanifest.Refused("bad_addon", f"its manifest isn't an add-on for {want} any more")
+                if a.get("manifest_id") and am.id != a["manifest_id"]:
+                    raise cartmanifest.Refused("bad_addon", f"its manifest id changed from {a['manifest_id']} to {am.id}")
+                inst = lib.installed_info(a["id"])
+                if inst is None or (a.get("sha256") and inst["sha256"] != a["sha256"]):
+                    raise cartmanifest.Refused("cart_changed", "its installed files don't match the library record")
+                if am.id in seen:
+                    raise cartmanifest.Refused("addon_id_taken", f"another add-on here has the id {am.id}")
+            except cartmanifest.Refused as e:
+                self.events.write("addon_skipped", game=gid, addon=a["id"], reason=e.reason, detail=e.detail)
+                continue
+            except OSError as e:
+                self.events.write("addon_skipped", game=gid, addon=a["id"], reason="not_installed",
+                                  detail=f"its files are gone: {e.strerror}")
+                continue
+            seen.add(am.id)
+            out.append({"id": am.id, "root": os.path.abspath(tree), "gid": a["id"]})
+        out.sort(key=lambda x: x["id"])
+        if len(out) > cartjail.ADDONS_MAX:
+            self.events.write("addons_dropped", game=gid, kept=cartjail.ADDONS_MAX,
+                              dropped=[x["id"] for x in out[cartjail.ADDONS_MAX:]])
+            out = out[:cartjail.ADDONS_MAX]
+        return out
 
     def precheck_limits(self, key):
         """The checks that depend on this supervisor's history."""
@@ -1639,6 +1711,10 @@ class Supervisor:
                 dl = getattr(self.library, "dl", None)
                 if dl and dl.gid == game:
                     return {"ok": False, "error": "downloading", "detail": "wait for the download or update to finish"}
+                busy = self.library.busy_addon(game) if hasattr(self.library, "busy_addon") else None
+                if busy is not None:
+                    return {"ok": False, "error": "downloading",
+                            "detail": f"wait for {busy.get('name') or 'its add-on'} to finish downloading"}
                 rec, info, problem = self.check_library_game(game)
                 if rec is None:
                     return {"ok": False, "error": problem}
@@ -1677,6 +1753,8 @@ class Supervisor:
             if not problem:
                 try:
                     man = self._read_manifest_nofollow(tree)
+                    if man.is_addon:
+                        raise man.not_a_game() if gid else cartmanifest.Refused("bad_addon", dev_install.ADDON_NOT_YET)
                 except cartmanifest.Refused as e:
                     problem = (e.reason, e.detail)
                 except OSError as e:
@@ -1691,6 +1769,7 @@ class Supervisor:
 
             g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
+            g.addons = self.game_addons(gid, man) if gid else []
             wait = self.pads_wait()
             if not wait:
                 r = self.start_game(g)
@@ -1841,6 +1920,7 @@ class Supervisor:
             "bwrap": self.args.bwrap,
             "die_with_parent": False,
             "cache_dir": g.cache_path,
+            "addons": g.addons,
         }
         j = None
         try:
@@ -1920,6 +2000,7 @@ class Supervisor:
             frames=g.frames_path,
             save=save_dir,
             cache=g.cache_path,
+            addons=[a["id"] for a in g.addons],
             profile=profile,
             launch_id=g.launch_id,
             **self.thread_sampler.identity,

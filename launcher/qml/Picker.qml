@@ -1,4 +1,5 @@
-// The TV's modes, picked from a list over Settings: A on
+// A list to pick from: the TV's modes, over Settings (and the like), or a
+// game's add-ons over Game info. The TV's: A on
 // Display's TV mode opens it. Drawn as the power menu is (Power.qml): the
 // screen under the ground's scrim, a raised panel in the middle under its
 // title, 84 px rows, the focused one enlarged. Automatic first, saying what
@@ -72,13 +73,17 @@ Item {
                     height: 84 * pick.u
                     focused: modelData.focused === true
                     fill: focused ? Theme.focusTint : "transparent"
+                    readonly property real rightEdge: width - 31 * pick.u - (modelData.check === true ? 56 * pick.u : 0)
+                    readonly property real textAvail: Math.max(0, rightEdge - 31 * pick.u)
+                    readonly property real detailRoom: Math.max(0, textAvail - 20 * pick.u)
 
                     Text {
                         id: label
                         x: 31 * pick.u
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, row.width - 62 * pick.u - 56 * pick.u
-                                        - (detail.visible ? detail.implicitWidth + 20 * pick.u : 0))
+                        width: detail.visible
+                            ? Math.min(implicitWidth, Math.max(0, row.detailRoom - Math.min(detail.implicitWidth, row.detailRoom * 0.5)))
+                            : Math.min(implicitWidth, row.textAvail)
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: row.modelData.label
@@ -87,11 +92,13 @@ Item {
                         font.weight: Theme.semibold
                         font.pixelSize: 30 * pick.u
                     }
-                    // Automatic's: the mode it would pick.
+                    // Automatic's: the mode it would pick; an add-on's: version, size and state.
                     Text {
                         id: detail
                         visible: text !== ""
                         x: label.x + label.width + 20 * pick.u
+                        width: Math.min(implicitWidth, Math.max(0, row.rightEdge - x))
+                        elide: Text.ElideRight
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: row.modelData.detail || ""
