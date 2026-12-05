@@ -679,6 +679,8 @@ class Screens(Driver, unittest.TestCase):
             self.assertTrue(self.pump(lambda: self.backend.frozen_, timeout=3))
             self.assertEqual(self.logged("frozen")[-1]["why"], "sleep")
             self.assertNotIn("focusPulse", self.backend.anims)
+            self.assertNotIn("sleep", self.backend.anims)
+            self.assertEqual(self.item("veil").opacity(), 0.7)
             self.shot(f"dim-{mode}")
             if mode == "dark":
                 self.tap("left")  # wakes it, and does nothing else
@@ -688,8 +690,16 @@ class Screens(Driver, unittest.TestCase):
         self.pump(timeout=0.5)
         self.assertEqual(self.backend.frames.count, swaps, "no frame while it's dim")
         self.assertEqual(self.logged("hidden_frame"), [])
+        # A held update pending in Qt when the test grabs a screenshot must
+        # not leak through QSGSoftwareRenderLoop::grab() as a hidden_frame.
+        self.view.update()
+        self.draw()
+        self.assertEqual(self.backend.frames.count, swaps)
+        self.assertEqual(self.logged("hidden_frame"), [])
         self.backend.wrap(la.go_dark)("off", 900)
         self.assertTrue(self.pump(lambda: self.backend.frozen_ and la.dark_sent, timeout=3))
+        self.assertEqual(self.item("veil").opacity(), 1.0)
+        self.assertNotIn("sleep", self.backend.anims)
         # The clock stood still while it slept: as if minutes went by, it
         # says the time it froze at. Awake, it's right in the first frame.
         clock = self.item("clock")
@@ -700,6 +710,7 @@ class Screens(Driver, unittest.TestCase):
         self.assertEqual((la.sleep, la.row_index()), ("awake", 0))
         self.assertIn(clock.property("text"), (before, time.strftime("%-I:%M %p")), "the clock caught up")
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "Breakout is ready to play."))
+        self.assertEqual(self.logged("hidden_frame"), [])
 
 
 if __name__ == "__main__":

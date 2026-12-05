@@ -244,6 +244,7 @@ class Backend(QObject):
         self.sleep_seq = 0
         self.sleep_done = 0
         self.sleep_drawn = 0
+        self.sleep_since = 0.0
         self.slept = None  # (when, frames.count) as it froze for the sleep
         self.sleep_fade = QTimer(self)
         self.sleep_fade.setSingleShot(True)
@@ -337,9 +338,11 @@ class Backend(QObject):
         # Frozen yet or not: pushed while the clear frame was on its way,
         # the running game's views (the library in another order) kept the
         # UI thread busy past it, 100 ms on the Pi, and the next Home had to
-        # undo them before the menu. Not while the screen sleeps: it
-        # catches up when it wakes, before the gate opens.
-        if not hidden and not asleep:
+        # undo them before the menu. Not while the screen sleeps (or its
+        # final settled veil frame is in flight): it catches up when it
+        # wakes, before the gate opens.
+        sleep_closing = asleep or (c.sleep != "awake" and self.sleep_done == self.sleep_seq)
+        if not hidden and not sleep_closing:
             self.push()
         if look != self.look_:
             self.look_ = look
@@ -403,19 +406,20 @@ class Backend(QObject):
             self.sleep_seq += 1
             self.sleep_fade.stop()
             if level != "awake":
+                self.sleep_since = time.monotonic()
                 self.sleep_fade.start(SLEEP_FADE_MS[level] + 50)
         return level != "awake" and self.sleep_drawn == self.sleep_seq
 
     def sleep_settled(self):
         """The veil's fade is over: one more frame, which Frames reports
         once it's out (sleepDrawn), and then the window freezes. Not while
-        a loop still runs (Main.qml stops them all as the veil comes
-        down): a render-thread animator frozen mid-run goes on drawing,
-        and only a sync stops it."""
-        loops = [n for n in self.LOOPS if n in self.anims]
-        if loops and self.sleep_fade.interval() < 3000:
-            self.log("sleep_waits", anims=loops)
-            self.sleep_fade.start(self.sleep_fade.interval() + 200)
+        the veil or a loop still runs (Main.qml stops every loop as the
+        veil comes down): a render-thread animator frozen mid-run goes on
+        drawing, and freezing mid-fade leaves the veil unfinished."""
+        waiting = [n for n in (*self.LOOPS, "sleep") if n in self.anims]
+        if waiting and time.monotonic() - self.sleep_since < 3.0:
+            self.log("sleep_waits", anims=waiting)
+            self.sleep_fade.start(100)
             return
         self.sleep_done = self.sleep_seq
         self.view.update()

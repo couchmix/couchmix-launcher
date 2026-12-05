@@ -1397,6 +1397,65 @@ class BackendLifecycleTest(unittest.TestCase):
                 b.watch_power()
                 pb_cls.assert_not_called()
 
+    @unittest.skipIf(qt is None, "needs PySide6")
+    def test_sleep_settled_waits_for_veil_and_skips_push_while_closing(self):
+        backend.QGuiApplication.instance() or backend.QGuiApplication([])
+        tmp = tempfile.mkdtemp(prefix="backend-sleep-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        class FakeLS:
+            def __init__(self, path, on_msg, on_up=None, on_down=None, parent=None, *,
+                         line_max=sockets.LINE_MAX):
+                self.path = path
+                self.up = True
+                self.closed = False
+
+            def send(self, **_msg):
+                return True
+
+            def close(self):
+                self.closed = True
+
+        args = types.SimpleNamespace(
+            socket=os.path.join(tmp, "s1"),
+            input_socket=os.path.join(tmp, "s2"),
+            bt_socket=os.path.join(tmp, "s3"),
+            system_socket=os.path.join(tmp, "s4"),
+            state=None,
+            boot_mark=None,
+        )
+        logged = []
+        with mock.patch.object(backend, "LineSocket", FakeLS):
+            b = backend.Backend(args, lambda k, **kw: logged.append((k, kw)), power=False)
+            self.addCleanup(b.close)
+            b.view = mock.MagicMock()
+            b.gate = types.SimpleNamespace(closed=False, still=False, close=mock.MagicMock(),
+                                           open=mock.MagicMock(), set_still=mock.MagicMock())
+            b.frames = types.SimpleNamespace(count=0, frozen_count=0, launch_seq=None, restart=False, rendered=None)
+            b.console.sleep = "dim"
+            self.assertFalse(b.sleep_changed("dim"))
+            b.anims["sleep"] = 1
+            b.sleep_settled()
+            self.assertEqual(b.sleep_done, 0, "waits while veil fade still runs")
+            b.view.update.assert_not_called()
+            self.assertEqual(logged[-1], ("sleep_waits", {"anims": ["sleep"]}))
+            self.assertTrue(b.sleep_fade.isActive())
+            self.assertEqual(b.sleep_fade.interval(), 100)
+
+            b.anims.pop("sleep")
+            b.sleep_settled()
+            self.assertEqual(b.sleep_done, b.sleep_seq)
+            b.view.update.assert_called_once()
+
+            # Once the settled frame is requested (sleep_done == sleep_seq),
+            # refresh() skips push() until the sleep level changes again.
+            with mock.patch.object(b, "push") as push:
+                b.refresh()
+                push.assert_not_called()
+                b.console.sleep = "off"
+                b.refresh()
+                push.assert_called_once()
+
 
 class RenderThreadSnapshotTest(unittest.TestCase):
     def test_frames_swapped_uses_synced_snapshot_without_reading_console_on_render_thread(self):

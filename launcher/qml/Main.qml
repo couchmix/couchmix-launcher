@@ -169,13 +169,26 @@ Item {
         anchors.fill: parent
         color: "black"
         visible: opacity > 0
-        opacity: level === "dim" ? 0.7 : level === "off" ? 1 : 0
-        Behavior on opacity {
-            NumberAnimation {
-                duration: veil.level === "dim" ? 800 : veil.level === "off" ? 400 : 150
-                easing.type: Easing.InOutQuad
-                onRunningChanged: backend.anim("sleep", running)
-            }
+        opacity: 0
+        Component.onCompleted: if (level !== "awake") opacity = level === "dim" ? 0.7 : 1
+        onLevelChanged: {
+            // Set duration before starting: a Behavior bound to level reads
+            // the previous level's duration when opacity updates first.
+            veilFade.stop()
+            const target = level === "dim" ? 0.7 : level === "off" ? 1 : 0
+            if (opacity === target)
+                return
+            veilFade.duration = level === "dim" ? 800 : level === "off" ? 400 : 150
+            veilFade.to = target
+            veilFade.start()
+        }
+        NumberAnimation {
+            id: veilFade
+            target: veil
+            property: "opacity"
+            easing.type: Easing.InOutQuad
+            onRunningChanged: backend.anim("sleep", running)
+            Component.onDestruction: if (running) backend.anim("sleep", false)
         }
     }
 }

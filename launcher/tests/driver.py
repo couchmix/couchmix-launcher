@@ -25,7 +25,7 @@ os.environ["QT_QUICK_BACKEND"] = "software"
 from keyboard_driver import plan_url
 
 try:
-    from PySide6.QtCore import QCoreApplication, QEvent, QtMsgType, qInstallMessageHandler
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt, QtMsgType, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication
 except ImportError:
     qt = None
@@ -174,7 +174,20 @@ class Driver:
     def draw(self):
         """Render the window as it is now; returns the image."""
         self.pump(timeout=0.3)  # let fades finish
-        return self.view.grabWindow()
+        if not self.backend.gate.closed:
+            return self.view.grabWindow()
+        # QSGSoftwareRenderLoop::grab() runs renderWindow() directly,
+        # bypassing Gate, and emits frameSwapped() if any held UpdateRequest
+        # left Qt's internal updatePending flag set. Detach Frames for this
+        # test-only grab so it isn't logged as a hidden_frame.
+        frames = self.backend.frames
+        self.view.afterSynchronizing.disconnect(frames.synced)
+        self.view.frameSwapped.disconnect(frames.swapped)
+        try:
+            return self.view.grabWindow()
+        finally:
+            self.view.afterSynchronizing.connect(frames.synced, Qt.DirectConnection)
+            self.view.frameSwapped.connect(frames.swapped, Qt.DirectConnection)
 
     def shot(self, name):
         img = self.draw()
