@@ -898,7 +898,7 @@ class Project:
         """The cart to send, and a temp directory to remove after, or None:
         the .cmx, or the tree packed into one."""
         if not self.tree:
-            return self.cart, None
+            return prepacked_cart(self.cart)
         return pack_tree(self.cart, self.console_cart, os.path.relpath(self.cart, self.dir), stored_limit,
                          large_first, hashes, tick)
 
@@ -942,6 +942,37 @@ def runner_modules():
     return manifest, pack
 
 
+def prepacked_cart(src):
+    """Stage a private descriptor and artwork for the developer transport when given one .cmx."""
+    if os.path.lexists(src + ".json"):
+        return src, None
+    manifest, _ = runner_modules()
+    from runner import cart_prefix
+    temp = tempfile.mkdtemp(prefix="couchmix-dev-")
+    out = os.path.join(temp, os.path.basename(src))
+    try:
+        try:
+            os.link(src, out)
+        except OSError:
+            shutil.copyfile(src, out)
+        with open(out, "rb") as stream:
+            obj, art = cart_prefix.read_prefix(stream.read)
+        sidecar = manifest.build_sidecar(out, obj)
+        raw = json.dumps(sidecar, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        manifest.loads(raw)
+        with open(out + ".json", "wb") as dest:
+            dest.write(raw)
+        if art is not None:
+            with open(os.path.join(temp, obj["cover"]), "wb") as dest:
+                dest.write(art)
+    except BaseException as error:
+        shutil.rmtree(temp, True)
+        if isinstance(error, manifest.Refused):
+            raise Fail(f"can't read {src}: {error.detail}") from None
+        raise
+    return out, temp
+
+
 def pack_tree(tree, name, label=None, stored_limit=None, large_first=False, hashes=None, tick=None):
     """A tree packed into name, a .cmx in a new temp directory: (its path,
     the directory). What pack.py refuses (no manifest, a symlink, a program
@@ -953,9 +984,10 @@ def pack_tree(tree, name, label=None, stored_limit=None, large_first=False, hash
     out = os.path.join(d, name)
     try:
         if tick is None:
-            pack.pack(tree, out, compress=False, stored_limit=stored_limit, large_first=large_first, hashes=hashes)
+            pack.pack(tree, out, external_dev_cover=True, compress=False, stored_limit=stored_limit,
+                      large_first=large_first, hashes=hashes)
         else:
-            result = run_build_task("pack", tick, src=os.fspath(tree), out=out, compress=False,
+            result = run_build_task("pack", tick, src=os.fspath(tree), out=out, external_dev_cover=True, compress=False,
                                     stored_limit=stored_limit, large_first=large_first,
                                     include_hashes=hashes is not None)
             if hashes is not None:
@@ -976,9 +1008,13 @@ def addon_for(cart):
     path = os.path.join(cart, "manifest.json") if os.path.isdir(cart) else cart + ".json"
     manifest, _ = runner_modules()
     try:
-        with open(path, "rb") as f:
-            obj = json.loads(f.read(manifest.MANIFEST_MAX + 1).decode("utf-8-sig"))
-    except (OSError, UnicodeDecodeError, ValueError):
+        if not os.path.isdir(cart) and not os.path.lexists(path):
+            from runner import cart_prefix
+            with open(cart, "rb") as f:
+                obj, _ = cart_prefix.read_prefix(f.read, include_cover=False)
+        else:
+            obj = manifest.read_file(path)
+    except (manifest.Refused, OSError):
         return None
     if manifest.manifest_kind(obj) != manifest.ADDON:
         return None
@@ -1870,7 +1906,9 @@ def upload_delta(agent, name, src, digest, wait, hashes=None):
     with zipfile.ZipFile(src) as archive:
         files = {}
         by_hash = {}
-        for info in archive.infolist():
+        # Tree pushes reconstruct their canonical manifest from the sidecar.
+        # Cover art for live developer sessions is synchronized independently.
+        for info in archive.infolist()[1:]:
             if info.compress_type != zipfile.ZIP_STORED:
                 return None  # stored would have exceeded the console's archive limit
             if hashes is not None:
@@ -2063,16 +2101,20 @@ def cmd_push(args, target, project):
         raise Fail(f"cart file not found: {src}")
     if not tree and not src.endswith(CART_EXT):
         raise Fail(f"{src} isn't a {CART_EXT}: push takes a cart, or a directory with a manifest.json to pack")
-    if not tree and not os.path.isfile(src + ".json"):
-        raise Fail(f"missing sibling manifest {src}.json")
-    target.reach()
-    agent = Agent(target)
-    try:
+    with ExitStack() as cleanup:
+        if not tree:
+            src, tmp = prepacked_cart(src)
+            if tmp:
+                cleanup.callback(shutil.rmtree, tmp, True)
+        target.reach()
+        agent = Agent(target)
+        cleanup.callback(agent.close)
         options = delta_pack_options(agent) if tree else {}
         hashes = runner_modules()[1].PackHashes() if options else None
         if tree:
             name = clean_name(os.path.basename(os.path.abspath(src))) + CART_EXT
             src, tmp = pack_tree(src, name, hashes=hashes, **options)
+            cleanup.callback(shutil.rmtree, tmp, True)
         name = os.path.basename(src)
         try:
             size = os.path.getsize(src)
@@ -2092,10 +2134,6 @@ def cmd_push(args, target, project):
         if args.launch:
             how, took = play(agent, name)
             say(f"{name} {how}: first frame {took:.2f} s later")
-    finally:
-        if tmp:
-            shutil.rmtree(tmp, True)
-        agent.close()
 
 
 def screenshot_dimensions(path):

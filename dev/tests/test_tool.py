@@ -332,7 +332,7 @@ class Offline(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         with zipfile.ZipFile(out) as z:
             self.assertTrue(all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist()))
-            self.assertEqual(z.namelist(), ["bin/game", "payload/assets/a.txt"])
+            self.assertEqual(z.namelist(), ["manifest.json", "bin/game", "payload/assets/a.txt"])
             self.assertEqual(stat.S_IMODE(z.getinfo("bin/game").external_attr >> 16), 0o755)
             self.assertEqual(z.read("bin/game"), elf())
         self.assertTrue(os.path.isfile(out + ".json"))
@@ -993,7 +993,7 @@ class Cycle(unittest.TestCase):
         self.assertTrue(ok, self.lines)
         self.assertEqual(self.sup.cmds[-1], "launch")
         with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
-            self.assertEqual(z.namelist(), ["bin/game", "payload/assets/level.txt"])
+            self.assertEqual(z.namelist(), ["manifest.json", "bin/game", "payload/assets/level.txt"])
             self.assertEqual(z.read("payload/assets/level.txt"), b"level 1")
         self.assertEqual(sorted(os.listdir(os.path.join(self.home, "couchmix", "carts"))), ["g.cmx", "g.cmx.json"])
         self.assertEqual(last, cmdev.cart_digest(os.path.join(self.home, "couchmix", "carts", "g.cmx")))
@@ -1021,11 +1021,25 @@ class Cycle(unittest.TestCase):
                          ["My-Tree.cmx", "My-Tree.cmx.json"])
         self.assertIn("My-Tree.cmx launched: first frame", self.lines[-1])
         with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
-            self.assertEqual(z.namelist(), ["bin/game"])
+            self.assertEqual(z.namelist(), ["manifest.json", "bin/game"])
         self.write("old.zip", "x")
         with self.assertRaisesRegex(cmdev.Fail, r"old\.zip isn't a \.cmx: push takes a cart, or a directory"):
             cmdev.cmd_push(argparse.Namespace(cart=os.path.join(self.dir, "old.zip"), launch=False),
                            HereWithSup(self.home), None)
+
+    def test_push_standalone_archive_uses_embedded_manifest_and_cover(self):
+        png = png_bytes()
+        tree = make_tree(os.path.join(self.dir, "game"),
+                         manifest={"couchmix": 1, "id": "com.example.game", "exec": ["bin/game"], "cover": "art.png"},
+                         files=[("art.png", png)])
+        src = os.path.join(self.dir, "game.cmx")
+        cmdev.runner_modules()[1].pack(tree, src)
+        os.unlink(src + ".json")
+        os.unlink(os.path.join(self.dir, "art.png"))
+        cmdev.cmd_push(argparse.Namespace(cart=src, launch=False), HereWithSup(self.home), None)
+        self.assertFalse(os.path.exists(src + ".json"))
+        with open(os.path.join(self.sup.carts, ".covers", "game.cmx.png"), "rb") as f:
+            self.assertEqual(f.read(), png)
 
     def test_push_prepares_without_launch_and_identical_repeat_skips_upload(self):
         tree = make_tree(os.path.join(self.dir, "Reef"))

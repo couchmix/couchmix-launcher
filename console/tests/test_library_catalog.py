@@ -22,7 +22,7 @@ class CatalogFormat(unittest.TestCase):
             {"manifest": "https://another.example/blocks.cmx.json", "extra": True},
             {"manifest": "https://EXAMPLE.ORG:443/releases/latest/download/moon%20rally.cmx#alias",
              "note": "duplicate"},
-            {"manifest": "../common/game.cmx.json"},
+            {"manifest": "../common/game.cmx"},
         ], description="Two player games", unknown=[])
         result = catalog.parse_catalog(data, SOURCE)
         self.assertEqual(result, {
@@ -30,7 +30,7 @@ class CatalogFormat(unittest.TestCase):
             "games": [
                 {"manifest": "https://example.org/releases/latest/download/moon%20rally.cmx.json", "note": "Our pick"},
                 {"manifest": "https://another.example/blocks.cmx.json", "note": ""},
-                {"manifest": "https://example.org/releases/latest/common/game.cmx.json", "note": ""},
+                {"manifest": "https://example.org/releases/latest/common/game.cmx", "note": ""},
             ],
         })
 

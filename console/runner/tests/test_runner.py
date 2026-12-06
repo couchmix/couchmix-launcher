@@ -31,7 +31,7 @@ from unittest import mock
 CONSOLE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, CONSOLE)
 from runner.tests import harness as run
-from runner import jail, manifest, pack, saves, wayland  # noqa: E402
+from runner import cart_prefix, jail, manifest, pack, saves, wayland  # noqa: E402
 
 WALLS = os.path.join(CONSOLE, "runner", "tests", "walls")
 TOPLEVEL = os.path.join(CONSOLE, "runner", "tests", "toplevel", "bin", "toplevel")
@@ -310,15 +310,61 @@ class PackAddon(unittest.TestCase):
         self.write_manifest(ADDON)
         out = os.path.join(self.tmp, "out", "winter.cmx")
         rc, err = self.run_pack(out)
-        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(rc, 0)
+        self.assertIn("set release", err)
         with zipfile.ZipFile(out) as z:
             modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
-        self.assertEqual(modes, {"levels/1.json": 0o644, "levels/tool.sh": 0o644})
+        self.assertEqual(modes, {"manifest.json": 0o644, "levels/1.json": 0o644, "levels/tool.sh": 0o644})
         with open(out + ".json") as f:
             side = json.load(f)
         self.assertEqual((side["id"], side["addon"], side["cart"]["url"]),
                          ("com.example.winter-levels", {"for": "com.example.game"}, "winter.cmx"))
         self.assertTrue(pack.check(self.src).is_addon)
+
+    def test_pack_writes_a_bounded_prefix_and_the_sibling_assets(self):
+        art = b"\x89PNG\r\n\x1a\nart"
+        obj = {**ADDON, "cover": "levels/art.png", "cart": {"url": "old.cmx"}}
+        self.write_manifest(obj)
+        with open(os.path.join(self.src, "levels", "art.png"), "wb") as f:
+            f.write(art)
+        out = os.path.join(self.tmp, "public", "winter.cmx")
+        pack.pack(self.src, out, release=4)
+        with zipfile.ZipFile(out) as z:
+            members = z.infolist()
+            self.assertEqual([i.filename for i in members[:2]], ["manifest.json", "cover.png"])
+            self.assertEqual([i.compress_type for i in members[:2]], [zipfile.ZIP_STORED] * 2)
+            self.assertEqual(members[2].compress_type, zipfile.ZIP_DEFLATED)
+            with open(out, "rb") as f:
+                # Use short reads, as on a stream. Checks stop before the artwork.
+                read = lambda n: f.read(min(n, 5))
+                embedded, cover = cart_prefix.read_prefix(read, include_cover=False)
+                self.assertEqual(f.tell(), members[1].header_offset)
+                self.assertIsNone(cover)
+                f.seek(0)
+                self.assertEqual(cart_prefix.read_prefix(read), (embedded, art))
+                self.assertEqual(f.tell(), members[2].header_offset)
+            self.assertEqual(embedded, {**ADDON, "release": 4, "cover": "cover.png"})
+        with open(out + ".json") as f:
+            sidecar = json.load(f)
+        self.assertEqual((sidecar["cover"], sidecar["release"]), ("levels/art.png", 4))
+        with open(os.path.join(self.tmp, "public", "levels", "art.png"), "rb") as f:
+            self.assertEqual(f.read(), art)
+
+    def test_rejects_noncanonical_or_damaged_prefix_before_payload(self):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            pack.write_prefix(z, ADDON)
+        raw = archive.getvalue()
+        for pos, value, reason in [(6, 8, "zip_ambiguous"), (8, 8, "zip_ambiguous"),
+                                   (14, raw[14] ^ 1, "zip_damaged")]:
+            with self.subTest(pos=pos), self.assertRaises(manifest.Refused) as refused:
+                edited = bytearray(raw)
+                edited[pos] = value
+                cart_prefix.read_prefix(io.BytesIO(edited).read)
+            self.assertEqual(refused.exception.reason, reason)
+        with self.assertRaises(manifest.Refused) as refused:
+            cart_prefix.read_prefix(io.BytesIO(raw).read, manifest_limit=1)
+        self.assertEqual(refused.exception.reason, "manifest_damaged")
 
     def test_game_only_fields_are_warned_about(self):
         self.write_manifest({**ADDON, "players": 2, "save": {"max_bytes": 1}})

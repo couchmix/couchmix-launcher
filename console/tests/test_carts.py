@@ -180,7 +180,7 @@ class Tree(unittest.TestCase):
         self.assertEqual(m.exec, ["bin/game"])
         with zipfile.ZipFile(out) as z:
             modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
-        self.assertEqual(modes, {"bin/game": 0o755, "data.bin": 0o644, "lib/libengine.so": 0o644})
+        self.assertEqual(modes, {"manifest.json": 0o644, "bin/game": 0o755, "data.bin": 0o644, "lib/libengine.so": 0o644})
         sidecar = out + ".json"
         self.assertTrue(os.path.isfile(sidecar))
         with open(sidecar) as f:

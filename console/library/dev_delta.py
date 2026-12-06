@@ -253,6 +253,9 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
     sidecar = _read(stage, "manifest.json", min(manifest.MANIFEST_MAX, caps["manifest_bytes"]))
     obj = manifest.loads(sidecar)
     man = manifest.Manifest(obj)
+    prefix = pack.prefix_manifest_bytes(pack.embedded_object(obj))
+    if any(name.split("/", 1)[0].lower() == "manifest.json" for name in files):
+        raise ValueError("the developer payload conflicts with the embedded manifest")
     man.check_files((name, item["size"]) for name, item in files.items())
     if man.program is not None and files[man.program]["mode"] != 0o755:
         raise ValueError("delta executable must have mode 0755")
@@ -265,6 +268,7 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
     # record. ZIP64 can add bytes to this minimum. Bound allocation using the
     # upper bound even if a client understates the ZIP64 overhead.
     minimum = total + sum(76 + 2 * len(name.encode()) for name in files) + 22
+    minimum += len(prefix) + 76 + 2 * len("manifest.json")
     if commit["size"] < minimum:
         raise ValueError("declared cart size is smaller than its stored files and ZIP headers")
     # dev_install.prepare verifies the same combined SHA against the actual
@@ -341,6 +345,14 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
         prefix_intact = spare_plan is not None
         writer = dev_archive.PatchWriter(out)
         with zipfile.ZipFile(writer, "w") as archive:
+            archive.writestr(pack.stored_info("manifest.json", len(prefix), 0o644), prefix)
+            prefix_end = out.tell()
+            _hash_range(out, 0, prefix_end, archive_hash, progress)
+            read_for_hash += prefix_end
+            new_hash_states[prefix_end] = archive_hash.copy()
+            if prefix_intact:
+                saved = spare_plan.hash_states.get(prefix_end)
+                prefix_intact = saved is not None and saved.digest() == archive_hash.digest()
             for idx, (name, item) in enumerate(files.items()):
                 progress()
                 info = pack.stored_info(name, item["size"], item["mode"])

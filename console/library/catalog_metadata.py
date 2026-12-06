@@ -58,16 +58,22 @@ def read_record(directory, url):
 def preview_cover(directory, reader, remote, previous):
     """Reuse verified artwork when only the signed manifest URL rotated."""
     cover_url = remote["cover_url"]
-    if not cover_url:
-        return None, False
     prior_cover = previous.get("cover") if previous.get("cover_url") == cover_url else None
-    if (prior_cover and not previous.get("cover_retry")
+    if (cover_url and prior_cover and not previous.get("cover_retry")
             and previous.get("manifest_sha256") == remote["manifest_sha256"]
             and previous.get("base_url") == remote["base_url"]):
         return prior_cover, False
-    staged, _ = reader._fetch_cover(cover_url, remote["cover_note"], sync=False)
+    embedded = remote.get("cover_bytes")
+    staged, note = reader._fetch_cover(cover_url, remote["cover_note"], embedded=embedded, sync=False)
+    if note and not remote.get("bare"):
+        try:
+            embedded = reader.fetch_embedded_cover(remote)
+        except fetch.Fail:
+            return prior_cover, True
+        if embedded is not None:
+            staged, note = reader._fetch_cover(None, None, embedded=embedded, sync=False)
     if not staged:
-        return prior_cover, True
+        return prior_cover if note else None, bool(note)
     path = directory / staged
     with path.open("rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()[:16]
@@ -87,20 +93,21 @@ def refresh(root, url, allow_private):
     ))
     headers = {}
     final_url = previous.get("final_url")
-    if final_url and previous.get("base_url") and not previous.get("cover_retry"):
+    if final_url and previous.get("base_url") and "bare" in previous and not previous.get("cover_retry"):
         if previous.get("etag"):
             headers["If-None-Match"] = previous["etag"]
         elif previous.get("last_modified"):
             headers["If-Modified-Since"] = previous["last_modified"]
+    prefer_bare = previous.get("bare", False)
     status, remote, info = reader.fetch_manifest(
-        cond_headers=headers, cond_for_url=final_url, allow_cmx_derive=False,
+        cond_headers=headers, cond_for_url=final_url, prefer_bare=prefer_bare,
     )
     if status == "not_modified" and headers and (
         info["final_url"] != final_url or info["base_url"] != previous["base_url"]
     ):
         # Identical bytes can point at different relative assets on a new
         # release. Parse a fresh copy using the current redirect chain.
-        status, remote, info = reader.fetch_manifest(allow_cmx_derive=False)
+        status, remote, info = reader.fetch_manifest(prefer_bare=prefer_bare)
         headers = {}
     if status == "not_modified":
         if not headers:
@@ -110,7 +117,7 @@ def refresh(root, url, allow_private):
         meta = validate.page_meta(remote["manifest"], url)
         cover, retry = preview_cover(directory, reader, remote, previous)
         record = dict(url=url, name=meta["name"], description=meta["description"],
-                      kind=remote["kind"], addon_for=remote["addon_for"],
+                      kind=remote["kind"], addon_for=remote["addon_for"], bare=bool(remote.get("bare")),
                       cover=cover, cover_retry=retry, cover_url=remote["cover_url"], final_url=info["final_url"],
                       base_url=info["base_url"], manifest_sha256=remote["manifest_sha256"],
                       etag=info["etag"] or info["weak_etag"],

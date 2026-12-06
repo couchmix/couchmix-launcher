@@ -36,7 +36,7 @@ import unittest
 import zipfile
 
 from test_library_kit import (ADDON_MANIFEST, DEFAULT_MANIFEST, PNG, CONSOLE, MiB, big_zip, bomb_cart, cart,
-                              cart_manifest_bytes, elf)
+                              cart_manifest_bytes, elf, with_manifest)
 
 from fault_server import FaultServer
 from library import fetch, urls, validate
@@ -140,9 +140,9 @@ def blob(size, seed=b"a"):
     return bytes(out[:size])
 
 
-def big_cart(size, seed=b"a", program=None):
+def big_cart(size, seed=b"a", program=None, manifest=DEFAULT_MANIFEST):
     """A valid cart about `size` bytes long."""
-    return cart(program=program,
+    return cart(program=program, manifest=manifest,
                 files=[("payload/blob.bin", blob(size, seed))], compression=zipfile.ZIP_STORED)
 
 
@@ -226,7 +226,7 @@ class FetchBase(unittest.TestCase):
 
     def game(self, url):
         url = urls.normalize(url)
-        gid = urls.game_id(url)
+        gid = urls.game_id(urls.manifest_url(url))
         os.makedirs(os.path.join(self.lib, gid), exist_ok=True)
         return url, gid
 
@@ -278,7 +278,11 @@ class FetchBase(unittest.TestCase):
     def assertTree(self, data):
         """root/ holds the cart's tree, every file as it was."""
         with zipfile.ZipFile(io.BytesIO(data)) as z:
+            manifest = json.loads(z.read("manifest.json"))
             for i in z.infolist():
+                if i.filename in ("manifest.json", manifest.get("cover")):
+                    self.assertFalse(os.path.exists(os.path.join(self.root(), i.filename)))
+                    continue
                 path = os.path.join(self.root(), *i.filename.rstrip("/").split("/"))
                 if i.is_dir():
                     self.assertTrue(os.path.isdir(path), i.filename)
@@ -458,6 +462,149 @@ socket.getaddrinfo = fake
         self.assertGreaterEqual(syncs, len(data) // fetch.SYNC_EVERY)
 
 
+class Standalone(FetchBase):
+    def test_bare_install_and_later_sidecar_use_the_same_record(self):
+        data = cart(cover=PNG)
+        self.srv.put("/solo.cmx", data)
+        url = self.srv.url("/solo.cmx")
+        installed = self.run_worker(url)
+        self.assertInstalled(installed, data, cover="cover.png")
+        self.assertEqual(self.installed()["url"], url)
+        self.assertEqual([r["path"] for r in self.srv.requests()],
+                         ["/solo.cmx.json", "/solo.cmx"])
+        current = ("--current-sha256", installed.last["sha256"], "--current-manifest-sha256",
+                   installed.last["manifest_sha256"], "--current-etag", installed.last["etag"],
+                   "--current-final-url", installed.last["final_url"])
+        self.srv.clear()
+        checked = self.run_worker(url, extra=("--check-update", *current))
+        self.assertEqual(checked.last["status"], "up_to_date")
+        self.assertIsNone(self.srv.requests("/solo.cmx.json")[0]["if_none_match"])
+        self.assertEqual(self.srv.requests("/solo.cmx")[0]["if_none_match"], installed.last["etag"])
+
+        self.srv.clear()
+        sidecar = {**DEFAULT_MANIFEST, "name": "New title", "cover": "unavailable.jpg"}
+        self.put_cart("/solo.cmx", data, sidecar)
+        checked = self.run_worker(url, extra=("--check-update", *current))
+        self.assertEqual(checked.last["status"], "update_available")
+        self.assertEqual([r["path"] for r in self.srv.requests()], ["/solo.cmx.json"])
+        updated = self.run_worker(url, extra=("--replace", *current))
+        self.assertInstalled(updated, data, cover="cover.png")
+        self.assertEqual(updated.last["validation"]["meta"]["name"], "New title")
+
+    def test_probe_fallback_and_failures(self):
+        data = cart()
+        self.srv.put("/probe.cmx", data)
+        url = self.srv.url("/probe.cmx")
+        for response in ({"kind": "status", "code": 403}, {"kind": "status", "code": 410},
+                         {"kind": "html"}, {}, {"content_type": "application/json"}):
+            with self.subTest(response=response):
+                self.srv.put("/probe.cmx.json", b'{"error":"missing"}' if not response else b"Not Found")
+                self.srv.script("/probe.cmx.json", response)
+                checked = self.run_worker(url, extra=("--check-update",))
+                self.assertEqual(checked.state, "checked", checked)
+                self.assertIsNone(checked.last["sha256"])
+                self.assertIsNone(self.srv.requests("/probe.cmx")[-1]["range"])
+        for data, fault, kind in ((b'{"couchmix":1}', {}, "invalid_cart"),
+                                  (b"{bad", {}, "invalid_cart"),
+                                  (b"", {"kind": "status", "code": 500}, "publisher_unavailable")):
+            self.srv.clear()
+            self.srv.put("/probe.cmx.json", data)
+            self.srv.script("/probe.cmx.json", fault)
+            self.assertFailed(self.run_worker(url), kind)
+            self.assertFalse(self.srv.requests("/probe.cmx"))
+
+    def test_signed_url_checks_only_the_manifest_prefix(self):
+        data = cart(cover=PNG, files=[("payload/blob", bytes(MiB))], compression=zipfile.ZIP_STORED)
+        self.srv.put("/signed.cmx", data)
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            cover_start = z.getinfo("cover.png").header_offset
+        self.srv.always("/signed.cmx", {"kind": "stall", "after": cover_start, "seconds": 5})
+        r = self.run_worker(self.srv.url("/signed.cmx?token=1"), extra=("--check-update",), stall=1)
+        self.assertEqual(r.state, "checked", r)
+        self.assertEqual([(req["path"], req["method"], req["range"]) for req in self.srv.requests()],
+                         [("/signed.cmx", "GET", None)])
+
+    def test_opaque_one_shot_install(self):
+        data = cart(cover=PNG)
+        self.srv.put("/download", data)
+        self.srv.script("/download", {}, {"kind": "status", "code": 403})
+        r = self.run_worker(self.srv.url("/download?ticket=abc"))
+        self.assertInstalled(r, data, cover="cover.png")
+        self.assertEqual(len(self.srv.requests()), 1)
+
+    def test_bare_resume_validates_the_resource_and_reuses_the_partial(self):
+        data = cart(cover=PNG, files=[("payload/blob", bytes(MiB))], compression=zipfile.ZIP_STORED)
+        self.srv.put("/resume.cmx", data)
+        url = self.srv.url("/resume.cmx")
+        self.srv.script("/resume.cmx", {"kind": "short", "after": 100_000})
+        self.assertFailed(self.run_worker(url), "interrupted", state="interrupted")
+        self.srv.clear()
+        self.srv.script("/resume.cmx", {}, {"kind": "short", "after": 50_000})
+        interrupted = self.run_worker(url)
+        self.assertFailed(interrupted, "interrupted", state="interrupted")
+        metadata = next(line for line in interrupted.lines if line["state"] == "metadata")
+        self.assertEqual((metadata["cover"], metadata["meta"]["cover"]), ("cover.png", "cover.png"))
+        with open(os.path.join(self.game_dir(), "cover.png"), "rb") as saved:
+            self.assertEqual(saved.read(), PNG)
+        self.assertEqual([req["range"] for req in self.srv.requests("/resume.cmx")], [None, "bytes=100000-"])
+        self.srv.clear()
+        resumed = self.run_worker(url)
+        self.assertInstalled(resumed, data, cover="cover.png")
+        self.assertEqual([req["range"] for req in self.srv.requests("/resume.cmx")], [None, "bytes=150000-"])
+        self.assertEqual(resumed.last["etag"], self.srv.files["/resume.cmx"]["etag"])
+
+    def test_bare_restart_reads_current_release_and_payload_together(self):
+        for extra in (0, 100):
+            with self.subTest(extra=extra):
+                path = f"/moving-{extra}.cmx"
+                url = self.srv.url(path)
+                first = big_cart(MiB, manifest={**DEFAULT_MANIFEST, "release": 1})
+                second = big_cart(MiB + extra, manifest={**DEFAULT_MANIFEST, "release": 2})
+                self.assertEqual(len(second) - len(first), extra)
+                self.srv.put(path, first)
+                self.srv.script(path, {"kind": "short", "after": 100_000})
+                self.assertFailed(self.run_worker(url), "interrupted", state="interrupted")
+                # The metadata request still sees release 1. The range request
+                # and all subsequent requests are redirected to release 2.
+                self.srv.clear()
+                self.srv.put("/current.cmx", second)
+                self.srv.script(path, {})
+                self.srv.always(path, {"kind": "redirect", "to": "/current.cmx"})
+                result = self.run_worker(url)
+                self.assertInstalled(result, second)
+                self.assertEqual(result.last["release"], 2)
+                self.assertEqual(result.last["etag"], self.srv.files["/current.cmx"]["etag"])
+                self.assertEqual([req["range"] for req in self.srv.requests(path)], [None, "bytes=100000-", None])
+
+    def test_changed_contract_rejected_before_payload(self):
+        data = cart(files=[("payload/blob", bytes(MiB))], compression=zipfile.ZIP_STORED)
+        self.put_cart("/disagree.cmx", data, {**DEFAULT_MANIFEST, "id": "com.example.other"})
+        self.srv.always("/disagree.cmx", {"kind": "stall", "after": 4096, "seconds": 5})
+        r = self.run_worker(self.srv.url("/disagree.cmx"), stall=1)
+        self.assertFailed(r, "invalid_cart")
+        self.assertEqual(r.error["reason"], "manifest_mismatch")
+        self.assertFalse(os.path.exists(self.part()))
+
+    def test_bare_update_tracks_manifest_changes(self):
+        url = self.srv.url("/updates.cmx")
+        first = cart(manifest={**DEFAULT_MANIFEST, "release": 2})
+        self.srv.put("/updates.cmx", first)
+        installed = self.run_worker(url)
+        self.assertInstalled(installed, first)
+        args = ("--check-update", "--current-release", "2", "--current-sha256", installed.last["sha256"],
+                "--current-manifest-sha256", installed.last["manifest_sha256"])
+        for release, name, expected in ((2, DEFAULT_MANIFEST["name"], "up_to_date"),
+                                        (2, "Renamed", "update_available"),
+                                        (1, "Older", "up_to_date"),
+                                        (3, "New", "update_available")):
+            with self.subTest(release=release, name=name):
+                self.srv.put("/updates.cmx", cart(manifest={**DEFAULT_MANIFEST, "release": release, "name": name},
+                                                  files=[("extra", b"also changed")]))
+                checked = self.run_worker(url, extra=args)
+                self.assertEqual(checked.last["status"], expected)
+                self.assertEqual(bool(checked.last.get("rollback_ignored")), release < 2)
+
+
 class HttpErrors(FetchBase):
     def test_not_found(self):
         for code in (404, 410):
@@ -576,6 +723,17 @@ class NotACart(FetchBase):
 
 
 class Invalid(FetchBase):
+
+    def test_refused_bare_manifest_supplies_game_details(self):
+        obj = {**DEFAULT_MANIFEST, "runtime": "couchmix-2", "creator": "A Studio"}
+        self.srv.put("/standalone.cmx", cart(manifest=obj))
+        r = self.run_worker(self.srv.url("/standalone.cmx"))
+        self.assertFailed(r, "invalid_cart")
+        validation = r.last["validation"]
+        self.assertEqual(validation["reason"], "runtime_unsupported")
+        self.assertEqual(validation["manifest"], obj)
+        self.assertEqual(validation["meta"]["name"], obj["name"])
+        self.assertEqual(validation["meta"]["creator"], obj["creator"])
 
     def test_the_cart_rules(self):
         # Runtime unsupported caught upfront from .cmx.json without downloading .cmx.
@@ -1135,7 +1293,7 @@ class ManifestsAndUpdates(FetchBase):
         )
 
     def test_manifest_download_and_relative_url(self):
-        v1 = cart(files=[("payload/v1.txt", b"v1")])
+        v1 = cart(files=[("payload/v1.txt", b"v1")], manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/sub/v1.cmx", v1)
         m_raw = self.make_manifest("v1.cmx", v1, release=1, version="1.0.0", name="Bundled")
         self.srv.put("/sub/v1.cmx.json", m_raw)
@@ -1148,7 +1306,7 @@ class ManifestsAndUpdates(FetchBase):
         self.assertEqual(inst["sha256"], hashlib.sha256(v1).hexdigest())
 
     def test_manifest_omitted_cart_url_derives_sibling_cmx(self):
-        v1 = cart(files=[("payload/derived.txt", b"d")])
+        v1 = cart(files=[("payload/derived.txt", b"d")], manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/rel/alpha.cmx", v1)
         self.srv.put("/rel/alpha.cmx.json", self.make_manifest(None, v1, release=1, name="Derived"))
         r = self.run_worker(self.srv.url("/rel/alpha.cmx.json"))
@@ -1156,8 +1314,8 @@ class ManifestsAndUpdates(FetchBase):
         self.assertEqual(self.installed()["cart_url"], self.srv.url("/rel/alpha.cmx"))
 
     def test_manifest_resume_and_restart_when_cart_changes(self):
-        v1 = big_cart(2 * MiB, seed=b"bun1")
-        v2 = big_cart(2 * MiB, seed=b"bun2")
+        v1 = big_cart(2 * MiB, seed=b"bun1", manifest={**DEFAULT_MANIFEST, "release": 1})
+        v2 = big_cart(2 * MiB, seed=b"bun2", manifest={**DEFAULT_MANIFEST, "release": 2})
         self.srv.put("/b1.cmx", v1)
         self.srv.put("/b2.cmx", v2)
         self.srv.put("/rel.cmx.json", self.make_manifest("b1.cmx", v1, release=1))
@@ -1189,7 +1347,7 @@ class ManifestsAndUpdates(FetchBase):
         self.assertInstalled(r4, v2)
 
     def test_hash_and_size_mismatch_refused(self):
-        v1 = cart()
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/m.cmx", v1)
         self.srv.put("/badsha.cmx.json", self.make_manifest("m.cmx", v1, sha="0" * 64))
         r = self.run_worker(self.srv.url("/badsha.cmx.json"))
@@ -1202,7 +1360,7 @@ class ManifestsAndUpdates(FetchBase):
         self.assertEqual(r2.error["reason"], "hash_mismatch")
 
     def test_cart_url_ssrf_blocked_without_allow_private(self):
-        v1 = cart()
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/ssrf.cmx", v1)
         self.srv.put("/public.cmx.json", self.make_manifest(self.srv.url("/ssrf.cmx"), v1))
         ssrf_wrapper = """
@@ -1229,8 +1387,8 @@ socket.socket.connect = fake_connect
         self.assertIn("non-public address", r.error["detail"])
 
     def test_replace_in_place_and_cover_swap(self):
-        v1 = cart(files=[("payload/v.txt", b"1")])
-        v2 = cart(files=[("payload/v.txt", b"2")])
+        v1 = cart(files=[("payload/v.txt", b"1")], manifest={**DEFAULT_MANIFEST, "release": 1})
+        v2 = cart(files=[("payload/v.txt", b"2")], manifest={**DEFAULT_MANIFEST, "release": 2})
         jpeg = b"\xff\xd8\xff\xe0" + bytes(20)
         self.srv.put("/c1.png", PNG)
         self.srv.put("/c2.jpg", jpeg)
@@ -1298,8 +1456,8 @@ socket.socket.connect = fake_connect
         self.assertFalse(any(n.startswith(".root-old-") for n in os.listdir(self.game_dir())))
 
     def test_replace_up_to_date_short_circuit_and_rollback_refusal(self):
-        v1 = cart(files=[("payload/v.txt", b"1")])
-        v2 = cart(files=[("payload/v.txt", b"2")])
+        v1 = cart(files=[("payload/v.txt", b"1")], manifest={**DEFAULT_MANIFEST, "release": 5})
+        v2 = cart(files=[("payload/v.txt", b"2")], manifest={**DEFAULT_MANIFEST, "release": 4})
         self.srv.put("/v1.cmx", v1)
         self.srv.put("/v2.cmx", v2)
         self.srv.put("/idx.cmx.json", self.make_manifest("v1.cmx", v1, release=5))
@@ -1325,8 +1483,8 @@ socket.socket.connect = fake_connect
         self.assertTree(v1)
 
     def test_check_update_modes(self):
-        v1 = cart(files=[("payload/v.txt", b"1")])
-        v2 = cart(files=[("payload/v.txt", b"2")])
+        v1 = cart(files=[("payload/v.txt", b"1")], manifest={**DEFAULT_MANIFEST, "release": 2})
+        v2 = cart(files=[("payload/v.txt", b"2")], manifest={**DEFAULT_MANIFEST, "release": 3})
         sha1 = hashlib.sha256(v1).hexdigest()
         self.srv.put("/v1.cmx", v1)
         self.srv.put("/v2.cmx", v2)
@@ -1388,7 +1546,7 @@ socket.socket.connect = fake_connect
         self.assertEqual((r.state, r.kind), ("failed", "publisher_unavailable"))
 
     def test_manifest_only_update_detected_and_applied(self):
-        v1 = cart(files=[("payload/v.txt", b"same-cart")])
+        v1 = cart(files=[("payload/v.txt", b"same-cart")], manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/mo/game.cmx", v1)
         self.srv.put("/mo/game.cmx.json", self.make_manifest("game.cmx", v1, release=1, version="1.0"))
         r1 = self.run_worker(self.srv.url("/mo/game.cmx.json"))
@@ -1399,7 +1557,7 @@ socket.socket.connect = fake_connect
         # Edit ONLY .cmx.json (same .cmx bytes, new version & cover).
         self.srv.put("/mo/art.png", PNG)
         self.srv.put("/mo/game.cmx.json", self.make_manifest(
-            "game.cmx", v1, release=2, version="1.1", cover="art.png",
+            "game.cmx", v1, release=1, version="1.1", cover="art.png",
         ))
         rc = self.run_worker(
             self.srv.url("/mo/game.cmx.json"),
@@ -1433,13 +1591,13 @@ socket.socket.connect = fake_connect
                 "--replace",
                 "--current-sha256", ru.last["sha256"],
                 "--current-manifest-sha256", ru.last["manifest_sha256"],
-                "--current-release", "2",
+                "--current-release", "1",
             ),
         )
         self.assertEqual((rb.state, rb.kind, rb.error["reason"]), ("failed", "invalid_cart", "rollback"))
 
     def test_failed_check_update_preserves_paused_partial(self):
-        v1 = big_cart(512 * 1024, seed=b"keep-part")
+        v1 = big_cart(512 * 1024, seed=b"keep-part", manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/kp/v1.cmx", v1)
         self.srv.put("/kp/v1.cmx.json", self.make_manifest("v1.cmx", v1, release=1))
         self.srv.script("/kp/v1.cmx", {"kind": "short", "after": 120_000})
@@ -1491,8 +1649,8 @@ socket.socket.connect = fake_connect
         self.assertTrue(os.path.isdir(backup))
 
     def test_manifest_resume_follows_newer_release_even_when_old_cart_is_404(self):
-        v2 = big_cart(520_000, seed=b"rel2")
-        v3 = big_cart(515_000, seed=b"rel3")
+        v2 = big_cart(520_000, seed=b"rel2", manifest={**DEFAULT_MANIFEST, "release": 2})
+        v3 = big_cart(515_000, seed=b"rel3", manifest={**DEFAULT_MANIFEST, "release": 3})
         self.srv.put("/ep/v2.cmx", v2)
         self.srv.put("/ep/v3.cmx", v3)
         self.srv.put("/ep/game.cmx.json", self.make_manifest("v2.cmx", v2, release=2, version="2.0"))
@@ -1517,7 +1675,7 @@ socket.socket.connect = fake_connect
         self.assertEqual(ctx.exception.kind, "secure_connection_failed")
 
     def test_chunked_download_aborts_when_exceeding_declared_size(self):
-        big_data = big_cart(512 * 1024, seed=b"chunk-over")
+        big_data = big_cart(512 * 1024, seed=b"chunk-over", manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/over.cmx", big_data)
         self.srv.always("/over.cmx", {"kind": "chunked"})
         self.srv.put("/over.cmx.json", self.make_manifest("over.cmx", big_data, size=10_000))
@@ -1538,7 +1696,7 @@ socket.socket.connect = fake_connect
         self.assertEqual((r_html.state, r_html.kind), ("failed", "not_a_cart"))
 
         # Check worker enforces --caps cart_bytes.
-        big_data = big_cart(200_000, seed=b"cap-check")
+        big_data = big_cart(200_000, seed=b"cap-check", manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/cap.cmx", big_data)
         self.srv.put("/cap.cmx.json", self.make_manifest("cap.cmx", big_data, release=2))
         caps_arg = json.dumps({"cart_bytes": 50_000})
@@ -1549,8 +1707,8 @@ socket.socket.connect = fake_connect
         self.assertEqual((r_cap.state, r_cap.kind), ("failed", "too_large"))
 
     def test_relative_url_github_two_hop_install_resume_and_check_update(self):
-        v1 = big_cart(600_000, seed=b"gh-v1")
-        v2 = cart(files=[("payload/v2.txt", b"v2")])
+        v1 = big_cart(600_000, seed=b"gh-v1", manifest={**DEFAULT_MANIFEST, "release": 1})
+        v2 = cart(files=[("payload/v2.txt", b"v2")], manifest={**DEFAULT_MANIFEST, "release": 2})
         sha1 = hashlib.sha256(v1).hexdigest()
 
         # 2-hop GitHub Releases pattern: latest -> tag -> signed query blob URL.
@@ -1619,7 +1777,7 @@ socket.socket.connect = fake_connect
         self.assertEqual(rc.last["final_url"], self.srv.url("/blob/idx-2?sp=r&sig=token3"))
 
     def test_relative_url_one_hop_direct_tag_redirect(self):
-        v1 = cart(files=[("payload/v1.txt", b"1")])
+        v1 = cart(files=[("payload/v1.txt", b"1")], manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/blob/direct-idx", self.make_manifest("game-1.0.cmx", v1, release=1, version="1.0.0"))
         self.srv.put("/releases/download/v1.0/game-1.0.cmx", v1)
         self.srv.always("/releases/download/v1.0/game.cmx.json", {
@@ -1633,7 +1791,7 @@ socket.socket.connect = fake_connect
         self.assertEqual(inst["final_url"], self.srv.url("/blob/direct-idx?sig=xyz"))
 
     def test_resume_when_redirect_base_changes_but_manifest_is_unchanged(self):
-        data = big_cart(600_000, seed=b"same-index")
+        data = big_cart(600_000, seed=b"same-index", manifest={**DEFAULT_MANIFEST, "release": 1})
         index = "/blob/index?key=1"
         url = self.srv.url("/entry/game.cmx.json")
         self.srv.put("/blob/index", self.make_manifest("release.cmx", data), etag='"same-index"')
@@ -1655,7 +1813,7 @@ socket.socket.connect = fake_connect
 
     def test_relative_url_vanity_and_combined_redirects(self):
         # Plain vanity redirect without query strings resolves against final_url.
-        v1 = cart(files=[("payload/v1.txt", b"v1")])
+        v1 = cart(files=[("payload/v1.txt", b"v1")], manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/cdn/v2/game.cmx.json", self.make_manifest("vanity.cmx", v1, release=1))
         self.srv.put("/cdn/v2/vanity.cmx", v1)
         self.srv.always("/short/vanity", {"kind": "redirect", "to": "/cdn/v2/game.cmx.json"})
@@ -1669,7 +1827,7 @@ socket.socket.connect = fake_connect
         # Combined vanity -> GitHub latest -> tag -> signed query URL resolves against tag hop.
         shutil.rmtree(self.game_dir())
         os.makedirs(self.game_dir(), exist_ok=True)
-        v2 = cart(files=[("payload/v2.txt", b"v2")])
+        v2 = cart(files=[("payload/v2.txt", b"v2")], manifest={**DEFAULT_MANIFEST, "release": 2})
         self.srv.put("/blob/combo-idx", self.make_manifest("combo.cmx", v2, release=2))
         self.srv.put("/gh/download/v2.0/combo.cmx", v2)
         self.srv.always("/vanity/combo.cmx.json", {
@@ -1690,7 +1848,7 @@ socket.socket.connect = fake_connect
 
     def test_relative_url_all_query_chain_and_absolute_url(self):
         # Non-redirecting URL with query string falls back to final_url.
-        v1 = cart(files=[("payload/q1.txt", b"1")])
+        v1 = cart(files=[("payload/q1.txt", b"1")], manifest={**DEFAULT_MANIFEST, "release": 1})
         self.srv.put("/qsub/game.cmx.json", self.make_manifest("q1.cmx", v1, release=1))
         self.srv.put("/qsub/q1.cmx", v1)
 
@@ -1703,7 +1861,7 @@ socket.socket.connect = fake_connect
         # Multi-hop all-query chain falls back to final_url.
         shutil.rmtree(self.game_dir())
         os.makedirs(self.game_dir(), exist_ok=True)
-        v2 = cart(files=[("payload/q2.txt", b"2")])
+        v2 = cart(files=[("payload/q2.txt", b"2")], manifest={**DEFAULT_MANIFEST, "release": 2})
         self.srv.put("/qb/v2/game.cmx.json", self.make_manifest("q2.cmx", v2, release=2))
         self.srv.put("/qb/v2/q2.cmx", v2)
         self.srv.always("/qa/game.cmx.json", {"kind": "redirect", "to": "/qb/v2/game.cmx.json?sig=2"})
@@ -1717,7 +1875,7 @@ socket.socket.connect = fake_connect
         # Absolute cart.url stays unchanged under redirects while final_url is preserved.
         shutil.rmtree(self.game_dir())
         os.makedirs(self.game_dir(), exist_ok=True)
-        v3 = cart(files=[("payload/q3.txt", b"3")])
+        v3 = cart(files=[("payload/q3.txt", b"3")], manifest={**DEFAULT_MANIFEST, "release": 3})
         abs_cart_url = self.srv.url("/explicit/abs.cmx")
         self.srv.put("/explicit/abs.cmx", v3)
         self.srv.put("/blob/abs-idx", self.make_manifest(abs_cart_url, v3, release=3))
@@ -1746,8 +1904,9 @@ class Addons(FetchBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.levels = cart(program=False, files=[("levels/", b""), ("levels/1.dat", b"ice", 0o100755),
-                                                ("readme.txt", b"twenty levels")])
+        cls.levels = cart(program=False, manifest=ADDON_MANIFEST,
+                          files=[("levels/", b""), ("levels/1.dat", b"ice", 0o100755),
+                                 ("readme.txt", b"twenty levels")])
         cls.put_cart("/winter.cmx", cls.levels, ADDON_MANIFEST)
 
     def setUp(self):
@@ -1851,12 +2010,13 @@ class Addons(FetchBase):
     def updates(self, first, then, first_manifest=DEFAULT_MANIFEST):
         """Install first (cart bytes) from /id.cmx.json, serve then
         (a manifest) there, and run a --check-update and a --replace."""
+        first = with_manifest(first, {**first_manifest, "release": 1})
         self.put_cart("/id.cmx", first, first_manifest, release=1)
         ctx = self.context([("g1", self.GAME_ID, "Blocks")])
         r = self.run_worker(self.srv.url("/id.cmx.json"), extra=ctx)
         self.assertInstalled(r, first)
-        v2 = cart(program=False, files=[("levels/2.dat", b"v2")]) if then.get("addon") else \
-            cart(files=[("payload/v2.txt", b"v2")])
+        v2 = cart(program=False if then.get("addon") else None, manifest={**then, "release": 2},
+                  files=[("levels/2.dat", b"v2")])
         self.put_cart("/id.cmx", v2, then, release=2)
         cur = ("--current-sha256", r.last["sha256"], "--current-manifest-sha256", r.last["manifest_sha256"],
                "--current-release", "1")
@@ -1911,8 +2071,8 @@ class Addons(FetchBase):
         old = {k: v for k, v in DEFAULT_MANIFEST.items() if k != "id"}
         with open(os.path.join(self.game_dir(), "manifest.json"), "w") as f:
             json.dump(old, f)
-        self.put_cart("/id.cmx", cart(files=[("payload/v3.txt", b"v3")]), {**DEFAULT_MANIFEST, "name": "v3"},
-                      release=3)
+        third = cart(manifest={**DEFAULT_MANIFEST, "release": 3}, files=[("payload/v3.txt", b"v3")])
+        self.put_cart("/id.cmx", third, {**DEFAULT_MANIFEST, "name": "v3"}, release=3)
         last = update.last
         u3 = self.run_worker(self.srv.url("/id.cmx.json"), extra=(
             "--replace", "--current-sha256", last["sha256"], "--current-manifest-sha256", last["manifest_sha256"],
@@ -1920,12 +2080,13 @@ class Addons(FetchBase):
         self.assertEqual(u3.state, "installed", u3)
 
     def test_addon_update_preserves_parent_in_installed_json_and_refuses_symlink_manifest(self):
-        self.put_cart("/id.cmx", self.levels, ADDON_MANIFEST, release=1)
+        first = with_manifest(self.levels, {**ADDON_MANIFEST, "release": 1})
+        self.put_cart("/id.cmx", first, ADDON_MANIFEST, release=1)
         ctx = self.context([("g1", self.GAME_ID, "Blocks")], parent="g1")
         r = self.run_worker(self.srv.url("/id.cmx.json"), extra=ctx)
-        self.assertInstalled(r, self.levels)
+        self.assertInstalled(r, first)
         self.assertEqual(self.installed()["parent"], "g1")
-        v2 = cart(program=False, files=[("levels/2.dat", b"v2")])
+        v2 = cart(program=False, manifest={**ADDON_MANIFEST, "release": 2}, files=[("levels/2.dat", b"v2")])
         self.put_cart("/id.cmx", v2, {**ADDON_MANIFEST, "version": "2.0.0"}, release=2)
         cur = ("--current-sha256", r.last["sha256"], "--current-manifest-sha256", r.last["manifest_sha256"],
                "--current-release", "1")

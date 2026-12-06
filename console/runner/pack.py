@@ -5,10 +5,9 @@
 
 Reads manifest.json from DIR (or --manifest PATH), validates the manifest and
 program (aarch64 dynamically linked ELF and any bundled lib/*.so*), packs the
-game files into OUT.cmx (without manifest.json), and writes OUT.cmx.json
+game files into OUT.cmx after its stored manifest and cover, and writes OUT.cmx.json
 beside it with cart.url, cart.sha256, and cart.size populated. If "cover" is a
-relative path present in DIR, it is copied beside OUT.cmx.json instead of being
-packed into the zip. An add-on (manifest "addon", no "exec") is data: no
+relative path present in DIR, it is also copied beside OUT.cmx.json. An add-on (manifest "addon", no "exec") is data: no
 program is checked, its files are packed with no exec bits, and the game-only
 fields it sets are warned about, since the console ignores them. Standard
 library only.
@@ -26,10 +25,10 @@ import urllib.parse
 import zipfile
 
 try:
-    from runner import manifest
+    from runner import cart_prefix, manifest
 except ImportError:  # run as a file
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from runner import manifest
+    from runner import cart_prefix, manifest
 
 DATE = (2026, 1, 1, 0, 0, 0)
 
@@ -109,7 +108,10 @@ def _local_cover_rel(src, obj):
 
 def _checked_tree(src, obj, manifest_path):
     m = manifest.Manifest(obj)
-    files = entries(src, exclude=("manifest.json",) if manifest_path is None else ())
+    files = entries(src, exclude=("manifest.json",))
+    if manifest_path is not None:
+        mpath = os.path.abspath(manifest_path)
+        files = [entry for entry in files if os.path.abspath(entry[1]) != mpath]
     m.check_files((rel, os.path.getsize(full)) for rel, full, _ in files)
     if m.is_addon:
         return m, files
@@ -154,12 +156,40 @@ def stored_info(name, size, mode):
     return zi
 
 
+def embedded_object(obj, cover_name=None):
+    """The embedded manifest has no transport descriptor or relative external links."""
+    out = {key: value for key, value in obj.items() if key != "cart"}
+    if cover_name:
+        out["cover"] = cover_name
+    elif not str(out.get("cover", "")).lower().startswith(("https://", "http://")):
+        out.pop("cover", None)
+    return out
+
+
+def prefix_manifest_bytes(obj):
+    data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(data) > manifest.MANIFEST_MAX:
+        raise manifest.Refused("manifest_damaged", "packed manifest exceeds the 64 KiB limit")
+    return data
+
+
+def write_prefix(archive, embedded_obj, cover_bytes=None):
+    """Write the canonical metadata entries before the payload."""
+    parts = {"manifest.json": prefix_manifest_bytes(embedded_obj)}
+    if cover_bytes is not None:
+        parts[embedded_obj["cover"]] = cover_bytes
+    for name, data in parts.items():
+        archive.writestr(stored_info(name, len(data), 0o644), data)
+
+
 def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=True, stored_limit=None,
-         large_first=False, hashes=None):
-    """Writes src's tree to out as a .cmx (without manifest.json) and writes
+         large_first=False, hashes=None, external_dev_cover=False):
+    """Writes src's tree to out as a self-contained .cmx and writes
     the sibling out.json (.cmx.json) beside it. Returns the Manifest.
     An optional PackHashes receives the combined digest and stored member hashes."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
+    if release is not None:
+        obj["release"] = release
     m, files = _checked_tree(src, obj, manifest_path)
     local_cover = _local_cover_rel(src, obj)
 
@@ -173,11 +203,26 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
         if cover_dest in protected or os.path.commonpath([os.path.realpath(out_dir), cover_dest]) != os.path.realpath(out_dir):
             raise manifest.Refused("bad_tree", "cover conflicts with the output cartridge or is outside its directory")
     files = [entry for entry in files if entry[0] != local_cover]
+    cover_name = cover_data = None
+    if local_cover and not external_dev_cover:
+        with open(os.path.join(src, *local_cover.split("/")), "rb") as f:
+            cover_data = f.read(cart_prefix.COVER_MAX + 1)
+        if len(cover_data) > cart_prefix.COVER_MAX:
+            raise manifest.Refused("too_large", "the local cover exceeds 8 MiB")
+        cover_name = next((name for name, magic in cart_prefix.COVERS.items() if cover_data.startswith(magic)), None)
+        if cover_name is None:
+            raise manifest.Refused("bad_tree", "the local cover must be a PNG or JPEG")
+    embedded = embedded_object(obj, cover_name)
+    reserved = {"manifest.json", cover_name}
+    if any(rel.partition("/")[0].lower() in reserved for rel, _, _ in files):
+        raise manifest.Refused("bad_tree", "a file conflicts with a reserved metadata entry")
+    m.check_files((rel, os.path.getsize(full)) for rel, full, _ in files)
     if stored_limit is not None:
         # Allow room for local and central headers, ZIP64 extras and both names.
         # An oversized tree may still fit the console's cart limit if deflated.
         stored_bytes = 128 + sum(os.path.getsize(full) + 2 * len(rel.encode()) + 160
                                  for rel, full, _ in files)
+        stored_bytes += len(prefix_manifest_bytes(embedded)) + len(cover_data or b"") + 384
         compress = stored_bytes > stored_limit
     if large_first and not compress:
         # Keep large assets at stable offsets when smaller files grow or shrink.
@@ -185,6 +230,7 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
     method = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
     member_hashes = {}
     with zipfile.ZipFile(tmp, "w", method) as z:
+        write_prefix(z, embedded, cover_data)
         for rel, full, mode in files:
             executable = not m.is_addon and (mode & 0o111 or rel == m.program)
             zi = stored_info(rel, os.path.getsize(full), 0o755 if executable else 0o644)
@@ -208,7 +254,11 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
         if os.path.realpath(src_cover) != os.path.realpath(dst_cover):
             os.makedirs(os.path.dirname(dst_cover), exist_ok=True)
             tmp_cover = dst_cover + ".part"
-            shutil.copyfile(src_cover, tmp_cover)
+            if cover_data is None:
+                shutil.copyfile(src_cover, tmp_cover)
+            else:
+                with open(tmp_cover, "wb") as f:
+                    f.write(cover_data)
             os.replace(tmp_cover, dst_cover)
 
     sidecar = manifest.build_sidecar(
@@ -264,6 +314,9 @@ def run(a):
     except (OSError, ValueError) as e:
         print(f"couchmix-pack: {e}", file=sys.stderr)
         return 1
+    if m.release is None:
+        print("couchmix-pack: warning: set release and increase it for payload-only updates to a standalone .cmx",
+              file=sys.stderr)
     for w in warnings(m):
         print(f"couchmix-pack: warning: {w}", file=sys.stderr)
     sidecar = manifest.sidecar_path(a.output)

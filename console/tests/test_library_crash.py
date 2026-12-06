@@ -64,9 +64,11 @@ def big(size):
 
 
 def files_of(data):
-    """The cart's files, {path: bytes}."""
+    """The game payload visible under /app, keyed by archive path."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        return {i.filename: z.read(i) for i in z.infolist() if not i.filename.endswith("/")}
+        obj = json.loads(z.read("manifest.json"))
+        metadata = {"manifest.json", obj.get("cover")}
+        return {i.filename: z.read(i) for i in z.infolist() if i.filename not in metadata and not i.is_dir()}
 
 
 def read_if_there(path, mode="rb"):
@@ -185,8 +187,8 @@ class Crash(unittest.TestCase):
         lib, dl = os.path.join(self.root, "library"), os.path.join(self.root, "downloads")
         offsets, outcomes = [], {}
         for i in range(n):
-            url = urls.manifest_url(urls.normalize(self.srv.url(f"/crash.cmx?loop={i}")))
-            gid = urls.game_id(url)
+            url = self.srv.url(f"/crash.cmx{'.json' if i % 2 else ''}?loop={i}")
+            gid = urls.game_id(urls.manifest_url(url))
             os.makedirs(os.path.join(lib, gid))
             installed = os.path.join(lib, gid, "installed.json")
             cmd = [sys.executable, "-B", WORKER, "--url", url, "--id", gid, "--library", lib, "--downloads", dl,
@@ -255,8 +257,8 @@ class Crash(unittest.TestCase):
         try:
             c = sup.start()
             for i in range(n):
-                url = urls.manifest_url(urls.normalize(self.srv.url(f"/crash.cmx?loop={i}")))
-                gid = urls.game_id(url)
+                url = self.srv.url(f"/crash.cmx{'.json' if i % 2 else ''}?loop={i}")
+                gid = urls.game_id(urls.manifest_url(url))
                 save = os.path.join(sup.save_path(gid), "save.bin")
                 os.makedirs(os.path.dirname(save), exist_ok=True)
                 precious = os.urandom(64)
@@ -319,7 +321,7 @@ class Crash(unittest.TestCase):
         straight through, and nothing of the supervisor's is in the way."""
         n = loops("CRASH_GAME_LOOPS", 5)
         rng = random.Random(os.environ.get("CRASH_SEED", "game"))
-        cc_data = countcart()
+        cc_data = countcart(manifest={**DEFAULT_MANIFEST, "exec": ["bin/game", "--save-every", "1"]})
         self.srv.put("/countcart.cmx", cc_data)
         self.srv.put("/countcart.cmx.json", cart_manifest_bytes(
             cc_data, {**DEFAULT_MANIFEST, "name": "Countcart", "exec": ["bin/game", "--save-every", "1"]},

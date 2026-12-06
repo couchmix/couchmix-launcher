@@ -170,11 +170,11 @@ def _split_authority_tail(normalized):
 
 
 def manifest_url(normalized):
-    """Canonical manifest URL for a user-entered cart or manifest link.
+    """Canonical spelling used to identify a game and its saves.
 
     Pasting .../game.cmx derives .../game.cmx.json (inserting .json on the path
     before any query string), so pasting either .cmx or .cmx.json maps to the
-    same normalized URL and game ID.
+    same game ID. Fetches use the normalized URL the player entered.
     """
     prefix, path, q, query = _split_authority_tail(normalized)
     if path.lower().endswith(".cmx"):

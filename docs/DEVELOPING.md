@@ -13,12 +13,12 @@ how to get it onto the TV while you work on it.
    from `couchmix new`, below).
 2. Put it in a directory with a `manifest.json` (below), and pack it:
    `couchmix pack DIR --no-build -o dist/game.cmx`.
-   This writes both `dist/game.cmx` (the game payload) and `dist/game.cmx.json`
+   This writes both `dist/game.cmx` (the installable game) and `dist/game.cmx.json`
    (the manifest with `cart.url`, `cart.sha256`, and `cart.size`), plus any
    local cover image beside it.
 3. Get it onto the console, by either:
-   - **A link.** Host `game.cmx.json`, `game.cmx`, and any cover image on any
-     http(s) server. On the TV: **Add a game** — scan the QR code on your
+   - **A link.** Host `game.cmx` on an HTTP(S) server. To publish a checksum or
+     edit the listing separately, also host `game.cmx.json` and its cover. On the TV: **Add a game** — scan the QR code on your
      phone (same Wi-Fi) to paste a link to `.cmx.json` or `.cmx`, or choose
      **Type a game link** to enter it with the on-screen keyboard.
    - **Developer mode**, on from the console's first boot. On your
@@ -30,21 +30,33 @@ how to get it onto the TV while you work on it.
 
 ## The cart
 
-A published game is a `.cmx` zip archive (stored or deflate) paired with a
-sibling `.cmx.json` manifest outside the archive, and an optional cover image
-hosted at the path or URL named in `cover`. Every engine ships the same way:
-SDL, raylib, Bevy, LÖVE, Defold, Godot, or your own. An add-on for a game
-(more levels, say) is a cart too, with data and no program
-([Add-ons](#add-ons)).
+A `.cmx` is a ZIP archive containing everything needed to install a game
+or an [add-on](#add-ons). Its first local ZIP header starts at byte zero.
+The manifest and optional local artwork use stored entries with their sizes
+and CRCs in the header. A console can read both in one ordinary GET and close
+the response before downloading the game files. A fresh bare-cart install can
+continue reading the same response after checking the manifest. Repack older
+carts that lack an embedded manifest before distributing them to this console.
 
 ```
-game.cmx.json      manifest, display metadata, cover URL/path, and cart checksum
-cover.png          optional: hosted beside game.cmx.json (or on a CDN URL)
-game.cmx           zip of the game's tree (no manifest.json inside):
-  bin/game         the program: an aarch64 ELF, dynamically linked
-  lib/*.so*        libraries the game ships (optional)
-  assets/...       anything else the game reads
+game.cmx
+  manifest.json    first entry, at most 64 KiB
+  cover.png        optional second entry, cover.png or cover.jpg, at most 8 MiB
+  bin/game         dynamically linked aarch64 ELF (games only)
+  lib/*.so*        optional bundled libraries
+  assets/...       game or add-on files
 ```
+
+The packer also writes a sibling `game.cmx.json` and copies local artwork
+beside it. The example below shows the sidecar. The embedded manifest omits
+`cart`. Both manifests must agree on the format, ID, release, game or add-on
+type, command or parent game, runtime, environment, save limit and native
+scaling. You can revise display fields such as the name or cover in the
+sidecar. Catalog previews use the sidecar's artwork when present. If the
+image fails to load, the preview tries the embedded cover. Omitting the
+sidecar's `cover` field keeps the preview text-only until installation,
+when the console can extract artwork from the downloaded cart. Only the
+payload files are visible under `/app`.
 
 ```json
 {
@@ -82,7 +94,7 @@ game.cmx           zip of the game's tree (no manifest.json inside):
 | `players` | How many play at once. Over 1 puts the game on the Couch Co-op shelf. |
 | `save.max_bytes` | The most `/save` may hold: 64 MiB by default, 256 MiB at most. |
 | `native_scale` | `true` to see a 4K TV as 3840x2160 instead of 1920x1080 (below). |
-| `cart.sha256` | Required 64-character hex SHA-256 checksum verified against the downloaded `.cmx`. |
+| `cart.sha256` | In a sidecar, the required 64-character hex SHA-256 checksum verified against the downloaded `.cmx`. |
 | `cart.url` | Optional relative path or absolute URL to the `.cmx` archive (defaults to stripping `.json` from a `.cmx.json` URL). An HTTPS manifest cannot point to an HTTP cartridge. |
 | `cart.size` | Optional positive byte length checked against the server and download size. |
 
@@ -267,7 +279,7 @@ the pairing steps to `AGENTS.md`.
 
 [dev/README.md](../dev/README.md) covers working on a console.
 
-## Updating a published game (`.cmx.json`)
+## Updating a published game
 
 The console identifies each downloaded game by a hash of its canonical
 `.cmx.json` URL (pasting either `.cmx.json` or `.cmx` resolves to the same
@@ -290,6 +302,22 @@ conditional HTTP headers, verifies `release` monotonicity and `cart.sha256`,
 swaps the new tree into place atomically, clears the old shader cache, and
 leaves `/save` untouched. If anything fails, the previous version stays
 installed and playable.
+
+For a direct `.cmx` link without a query, the console checks for a sibling
+`.cmx.json` on install and on update checks. If the sidecar is absent, the
+console reads the embedded manifest from the start of the cart. HTTP 403,
+404 and 410, an HTML landing page, or an unrelated JSON document all
+trigger that fallback. A recognizable sidecar with invalid fields reports an
+error. Links with a query string go directly to the supplied URL, which
+allows signed downloads. Keep the same link when adding a sidecar later.
+Both spellings share one save. Once a catalog preview finds a bare cart,
+background refreshes go straight to that cart. Installing or checking for
+updates checks for a sibling sidecar again.
+
+For bare carts, increment `release` on each build. The console can detect
+a higher release or a changed embedded manifest from the prefix alone.
+A payload-only rebuild with an identical manifest is invisible to the update
+check. A sidecar adds a SHA-256 checksum of the complete download.
 
 An update is the same game: its `id` can't change, and a game can't become
 an add-on or the other way (`identity_changed`). A game installed before
@@ -421,8 +449,8 @@ curator can link to other developers' manifests.
 
 The UTF-8 JSON document requires the integer `couchmix_catalog: 1`, a
 nonempty string `name`, and a `games` array. An empty array is valid.
-Each game has a `manifest` link. The catalog's `description` and each
-game's `note` are optional plain text. The game manifest supplies the
+Each game has a `manifest` link to a `.cmx.json` or a `.cmx`. The catalog's
+`description` and each game's `note` are optional plain text. The game manifest supplies the
 title, cover, and cartridge download. Unknown fields are ignored.
 
 Relative links resolve against the **URL the player followed**, before
@@ -461,7 +489,8 @@ The game's page says why, in a sentence. The reasons:
 | `bad_env` | `env` sets something the console owns. |
 | `bad_tree` | A symlink or a special file in the cart, or an add-on with no files. |
 | `runtime_unsupported` | A `runtime` other than `couchmix-1`. |
-| `manifest_damaged` | `.cmx.json` isn't valid, exceeds 64 KiB, or has an invalid `cart.url` / `cart.sha256` / `release` / field. |
+| `manifest_damaged` | Check the embedded manifest and any sidecar for invalid JSON, a size over 64 KiB, or invalid fields. |
+| `manifest_mismatch` | The embedded launch or update fields disagree with the sidecar, or the embedded manifest changed during download. |
 | `hash_mismatch` | The downloaded `.cmx` byte count or SHA-256 didn't match `.cmx.json`. |
 | `rollback` | `.cmx.json` specifies a `release` older than the installed copy. |
 | `identity_changed` | An update changes the `id`, turns a game into an add-on or back, or moves an add-on to another game. The installed version stays. |

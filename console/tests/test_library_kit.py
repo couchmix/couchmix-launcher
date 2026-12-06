@@ -125,9 +125,36 @@ def entry(name, mode=None, compression=zipfile.ZIP_DEFLATED):
     return zi
 
 
-def cart(*, program=None, files=(), program_name="bin/game",
+def _metadata(z, manifest, cover):
+    if manifest is None:
+        return
+    obj = dict(manifest)
+    obj.pop("cart", None)
+    obj.pop("cover", None)
+    if cover is not None:
+        obj["cover"] = "cover.png" if cover.startswith(b"\x89PNG") else "cover.jpg"
+    z.writestr(entry("manifest.json", compression=zipfile.ZIP_STORED), json.dumps(obj).encode())
+    if cover is not None:
+        z.writestr(entry(obj["cover"], compression=zipfile.ZIP_STORED), cover)
+
+
+def with_manifest(data, manifest, cover=None):
+    """Repack a valid test cart with a different embedded manifest and artwork."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(buf, "w") as dest:
+        infos = src.infolist()
+        if infos and infos[0].filename == "manifest.json":
+            previous = json.loads(src.read(infos[0]))
+            infos = infos[2 if previous.get("cover") in ("cover.png", "cover.jpg") else 1:]
+        _metadata(dest, manifest, cover)
+        for info in infos:
+            dest.writestr(info, src.read(info))
+    return buf.getvalue()
+
+
+def cart(*, manifest=DEFAULT_MANIFEST, cover=None, program=None, files=(), program_name="bin/game",
          compression=zipfile.ZIP_DEFLATED):
-    """A .cmx as bytes (pure game payload; no manifest.json inside).
+    """A .cmx as bytes with its manifest and optional artwork first.
     program: what's at program_name, 0755 (default elf()), or False
     for nothing there. files: more entries, (name, bytes) or (name, bytes,
     unix mode); a name ending in / is a directory; duplicates allowed."""
@@ -135,6 +162,7 @@ def cart(*, program=None, files=(), program_name="bin/game",
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # zipfile warns about duplicate names
         with zipfile.ZipFile(buf, "w", compression) as z:
+            _metadata(z, manifest, cover)
             if program is not False:
                 z.writestr(entry(program_name, stat.S_IFREG | 0o755, compression),
                            elf() if program is None else program)
@@ -184,11 +212,13 @@ def write(path, data):
     return path
 
 
-def raw_zip(entries, prefix=b""):
+def raw_zip(entries, prefix=b"", manifest=DEFAULT_MANIFEST):
     """A zip built by hand. entries: dicts with name, data (what's stored),
     and optionally method, crc, usize (the declared uncompressed size),
     flags, mode (a unix mode, made on unix). Offsets are relative to the
     start of the zip, after prefix."""
+    if manifest is not None:
+        entries = [{"name": "manifest.json", "data": json.dumps(manifest).encode()}, *entries]
     local, central = b"", b""
     for e in entries:
         nm = e["name"].encode()
@@ -267,6 +297,7 @@ def big_zip(path, assets, zip64_limit=None, late=True):
     zero = bytes(64 * MiB)
     try:
         with _Holes(path, "w+b") as fo, zipfile.ZipFile(fo, "w") as z:
+            _metadata(z, DEFAULT_MANIFEST, None)
             z.writestr(entry("bin/game", stat.S_IFREG | 0o755, zipfile.ZIP_STORED), elf())
             for nm, size in assets:
                 zi = zipfile.ZipInfo(nm, date_time=(2026, 10, 7, 0, 0, 0))
@@ -312,7 +343,7 @@ def console_cart(name):
 def put_cart(directory, name, data=None, manifest=DEFAULT_MANIFEST):
     """A dev cart in a --carts directory: data (default cart()) as
     directory/name plus sibling directory/<name>.json. Returns name."""
-    raw = cart() if data is None else data
+    raw = cart(manifest=manifest) if data is None else data
     path = os.path.join(directory, name)
     write_cart(path, raw, manifest=manifest)
     return name
@@ -1153,7 +1184,7 @@ _jail = []
 
 
 @functools.lru_cache(maxsize=1)
-def countcart():
+def countcart(manifest=DEFAULT_MANIFEST):
     """Build and pack the SDL2 counter game. Its arguments go in the sidecar."""
     with tempfile.TemporaryDirectory(prefix="countcart-") as d:
         src = os.path.join(d, "countcart.c")
@@ -1164,7 +1195,7 @@ def countcart():
         out = os.path.join(d, "game")
         subprocess.run(["cc", "-O1", "-Wall", "-o", out, src, *sdl], check=True, capture_output=True)
         with open(out, "rb") as f:
-            return cart(program=f.read())
+            return cart(program=f.read(), manifest=manifest)
 
 
 def countcart_count(save_dir):

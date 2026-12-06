@@ -73,7 +73,7 @@ import threading
 import time
 import traceback
 
-from library import link_drop, urls, validate
+from library import commit_install_metadata, link_drop, urls, validate
 from library.catalog_store import CatalogStore
 from runner import manifest as mf
 from runner.saves import chmod_dirs_nofollow
@@ -115,6 +115,11 @@ def record_kind(rec):
     """"game" or "addon": a record from before add-ons, or one whose
     manifest hasn't been read yet, is a game's."""
     return "addon" if rec.get("kind") == "addon" else "game"
+
+
+def has_update_offer(update):
+    """A checked standalone update may have only the cart URL, with no digest, version or release."""
+    return bool(update.get("cart_url") or update.get("sha256") or update.get("version") or update.get("release"))
 
 
 def valid_profile_id(pid):
@@ -718,10 +723,10 @@ class Library:
         if catalog_url or msg.get("kind") == "catalog":
             return self.catalogs.cmd_follow_catalog({"url": catalog_url or entered})
         try:
-            url = urls.manifest_url(urls.normalize(entered))
+            url = urls.normalize(entered)
         except urls.BadURL as e:
             return {"ok": False, "error": "bad_url", "reason": e.reason, "detail": e.detail}
-        gid = urls.game_id(url)
+        gid = urls.game_id(urls.manifest_url(url))
         parent = msg.get("parent")
         if parent is not None:
             # From a game's page: the add-on attaches to that game.
@@ -930,7 +935,7 @@ class Library:
             if upd:
                 new_upd = {**upd, "partial": None}
                 if new_upd.get("state") in ("paused", "failed"):
-                    if new_upd.get("sha256") or new_upd.get("version") or new_upd.get("release") is not None:
+                    if has_update_offer(new_upd):
                         new_upd["state"] = "available"
                         new_upd["error"] = None
                     else:
@@ -1764,12 +1769,9 @@ class Library:
                     self.sup.failures.pop(dl.gid, None)
                     self.drop_cache(dl.gid)
             elif state == "up_to_date":
-                if msg.get("etag"):
-                    rec["etag"] = msg["etag"]
-                if msg.get("weak_etag"):
-                    rec["weak_etag"] = msg["weak_etag"]
-                if msg.get("last_modified"):
-                    rec["last_modified"] = msg["last_modified"]
+                if "manifest_sha256" in msg:
+                    for key in ("etag", "weak_etag", "last_modified", "final_url"):
+                        rec[key] = msg.get(key)
                 new_rel = msg.get("release")
                 old_rel = rec.get("release")
                 if new_rel is not None and (old_rel is None or new_rel >= old_rel):
@@ -1783,7 +1785,7 @@ class Library:
                 prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
                 if p:
                     rec["update"] = {**prev, "state": "paused", "phase": "download", "error": None, "partial": p}
-                elif prev.get("sha256") or prev.get("version") or prev.get("release") is not None:
+                elif has_update_offer(prev):
                     rec["update"] = {**prev, "state": "available", "phase": "download", "error": None, "partial": None}
                 else:
                     rec["update"] = None
@@ -2065,9 +2067,7 @@ class Library:
         if (backups and os.path.isfile(inst_new) and os.path.lexists(self.cart(gid))
                 and not root_parts):
             try:
-                if os.path.isfile(man_new):
-                    os.replace(man_new, self.manifest_path(gid))
-                os.replace(inst_new, self.installed_path(gid))
+                commit_install_metadata(gdir)
                 self.writer.dirty(gdir)
                 cleared = True
             except OSError:
@@ -2215,9 +2215,8 @@ class Library:
                 if not isinstance(rec, dict) or rec.get("id") != name or rec.get("state") not in GAME_STATES:
                     raise ValueError("not a record for this directory")
                 url = rec.get("normalized_url")
-                if not isinstance(url, str) or urls.game_id(url) != name:
+                if not isinstance(url, str) or urls.game_id(urls.manifest_url(urls.normalize(url))) != name:
                     raise ValueError("its URL isn't this game's")
-                urls.normalize(url)
             except (OSError, ValueError, RecursionError) as e:
                 # No record: the add was cut off before game.json landed
                 # (the directory comes first). Without the URL there's no
@@ -2358,7 +2357,7 @@ class Library:
                         }
                         notes.append(("update_interrupted", gid))
                     elif upd and upd.get("state") == "checking":
-                        if upd.get("sha256") or upd.get("version") or upd.get("release") is not None:
+                        if has_update_offer(upd):
                             rec["update"] = {**upd, "state": "available", "error": None}
                         elif upd.get("partial"):
                             rec["update"] = {**upd, "state": "paused", "error": None}

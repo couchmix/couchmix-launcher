@@ -84,7 +84,7 @@ def run_library(srv, root, add, publisher):
     srv.put(PREFIX + cover_url, PNG)
 
     def release(number):
-        data = cart(files=[("release", str(number).encode())])
+        data = cart(manifest={**DEFAULT_MANIFEST, "release": number}, files=[("release", str(number).encode())])
         filename = f"game-r{number}.cmx"
         srv.put(PREFIX + filename, data)
         srv.put(PREFIX + "game.cmx.json", cart_manifest_bytes(data, obj, cart_url=filename, release=number))

@@ -15,7 +15,7 @@ def build(output, version="development", repository=DEFAULT_REPOSITORY):
     repository = repository_name(repository)
     files = {"__main__.py": DEV / "couchmix-dev",
              "couchmix_qr.py": DEV.parent / "launcher/couchmix_launcher/qr.py"}
-    for package, modules in (("runner", ("__init__.py", "manifest.py", "pack.py")),
+    for package, modules in (("runner", ("__init__.py", "manifest.py", "pack.py", "cart_prefix.py")),
                              ("library", ("__init__.py", "catalog.py", "dev_publisher.py", "urls.py", "validate.py"))):
         for name in modules:
             files[f"{package}/{name}"] = DEV.parent / "console" / package / name

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from test_library_kit import ADDON_MANIFEST, DEFAULT_MANIFEST, PNG, cart_manifest_bytes
+from test_library_kit import ADDON_MANIFEST, DEFAULT_MANIFEST, PNG, cart, cart_manifest_bytes
 from fault_server import FaultServer
 from library import catalog_metadata, urls
 
@@ -35,6 +35,59 @@ class PreviewTests(unittest.TestCase):
         catalog_metadata.refresh(self.root_cache, self.url, True)
         self.assertEqual(self.srv.requests(self.path)[-1]["if_none_match"], data["etag"])
         self.assertEqual([r["path"] for r in self.srv.requests()], [self.path, "/poster.png", self.path])
+
+    def test_bare_preview_refresh_uses_cached_mode(self):
+        obj = {**DEFAULT_MANIFEST, "name": "Inside"}
+        data = cart(manifest=obj, cover=PNG)
+        self.srv.put("/only.cmx", data)
+        for path in ("/only.cmx", "/play"):
+            with self.subTest(path=path):
+                self.srv.clear()
+                self.srv.always("/play", {"kind": "redirect", "to": "/only.cmx"})
+                url = self.srv.url(path)
+                directory = self.root_cache / urls.game_id(url)
+                catalog_metadata.refresh(self.root_cache, url, True)
+                record = catalog_metadata.read_record(directory, url)
+                self.assertEqual(record["name"], "Inside")
+                self.assertEqual((directory / record["cover"]).read_bytes(), PNG)
+                catalog_metadata.refresh(self.root_cache, url, True)
+                self.assertEqual(len(self.srv.requests("/only.cmx.json")), 1)
+                self.assertEqual(self.srv.requests("/only.cmx")[-1]["if_none_match"], record["etag"])
+                self.assertTrue(all(r["range"] is None for r in self.srv.requests()))
+
+    def test_missing_cached_bare_cart_rediscovers_published_sidecar(self):
+        path = "/only.cmx"
+        url = self.srv.url(path)
+        data = cart()
+        self.srv.put(path, data)
+        catalog_metadata.refresh(self.root_cache, url, True)
+        self.srv.clear()
+        self.srv.always(path, {"kind": "status", "code": 404})
+        self.srv.put(path + ".json", cart_manifest_bytes(data, {**DEFAULT_MANIFEST, "name": "Published"},
+                                                         cart_url="only-2.cmx"))
+        catalog_metadata.refresh(self.root_cache, url, True)
+        record = catalog_metadata.read_record(self.root_cache / urls.game_id(url), url)
+        self.assertEqual(record["name"], "Published")
+        self.assertFalse(record["bare"])
+        catalog_metadata.refresh(self.root_cache, url, True)
+        self.assertEqual([r["path"] for r in self.srv.requests()], [path, path + ".json", path + ".json"])
+
+    def test_missing_external_artwork_uses_embedded_cover_without_retry(self):
+        data = cart(cover=PNG)
+        self.srv.put("/only.cmx", data)
+        self.srv.put("/only.cmx.json",
+                     cart_manifest_bytes(data, {**DEFAULT_MANIFEST, "name": "Listing", "cover": "missing.png"}))
+        url = self.srv.url("/only.cmx")
+        directory = self.root_cache / urls.game_id(url)
+        catalog_metadata.refresh(self.root_cache, url, True)
+        record = catalog_metadata.read_record(directory, url)
+        self.assertEqual(record["name"], "Listing")
+        self.assertEqual((directory / record["cover"]).read_bytes(), PNG)
+        self.assertFalse(record["cover_retry"])
+        catalog_metadata.refresh(self.root_cache, url, True)
+        self.assertEqual([r["path"] for r in self.srv.requests()],
+                         ["/only.cmx.json", "/missing.png", "/only.cmx", "/only.cmx.json"])
+        self.assertTrue(all(r["range"] is None for r in self.srv.requests()))
 
     def test_an_add_on_says_so(self):
         """An add-on's manifest previews as one ("Add-on" in Browse), and
@@ -192,9 +245,10 @@ class CacheMaintenanceTests(unittest.TestCase):
         with FaultServer() as server:
             path = "/game.cmx.json"
             url = server.url(path)
-            server.put(path, cart_manifest_bytes(b"payload", DEFAULT_MANIFEST))
+            server.put(path, cart_manifest_bytes(cart(), DEFAULT_MANIFEST))
             with mock.patch.object(self.previews, "_trim", side_effect=PermissionError("read-only cache")):
                 self.previews._load(url)
+            self.assertEqual([r["path"] for r in server.requests()], [path])
         expiry, preview = self.previews.cache[url]
         self.assertTrue(preview["available"])
         self.assertGreater(expiry - time.monotonic(), catalog_metadata.FRESH_SECONDS - 5)

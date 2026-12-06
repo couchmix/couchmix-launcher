@@ -58,23 +58,29 @@ def _asset(ref, roots):
     raise ValueError(f"missing local distribution asset {ref!r}")
 
 
-def _repack(cart, output, obj):
+def _repack(cart, output, obj, release, artwork_dir):
     """Recompress an existing, validated developer archive without extracting its paths."""
     from library import validate
-    from runner import manifest
+    from runner import cart_prefix, manifest, pack
     result = validate.validate(str(cart), manifest_obj=obj)
     if not result["ok"]:
         raise ValueError(f"{cart}: {result['reason']}: {result['detail']}")
     if obj.get("cart", {}).get("sha256") and _sha(cart) != obj["cart"]["sha256"].lower():
         raise ValueError(f"{cart} differs from its sibling manifest's SHA-256")
     with zipfile.ZipFile(cart) as src, zipfile.ZipFile(output, "w") as dst:
-        for member in src.infolist():
+        members = src.infolist()
+        embedded, cover = cart_prefix.read_archive_prefix(src.fp, members)
+        embedded["release"] = release
+        pack.write_prefix(dst, embedded, cover)
+        if cover is not None:
+            (artwork_dir / embedded["cover"]).write_bytes(cover)
+        for member in members[2 if cover is not None else 1:]:
             entry = copy.copy(member)
             entry.compress_type = zipfile.ZIP_DEFLATED
             entry._compresslevel = 9
             with src.open(member) as reader, dst.open(entry, "w", force_zip64=entry.file_size >= 1 << 31) as writer:
                 shutil.copyfileobj(reader, writer, 1 << 20)
-    return manifest.build_sidecar(output, obj)
+    return manifest.build_sidecar(output, obj, release=release)
 
 
 def _stage(project, output, obj, release):
@@ -94,9 +100,12 @@ def _stage(project, output, obj, release):
             shutil.move(str(work / filename), output / filename)
             roots.insert(0, work)
         else:
-            sidecar = _repack(cart, output / filename, obj)
+            sidecar = _repack(cart, output / filename, obj, release, work)
+            if os.path.lexists(str(cart) + ".json"):
+                roots.append(work)
+            else:
+                roots = [work]
         sidecar["cart"]["url"] = filename
-        sidecar["release"] = release
         cover = sidecar.get("cover")
         if cover:
             local = _asset(cover, roots)
@@ -286,6 +295,9 @@ def _carry_manifests(repo, previous, catalog, stable, output):
             continue
         if not previous:
             raise ValueError(f"{rel} must already be published or have an absolute catalog URL")
+        if urlsplit(ref).path.lower().endswith(".cmx") and rel not in {a["name"] for a in previous["assets"]}:
+            _download(repo, previous, rel[:-5], output)
+            continue
         existing = _download(repo, previous, rel, output)
         previous_base = f"https://github.com/{repo}/releases/download/{quote(previous['tagName'], safe='')}/"
         body = manifest.read_file(existing)
@@ -433,28 +445,12 @@ def _build(project):
     if not ok:
         raise ValueError(log)
     path = Path(project.cart) / "manifest.json" if project.tree else Path(project.cart + ".json")
+    if not project.tree and not os.path.lexists(path):
+        from runner import cart_prefix
+        with open(project.cart, "rb") as stream:
+            obj, _ = cart_prefix.read_prefix(stream.read, include_cover=False)
+        return Path(project.cart), obj
     return path, pack._load_manifest_obj(str(path.parent), manifest_path=path)
-
-
-def _release_assets(seed, output, project_name, number, base):
-    """Attach the frozen game to its new immutable release URLs without rebuilding."""
-    stable = project_name + ".cmx.json"
-    body = _read_json(seed / stable)
-    stem = f"{project_name}-r{number}"
-    def asset(ref, target):
-        if urlsplit(ref).scheme:
-            return ref
-        src = seed / ref
-        try:
-            os.link(src, output / target)
-        except OSError:
-            shutil.copyfile(src, output / target)
-        return base + target
-    body["release"] = number
-    body["cart"]["url"] = asset(body["cart"]["url"], stem + ".cmx")
-    if body.get("cover"):
-        body["cover"] = asset(body["cover"], stem + "-cover" + Path(body["cover"]).suffix)
-    _write_sidecar(body, output / stable, base)
 
 
 def _published_catalog(repo, previous, tmp):
@@ -465,23 +461,32 @@ def _published_catalog(repo, previous, tmp):
 
 def _prepare(repo, project, owner, previous, remote, local, tmp):
     from runner import manifest, pack
-    seed = tmp / "game"
-    seed.mkdir()
+    pending = tmp / "pending"
+    work = pending / "batch"
+    output = work / "files"
+    output.mkdir(parents=True)
+    cart_name = project.name + ".cmx"
+    stable = cart_name + ".json"
+    assets = {asset["name"] for asset in previous["assets"]} if previous else set()
+    published_release = 0
+    if stable in assets:
+        old = manifest.read_file(_download(repo, previous, stable, tmp))
+        published_release = manifest.Manifest(old, require_id=False).release or 0
+    elif cart_name in assets:
+        from runner import cart_prefix
+        with _download(repo, previous, cart_name, tmp).open("rb") as stream:
+            old, _ = cart_prefix.read_prefix(stream.read, include_cover=False)
+        published_release = manifest.Manifest(old).release or 0
     with project.build_lock():
         path, obj = _build(project)
         source = Path(project.dir) / "manifest.json"
         source_copy = (project.tree and source != path and source.is_file()
                        and pack._load_manifest_obj(str(source.parent), source) == obj)
-        local_release = manifest.Manifest(obj).release or 0
-        _stage(project, seed, obj, local_release or 1)
-    state = {"name": obj.get("name") or project.name, "manifest": str(path.resolve()), "source_copy": source_copy}
-    stable = project.name + ".cmx.json"
+        number = max(manifest.Manifest(obj).release or 0, published_release) + 1
+        _stage(project, output, obj, number)
+    state = {"name": obj.get("name") or project.name, "manifest": str(path.resolve()) if project.tree else None,
+             "source_copy": source_copy}
     catalog = _merge_catalogs(repo, remote, local, stable, state["name"])
-    last = local_release
-    if previous and any(asset["name"] == stable for asset in previous["assets"]):
-        old = manifest.read_file(_download(repo, previous, stable, tmp))
-        last = max(last, manifest.Manifest(old, require_id=False).release or 0)
-    number = last + 1
     # One successor tag per catalog generation. Concurrent Couchmix writers
     # compete for the same release instead of promoting two different snapshots.
     parent = _snapshot(previous)
@@ -489,12 +494,12 @@ def _prepare(repo, project, owner, previous, remote, local, tmp):
     # gh version's release-asset representation.
     generation = f"{previous['databaseId']}-{hashlib.sha256(_json(remote)).hexdigest()[:16]}" if previous else "initial"
     tag = f"couchmix-catalog-{generation}"
-    pending = tmp / "pending"
-    work = pending / "batch"
-    output = work / "files"
-    output.mkdir(parents=True)
-    _release_assets(seed, output, project.name, number,
-                    f"https://github.com/{repo}/releases/download/{tag}/")
+    base = f"https://github.com/{repo}/releases/download/{tag}/"
+    sidecar = _read_json(output / stable)
+    sidecar["cart"]["url"] = urljoin(base, sidecar["cart"]["url"])
+    if sidecar.get("cover"):
+        sidecar["cover"] = urljoin(base, sidecar["cover"])
+    _write_sidecar(sidecar, output / stable, base)
     _carry_manifests(repo, previous, catalog, stable, output)
     url = f"https://github.com/{repo}/releases/latest/download/catalog.json"
     (output / "catalog.json").write_bytes(_catalog_bytes(catalog, url))
@@ -545,7 +550,7 @@ def _publish(args, project):
             catalog = _merge_catalogs(repo, published_catalog, local, project.name + ".cmx.json", state["name"])
             url = f"https://github.com/{repo}/releases/latest/download/catalog.json"
             _save_bytes(catalog_path, _catalog_bytes(catalog, url))
-            paths = [Path(state["manifest"])]
+            paths = [Path(state["manifest"])] if state["manifest"] else []
             if state["source_copy"]:
                 paths.append(Path(project.dir) / "manifest.json")
             with project.build_lock():

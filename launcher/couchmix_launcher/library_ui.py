@@ -81,6 +81,7 @@ UNPLAYABLE = {
     # that's too big, which a small cart can't be.
     "file_too_large": "A file in this game is too big for this console to load.",
     "manifest_damaged": _DAMAGED,
+    "manifest_mismatch": "The game details in this download differ from the listing. Check with the publisher.",
     "zip_damaged": _DAMAGED,
     "not_a_zip": ERRORS["invalid_cart"],
     "missing": _DAMAGED,

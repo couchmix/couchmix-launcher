@@ -26,7 +26,8 @@ import time
 import unittest
 from unittest import mock
 
-from test_library_kit import ADDON_MANIFEST, DEFAULT_MANIFEST, CONSOLE, PNG, cart, write_cart as kit_write_cart
+from test_library_kit import (ADDON_MANIFEST, DEFAULT_MANIFEST, CONSOLE, PNG, cart, with_manifest,
+                              write_cart as kit_write_cart)
 
 from library import catalog, store, urls, validate
 
@@ -185,6 +186,8 @@ def install(lib, gid, data, manifest=DEFAULT_MANIFEST, cover=None, **fields):
     """data installed as the fetch worker installs it: the tree, manifest.json
     beside it, optional cover file, and installed.json. Returns (validation, sha256)."""
     path = os.path.join(lib.downloads, gid + ".cmx")
+    if manifest != DEFAULT_MANIFEST:
+        data = with_manifest(data, manifest)
     kit_write_cart(path, data, manifest)
     res = validate.validate(path)
     assert res["ok"], res
@@ -232,7 +235,7 @@ class StoreCase(unittest.TestCase):
         """A game put straight into the library, on disk and flushed; with
         cart, installed as the fetch worker would."""
         url = urls.normalize(self.url(name))
-        gid = urls.game_id(url)
+        gid = urls.game_id(urls.manifest_url(url))
         os.makedirs(self.lib.dir(gid))
         rec = self.lib.new_record(url, url, gid)
         rec["state"] = state
@@ -730,7 +733,7 @@ class Covers(StoreCase):
         record as the worker's last line leaves it."""
         data = cart() if data is None else data
         url = urls.normalize(self.url(name))
-        gid = urls.game_id(url)
+        gid = urls.game_id(urls.manifest_url(url))
         os.makedirs(self.lib.dir(gid))
         rec = self.lib.new_record(url, url, gid)
         res, sha = install(self.lib, gid, data, cover=cover)
@@ -799,9 +802,30 @@ class Covers(StoreCase):
         r2, _ = self.cmd("add", url="http://127.0.0.1:9/same.cmx.json")
         self.assertTrue(r2["ok"] and r2["duplicate"], r2)
         self.assertEqual(r1["id"], r2["id"])
-        self.assertEqual(self.lib.games[r1["id"]]["normalized_url"], "http://127.0.0.1:9/same.cmx.json")
+        self.assertEqual(r1["id"], urls.game_id("http://127.0.0.1:9/same.cmx.json"))
+        self.assertEqual(self.lib.games[r1["id"]]["normalized_url"], "http://127.0.0.1:9/same.cmx")
         self.cmd("cancel_download", id=r1["id"])
         self.wait_download_end()
+        self.assertTrue(self.lib.writer.flush(10))
+        reloaded = store.Library(self.sup)
+        reloaded.reconcile()
+        self.assertEqual(reloaded.games[r1["id"]]["normalized_url"], "http://127.0.0.1:9/same.cmx")
+
+    def test_recovery_publishes_staged_cover_with_updated_tree(self):
+        gid = self.installed("interrupted", cover=("cover.jpg", JPEG))
+        directory = self.lib.dir(gid)
+        os.mkdir(os.path.join(directory, ".root-old-123"))
+        with open(self.lib.installed_path(gid)) as f:
+            updated = {**json.load(f), "cover": "cover.png"}
+        with open(self.lib.installed_path(gid) + ".new", "w") as f:
+            json.dump(updated, f)
+        with open(os.path.join(directory, "cover.new.png"), "wb") as f:
+            f.write(PNG)
+        self.assertTrue(self.lib.clear_half_install(gid))
+        with open(os.path.join(directory, "cover.png"), "rb") as f:
+            self.assertEqual(f.read(), PNG)
+        self.assertEqual(self.lib.installed_info(gid)["cover"], "cover.png")
+        self.assertFalse(os.path.exists(os.path.join(directory, "cover.jpg")))
 
     def test_an_install_adopted_at_a_start(self):
         """reconcile takes an install the record doesn't know from its
@@ -847,7 +871,7 @@ class Addons(StoreCase):
 
     def record(self, name, parent=None, state="not_installed"):
         url = urls.normalize(self.url(name))
-        gid = urls.game_id(url)
+        gid = urls.game_id(urls.manifest_url(url))
         os.makedirs(self.lib.dir(gid))
         rec = self.lib.new_record(url, url, gid)
         rec.update(state=state, parent=parent)
@@ -1157,7 +1181,7 @@ class Trees(unittest.TestCase):
         """A game whose cart is data, installed as the fetch worker would;
         the record says so too unless record is False."""
         url = urls.normalize(f"http://127.0.0.1:9/{name}.cmx")
-        gid = urls.game_id(url)
+        gid = urls.game_id(urls.manifest_url(url))
         os.makedirs(self.lib.dir(gid))
         data = cart() if data is None else data
         res, sha = install(self.lib, gid, data)
@@ -1393,8 +1417,7 @@ class Updates(StoreCase):
             self.lib.games[gid]["update"] = {
                 "state": "paused",
                 "phase": "download",
-                "version": "2.0.0",
-                "release": 2,
+                "cart_url": "https://studio.example/latest.cmx",
                 "partial": {"got": 2048, "total": 4096},
                 "error": None,
             }
@@ -1516,7 +1539,7 @@ class Updates(StoreCase):
         self.assertTrue(body["ok"], body)
         gid = body["id"]
         self.assertIn(gid, self.lib.games)
-        self.assertEqual(self.lib.games[gid]["normalized_url"], "http://127.0.0.1:9/fromphone.cmx.json")
+        self.assertEqual(self.lib.games[gid]["normalized_url"], "http://127.0.0.1:9/fromphone.cmx")
         self.cmd("cancel_download", id=gid)
         self.wait_download_end()
 

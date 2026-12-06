@@ -24,7 +24,7 @@ import zlib
 
 from test_library_kit import (ADDON_MANIFEST, DEFAULT_MANIFEST, EM_X86_64, MiB, PNG, SDL2, CARTS, CONSOLE, big_zip,
                               bomb_cart, cart, deflate, elf, no_present_program, patch_declared_size, raw_zip,
-                              console_cart, static_program, write, write_cart, x86_program)
+                              console_cart, static_program, with_manifest, write, write_cart, x86_program)
 
 from library import validate
 
@@ -50,6 +50,8 @@ class Base(unittest.TestCase):
         mpath = p + ".json"
         if os.path.lexists(mpath):
             os.unlink(mpath)
+        if isinstance(manifest_data, dict) and manifest_data != DEFAULT_MANIFEST:
+            data = with_manifest(data, manifest_data)
         return write_cart(p, data, manifest=manifest_data)
 
     def check(self, data, url=URL, manifest_data=DEFAULT_MANIFEST, **kw):
@@ -195,6 +197,7 @@ class ZipRules(Base):
         def commented(n):
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("manifest.json", json.dumps(DEFAULT_MANIFEST).encode())
                 z.writestr("bin/game", elf())
                 for i in range(n):
                     zi = zipfile.ZipInfo(f"a/{i}")
@@ -342,10 +345,11 @@ class TreeRules(Base):
         data = raw_zip([{"name": "bin/game", "data": elf()}, {"name": "../../.bashrc", "data": b"x"}])
         self.refused(data, "bad_tree")
 
-    def test_manifest_json_inside_archive_refused(self):
-        for bad_name in ("manifest.json", "MANIFEST.JSON", "manifest.json/extra"):
-            r = self.refused(cart(files=[(bad_name, b"{}")]), "bad_tree")
-            self.assertIn("beside the .cmx", r["detail"], bad_name)
+    def test_manifest_json_reserved_for_the_first_entry(self):
+        for bad_name in ("manifest.json", "MANIFEST.JSON"):
+            self.refused(cart(files=[(bad_name, b"{}")]), "zip_ambiguous")
+        self.refused(cart(files=[("manifest.json/extra", b"{}")]), "bad_tree")
+        self.refused(cart(cover=PNG, files=[("COVER.PNG/extra", b"{}")]), "bad_tree")
 
     def test_symlinks(self):
         link = stat.S_IFLNK | 0o777
@@ -396,9 +400,45 @@ class TreeRules(Base):
 
 
 class ManifestRules(Base):
+    def test_sidecar_overrides_display_but_must_match_the_execution_contract(self):
+        path = self.path(cart(cover=PNG), manifest_data=None)
+        sidecar = {**DEFAULT_MANIFEST, "name": "Renamed", "players": 4, "cover": "cdn/art.jpg"}
+        result = validate.validate(path, manifest_obj=sidecar)
+        self.assertTrue(result["ok"], result["detail"])
+        self.assertEqual((result["meta"]["name"], result["meta"]["players"]), ("Renamed", 4))
+        for change in ({"id": "com.example.other"}, {"release": 2}, {"exec": ["bin/game", "--extra"]},
+                       {"env": {"FLAGS": "2"}}, {"save": {"max_bytes": 42}}, {"native_scale": True}):
+            with self.subTest(change=change):
+                result = validate.validate(path, manifest_obj={**sidecar, **change})
+                self.assertEqual(result["reason"], "manifest_mismatch")
+        self.assertEqual(validate.validate(path, manifest_obj=sidecar, embedded_only=True)["reason"],
+                         "manifest_mismatch")
+        dest = os.path.join(self.dir, "unpacked")
+        validate.extract(path, dest, manifest_obj=sidecar)
+        self.assertEqual(os.listdir(dest), ["bin"])
+
+    def test_directory_must_describe_the_prefix_seen_by_preview(self):
+        data = bytearray(cart(cover=PNG))
+        pos = data.index(b"PK\x01\x02")
+        data[pos + 16] ^= 1  # Central manifest CRC differs from the one in the local header.
+        self.refused(data, "zip_ambiguous", manifest_data=None)
+
+    def test_standalone_updates_compare_the_embedded_manifest_and_release(self):
+        remote = {"cart": {"sha256": None}, "release": None, "manifest_sha256": "a" * 64}
+
+        def compare(installed_release=None):
+            return validate.mf.compare_update("b" * 64, installed_release, remote, installed_manifest_sha256="a" * 64)
+
+        self.assertEqual(compare(), "up_to_date")
+        remote["release"] = 3
+        self.assertEqual(compare(2), "update_available")
+        self.assertEqual(compare(4), "rollback")
+        remote["manifest_sha256"] = "c" * 64
+        self.assertEqual(compare(3), "update_available")
+
     def test_no_manifest(self):
-        r = self.refused(cart(), "manifest_damaged", manifest_data=None)
-        self.assertIn("no .cmx.json manifest", r["detail"])
+        self.accepted(cart(), manifest_data=None)
+        r = self.refused(cart(manifest=None), "zip_ambiguous", manifest_data=None)
         # What the page says comes from the URL, then.
         self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("space-race", "url"))
 
@@ -423,6 +463,19 @@ class ManifestRules(Base):
         big = manifest(pad="y" * (64 * 1024))
         r = self.refused(cart(), "manifest_damaged", manifest_data=big)
         self.assertIn("the limit is 65536 bytes", r["detail"])
+        r = self.refused(cart(manifest=big), "manifest_damaged", manifest_data=None)
+        self.assertIsNone(r["manifest"])
+
+    def test_refused_bare_manifest_keeps_page_metadata(self):
+        for fields, reason in [({"runtime": "couchmix-2"}, "runtime_unsupported"),
+                               ({"couchmix": 2}, "format_unsupported"),
+                               ({"exec": []}, "bad_exec"), ({"env": []}, "bad_env"),
+                               ({"save": {"max_bytes": 257 * MiB}}, "save_too_large")]:
+            with self.subTest(reason=reason):
+                obj = manifest(creator="A Studio", description="A future game", **fields)
+                r = self.refused(cart(manifest=obj), reason, manifest_data=None)
+                self.assertEqual(r["manifest"], obj)
+                self.assertEqual(r["meta"], validate.page_meta(obj, URL))
 
     def test_a_key_twice(self):
         raw = json.dumps(DEFAULT_MANIFEST)[:-1] + ', "name": "Other"}'
@@ -799,7 +852,7 @@ class Extract(Base):
         for data, mdata, reason in ((cart(files=[("a/link", b"/etc", stat.S_IFLNK | 0o777)]), DEFAULT_MANIFEST, "bad_tree"),
                                     (cart(files=[("../x", b"")]), DEFAULT_MANIFEST, "bad_tree"),
                                     (cart(), manifest(exec=["/bin/sh"]), "bad_exec"),
-                                    (cart(), None, "manifest_damaged")):
+                                    (cart(manifest=None), None, "zip_ambiguous")):
             with self.assertRaises(validate.Refused) as cm:
                 validate.extract(self.path(data, manifest_data=mdata), dest)
             self.assertEqual(cm.exception.reason, reason)

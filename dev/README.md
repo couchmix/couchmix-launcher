@@ -219,6 +219,11 @@ couchmix check --json
 couchmix pack build/cart --no-build -o dist/my-game.cmx
 ```
 
+Players can install from a link to `dist/my-game.cmx` alone. The archive
+includes the manifest and local cover. Packing also writes `my-game.cmx.json`
+and a copy of the artwork for hosts that serve a separate listing. Increase
+`release` when publishing a standalone cart with changed game files.
+
 `couchmix check --static` audits the cart locally, with no TV.
 Both check modes run the project's configured build before auditing its cart.
 The runtime check plays it on the paired TV and reports the game's observed

@@ -80,7 +80,7 @@ class HardwareDelta(unittest.TestCase):
         self.cli("push", "probe")
         previous_inode = (self.install() / "assets/level").stat().st_ino
         with zipfile.ZipFile(self.cart) as archive:
-            self.assertEqual(archive.infolist()[0].filename, "assets/level")
+            self.assertEqual(archive.infolist()[1].filename, "assets/level")
         for byte in (b"b", b"c"):
             new = byte * (32 * 1024 + 19)
             (self.source / "a-edited").write_bytes(new)
@@ -174,6 +174,7 @@ while data := os.read(0, 8192):
         archive = io.BytesIO()
         table = {}
         with zipfile.ZipFile(archive, "w") as z:
+            pack.write_prefix(z, pack.embedded_object(manifest or DEFAULT_MANIFEST))
             for name, (data, mode) in sorted(files.items()):
                 sha = hashlib.sha256(data).hexdigest()
                 table[name] = {"sha256": sha, "size": len(data), "mode": mode}

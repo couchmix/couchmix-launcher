@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""couchmix_fetch: fetch a .cmx.json manifest, optional cover, and .cmx cart, validate, and install.
+"""couchmix_fetch: resolve a cartridge URL, fetch its metadata and install the validated .cmx.
 
 The supervisor runs one of these per download, in a systemd scope with a low
 CPU weight and a memory cap, and reads its stdout: one JSON object per line.
@@ -38,9 +38,9 @@ Files:
   downloads/<id>.part            the .cmx download so far
   downloads/<id>.json            resume metadata (URL, manifest cache, cart validator, total)
   library/<id>/root/             the unpacked .cmx game tree (the game's /app)
-  library/<id>/manifest.json     the validated .cmx.json manifest beside root/
+  library/<id>/manifest.json     the validated manifest beside root/
   library/<id>/installed.json    what root/ was unpacked from (size, sha256, validation)
-  library/<id>/cover.{png,jpg}   optional cover image fetched from manifest's cover URL
+  library/<id>/cover.{png,jpg}   optional cover image from the cart or its publisher
 
 Every hop is http or https, at most 5 redirects, no https -> http downgrade,
 private peer IPs require a live, scoped developer grant or the test-only --allow-private flag.
@@ -72,8 +72,8 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import Fail, dev_publisher, urls, validate  # noqa: E402
-from runner import manifest as mf  # noqa: E402
+from library import Fail, commit_install_metadata, dev_publisher, urls, validate  # noqa: E402
+from runner import cart_prefix, manifest as mf  # noqa: E402
 
 MiB = 1 << 20
 USER_AGENT = "Couchmix-console/0.4 (+couchmix_fetch)"
@@ -449,6 +449,9 @@ def unlink(path):
 
 # ─── the download ─────────────────────────────────────────────────────────
 
+OpenCart = collections.namedtuple("OpenCart", ("headers", "final_url", "response", "hops", "prefix"))
+
+
 class Fetch:
     def __init__(self, a):
         self.a = a
@@ -473,7 +476,7 @@ class Fetch:
         self.samples = collections.deque()
         self.last_emit = 0.0
 
-        # Manifest (.cmx.json) state
+        # Source manifest state (sidecar or embedded)
         self.manifest_obj = None
         self.manifest_sha256 = None
         self.manifest_base_url = None
@@ -489,11 +492,11 @@ class Fetch:
         self.cover_url = None
         self.cover_name = None
         self.cover_note = None
-        self.staged_cover = None  # temp filename in dest_dir during --replace
 
         # Cart (.cmx) transfer state
         self.cart_etag = self.cart_weak_etag = self.cart_last_modified = None
         self.final_url = self.url
+        self.open_cart = None  # fresh install: HTTP response already positioned after its metadata
         self.hops = []
         self.prior_hops = []
         self.prior_insecure = False
@@ -562,13 +565,14 @@ class Fetch:
         for _, _, _, _, sockaddr in infos:
             _check_endpoint(grant, host, port, sockaddr, self.allow_private)
 
-    def _open(self, url, method="GET", headers=None, cond_for_url=None):
+    def _open(self, url, method="GET", headers=None, cond_for_url=None, *, probe=False):
         self.phase = "connecting"
         self.last_progress = time.monotonic()
         hdrs = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*"}
         validators = {}
         for name, value in (headers or {}).items():
-            if name.lower() in ("if-none-match", "if-modified-since"):
+            if (name.lower() in ("if-none-match", "if-modified-since")
+                    or cond_for_url and name.lower() in ("range", "if-range")):
                 validators[name] = value
             else:
                 hdrs[name] = value
@@ -587,10 +591,11 @@ class Fetch:
             return code, resp.headers, final_url, resp
         except urllib.error.HTTPError as e:
             final_url = getattr(e, "url", None) or e.geturl() or url
-            if e.code in (304, 416):
+            if e.code in (304, 416) or (probe and e.code in (403, 404, 410)):
                 hdr_out = e.headers
                 e.close()
                 return e.code, hdr_out, final_url, None
+            e.close()
             raise classify_http(e.code, e.headers, self.current_host(), len(self.hops)) from None
         except RedirectRefused as e:
             raise classify_os(e, self.current_host(), False) from None
@@ -600,11 +605,11 @@ class Fetch:
         except (OSError, http.client.HTTPException) as e:
             raise classify_os(e, self.current_host(), False) from None
 
-    def _read_bounded(self, resp, limit, *, expected_total=None, too_large_fn=None):
+    def _read_bounded(self, resp, limit, *, expected_total=None, too_large_fn=None, initial=b""):
         if expected_total is not None and expected_total > limit:
             resp.close()
             raise too_large_fn()
-        buf = bytearray()
+        buf = bytearray(initial)
         try:
             while len(buf) <= limit:
                 chunk = resp.read1(min(CHUNK, limit + 1 - len(buf)))
@@ -629,7 +634,7 @@ class Fetch:
     def _read_sniff(self, resp):
         head = bytearray()
         while len(head) < 4:
-            chunk = resp.read1(CHUNK)
+            chunk = resp.read1(4 - len(head))
             if not chunk:
                 break
             self.last_progress = time.monotonic()
@@ -638,7 +643,7 @@ class Fetch:
                 return bytes(head)
         stripped = bytes(head).removeprefix(b"\xef\xbb\xbf").lstrip()
         while not stripped and len(head) < 1024:
-            chunk = resp.read1(CHUNK)
+            chunk = resp.read1(1024 - len(head))
             if not chunk:
                 break
             self.last_progress = time.monotonic()
@@ -649,181 +654,211 @@ class Fetch:
     def _manifest_insecure(self, url, hops):
         return any(urllib.parse.urlsplit(u).scheme.lower() == "http" for u in [url, *hops])
 
-    def _parse_manifest_bytes(self, raw, base_url, *, orig_is_http, is_insecure):
-        if not orig_is_http and is_insecure:
-            raise Fail("secure_connection_failed", "an https manifest redirected to plain http")
-        # Try decoding JSON first so a refusal still carries page_meta (name, etc.)
-        obj = None
+    def _invalid_manifest(self, refusal, obj):
+        res = {"ok": False, "reason": refusal.reason, "detail": refusal.detail,
+               "manifest": obj, "meta": validate.page_meta(obj, self.url)}
+        return Fail("invalid_cart", refusal.detail, reason=refusal.reason, validation=res)
+
+    def _parse_manifest_bytes(self, raw, base_url, *, probe=False):
         try:
             obj = mf.loads(raw)
         except mf.Refused as r:
-            res = {
-                "ok": False, "reason": r.reason, "detail": r.detail,
-                "manifest": None, "meta": validate.page_meta(None, self.url),
-            }
-            raise Fail("invalid_cart", r.detail, reason=r.reason, validation=res) from None
+            raise self._invalid_manifest(r, None) from None
+        if probe and obj.keys().isdisjoint(("couchmix", "cart", "exec", "addon")):
+            return None
         try:
             return mf.parse_remote(
                 obj,
                 base_url=base_url,
-                allow_http=orig_is_http,
+                allow_http=self.url.startswith("http://"),
                 max_cart_bytes=self.max_bytes,
             )
         except mf.Refused as r:
             if r.reason == "too_large":
                 raise Fail("too_large", r.detail) from None
-            res = {
-                "ok": False, "reason": r.reason, "detail": r.detail,
-                "manifest": obj, "meta": validate.page_meta(obj, self.url),
-            }
-            raise Fail("invalid_cart", r.detail, reason=r.reason, validation=res) from None
+            raise self._invalid_manifest(r, obj) from None
 
-    def fetch_manifest(self, *, cond_headers=None, cond_for_url=None, allow_cmx_derive=True):
-        """Fetch and parse the .cmx.json manifest at self.url.
+    def _prefix(self, resp, initial, *, include_cover):
+        """Read exactly the local entries requested, keeping the bytes for a full download."""
+        buf = bytearray()
 
-        If a redirector URL leads to a .cmx zip whose final URL ends in .cmx,
-        derives <final_url>.json and fetches the manifest from there.
-        Returns ("not_modified", ...) on 304, or ("ok", parsed_remote, headers_info).
-        """
-        fetch_url = self.url
-        orig_is_http = urllib.parse.urlsplit(self.url).scheme.lower() == "http"
-        for attempt in range(2):
-            self.target_url = fetch_url
-            self.resolve(fetch_url)
-            hdrs = cond_headers if attempt == 0 else None
-            cfor = cond_for_url if attempt == 0 else None
-            code, h, final_url, resp = self._open(fetch_url, method="GET", headers=hdrs, cond_for_url=cfor)
-            hops = list(self.hops)
-            is_insecure = self._manifest_insecure(fetch_url, hops)
-            if code == 304:
-                base_url = mf.resolve_base_url([fetch_url, *hops], fallback=final_url)
-                return "not_modified", None, {
-                    "final_url": final_url,
-                    "base_url": base_url,
-                    "hops": hops,
-                    "insecure": is_insecure,
-                }
-            if code != 200:
-                if resp is not None:
-                    resp.close()
-                raise classify_http(code, h, self.current_host(), len(hops))
+        def read(n):
+            nonlocal initial
+            if len(buf) + n > self.max_bytes:
+                raise Fail("too_large", f"the cartridge exceeds the {validate.mib(self.max_bytes)} limit")
+            if initial:
+                chunk, initial = initial[:n], initial[n:]
+            else:
+                chunk = resp.read1(min(CHUNK, n)) if n else b""
+            if chunk:
+                self.last_progress = time.monotonic()
+                buf.extend(chunk)
+            elif n and getattr(resp, "length", 0):
+                raise Fail("interrupted", "the connection closed before the cartridge metadata arrived")
+            return chunk
 
-            raw_etag = h.get("ETag")
-            strong = raw_etag if raw_etag and not raw_etag.startswith("W/") else None
-            weak = raw_etag if raw_etag and raw_etag.startswith("W/") else None
-            lm = h.get("Last-Modified")
-            ctype = (h.get("Content-Type") or "").lower()
-            cl = h.get("Content-Length")
-            total = int(cl) if cl and cl.strip().isdigit() else None
-            limit = min(self.caps.get("manifest_bytes", mf.MANIFEST_MAX), mf.MANIFEST_MAX)
+        try:
+            obj, cover = cart_prefix.read_prefix(read, min(self.caps["manifest_bytes"], mf.MANIFEST_MAX),
+                                                 validate.COVER_MAX, include_cover=include_cover)
+        except mf.Refused as r:
+            raise self._invalid_manifest(r, r.manifest) from None
+        return obj, cover, buf
 
-            # Sniff initial bytes so we can detect HTML, ELF, or a redirected .cmx zip
+    def _check_embedded(self, expected, embedded):
+        try:
+            cart_prefix.check_contract(expected, embedded)
+        except mf.Refused as r:
+            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
+
+    def fetch_embedded_cover(self, remote):
+        """Read a sidecar cart's embedded artwork for a catalog preview."""
+        _, bare, _ = self._metadata_request(remote["cart"]["url"], "cart", include_cover=True)
+        self._check_embedded(remote["manifest"], bare["manifest"])
+        return bare["cover_bytes"]
+
+    def fetch_manifest(self, *, cond_headers=None, cond_for_url=None, include_cover=True, keep_cart=False,
+                       prefer_bare=False):
+        """Resolve the entered URL on each install or check. Validators belong to their final URL."""
+        options = dict(cond_headers=cond_headers, cond_for_url=cond_for_url or self.url, include_cover=include_cover,
+                       keep_cart=keep_cart)
+        sibling = urls.manifest_url(self.url)
+        if sibling != self.url:
+            if not prefer_bare and "?" not in self.url:
+                result = self._metadata_request(sibling, "probe", **options)
+                if result is not None:
+                    return result
             try:
-                initial = self._read_sniff(resp)
-            except (OSError, http.client.HTTPException, ValueError) as e:
-                resp.close()
-                raise classify_os(e, self.current_host(), True) from None
-
-            if initial[:4] == validate.ZIP_MAGIC:
-                resp.close()
-                if attempt == 0 and allow_cmx_derive:
-                    try:
-                        norm_final = urls.normalize(final_url)
-                    except urls.BadURL:
-                        norm_final = ""
-                    derived = urls.manifest_url(norm_final) if norm_final else ""
-                    if derived and derived != norm_final:
-                        if not orig_is_http and derived.startswith("http://"):
-                            raise Fail("secure_connection_failed", "refused redirect from https to plain http")
-                        fetch_url = derived
-                        continue
-                raise Fail("not_a_cart", "this address is a .cmx archive without a .cmx.json manifest")
-
-            if not mf.looks_like_json(initial, ctype):
-                resp.close()
-                if "html" in ctype or initial.lstrip()[:1] == b"<":
-                    raise Fail("not_a_cart", "this address is a web page, not a cartridge", hint="web_page")
-                if initial[:4] == validate.ELF_MAGIC:
-                    raise Fail("not_a_cart", "this is a program on its own, not a .cmx.json manifest")
-                raise Fail("not_a_cart", "this address isn't a cartridge manifest")
-
-            if total is not None and total > limit:
-                resp.close()
-                raise Fail("invalid_cart", f"manifest is over {limit >> 10} KiB", reason="manifest_damaged")
-
-            buf = bytearray(initial)
-            try:
-                while len(buf) <= limit:
-                    chunk = resp.read1(min(CHUNK, limit + 1 - len(buf)))
-                    if not chunk:
-                        break
-                    self.last_progress = time.monotonic()
-                    buf += chunk
-                    if total is not None and len(buf) > total:
-                        raise Fail("interrupted", f"{self.current_host()} sent more bytes than Content-Length")
-            except (Fail, Cancelled):
+                return self._metadata_request(self.url, "cart", **options)
+            except Fail as exc:
+                # Publishing a sidecar can move a previously bare cart to a versioned URL.
+                if prefer_bare and exc.kind == "not_found" and "?" not in self.url:
+                    result = self._metadata_request(sibling, "probe", include_cover=include_cover)
+                    if result is not None:
+                        return result
                 raise
-            except (OSError, http.client.HTTPException, ValueError) as e:
-                raise classify_os(e, self.current_host(), True) from None
-            finally:
+        return self._metadata_request(self.url, "source", probe_sidecar=not prefer_bare, **options)
+
+    def _bare_remote(self, resp, initial, url, base_url, total, include_cover):
+        if total is not None and total > self.max_bytes:
+            raise Fail("too_large", f"the cartridge exceeds the {validate.mib(self.max_bytes)} limit", size=total)
+        obj, cover, prefix = self._prefix(resp, initial, include_cover=include_cover)
+        m = mf.Manifest(obj)
+        cover_url = cover_note = None
+        if isinstance(m.cover, str) and m.cover.lower().startswith(("http://", "https://")):
+            cover_url, cover_note = mf.resolve_cover(obj, base_url, allow_http=self.url.startswith("http://"))
+        return dict(bare=True, manifest=obj, manifest_sha256=mf.manifest_sha256(obj), base_url=base_url,
+                    release=m.release, save_max=m.save_max, kind=m.kind, id=m.id, addon_for=m.addon_for,
+                    cart=dict(url=url, size=total, sha256=None),
+                    cover_bytes=cover, cover_url=cover_url, cover_note=cover_note), prefix
+
+    def _metadata_request(self, url, mode, *, cond_headers=None, cond_for_url=None,
+                          include_cover=True, keep_cart=False, probe_sidecar=True):
+        self.target_url = url
+        self.resolve(url)
+        code, h, final_url, resp = self._open(url, headers=cond_headers, cond_for_url=cond_for_url,
+                                             probe=mode == "probe")
+        hops = list(self.hops)
+        base_url = mf.resolve_base_url([url, *hops], fallback=final_url)
+        info = {"final_url": final_url, "base_url": base_url, "hops": hops,
+                "insecure": self._manifest_insecure(url, hops)}
+        if self.url.startswith("https://") and info["insecure"]:
+            if resp is not None:
                 resp.close()
+            raise Fail("secure_connection_failed", "an https source redirected to plain http")
+        if mode == "probe" and code in (403, 404, 410):
+            return None
+        if code not in (200, 304):
+            if resp is not None:
+                resp.close()
+            raise classify_http(code, h, self.current_host(), len(hops))
+        etag = h.get("ETag")
+        info.update(etag=etag if etag and not etag.startswith("W/") else None,
+                    weak_etag=etag if etag and etag.startswith("W/") else None,
+                    last_modified=h.get("Last-Modified"))
+        ctype = h.get("Content-Type") or ""
+        cl = h.get("Content-Length")
+        total = int(cl) if cl and cl.strip().isdigit() else None
+        limit = min(self.caps["manifest_bytes"], mf.MANIFEST_MAX)
+        try:
+            initial = self._read_sniff(resp) if code == 200 else b""
+            is_zip = initial.startswith(validate.ZIP_MAGIC)
+            final = urls.normalize(final_url)
+            if (mode == "source" and probe_sidecar and not urls.cart_url_from_manifest(url) and (is_zip or code == 304)
+                    and urls.manifest_url(final) != final and "?" not in final):
+                # A vanity link led to a cart: try its sibling, retaining the original body on a miss.
+                result = self._metadata_request(urls.manifest_url(final), "probe", cond_headers=cond_headers,
+                                                cond_for_url=cond_for_url, include_cover=include_cover)
+                if result is not None:
+                    return result
+                self.target_url, self.hops = url, hops
+            if code == 304:
+                if not cond_headers:
+                    raise Fail("publisher_unavailable", "unexpected HTTP 304 for a manifest request")
+                return "not_modified", None, info
+            if is_zip:
+                if mode == "probe":
+                    return None
+                if mode == "source" and urls.cart_url_from_manifest(url):
+                    raise Fail("not_a_cart", "this address serves a .cmx instead of its manifest")
+                remote, prefix = self._bare_remote(resp, initial, url, base_url, total, include_cover)
+                if keep_cart:
+                    self.open_cart = OpenCart(h, final_url, resp, list(hops), prefix)
+            else:
+                if mode == "probe" and not initial.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{"):
+                    return None
+                if mode == "cart" or not mf.looks_like_json(initial, ctype):
+                    self.sniff(initial, ctype.lower())
 
-            if len(buf) > limit:
-                raise Fail("invalid_cart", f"manifest is over {limit >> 10} KiB", reason="manifest_damaged")
-            if total is not None and len(buf) < total:
-                raise Fail("interrupted", f"the connection closed after {len(buf)} of {total} bytes")
+                def too_large():
+                    return Fail("invalid_cart", f"manifest is over {limit >> 10} KiB", reason="manifest_damaged")
 
-            base_url = mf.resolve_base_url([fetch_url, *hops], fallback=final_url)
-            parsed = self._parse_manifest_bytes(
-                bytes(buf),
-                base_url,
-                orig_is_http=orig_is_http,
-                is_insecure=is_insecure,
-            )
-            return "ok", parsed, {
-                "etag": strong,
-                "weak_etag": weak,
-                "last_modified": lm,
-                "final_url": final_url,
-                "base_url": base_url,
-                "hops": hops,
-                "insecure": is_insecure,
-            }
+                raw = self._read_bounded(resp, limit, expected_total=total, too_large_fn=too_large, initial=initial)
+                remote = self._parse_manifest_bytes(raw, base_url, probe=mode == "probe")
+                if remote is None:
+                    return None
+        except mf.Refused as r:
+            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
+        except (OSError, http.client.HTTPException) as e:
+            raise classify_os(e, self.current_host(), True) from None
+        finally:
+            if resp is not None and (not self.open_cart or self.open_cart.response is not resp):
+                resp.close()
+        return "ok", remote, info
 
-        raise Fail("not_a_cart", "couldn't locate a .cmx.json manifest at this address")
-
-    def _fetch_cover(self, cover_url, cover_note, *, sync=True):
+    def _fetch_cover(self, cover_url, cover_note, *, embedded=None, sync=True):
         """Fetch optional cover image from cover_url. Never fails the download;
         returns (local_filename_or_None, note_or_None)."""
         if cover_note:
             return None, cover_note
-        if not cover_url:
+        if not cover_url and embedded is None:
             if not self.updating:
                 self._remove_covers()
             return None, None
         orig_is_http = urllib.parse.urlsplit(self.url).scheme.lower() == "http"
-        if not orig_is_http and cover_url.startswith("http://"):
+        if cover_url and not orig_is_http and cover_url.startswith("http://"):
             return None, "the cover link uses plain http, which isn't allowed for an https game"
         prev_target = self.target_url
         try:
-            self.target_url = cover_url
-            self.resolve(cover_url)
-            code, h, _, resp = self._open(cover_url, method="GET")
-            if code != 200 or resp is None:
-                if resp is not None:
-                    resp.close()
-                return None, f"couldn't download the cover image (HTTP {code})"
-            cl = h.get("Content-Length")
-            total = int(cl) if cl and cl.strip().isdigit() else None
-            data = self._read_bounded(
-                resp,
-                validate.COVER_MAX,
-                expected_total=total,
-                too_large_fn=lambda: Fail(
-                    "too_large",
-                    f"the cover image is over {validate.mib(validate.COVER_MAX)}",
-                ),
-            )
+            data = embedded
+            if data is None:
+                self.target_url = cover_url
+                self.resolve(cover_url)
+                code, h, _, resp = self._open(cover_url, method="GET")
+                if code != 200 or resp is None:
+                    if resp is not None:
+                        resp.close()
+                    return None, f"couldn't download the cover image (HTTP {code})"
+                cl = h.get("Content-Length")
+                total = int(cl) if cl and cl.strip().isdigit() else None
+                data = self._read_bounded(
+                    resp,
+                    validate.COVER_MAX,
+                    expected_total=total,
+                    too_large_fn=lambda: Fail(
+                        "too_large",
+                        f"the cover image is over {validate.mib(validate.COVER_MAX)}",
+                    ),
+                )
             if not data.startswith(validate.IMAGE_MAGIC):
                 return None, "the cover image isn't a PNG or JPEG"
             suffix = ".png" if data.startswith(b"\x89PNG") else ".jpg"
@@ -831,7 +866,6 @@ class Fetch:
             if self.updating:
                 staged_name = "cover.new" + suffix
                 write_bytes_atomic(os.path.join(self.dest_dir, staged_name), data, sync=sync)
-                self.staged_cover = (staged_name, final_name)
                 return final_name, None
             other = "cover.jpg" if suffix == ".png" else "cover.png"
             write_bytes_atomic(os.path.join(self.dest_dir, final_name), data, sync=sync)
@@ -869,9 +903,7 @@ class Fetch:
         manifest_new = self.manifest_file + ".new"
         if backups and os.path.isfile(installed_new) and os.path.lexists(self.root) and not root_parts:
             try:
-                if os.path.isfile(manifest_new):
-                    os.replace(manifest_new, self.manifest_file)
-                os.replace(installed_new, self.installed)
+                commit_install_metadata(self.dest_dir)
                 fsync_dir(self.dest_dir)
             except OSError as e:
                 raise Fail(
@@ -920,13 +952,13 @@ class Fetch:
             # the URLs of the game's cart and other relative assets.
             cond.clear()
 
-        status, remote, info = self.fetch_manifest(cond_headers=cond, cond_for_url=cur_final_url)
+        status, remote, info = self.fetch_manifest(cond_headers=cond, cond_for_url=cur_final_url, include_cover=False)
         if status == "not_modified":
             if cond and urls.normalize(info["final_url"]) == (cur_final_url or self.url):
                 finish("checked", status="up_to_date", final_url=info["final_url"], insecure=info["insecure"])
                 return 0
             if cond:
-                status, remote, info = self.fetch_manifest()
+                status, remote, info = self.fetch_manifest(include_cover=False)
             if status == "not_modified":
                 raise Fail("publisher_unavailable", "the server returned HTTP 304 for an unconditional manifest request")
 
@@ -1071,11 +1103,12 @@ class Fetch:
         self.cover_note = remote["cover_note"]
 
     def _load_and_resolve_manifest(self, have, sc):
-        """Fetch .cmx.json (with conditional resume if sidecar cached it).
+        """Resolve release metadata and retain a fresh bare cart response for the transfer.
         Returns (have, sc) or None if already up_to_date."""
         cond = {}
         cond_for_url = None
-        if have and sc and isinstance(sc.get("manifest"), dict) and sc.get("manifest_base_url"):
+        if (have and sc and sc.get("expected_sha256") and isinstance(sc.get("manifest"), dict)
+                and sc.get("manifest_base_url")):
             m_etag = sc.get("manifest_etag") or sc.get("manifest_weak_etag")
             m_lm = sc.get("manifest_last_modified")
             if m_etag:
@@ -1084,7 +1117,8 @@ class Fetch:
                 cond["If-Modified-Since"] = m_lm
             cond_for_url = sc.get("manifest_final_url")
 
-        status, remote, info = self.fetch_manifest(cond_headers=cond, cond_for_url=cond_for_url)
+        status, remote, info = self.fetch_manifest(cond_headers=cond, cond_for_url=cond_for_url,
+                                                   include_cover=not have, keep_cart=not have)
         if status == "not_modified":
             if cond and info["final_url"] == cond_for_url and info["base_url"] == sc.get("manifest_base_url"):
                 orig_is_http = urllib.parse.urlsplit(self.url).scheme.lower() == "http"
@@ -1098,9 +1132,7 @@ class Fetch:
                 except mf.Refused as r:
                     # Kept from before today's rules (an "id" now required),
                     # and the publisher's copy is the same.
-                    res = {"ok": False, "reason": r.reason, "detail": r.detail, "manifest": sc["manifest"],
-                           "meta": validate.page_meta(sc["manifest"], self.url)}
-                    raise Fail("invalid_cart", r.detail, reason=r.reason, validation=res) from None
+                    raise self._invalid_manifest(r, sc["manifest"]) from None
                 info = {
                     "etag": sc.get("manifest_etag"),
                     "weak_etag": sc.get("manifest_weak_etag"),
@@ -1111,7 +1143,7 @@ class Fetch:
                     "insecure": bool(sc.get("manifest_insecure")) or info["insecure"],
                 }
             else:
-                status, remote, info = self.fetch_manifest()
+                status, remote, info = self.fetch_manifest(include_cover=not have, keep_cart=not have)
                 if status == "not_modified":
                     raise Fail("publisher_unavailable",
                                "the server returned HTTP 304 for an unconditional manifest request",
@@ -1149,6 +1181,12 @@ class Fetch:
                 return None
 
         self._apply_remote_manifest(remote, info)
+        if have and not self._can_resume(sc):
+            if remote.get("bare"):
+                # Read the new cart's metadata and body from one response.
+                raise Restart()
+            self.discard()
+            have, sc = 0, None
         # An add-on's game, picked before its cart is fetched. An update's
         # was picked at its install, and check_identity keeps it the same.
         refused = None
@@ -1159,7 +1197,15 @@ class Fetch:
             self.parent = pinned if isinstance(pinned, str) and pinned else None
 
         # Fetch optional cover and notify supervisor of metadata right away
-        self.cover_name, self.cover_note = self._fetch_cover(self.cover_url, self.cover_note)
+        cover = self.manifest_obj.get("cover")
+        if (have and not self.updating and remote.get("bare")
+                and isinstance(cover, str) and cover in cart_prefix.COVERS):
+            # The manifest-only request skipped this entry. A matching partial
+            # belongs to the same cart as the cover saved on the first request.
+            self.cover_name = cover if os.path.isfile(os.path.join(self.dest_dir, cover)) else None
+        else:
+            self.cover_name, self.cover_note = self._fetch_cover(self.cover_url, self.cover_note,
+                                                               embedded=remote.get("cover_bytes"))
         meta = validate.page_meta(self.manifest_obj, self.url)
         meta["save_max"] = remote["save_max"]
         meta["cover"] = self.cover_name
@@ -1181,16 +1227,7 @@ class Fetch:
         if refused is not None:
             raise refused
 
-        if have and sc:
-            if (sc.get("cart_url") == self.target_url
-                    and sc.get("expected_sha256") == self.expected_sha256
-                    and (sc.get("cart_etag") or sc.get("cart_last_modified"))):
-                return have, sc
-            # Manifest now points at a different cart: discard old partial
-            self.discard()
-            have, sc = 0, None
-
-        if self.expected_size is not None:
+        if not have and self.expected_size is not None:
             if self.expected_size > self.max_bytes:
                 raise Fail(
                     "too_large",
@@ -1199,6 +1236,14 @@ class Fetch:
                 )
             self.check_space(self.expected_size)
         return have, sc
+
+    def _can_resume(self, sc):
+        if sc.get("cart_url") != self.target_url or sc.get("expected_sha256") != self.expected_sha256:
+            return False
+        if self.expected_sha256:
+            return bool(sc.get("cart_etag") or sc.get("cart_last_modified"))
+        return (self.manifest_etag is not None and sc.get("cart_etag") == self.manifest_etag
+                and sc.get("final_url") == self.manifest_final_url and sc.get("manifest") == self.manifest_obj)
 
     def run(self):
         if getattr(self.a, "check_update", False):
@@ -1238,15 +1283,15 @@ class Fetch:
                 self.discard()
                 have, sc = 0, None
 
-            loaded = self._load_and_resolve_manifest(have, sc)
-            if loaded is None:
-                return 0
-            have, sc = loaded
-
-            self.resolve(self.target_url)
-
             for attempt in range(2):
                 try:
+                    if attempt == 0 or self.expected_sha256 is None:
+                        loaded = self._load_and_resolve_manifest(have, sc)
+                        if loaded is None:
+                            return 0
+                        have, sc = loaded
+                    if self.open_cart is None:
+                        self.resolve(self.target_url)
                     return self.transfer(have, sc)
                 except Restart:
                     if attempt:
@@ -1256,8 +1301,10 @@ class Fetch:
                     self.prior_insecure = False
                     self.hops = []
                     have, sc = 0, None
-                    self.resolve(self.target_url)
         finally:
+            if self.open_cart is not None:
+                self.open_cart.response.close()
+                self.open_cart = None
             os.close(self.lock_fd)
 
     def restore_sidecar_hops(self, sc):
@@ -1302,7 +1349,14 @@ class Fetch:
         if have:
             headers["Range"] = f"bytes={have}-"
             headers["If-Range"] = sc.get("cart_etag") or sc["cart_last_modified"]
-        code, h, self.final_url, resp = self._open(self.target_url, method="GET", headers=headers)
+        initial = b""
+        if self.open_cart is not None:
+            h, self.final_url, resp, self.hops, initial = self.open_cart
+            self.open_cart = None
+            code = 200
+        else:
+            resume_url = sc.get("final_url") if have and not self.expected_sha256 else None
+            code, h, self.final_url, resp = self._open(self.target_url, headers=headers, cond_for_url=resume_url)
         host = urllib.parse.urlsplit(self.final_url).hostname or self.host
         etag = h.get("ETag")
         strong = etag if etag and not etag.startswith("W/") else None
@@ -1310,6 +1364,9 @@ class Fetch:
         last_mod = h.get("Last-Modified")
 
         if code == 416:
+            # Only a sidecar digest can authenticate a complete saved part on its own.
+            if not self.expected_sha256:
+                raise Restart()
             if have and sc and sc.get("total") == have:
                 self.total, self.got = have, have
                 self.cart_etag, self.cart_last_modified = sc.get("cart_etag"), sc.get("cart_last_modified")
@@ -1332,6 +1389,10 @@ class Fetch:
             except ValueError:
                 resp.close()
                 raise Restart() from None
+            if (not self.expected_sha256
+                    and (sc.get("final_url") != self.final_url or not strong or sc.get("cart_etag") != strong)):
+                resp.close()
+                raise Restart()
             if (unit != "bytes" or start != have or (sc.get("total") is not None and total != sc["total"])
                     or (sc.get("cart_etag") and strong and strong != sc["cart_etag"])
                     or (not sc.get("cart_etag") and last_mod and last_mod != sc.get("cart_last_modified"))):
@@ -1355,6 +1416,8 @@ class Fetch:
 
         if self.expected_size is not None and self.total is not None and self.total != self.expected_size:
             resp.close()
+            if self.expected_sha256 is None:
+                raise Restart()
             raise Fail(
                 "invalid_cart",
                 f"cartridge size ({self.total}) doesn't match manifest ({self.expected_size})",
@@ -1367,10 +1430,15 @@ class Fetch:
         self.check_space((self.total - have) if self.total is not None else None)
 
         ctype = (h.get("Content-Type") or "").lower()
-        initial = b""
-        if code == 200 and not have:
+        if code == 200 and not have and not initial:
             try:
                 initial = self._read_sniff(resp)
+                if initial.startswith(validate.ZIP_MAGIC):
+                    embedded, _, initial = self._prefix(resp, initial, include_cover=False)
+                    self._check_embedded(self.manifest_obj, embedded)
+            except Fail:
+                resp.close()
+                raise
             except (OSError, http.client.HTTPException, ValueError) as e:
                 resp.close()
                 raise classify_os(e, self.current_host(), True) from None
@@ -1394,11 +1462,11 @@ class Fetch:
         since_space = since_sync = 0
         with open(self.part, "ab" if have else "wb", buffering=0) as f:
             try:
-                pending_first = initial
+                pending_first = memoryview(initial)
                 while True:
                     if pending_first:
-                        chunk = pending_first
-                        pending_first = b""
+                        chunk = pending_first[:CHUNK]
+                        pending_first = pending_first[CHUNK:]
                     else:
                         chunk = resp.read1(CHUNK)
                     if not chunk:
@@ -1527,17 +1595,7 @@ class Fetch:
                     shutil.rmtree(self.root)
             os.rename(self.root_part, self.root)
             fsync_dir(self.dest_dir)
-            os.replace(manifest_new, self.manifest_file)
-            os.replace(installed_new, self.installed)
-            if self.updating:
-                if self.staged_cover:
-                    staged_name, final_name = self.staged_cover
-                    other = "cover.jpg" if final_name.endswith(".png") else "cover.png"
-                    os.replace(os.path.join(self.dest_dir, staged_name),
-                               os.path.join(self.dest_dir, final_name))
-                    unlink(os.path.join(self.dest_dir, other))
-                else:
-                    self._remove_covers()
+            commit_install_metadata(self.dest_dir)
             fsync_dir(self.dest_dir)
             if old_backup and os.path.lexists(old_backup):
                 shutil.rmtree(old_backup, ignore_errors=True)
@@ -1582,6 +1640,11 @@ class Fetch:
                 "cartridge checksum doesn't match manifest",
                 reason="hash_mismatch",
             )
+        if self.expected_sha256 is None:
+            self.manifest_etag = self.cart_etag
+            self.manifest_weak_etag = self.cart_weak_etag
+            self.manifest_last_modified = self.cart_last_modified
+            self.manifest_final_url = self.final_url
         cur_sha = getattr(self.a, "current_sha256", None)
         cur_man_sha = getattr(self.a, "current_manifest_sha256", None)
         man_same = (not cur_man_sha) or (self.manifest_sha256 == cur_man_sha.lower())
@@ -1608,7 +1671,15 @@ class Fetch:
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
         res = validate.validate(self.part, url=self.url, manifest_obj=self.manifest_obj,
-                                caps=self.caps, progress=checked)
+                                caps=self.caps, progress=checked, embedded_only=self.expected_sha256 is None)
+        if res["ok"] and not self.cover_name:
+            try:
+                with open(self.part, "rb") as src:
+                    _, art = cart_prefix.read_prefix(src.read, self.caps["manifest_bytes"], validate.COVER_MAX)
+                if art is not None:
+                    self.cover_name, self.cover_note = self._fetch_cover(None, None, embedded=art)
+            except mf.Refused as r:
+                raise Fail("invalid_cart", r.detail, reason=r.reason) from None
         if res.get("meta") is not None:
             res["meta"]["cover"] = self.cover_name
             if self.cover_note:
@@ -1708,8 +1779,8 @@ def _parse_caps(raw):
 
 
 def main():
-    p = argparse.ArgumentParser(description="Download, validate and install one cart from its .cmx.json manifest.")
-    p.add_argument("--url", required=True, help="the game's normalized manifest URL")
+    p = argparse.ArgumentParser(description="Download, validate and install a .cmx cart or a .cmx.json release.")
+    p.add_argument("--url", required=True, help="the game's normalized source URL")
     p.add_argument("--id", required=True)
     p.add_argument("--library", required=True)
     p.add_argument("--downloads", required=True)
@@ -1737,7 +1808,7 @@ def main():
     p.add_argument("--context", default=None,
                    help="a JSON file: the installed games an add-on may attach to (resolve_parent)")
     a = p.parse_args()
-    if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
+    if urls.normalize(a.url) != a.url or urls.game_id(urls.manifest_url(a.url)) != a.id:
         p.error("--url must be normalized and --id must be its id")
 
     fx = Fetch(a)

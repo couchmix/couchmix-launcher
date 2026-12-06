@@ -238,7 +238,7 @@ class CatalogStore:
             self.entries.move_to_end(cid)
             for entry in self.entries[cid][offset:offset + limit]:
                 url = entry["manifest"]
-                gid = urls.game_id(url)
+                gid = urls.game_id(urls.manifest_url(url))
                 rec = self.library.games.get(gid)
                 if rec:
                     meta = {"name": rec["name"], "description": rec.get("description"),

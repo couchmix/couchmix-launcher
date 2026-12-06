@@ -9,7 +9,7 @@
   "description": "A GL ES 2 triangle.",
   "cart": {
     "url": "hello_gl.cmx",
-    "sha256": "a8de678fc32289980d6dadb9fa0859e6ba3eb20b90a0199f676768e756b2f3a9",
-    "size": 4379
+    "sha256": "f44184e3b5aa4b2ade510e1c991dc2846389d286803dc43bfbc7f3d810777ccb",
+    "size": 4616
   }
 }

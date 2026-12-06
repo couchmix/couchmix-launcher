@@ -58,9 +58,9 @@ os.kill(os.getpid(), signal.SIGKILL)
 FALLBACK_TUNNELS = {"tunl0", "gre0", "gretap0", "erspan0", "ip_vti0", "ip6_vti0", "sit0", "ip6tnl0", "ip6gre0"}
 
 
-def big(size, seed=b"x"):
+def big(size, seed=b"x", manifest=DEFAULT_MANIFEST):
     blob = hashlib.sha256(seed).digest() * (size // 32 + 1)
-    return cart(files=[("payload/blob.bin", blob[:size])], compression=zipfile.ZIP_STORED)
+    return cart(manifest=manifest, files=[("payload/blob.bin", blob[:size])], compression=zipfile.ZIP_STORED)
 
 
 def load_supervisor():
@@ -596,16 +596,16 @@ class Addons(Base):
     grid, read-only at /addons/<id> in the game's jail; never launched
     itself, and gone with its game."""
 
-    LEVELS = cart(program=False, files=[("levels/1.dat", b"ice")])
+    LEVELS = cart(manifest=ADDON_MANIFEST, program=False, files=[("levels/1.dat", b"ice")])
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         cls.put_cart("/winter.cmx", cls.LEVELS, ADDON_MANIFEST)
-        cls.put_cart("/slow-winter.cmx", big(1 * MiB, seed=b"winter"),
-                     {**ADDON_MANIFEST, "id": "com.example.slow-winter"})
-        cls.put_cart("/hard.cmx", cart(program=False, files=[("rules.txt", b"hard")]),
-                     {**ADDON_MANIFEST, "id": "alice.hard-mode", "name": "Hard Mode"})
+        slow = {**ADDON_MANIFEST, "id": "com.example.slow-winter"}
+        hard = {**ADDON_MANIFEST, "id": "alice.hard-mode", "name": "Hard Mode"}
+        cls.put_cart("/slow-winter.cmx", big(1 * MiB, seed=b"winter", manifest=slow), slow)
+        cls.put_cart("/hard.cmx", cart(manifest=hard, program=False, files=[("rules.txt", b"hard")]), hard)
 
     def installed_pair(self):
         game = self.install("/game.cmx")
@@ -1008,7 +1008,8 @@ class ShaderCache(Base):
 
     def setUp(self):
         super().setUp()
-        self.put_cart("/small.cmx", cart(), {**DEFAULT_MANIFEST, "save": {"max_bytes": 64 * 1024}})
+        small = {**DEFAULT_MANIFEST, "save": {"max_bytes": 64 * 1024}}
+        self.put_cart("/small.cmx", cart(manifest=small), small)
 
     def bound(self):
         start = self.starts()[-1]
@@ -2435,7 +2436,8 @@ class Launch(Base):
         self.assertEqual(self.game(gid)["failures"], 0)
 
     def test_saves_past_the_manifests_space_end_the_game(self):
-        self.put_cart("/small.cmx", cart(), {**DEFAULT_MANIFEST, "save": {"max_bytes": 64 * 1024}})
+        small = {**DEFAULT_MANIFEST, "save": {"max_bytes": 64 * 1024}}
+        self.put_cart("/small.cmx", cart(manifest=small), small)
         gid = self.install("/small.cmx")
         set_fake_mode(self.root, "big_save")  # one byte past it, at frame 10
         m = self.c.mark()
@@ -5260,7 +5262,7 @@ class Restart(Base):
         self.srv.always("/big.cmx", {"rate": MiB // 4})
         self.sup.kill()
         url = urls.normalize(self.url("/big.cmx"))
-        gid = urls.game_id(url)
+        gid = urls.game_id(urls.manifest_url(url))
         os.makedirs(os.path.join(self.sup.dirs["library"], gid))
         worker = subprocess.Popen([sys.executable, "-B", os.path.join(CONSOLE, "library", "fetch.py"),
                                    "--url", url, "--id", gid, "--library", self.sup.dirs["library"],
@@ -5521,9 +5523,31 @@ class Updates(Base):
         self.assertIsNotNone(ev, f"no update_check finish for {gid}:\n{self.sup.output()}")
         return ev
 
+    def test_bare_install_discovers_sidecar_on_update(self):
+        obj = {**DEFAULT_MANIFEST, "name": "Bare", "release": 1}
+        data = cart(manifest=obj, cover=PNG)
+        self.srv.put("/single.cmx", data)
+        gid = self.install("/single.cmx")
+        save = self.write_save(gid, b"player data")
+        self.assertEqual(self.game(gid)["name"], "Bare")
+        mark = self.c.mark()
+        self.c.call("check_update", id=gid)
+        self.assertEqual(self.wait_check(gid, mark)["state"], "up_to_date")
+        self.put_cart("/single.cmx", data, {**obj, "name": "Updated listing"})
+        mark = self.c.mark()
+        self.c.call("check_update", id=gid)
+        self.assertEqual(self.wait_check(gid, mark)["state"], "available")
+        mark = self.c.mark()
+        self.c.call("update", id=gid)
+        self.assertEqual(self.wait_download(gid, mark)["state"], "installed")
+        self.assertEqual(self.game(gid)["name"], "Updated listing")
+        self.assertEqual(self.add("/single.cmx.json")["id"], gid)
+        self.assertEqual(self.read(save), b"player data")
+        self.assertTrue(all(req["range"] is None for req in self.srv.requests()))
+
     def test_update_flow_preserves_saves_and_clears_cache(self):
-        v1 = cart(files=[("payload/ver.txt", b"v1")])
-        v2 = cart(files=[("payload/ver.txt", b"v2")])
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 1}, files=[("payload/ver.txt", b"v1")])
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "release": 2}, files=[("payload/ver.txt", b"v2")])
         self.srv.put("/ep/v1.cmx", v1)
         self.srv.put("/ep/v2.cmx", v2)
         self.srv.put("/ep/game.cmx.json", self.make_manifest("v1.cmx", v1, release=1, version="1.0.0", name="Episodic"))
@@ -5602,8 +5626,8 @@ class Updates(Base):
         self.assertEqual(self.read(save_p), b"keep-me")
 
     def test_failed_invalid_and_rollback_updates_keep_v1_playable(self):
-        v1 = cart(files=[("payload/v.txt", b"v1")])
-        bad_rt = cart(files=[("payload/v.txt", b"bad")])
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 5}, files=[("payload/v.txt", b"v1")])
+        bad_rt = cart(manifest={**DEFAULT_MANIFEST, "release": 6}, files=[("payload/v.txt", b"bad")])
         v_old = cart(files=[("payload/v.txt", b"old")])
         self.srv.put("/safe/v1.cmx", v1)
         self.srv.put("/safe/bad.cmx", bad_rt)
@@ -5649,8 +5673,8 @@ class Updates(Base):
         self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
 
     def test_update_pause_resume_and_discard(self):
-        v1 = cart(files=[("payload/v.txt", b"1")])
-        v2 = big(2 * MiB, seed=b"upd-pause")
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 1}, files=[("payload/v.txt", b"1")])
+        v2 = big(2 * MiB, seed=b"upd-pause", manifest={**DEFAULT_MANIFEST, "release": 2})
         self.srv.put("/pu/v1.cmx", v1)
         self.srv.put("/pu/v2.cmx", v2)
         self.srv.put("/pu/game.cmx.json", self.make_manifest("v1.cmx", v1, release=1, version="1.0"))
@@ -5683,7 +5707,7 @@ class Updates(Base):
         self.assertEqual(self.game(gid)["release"], 2)
 
         # Test discard_download on another paused update.
-        v3 = big(2 * MiB, seed=b"upd-discard")
+        v3 = big(2 * MiB, seed=b"upd-discard", manifest={**DEFAULT_MANIFEST, "release": 3})
         self.srv.put("/pu/v3.cmx", v3)
         self.srv.put("/pu/game.cmx.json", self.make_manifest("v3.cmx", v3, release=3, version="3.0"))
         self.srv.always("/pu/v3.cmx", {"rate": MiB})
@@ -5706,8 +5730,8 @@ class Updates(Base):
 
     @unittest.skipUnless(os.path.exists("/proc/self/stat"), "finds orphaned workers through /proc")
     def test_restart_recovery_mid_update(self):
-        v1 = cart(files=[("payload/v.txt", b"1")])
-        v2 = big(2 * MiB, seed=b"upd-restart")
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 1}, files=[("payload/v.txt", b"1")])
+        v2 = big(2 * MiB, seed=b"upd-restart", manifest={**DEFAULT_MANIFEST, "release": 2})
         self.srv.put("/ru/v1.cmx", v1)
         self.srv.put("/ru/v2.cmx", v2)
         self.srv.put("/ru/game.cmx.json", self.make_manifest("v1.cmx", v1, release=1, version="1.0"))
@@ -5739,8 +5763,8 @@ class Updates(Base):
         self.assertEqual(self.game(gid)["release"], 2)
 
     def test_update_clears_failure_block_across_restart_and_unsupported_format_persists(self):
-        v1 = cart(files=[("payload/v.txt", b"1")])
-        v2 = cart(files=[("payload/v.txt", b"2")])
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 1}, files=[("payload/v.txt", b"1")])
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "release": 2}, files=[("payload/v.txt", b"2")])
         self.srv.put("/fl/v1.cmx", v1)
         self.srv.put("/fl/v2.cmx", v2)
         self.srv.put("/fl/game.cmx.json", self.make_manifest("v1.cmx", v1, release=1, version="1.0"))
@@ -5784,9 +5808,9 @@ class Updates(Base):
         self.assertEqual(self.game(fut_id)["unplayable"]["reason"], "format_unsupported")
 
     def test_paused_update_moves_to_release_3_when_release_2_removed(self):
-        v1 = cart(files=[("payload/v.txt", b"1")])
-        v2 = big(520_000, seed=b"ep2")
-        v3 = big(515_000, seed=b"ep3")
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 1}, files=[("payload/v.txt", b"1")])
+        v2 = big(520_000, seed=b"ep2", manifest={**DEFAULT_MANIFEST, "release": 2})
+        v3 = big(515_000, seed=b"ep3", manifest={**DEFAULT_MANIFEST, "release": 3})
         self.srv.put("/ep2/1.cmx", v1)
         self.srv.put("/ep2/2.cmx", v2)
         self.srv.put("/ep2/3.cmx", v3)
@@ -5808,14 +5832,14 @@ class Updates(Base):
         self.assertEqual(self.game(gid)["release"], 3)
 
     def test_manifest_only_update_end_to_end(self):
-        v1 = cart(files=[("payload/v.txt", b"unchanged")])
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "release": 1}, files=[("payload/v.txt", b"unchanged")])
         self.srv.put("/mo/game.cmx", v1)
         self.srv.put("/mo/game.cmx.json", self.make_manifest("game.cmx", v1, release=1, version="1.0", name="MetaUpd"))
         gid = self.install("/mo/game.cmx.json")
         self.assertEqual(self.game(gid)["version"], "1.0")
 
         # Update ONLY .cmx.json (same .cmx sha256) -> check_update sees it, update applies it.
-        self.srv.put("/mo/game.cmx.json", self.make_manifest("game.cmx", v1, release=2, version="1.1", name="MetaUpd"))
+        self.srv.put("/mo/game.cmx.json", self.make_manifest("game.cmx", v1, release=1, version="1.1", name="MetaUpd"))
         mc = self.c.mark()
         self.assertTrue(self.c.call("check_update", id=gid)["ok"])
         self.assertEqual(self.wait_check(gid, mc)["state"], "available")
@@ -5823,7 +5847,7 @@ class Updates(Base):
         mu = self.c.mark()
         self.assertTrue(self.c.call("update", id=gid)["ok"])
         self.assertEqual(self.wait_download(gid, mu)["state"], "installed")
-        self.assertEqual((self.game(gid)["version"], self.game(gid)["release"]), ("1.1", 2))
+        self.assertEqual((self.game(gid)["version"], self.game(gid)["release"]), ("1.1", 1))
 
 
 @unittest.skipUnless(jail_works(), "needs the real jail: bwrap with user namespaces, python3-seccomp, the shim, "
@@ -5979,7 +6003,7 @@ class RealJail(Base):
         # The bench's checks: three crashes block the cart until reset, a
         # cart that isn't a zip is "malformed", one too big is too large,
         # list shows them.
-        self.dev_cart("crash.cmx", countcart(), {**DEFAULT_MANIFEST, "exec": ["bin/game", "--crash-at", "20"]})
+        self.dev_cart("crash.cmx", countcart(manifest={**DEFAULT_MANIFEST, "exec": ["bin/game", "--crash-at", "20"]}), {**DEFAULT_MANIFEST, "exec": ["bin/game", "--crash-at", "20"]})
         self.dev_cart("save.cmx", countcart())
         reasons = []
         for _ in range(3):
@@ -6009,7 +6033,7 @@ class RealJail(Base):
         self.assertGreater(countcart_count(launch["save"]), 0)
 
     def test_a_game_that_never_draws_is_killed_at_the_deadline(self):
-        self.put_cart("/stall.cmx", countcart(), {**DEFAULT_MANIFEST, "name": "Stall", "exec": ["bin/game", "--stall"]})
+        self.put_cart("/stall.cmx", countcart(manifest={**DEFAULT_MANIFEST, "name": "Stall", "exec": ["bin/game", "--stall"]}), {**DEFAULT_MANIFEST, "name": "Stall", "exec": ["bin/game", "--stall"]})
         gid = self.install("/stall.cmx")
         self.sup.cleanup()  # again, with a short deadline
         self.sup = Supervisor(self.root, runner=self.runner, extra=("--launch-deadline", "2"))

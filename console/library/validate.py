@@ -1,8 +1,8 @@
 """Install-time cart validation, and unpacking a cart into the library.
 
 A cart (docs/DEVELOPING.md, "The cart") is a zip of a tree (an aarch64 ELF,
-dynamically linked, from any engine, and whatever else the game reads) paired
-with a sibling .cmx.json manifest outside the archive. It's validated once,
+dynamically linked, from any engine, and whatever else the game reads) with a
+byte-zero manifest entry and an optional sibling .cmx.json. It's validated once,
 when it's downloaded, then unpacked into library/<id>/root/ (extract) and the
 archive deleted; a launch only checks that the tree and manifest are still
 there. Standard library only. Every declared size is checked against the caps
@@ -12,9 +12,9 @@ The zip: anything two zip readers could read differently is refused
 (prepended data, duplicate names, names that differ only in case); stored
 and deflate only, nothing encrypted, every declared size under the caps.
 The tree: every name a path inside the cart, a file or a directory, no
-symlink or special file. The manifest: read from the sibling .cmx.json (or
-passed as manifest_obj) by runner/manifest.py, as the runner reads it at
-launch. The program: exec[0] is an ELF64 aarch64 program (bad_elf) dynamically
+symlink or special file. A sidecar can override the embedded manifest's
+display metadata. Both must describe the same execution contract. The program:
+exec[0] is an ELF64 aarch64 program (bad_elf) dynamically
 linked (static_binary) with the console's loader, its PT_LOAD segments aligned
 for 16 KiB pages, and so is every lib/*.so* the cart bundles. An add-on
 (manifest "addon") is data for a game: it has no program, so none of that
@@ -46,7 +46,7 @@ import zlib
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import urls  # noqa: E402
-from runner import manifest as mf
+from runner import cart_prefix, manifest as mf
 
 MiB = 1 << 20
 GiB = 1 << 30
@@ -72,8 +72,8 @@ CAPS = {
 # A name the kernel takes: each part at most 255 bytes, the whole under PATH_MAX.
 NAME_PART_MAX = 255
 NAME_MAX = 4000
-COVER_MAX = 8 * MiB
-IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+COVER_MAX = cart_prefix.COVER_MAX
+IMAGE_MAGIC = tuple(cart_prefix.COVERS.values())
 ZIP_MAGIC = b"PK\x03\x04"
 ELF_MAGIC = b"\x7fELF"
 
@@ -310,20 +310,22 @@ def _inflate_all(z, progress=None):
 
 # ─── the tree ─────────────────────────────────────────────────────────────
 
-def _check_tree(infos):
+def _check_tree(infos, *, metadata=()):
     """The archive as a tree: every entry a file or a directory at a path
     inside it, and no path both. Returns ({path: info} for the files, the
     set of directories, given or implied by a file's path); bad_tree for
     anything else."""
     files, dirs = {}, set()
+    reserved = {"manifest.json", *metadata}
     for i in infos:
         name = i.filename
         is_dir = name.endswith("/")
         path = name[:-1] if is_dir else name
         if not mf.path_inside(path):
             raise Refused("bad_tree", f"{name[:200]!r} isn't a path inside the cartridge")
-        if fold(path) == "manifest.json" or fold(path).startswith("manifest.json/"):
-            raise Refused("bad_tree", "the .cmx.json manifest must sit beside the .cmx archive")
+        top = fold(path.partition("/")[0])
+        if top in reserved and name not in metadata:
+            raise Refused("bad_tree", f"{top} is reserved for the cartridge metadata")
         if len(path.encode()) > NAME_MAX or any(len(p.encode()) > NAME_PART_MAX for p in path.split("/")):
             raise Refused("bad_tree", f"{name[:200]!r} in the cartridge is a name too long for the card")
         # The unix mode, when the archive gives one (zero when it doesn't).
@@ -346,23 +348,29 @@ def _check_tree(infos):
     both = dirs & files.keys()
     if both:
         raise Refused("bad_tree", f"{min(both)!r} in the cartridge is both a file and a directory")
+    for name in metadata:
+        del files[name]
     return files, dirs
 
 
 def _load_manifest(path, caps, manifest_obj=None, manifest_path=None):
     """Load the cart's external .cmx.json manifest from manifest_obj,
-    manifest_path, or the sibling <path>.json file."""
+    manifest_path, or the sibling <path>.json file. None for a bare cart."""
     if manifest_obj is not None:
         if not isinstance(manifest_obj, dict):
             raise Refused("manifest_damaged", "manifest isn't a JSON object")
         return manifest_obj
     mpath = manifest_path or (mf.sidecar_path(path) if path else None)
     if not mpath:
-        raise Refused("manifest_damaged", "the cartridge has no .cmx.json manifest")
+        return None
     limit = min(caps["manifest_bytes"], mf.MANIFEST_MAX)
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(mpath, flags)
+    except FileNotFoundError:
+        if manifest_path is None:
+            return None
+        raise Refused("manifest_damaged", "the requested .cmx.json manifest is missing") from None
     except OSError as e:
         raise Refused("manifest_damaged", f"the cartridge has no .cmx.json manifest ({e.strerror})") from None
     try:
@@ -380,6 +388,14 @@ def _load_manifest(path, caps, manifest_obj=None, manifest_path=None):
     if len(raw) > limit:
         raise Refused("manifest_damaged", f"{os.path.basename(mpath)} is over {mib(limit)}")
     return mf.loads(raw)
+
+
+def _archive_metadata(z, caps):
+    infos = z.infolist()
+    limit = min(caps["manifest_bytes"], mf.MANIFEST_MAX)
+    embedded, cover = cart_prefix.read_archive_prefix(z.fp, infos, manifest_limit=limit)
+    names = ("manifest.json", embedded["cover"]) if cover is not None else ("manifest.json",)
+    return embedded, names
 
 
 class _Member:
@@ -431,8 +447,8 @@ def _check_program(z, files, dirs, m, caps, res):
 
 
 def validate(path, url=None, caps=None, full=True, progress=None, source=None,
-             manifest_obj=None, manifest_path=None):
-    """Validate a .cmx against its external .cmx.json manifest. Never raises
+             manifest_obj=None, manifest_path=None, embedded_only=False):
+    """Validate the embedded manifest and any supplied .cmx.json manifest. Never raises
     for a bad cart: returns the dict the module's docstring describes.
 
     full=False skips inflating every entry (the CRC check). progress(done, total)
@@ -453,14 +469,24 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None,
         res["size"] = size
         if size > caps["cart_bytes"]:
             raise Refused("too_large", f"the cartridge is {mib(size)}; the limit is {mib(caps['cart_bytes'])}")
-        z, total = _check_zip(src, caps)
-        files, dirs = _check_tree(z.infolist())
-        res["files"], res["unpacked_total"] = len(files), total
-
-        obj = _load_manifest(path, caps, manifest_obj=manifest_obj, manifest_path=manifest_path)
-        res["manifest"] = obj
-        meta = res["meta"] = page_meta(obj, url)
+        z, _ = _check_zip(src, caps)
+        obj = _load_manifest(path, caps, manifest_obj, manifest_path)
+        if obj is not None:
+            # A refused sidecar still supplies the game's name and display metadata.
+            res["manifest"] = obj
+            res["meta"] = page_meta(obj, url)
+        embedded, metadata = _archive_metadata(z, caps)
+        if obj is None:
+            obj = res["manifest"] = embedded
+            res["meta"] = page_meta(obj, url)
+        files, dirs = _check_tree(z.infolist(), metadata=metadata)
+        res["files"], res["unpacked_total"] = len(files), sum(i.file_size for i in files.values())
+        meta = res["meta"]
         m = mf.Manifest(obj)
+        if embedded_only and mf.manifest_sha256(obj) != mf.manifest_sha256(embedded):
+            raise Refused("manifest_mismatch", "the embedded manifest changed during the download")
+        if obj is not embedded:
+            cart_prefix.check_contract(obj, embedded)
         res["kind"], res["id"], res["addon_for"] = m.kind, m.id, m.addon_for
         res["save_max"] = meta["save_max"] = m.save_max
         if not m.is_addon:
@@ -472,6 +498,9 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None,
         res["ok"] = True
     except Refused as r:
         res["reason"], res["detail"] = r.reason, r.detail
+        if res["manifest"] is None and r.manifest is not None:
+            res["manifest"] = r.manifest
+            res["meta"] = page_meta(r.manifest, url)
     except Exception as e:  # noqa: BLE001 -- anything else odd in a hostile archive
         res["reason"], res["detail"] = "zip_damaged", f"the cartridge can't be read ({type(e).__name__}: {e})"
     finally:
@@ -604,16 +633,20 @@ def extract(path, dest, progress=None, metrics=None, *,
 
     done, files, dirs = 0, {}, set()
     try:
-        exe = exec_path
-        if exec_path is None and not data_only:
-            raw_man = _load_manifest(path, CAPS, manifest_obj=manifest_obj, manifest_path=manifest_path)
-            man = mf.Manifest(raw_man, require_id=False)
-            exe = man.program
-            if data_only is None:
-                data_only = man.is_addon
         with zipfile.ZipFile(path) as z:
-            infos = z.infolist()
-            files, dirs = _check_tree(infos)
+            embedded, metadata = _archive_metadata(z, CAPS)
+            obj = _load_manifest(path, CAPS, manifest_obj, manifest_path)
+            if obj is None:
+                obj = embedded
+            else:
+                cart_prefix.check_contract(obj, embedded)
+            exe = exec_path
+            if exec_path is None and not data_only:
+                man = mf.Manifest(obj, require_id=False)
+                exe = man.program
+                if data_only is None:
+                    data_only = man.is_addon
+            files, dirs = _check_tree(z.infolist(), metadata=metadata)
             total = sum(i.file_size for i in files.values())
             os.mkdir(dest, 0o755)
             try:
@@ -624,10 +657,7 @@ def extract(path, dest, progress=None, metrics=None, *,
                     os.chmod(p, 0o755)
                 done = since = 0
                 batch = []
-                for i in infos:
-                    if i.filename.endswith("/"):
-                        continue
-                    name = i.filename
+                for name, i in files.items():
                     # The program and anything its zip marks executable
                     # run; everything else is data, and all of an add-on.
                     run = not data_only and ((i.external_attr >> 16) & 0o111 or name == exe)

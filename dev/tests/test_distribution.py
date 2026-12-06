@@ -132,6 +132,7 @@ class Distribution(unittest.TestCase):
         candidate = remote.releases[remote.latest]["assets"]["game-r2.cmx"]
         with zipfile.ZipFile(io.BytesIO(candidate)) as archive:
             self.assertEqual(archive.read("profile"), b"release")
+            self.assertEqual(json.loads(archive.read("manifest.json"))["release"], 2)
 
     def test_live_http_catalog_cart_cover_and_private_address_policy(self):
         from library import catalog, fetch
@@ -171,7 +172,7 @@ class Distribution(unittest.TestCase):
                 payload = get(base + body["cart"]["url"])
                 self.assertEqual(hashlib.sha256(payload).hexdigest(), body["cart"]["sha256"])
                 with zipfile.ZipFile(io.BytesIO(payload)) as z:
-                    self.assertEqual(z.namelist(), ["bin/game"])
+                    self.assertEqual(z.namelist(), ["manifest.json", "cover.png", "bin/game"])
                     self.assertEqual(z.getinfo("bin/game").compress_type, zipfile.ZIP_DEFLATED)
                 with self.assertRaises(urllib.error.HTTPError):
                     get(base + "couchmix-dev.json")
@@ -193,13 +194,48 @@ class Distribution(unittest.TestCase):
         self.assertEqual(ext, ".png")
         self.assertTrue(Path(upload).samefile(self.root / artwork.name))
         with zipfile.ZipFile(archive) as packed:
-            self.assertEqual(packed.namelist(), ["bin/game"])
+            self.assertEqual(packed.namelist(), ["manifest.json", "cover.png", "bin/game"])
         (self.root / "couchmix-dev.json").write_text(json.dumps({"cart": archive.name, "name": "game"}))
         remote = GitHub()
         with patch.object(distribution, "_gh", remote.gh):
             self.assertEqual(self.publish(self.cli.find_project(self.root)), 0)
         assets = remote.releases[remote.latest]["assets"]
         self.assertEqual(assets["game-r2-cover.png"], self.cover)
+
+    def test_publish_from_a_standalone_cart(self):
+        from runner import pack
+        path = self.root / "input.cmx"
+        pack.pack(str(self.tree), str(path))
+        Path(str(path) + ".json").unlink()
+        (self.root / "cover.png").unlink()
+        (self.root / "couchmix-dev.json").write_text(json.dumps({"cart": path.name, "name": "game"}))
+        remote = GitHub()
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(self.cli.find_project(self.root)), 0)
+        assets = remote.releases[remote.latest]["assets"]
+        self.assertEqual(assets["game-r2-cover.png"], self.cover)
+        with zipfile.ZipFile(io.BytesIO(assets["game-r2.cmx"])) as archive:
+            self.assertEqual(json.loads(archive.read("manifest.json"))["release"], 2)
+
+    def test_publish_advances_past_previous_standalone_release(self):
+        from runner import pack
+        path = self.tree / "manifest.json"
+        path.write_text(json.dumps({**self.obj, "release": 5}))
+        standalone = self.root / "game.cmx"
+        pack.pack(str(self.tree), str(standalone))
+        del self.obj["release"]
+        path.write_text(json.dumps(self.obj))
+        remote = GitHub()
+        remote.latest = "first"
+        remote.releases["first"] = {
+            "tagName": "first", "databaseId": 17, "isDraft": False, "body": "",
+            "assets": {"game.cmx": standalone.read_bytes()},
+        }
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 0)
+        assets = remote.releases[remote.latest]["assets"]
+        self.assertEqual(json.loads(assets["game.cmx.json"])["release"], 6)
+        self.assertIn("game-r6.cmx", assets)
 
     def test_local_asset_urls_stay_inside_the_project(self):
         for ref in ("./%2e%2e/other.png", "./art/%5Cother.png", "./D%3A/cover.png",
@@ -330,6 +366,24 @@ class Distribution(unittest.TestCase):
             self.assertEqual(json.loads(final["other.cmx.json"]), prior_other)
             self.assertEqual(json.loads(final["game.cmx.json"])["release"], 3)
             self.assertEqual(json.loads(final["other.cmx.json"])["release"], 2)
+
+    def test_next_catalog_keeps_a_standalone_cart_link_working(self):
+        from runner import pack
+        standalone = self.root / "solo.cmx"
+        pack.pack(str(self.tree), str(standalone))
+        entry = {"manifest": "solo.cmx"}
+        remote = GitHub()
+        remote.latest = "first"
+        remote.releases["first"] = {
+            "tagName": "first", "databaseId": 17, "isDraft": False, "body": "",
+            "assets": {"solo.cmx": standalone.read_bytes(), "catalog.json": json.dumps(
+                {"couchmix_catalog": 1, "name": "Shelf", "games": [entry]}).encode()},
+        }
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 0)
+        assets = remote.releases[remote.latest]["assets"]
+        self.assertIn(entry, json.loads(assets["catalog.json"])["games"])
+        self.assertEqual(assets["solo.cmx"], standalone.read_bytes())
 
     def test_invalid_catalog_cannot_become_the_repository_latest_release(self):
         remote = GitHub()
@@ -544,3 +598,4 @@ class Distribution(unittest.TestCase):
         distribution._stage(project, staged, manifest, 2)
         with zipfile.ZipFile(staged / "game-r2.cmx") as archive:
             self.assertEqual(archive.getinfo("bin/game").compress_type, zipfile.ZIP_DEFLATED)
+            self.assertEqual(json.loads(archive.read("manifest.json"))["release"], 2)

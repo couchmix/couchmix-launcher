@@ -18,7 +18,7 @@ import zipfile
 
 from library import dev_archive, dev_publication, dev_retirement, validate
 from library.dev_publication import locator, sync_dir
-from runner import manifest as mf
+from runner import cart_prefix, manifest as mf
 
 _publish_lock = threading.Lock()
 # Only the final source publication is serialized. Validation, extraction and
@@ -334,9 +334,18 @@ def reuse(base, path, key, borrower=None):
         return None
 
 
-def required_files(path, root, validation):
+def payload_names(path):
+    """Metadata has already been validated and lives outside the installed game tree."""
     with zipfile.ZipFile(path) as archive:
-        names = {i.filename for i in archive.infolist() if not i.is_dir()}
+        infos = archive.infolist()
+        with archive.open(infos[0]) as source:
+            obj = mf.loads(source.read(mf.MANIFEST_MAX + 1))
+        prefix_count = 2 if mf.Manifest(obj).cover in cart_prefix.COVERS else 1
+        return [i.filename for i in infos[prefix_count:] if not i.is_dir()]
+
+
+def required_files(path, root, validation):
+    names = payload_names(path)
     if len(names) > FILE_LIMIT or len(names) != validation["files"]:
         raise OSError("the developer cart exceeds the installed file count bound")
     return {name: fingerprint(os.path.join(root, *name.split("/"))) for name in sorted(names)}
@@ -344,8 +353,7 @@ def required_files(path, root, validation):
 
 def receipt_storage_bound(path, validation):
     """Reserve metadata storage from the actual archive names and file count."""
-    with zipfile.ZipFile(path) as archive:
-        names = [i.filename for i in archive.infolist() if not i.is_dir()]
+    names = payload_names(path)
     if len(names) > FILE_LIMIT or len(names) != validation["files"]:
         raise OSError("the developer cart exceeds the installed file count bound")
     size = 4096 + len(json.dumps(validation, ensure_ascii=False).encode())

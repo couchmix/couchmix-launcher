@@ -53,7 +53,7 @@ def _manifest_url(reference, source):
             _, separator, query = reference.partition("#")[0].partition("?")
             if separator and not query:
                 address = address.partition("#")[0].partition("?")[0] + "?"
-        address = urls.manifest_url(urls.normalize(address))
+        address = urls.normalize(address)
     except ValueError:
         return None
     if len(address) > URL_MAX or (source.startswith("https://") and address.startswith("http://")):
@@ -94,12 +94,15 @@ def parse_catalog(raw, url):
         if not isinstance(entry, dict):
             continue
         manifest = _manifest_url(entry.get("manifest"), source)
-        if manifest is None or manifest in seen:
+        if manifest is None:
+            continue
+        identity = urls.manifest_url(manifest)
+        if identity in seen:
             continue
         url_bytes += len(manifest)  # normalized URLs are ASCII
         if url_bytes > RESOLVED_URLS_MAX:
             raise Fail("too_large", "resolved catalog links exceed 16 MiB")
-        seen.add(manifest)
+        seen.add(identity)
         games.append({"manifest": manifest, "note": _text(entry.get("note"), 1000)})
     return {"couchmix_catalog": 1, "name": name, "description": _text(obj.get("description"), 1000), "games": games}
 

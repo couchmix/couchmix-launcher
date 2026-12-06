@@ -121,7 +121,7 @@ class DeltaFiles(unittest.TestCase):
         (self.stage / "manifest.json").write_bytes(Path(str(self.target) + ".json").read_bytes())
         table = {}
         with zipfile.ZipFile(self.target) as archive:
-            for info in archive.infolist():
+            for info in archive.infolist()[1:]:
                 data = archive.read(info)
                 sha = hashlib.sha256(data).hexdigest()
                 table[info.filename] = {"sha256": sha, "size": len(data),
@@ -350,7 +350,7 @@ class DeltaFiles(unittest.TestCase):
         (self.stage / "manifest.json").write_bytes(Path(str(archive_path) + ".json").read_bytes())
         table = {}
         with zipfile.ZipFile(archive_path) as archive:
-            for info in archive.infolist():
+            for info in archive.infolist()[1:]:
                 data = archive.read(info)
                 sha = hashlib.sha256(data).hexdigest()
                 table[info.filename] = {"sha256": sha, "size": len(data),
@@ -381,7 +381,8 @@ class DeltaFiles(unittest.TestCase):
             spare = self.base / dev_archive.SPARE
             st = spare.stat()
             with spare.open("r+b") as handle:
-                handle.seek(100)
+                with zipfile.ZipFile(self.target) as archive:
+                    handle.seek(archive.getinfo("data/big.bin").header_offset + 100)
                 handle.write(bytes([handle.read(1)[0] ^ 0xFF]))
             os.utime(spare, ns=(st.st_atime_ns, st.st_mtime_ns))
 

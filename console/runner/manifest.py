@@ -1,8 +1,8 @@
 """A cart's manifest (.cmx.json) and its program, as the packer, the validator
 and the runner read them (docs/DEVELOPING.md, "The cart").
 
-A cart's metadata and execution contract live in a sibling .cmx.json file
-outside the .cmx zip archive:
+A cart's first ZIP entry holds its manifest.json. An optional sibling
+.cmx.json adds distribution fields and can override display metadata:
 
   {"couchmix": 1, "id": "com.example.blocks", "release": 2, "name": ...,
    "version": ..., "creator": ..., "description": ..., "cover": "cover.png",
@@ -84,10 +84,11 @@ class Refused(Exception):
     """A cart this console can't run, with the reason the library records
     and a sentence for the game page."""
 
-    def __init__(self, reason, detail):
+    def __init__(self, reason, detail, *, manifest=None):
         super().__init__(f"{reason}: {detail}")
         self.reason = reason
         self.detail = detail
+        self.manifest = manifest
 
 
 def _no_dup_keys(pairs):
@@ -557,6 +558,23 @@ def manifest_sha256(obj):
     return hashlib.sha256(canonical).hexdigest()
 
 
+def resolve_cover(obj, base_url, *, allow_http=False):
+    """Resolve optional external artwork. An invalid cover contributes a display note."""
+    cover_url = None
+    cover_note = None
+    raw_cover = obj.get("cover")
+    if raw_cover is not None:
+        if not isinstance(raw_cover, str) or not raw_cover.strip():
+            cover_note = f"the cover {str(raw_cover)[:100]!r} isn't a valid image link"
+        else:
+            try:
+                cover_url = _resolve_link(raw_cover, base_url, "cover", allow_http=allow_http)
+            except Refused as r:
+                cover_note = r.detail
+
+    return cover_url, cover_note
+
+
 def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None, require_id=True):
     """Parse and validate a remote .cmx.json manifest.
 
@@ -609,17 +627,7 @@ def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None,
                 f"the cartridge is {_mib(size)}; the limit is {_mib(max_cart_bytes)}",
             )
 
-    cover_url = None
-    cover_note = None
-    raw_cover = obj.get("cover")
-    if raw_cover is not None:
-        if not isinstance(raw_cover, str) or not raw_cover.strip():
-            cover_note = f"the cover {str(raw_cover)[:100]!r} isn't a valid image link"
-        else:
-            try:
-                cover_url = _resolve_link(raw_cover, base_url, "cover", allow_http=allow_http)
-            except Refused as r:
-                cover_note = r.detail
+    cover_url, cover_note = resolve_cover(obj, base_url, allow_http=allow_http)
 
     return {
         "manifest": obj,
@@ -641,7 +649,7 @@ def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None,
 
 
 def compare_update(installed_sha256, installed_release, remote_info, *, installed_manifest_sha256=None):
-    """Classify a parsed remote .cmx.json relative to what is installed.
+    """Classify a remote sidecar or embedded manifest relative to the install.
 
     Returns "rollback", "up_to_date", or "update_available".
     """
@@ -650,6 +658,13 @@ def compare_update(installed_sha256, installed_release, remote_info, *, installe
         if remote_release is None or remote_release < installed_release:
             return "rollback"
     cart_sha = remote_info["cart"]["sha256"]
+    if cart_sha is None:
+        # A standalone cart cannot include its own archive checksum.
+        if remote_release is not None and (installed_release is None or remote_release > installed_release):
+            return "update_available"
+        if installed_manifest_sha256 and remote_info["manifest_sha256"] == installed_manifest_sha256.lower():
+            return "up_to_date"
+        return "update_available"
     if installed_sha256 and cart_sha == installed_sha256.lower():
         remote_man_sha = remote_info.get("manifest_sha256")
         if installed_manifest_sha256 and remote_man_sha and remote_man_sha != installed_manifest_sha256.lower():
