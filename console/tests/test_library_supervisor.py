@@ -1098,6 +1098,7 @@ class ShaderCache(Base):
         self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
         self.assertEqual(self.bound()[:2], (mesa_cache, xdg_cache))
         self.assertNotEqual(self.starts()[-1]["binds"]["/save"], self.starts()[0]["binds"]["/save"])
+        self.assertEqual(self.starts()[-1]["binds"]["/data"], self.starts()[0]["binds"]["/data"])
         # A dev cart's is its own.
         self.dev_cart("probe.cmx")
         m = self.c.mark()
@@ -1105,6 +1106,8 @@ class ShaderCache(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         self.c.call("quit")
         self.ended(m)
+        self.assertEqual(self.starts()[-1]["binds"]["/data"], os.path.join(self.root, "data", "dev-probe"))
+        self.assertIn("--block-fd", self.starts()[-1]["flags"])
         self.assertEqual(self.bound()[:2],
                          (os.path.join(self.sup.cache_path("dev-probe"), "mesa"),
                           os.path.join(self.sup.cache_path("dev-probe"), "xdg")))
@@ -2227,6 +2230,35 @@ class Launch(Base):
         self.assertEqual(g["last_run"]["reason"], "quit")
         launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
         self.assertEqual(launch["save"], self.sup.save_path(gid))
+
+    def test_download_limit_and_player_recovery_across_relaunch(self):
+        gid = self.install("/game.cmx")
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", mark, 10, state="running"))
+        start = self.starts()[-1]
+        self.assertEqual(start["env"]["COUCHMIX_DATA_DIR"], "/data")
+        self.assertNotIn("/data", start["ro"])
+        self.assertIn("--block-fd", start["flags"])
+        data = start["binds"]["/data"]
+        self.assertEqual(data, os.path.join(self.sup.dirs["library"], gid, "data"))
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", mark, 10, state="paused"))
+        self.assertEqual(self.c.call("set_internet", id=gid, enabled=False)["error"], "running")
+        self.assertEqual(self.c.call("clear_data", id=gid)["error"], "running")
+        # A sparse file exercises the real watchdog without filling the test volume.
+        with open(os.path.join(data, "large.pack"), "wb") as f:
+            f.truncate(int(start["env"]["COUCHMIX_DATA_MAX"]) + 1)
+        self.assertEqual(self.ended(mark)["reason"], "data_too_large")
+        self.assertTrue(self.game(gid)["has_data"])
+        self.assertEqual(self.c.call("launch", game=gid)["reason"], "data_too_large")
+        self.assertTrue(self.c.call("clear_data", id=gid)["ok"])
+        self.assertTrue(self.c.call("set_internet", id=gid, enabled=False)["ok"])
+        self.assertEqual(self.launch_and_quit(gid, 0.1)["reason"], "quit")
+        offline = self.starts()[-1]
+        self.assertIn("--unshare-net", offline["flags"])
+        self.assertNotIn("--block-fd", offline["flags"])
+        self.assertEqual(os.listdir(offline["binds"]["/data"]), [])
 
     def test_a_save_as_it_quits_is_said_too(self):
         """Most games save as they quit (SDL's quit, from the SIGTERM), and
@@ -5621,6 +5653,11 @@ class Updates(Base):
         os.makedirs(os.path.dirname(cache_file), exist_ok=True)
         with open(cache_file, "wb") as f:
             f.write(b"old-cache")
+        downloaded = os.path.join(self.sup.dirs["library"], gid, "data", "episode.pack")
+        os.makedirs(os.path.dirname(downloaded))
+        with open(downloaded, "wb") as f:
+            f.write(b"unlocked episode")
+        self.assertTrue(self.c.call("set_internet", id=gid, enabled=False)["ok"])
 
         # Publish v2 in game.cmx.json.
         self.srv.put("/ep/game.cmx.json", self.make_manifest("v2.cmx", v2, release=2, version="2.0.0", name="Episodic"))
@@ -5644,6 +5681,8 @@ class Updates(Base):
         self.assertIsNone(g2["update"])
         self.assertEqual(self.read(os.path.join(self.sup.cart_path(gid), "payload", "ver.txt")), b"v2")
         self.assertEqual(self.read(save_p), b"episode-1-save")
+        self.assertEqual(self.read(downloaded), b"unlocked episode")
+        self.assertFalse(g2["internet"])
         self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
 
         # Launch v2 and confirm save file stays intact.
@@ -5936,7 +5975,7 @@ class RealJail(Base):
         self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(self.c.call("sync")["ok"])  # else the record's temp file may be there
         self.assertEqual(sorted(os.listdir(os.path.join(self.sup.dirs["library"], gid))),
-                         ["game.json", "installed.json", "manifest.json", "root"])
+                         ["data", "game.json", "installed.json", "manifest.json", "root"])
         # A shorter second run that still ends higher: the save was loaded.
         self.launch_and_quit(gid, run_for=0.8)
         second = self.counter(gid)
@@ -5967,6 +6006,7 @@ class RealJail(Base):
 
     def test_the_jail_and_its_pids(self):
         gid = self.install("/countcart.cmx")
+        self.assertTrue(self.c.call("set_internet", id=gid, enabled=False)["ok"])
         m = self.c.mark()
         r = self.c.call("launch", game=gid)
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())

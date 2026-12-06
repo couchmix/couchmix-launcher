@@ -370,8 +370,8 @@ def put_tree(directory, name, manifest=DEFAULT_MANIFEST, program=None, files=())
 def bwrap_args(argv):
     """bwrap's arguments as the fake reads them: {"env": --setenv's,
     "binds": destination -> source (--bind, --ro-bind[-try], --dev-bind),
-    "ro": the --ro-bind[-try] destinations, "flags": the arguments that take no
-    value, "cmd": what runs in the jail}. argv is bwrap's arguments, without
+    "ro": the --ro-bind[-try] destinations, "flags": switches and launch barriers,
+    "cmd": what runs in the jail}. argv is bwrap's arguments, without
     its name."""
     env, binds, ro, flags, cmd, i = {}, {}, set(), [], [], 0
     while i < len(argv):
@@ -386,7 +386,7 @@ def bwrap_args(argv):
             binds[argv[i + 2]] = argv[i + 1]
             if a in ("--ro-bind", "--ro-bind-try"):
                 ro.add(argv[i + 2])
-        elif n == 0:
+        elif n == 0 or a == "--block-fd":
             flags.append(a)
         i += 1 + n
     return {"env": env, "binds": binds, "ro": ro, "flags": flags, "cmd": cmd}
@@ -395,7 +395,7 @@ def bwrap_args(argv):
 BWRAP_ARITY = {"--setenv": 2, "--bind": 2, "--ro-bind": 2, "--ro-bind-try": 2, "--dev-bind": 2,
                "--dev-bind-try": 2, "--symlink": 2, "--file": 2, "--perms": 1, "--size": 1, "--tmpfs": 1,
                "--dir": 1, "--proc": 1, "--dev": 1, "--chdir": 1, "--hostname": 1, "--seccomp": 1,
-               "--info-fd": 1, "--remount-ro": 1}
+               "--info-fd": 1, "--remount-ro": 1, "--ro-bind-data": 2, "--block-fd": 1, "--sync-fd": 1}
 
 
 def fake_starts(root):
@@ -526,7 +526,8 @@ class Supervisor:
                 open(shim, "wb").close()
                 self.env["COUCHMIX_SHIM"] = shim
         self.sock = os.path.join(self.dirs["run"], "s.sock")
-        self.cmd = [sys.executable, "-B", SUPERVISOR, "--scope" if scope else "--no-scope", "--focus", "none",
+        entry = SUPERVISOR if runner == "bwrap" else __file__
+        self.cmd = [sys.executable, "-B", entry, "--scope" if scope else "--no-scope", "--focus", "none",
                     "--socket", self.sock, "--runtime-dir", self.dirs["run"],
                     "--carts", self.dirs["carts"], "--results", self.dirs["results"],
                     "--library", self.dirs["library"], "--downloads", self.dirs["downloads"],
@@ -723,7 +724,8 @@ with open(os.path.join(here, "fake-argv.jsonl"), "a") as f:
     f.write(json.dumps(argv) + "\n")
 ARITY = {"--setenv": 2, "--bind": 2, "--ro-bind": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--dev-bind-try": 2,
          "--symlink": 2, "--file": 2, "--perms": 1, "--size": 1, "--tmpfs": 1, "--dir": 1, "--proc": 1,
-         "--dev": 1, "--chdir": 1, "--hostname": 1, "--seccomp": 1, "--info-fd": 1, "--remount-ro": 1}
+         "--dev": 1, "--chdir": 1, "--hostname": 1, "--seccomp": 1, "--info-fd": 1, "--remount-ro": 1,
+         "--ro-bind-data": 2, "--block-fd": 1, "--sync-fd": 1}
 env, binds, info_fd, cmd, i = {}, {}, None, [], 0
 while i < len(argv):
     a = argv[i]
@@ -1234,4 +1236,14 @@ def jail_works():
         ok = False
     _jail.append(ok)
     return ok
+
+
+if __name__ == "__main__":
+    # The fake bwrap records the mounts and flags but creates no namespace.
+    # Only the fake runner uses this entry point. Real-jail cases exercise
+    # the production network handshake.
+    from unittest.mock import patch
+    from supervisor import couchmix_supervisor
+    with patch.object(couchmix_supervisor.cartjail.Jail, "start_network", lambda self: None):
+        couchmix_supervisor.main()
 

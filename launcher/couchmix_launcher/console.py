@@ -162,6 +162,7 @@ REASONS = {
     "bad_tree": "has files in it that this console doesn't accept",
     "save_too_large": "needs more save space than it's allowed",
     "cache_too_large": "used more of the console's storage than it's allowed",
+    "data_too_large": "ran out of room for downloaded data",
     "missing_library": "needs software this console doesn't have",
     "jail_failed": "couldn't be started: the console couldn't set up its sandbox",
     "not_installed": "isn't installed",
@@ -209,7 +210,7 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # A dialog's focus starts on its action, except where the action can't be
 # taken back: then on Cancel, and A takes a move left first (Restart and
 # Shut down too). Forget is one: the pad has to be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download",
+DESTRUCTIVE = ("remove", "clear_save", "clear_data", "forget", "delete_profile", "forget_net", "discard_download",
                "devmode_off", "unfollow_catalog")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
@@ -553,7 +554,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.opts = None  # the Options menu: {"key", "on": "home"|"all", "idx"}
         self.page = None  # Game info's game
         self.page_rec = None
-        self.page_sel = None  # the focused button's label
+        self.page_sel = None  # the focused action, stable when its label changes
         self.page_idx = 0
         self.page_from = "home"  # where B on Game info goes
         # An add-on's page opened from its game's list: (the game's id, its
@@ -1594,7 +1595,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # An add-on's page: back to its game's, the list open on it.
             left, (gid, rec) = self.page, up
             self.page, self.page_rec = gid, rec
-            self.page_sel = "Add-ons"
+            self.page_sel = "addons"
             self.send_game_cmd("game", gid)
             self.log("game_open", id=gid, state=rec.get("state"), error=None, back_from=left)
             self.open_picker("addons", focus=left)
@@ -1626,7 +1627,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         acts = lib.actions(rec, self.downloads.get(gid))
         if gid in self.blocked:
             acts = [("Play anyway", "play") if a[1] == "play" else a for a in acts]
-        # The list of add-ons after what A on the tile does, before Delete.
+        if not lib.is_addon(rec):
+            if isinstance(rec.get("internet"), bool):
+                more.append(("Block internet" if rec["internet"] else "Allow internet", "set_internet"))
+            if rec.get("has_data") or rec.get("data_bytes"):
+                more.append(("Clear downloaded data", "clear_data"))
+        # Game settings follow the primary action and precede Delete.
         at = next((i for i, a in enumerate(acts) if a[1] == "remove"), len(acts))
         return acts[:at] + more + acts[at:]
 
@@ -1639,11 +1645,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def page_index(self, acts=None):
         """The focused button. When it goes away (Clear save data, once
         cleared), focus stays where it was."""
-        labels = [a[0] for a in (self.page_actions() if acts is None else acts)]
-        if self.page_sel in labels:
-            self.page_idx = labels.index(self.page_sel)
+        commands = [a[1] for a in (self.page_actions() if acts is None else acts)]
+        if self.page_sel in commands:
+            self.page_idx = commands.index(self.page_sel)
         else:
-            self.page_idx = max(0, min(self.page_idx, len(labels) - 1))
+            self.page_idx = max(0, min(self.page_idx, len(commands) - 1))
         return self.page_idx
 
     def press_game(self, action):
@@ -1657,10 +1663,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if action in ("up", "down"):
             j = max(0, min(len(acts) - 1, i + (1 if action == "down" else -1)))
             if j != i:
-                self.page_sel, self.page_idx = acts[j][0], j
+                self.page_sel, self.page_idx = acts[j][1], j
                 self.log("focus_moved", screen="game", **{"from": i, "to": j})
         elif action == "confirm":
-            self.page_sel = acts[i][0]
+            self.page_sel = acts[i][1]
             self.game_action(acts[i][1])
 
     def game_action(self, cmd):
@@ -1679,6 +1685,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.check_update(gid)
         elif cmd == "update":
             self.update_game(gid)
+        elif cmd == "set_internet":
+            if not self.send_game_cmd(cmd, gid, enabled=not self.page_rec["internet"]):
+                self.say(NOT_ANSWERING)
         elif cmd == "cancel_download":
             self.log("cancel_press", id=gid)
             if not self.send_game_cmd("cancel_download", gid):
@@ -3115,7 +3124,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if msg.get("ok"):
                 self.storage = msg
                 self.check_storage()
-        elif rt in ("download", "cancel_download", "discard_download", "remove", "clear_save",
+        elif rt in ("download", "cancel_download", "discard_download", "remove", "clear_save", "clear_data", "set_internet",
                     "check_update", "update"):
             self.on_done(msg)
         elif rt == "hold_raise":
@@ -3159,6 +3168,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(f"{self.title_of(msg)} keeps failing. Choose Play anyway to try again.")
         elif reason not in QUIET_ENDS:
             text = f"{self.title_of(msg)} {REASONS.get(reason, reason or 'stopped')}."
+            if reason == "data_too_large" and msg.get("game"):
+                text += " Choose Clear downloaded data in Game info to free space."
             if msg.get("detail"):
                 text += f" ({safe(msg['detail'], 120)})"
             self.say(text)
@@ -3317,6 +3328,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if rec:
                 rec.update(has_save=False, save={"state": "cleared"})
             self.say("Save data cleared.")
+        elif cmd == "set_internet" and rec and isinstance(msg.get("internet"), bool):
+            rec["internet"] = msg["internet"]
+        elif cmd == "clear_data":
+            if rec:
+                rec.update(data_bytes=0, has_data=False)
+            self.say("Downloaded data cleared.")
         elif cmd == "discard_download":
             was_updating = bool(rec and rec.get("state") == "installed")
             self.downloads.pop(gid, None)
@@ -3574,6 +3591,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                      ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                      ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
                      ("Players", lib.players_text(rec))]
+            if isinstance(rec.get("internet"), bool):
+                facts.append(("Internet", "Allowed" if rec["internet"] else "Blocked"))
+            if rec.get("data_bytes"):
+                facts.append(("Downloads", lib.fmt_size(rec["data_bytes"])))
             facts.append(("Save data", lib.save_fact(rec)))
             facts.append(("Add-ons", ", ".join(lib.display_name(a) for a in lib.addons_of(rec))))
         if lib.is_local(rec):
@@ -4614,6 +4635,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                   level=1 - free / total if total else -1.0, tone="coral" if low else "")]
         rows += [R("info", k, v or "Not known", tone="" if v else "muted") for k, v in (
             ("Games", size(st.get("carts_bytes"))), ("Saves", size(st.get("saves_bytes"))))]
+        data = number(st.get("data_bytes"))
+        if data:
+            rows.append(R("info", "Downloaded game data", size(data)))
         # Downloads that stopped part way keep what they got, to resume:
         # with big games that's gigabytes. The game's Discard download
         # gives it back, and Delete takes it with the game.

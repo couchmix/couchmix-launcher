@@ -77,7 +77,8 @@ def main(argv=None):
         if a.cache_dir:
             os.makedirs(a.cache_dir, exist_ok=True)
         j = jail.Jail(root, save, man, heartbeat_fd=int(hb) if hb else None, control_fd=ctl_r,
-                      fullscreen=a.fullscreen, cache_dir=a.cache_dir)
+                      fullscreen=a.fullscreen, cache_dir=a.cache_dir,
+                      network=False, data_dir=os.path.join(tmp, "data"))
         args, fds = j.build()
         if a.print:
             print(" ".join(args))

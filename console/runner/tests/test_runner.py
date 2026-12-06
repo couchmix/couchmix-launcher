@@ -554,6 +554,28 @@ class Saves(unittest.TestCase):
                          "its shader cache is over 3 files and directories")
         self.assertIsNone(saves.cache_over(self.save, 1 << 20, max_files=4))
 
+    def test_downloaded_data_quota_and_low_space_only_after_growth(self):
+        self.write("levels", b"")
+        self.write("dlc/receipt", b"paid")
+        initial = saves.data_usage(self.save)
+        self.assertEqual((initial.bytes, initial.entries, initial.has_data), (4, 3, True))
+        with mock.patch("os.statvfs", return_value=mock.Mock(f_bavail=0, f_frsize=4096)) as space:
+            self.assertIsNone(saves.data_over(self.save, initial, initial))
+            space.assert_not_called()
+            self.write("dlc/receipt", b"paid-more")
+            self.assertIn("grew", saves.data_over(self.save, saves.data_usage(self.save), initial))
+        with mock.patch.object(saves, "DATA_FILES_CAP", 1):
+            usage = saves.data_usage(self.save)
+            self.assertIn("files and directories", saves.data_over(self.save, usage, initial))
+        with mock.patch.object(saves, "DATA_CAP", 1):
+            self.assertIn("downloaded data is over", saves.data_over(self.save, initial, initial))
+        os.chmod(os.path.join(self.save, "dlc"), 0o300)
+        self.addCleanup(os.chmod, os.path.join(self.save, "dlc"), 0o700)
+        usage = saves.data_usage(self.save)
+        self.assertTrue(usage.has_data)
+        self.assertIn("unreadable", saves.data_over(self.save, usage, initial))
+        self.assertEqual(self.synced, [])
+
     def test_unreadable_directories_caught_by_quota_checks(self):
         for mode in (0o000, 0o400, 0o200):
             with self.subTest(mode=oct(mode)):
@@ -954,7 +976,7 @@ class Command(unittest.TestCase):
         self.assertEqual(jail.exit_reason(139), (11, None))
         self.assertEqual(jail.exit_reason(-9), (9, None))
 
-    def test_no_network(self):
+    def test_private_network_namespace(self):
         args = self.jail().argv(10, 11, 12, 13)
         self.assertIn("--unshare-net", args)
         self.assertIn("--disable-userns", args)
@@ -1101,7 +1123,7 @@ class AddonsDir(unittest.TestCase):
             open(shim, "w").close()
             m = manifest.Manifest({**GAME, "exec": ["run.sh"]})
             j = jail.Jail(root, save, m, environ={}, dri=[], shim=shim,
-                          addons=[{**self.ADDONS[0], "root": levels}])
+                          addons=[{**self.ADDONS[0], "root": levels}], network=False)
             argv, fds = j.build()
             try:
                 r = subprocess.run(argv, pass_fds=fds, capture_output=True, text=True, timeout=30)

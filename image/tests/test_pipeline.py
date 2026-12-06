@@ -910,6 +910,33 @@ class RootfsChecksTest(unittest.TestCase):
             self.cr.check_packages(img, REPO, records, family)
         return list(self.cr.results), out.getvalue()
 
+    def test_game_network_checks_builtins_and_shipped_modules_per_kernel(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from pathlib import Path
+        root = Path(self.tmp)
+        conf = root / "etc/modules-load.d/couchmix-network.conf"
+        conf.parent.mkdir(parents=True)
+        required = "tun nf_tables nf_conntrack nft_ct nf_conncount nft_connlimit".split()
+        conf.write_text("\n".join(required))
+        (root / "boot").mkdir()
+        for version in ("board-a", "board-b"):
+            tree = root / "usr/lib/modules" / version / "kernel"
+            tree.mkdir(parents=True)
+            (root / "boot" / f"config-{version}").write_text("CONFIG_NF_TABLES_INET=y\nCONFIG_NF_CONNTRACK_MARK=y\n")
+            (tree.parent / "modules.builtin").write_text("kernel/drivers/net/tun.ko\n")
+            for name in required[1:]:
+                (tree / f"{name}.ko.xz").touch()
+        img = self.cr.Image(self.tmp, self.tmp)
+        with redirect_stdout(StringIO()):
+            self.cr.check_game_network(img)
+        self.assertNotIn("FAIL", self.cr.results)
+        # One bootable kernel missing the cap must fail even if its sibling ships it.
+        (tree / "nft_connlimit.ko.xz").unlink()
+        with redirect_stdout(StringIO()):
+            self.cr.check_game_network(img)
+        self.assertEqual(self.cr.results.count("FAIL"), 1)
+
     def test_rpi_base_toolchain_allows_empty_build_only_record(self):
         got, out = self._run_check_packages(
             extra_pkgs=("linux-headers-rpi-2712", "libc6-dev"),

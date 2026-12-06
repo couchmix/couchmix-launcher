@@ -3,8 +3,8 @@
 // with the icon its tile's badge has.
 // Under that, at left, its buttons as Settings' rows, 480 px wide: what A
 // on its tile does first (Resume, Play, Play anyway, Download, Pause
-// download), then Add-ons (a game's list, over the page in the picker),
-// Delete and Clear save data (console.page_actions). At
+// download), then the game's add-ons, internet and storage controls
+// (console.page_actions). At
 // right, from 720 px, the facts the record has (none it doesn't), then any
 // notes.
 import QtQuick

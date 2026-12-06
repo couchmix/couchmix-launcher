@@ -15,7 +15,7 @@
 # DNS server on 127.0.0.1 (host_not_found, a lookup that hangs), and a small
 # tmpfs (a disk that fills up). Root only writes resolv.conf and starts the
 # DNS server, which needs port 53; the tests run as the unprivileged couch
-# user. Nothing from /dev is mounted. Docker's seccomp and AppArmor profiles
+# user. The runner gets /dev/net/tun for its private TAP interface. Docker's seccomp and AppArmor profiles
 # and its masked /proc are off, so bwrap can make a game's jail (user
 # namespaces and a /proc of its own) for the supervisor's RealJail cases.
 set -e
@@ -24,6 +24,7 @@ cd "$(dirname "$0")/.."
   test_dev_publisher test_library_store test_library_supervisor test_dev_install test_dev_install_files \
   test_dev_install_retirement test_dev_delta_cli test_dev_preparation test_library_crash test_link_drop
 exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-cmx-library-tests}-$$" --network none -u root \
+  --device /dev/net/tun \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
   --tmpfs /small:rw,size=16m,mode=1777 --memory=2g \
   -v "$PWD/..":/repo:ro \

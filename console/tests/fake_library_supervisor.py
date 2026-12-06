@@ -274,6 +274,10 @@ class Fake:
                 out[k] = p[k]
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"
         out.setdefault("save", {"state": "none", "last_saved": None})
+        if g.get("kind") != "addon":
+            out.setdefault("internet", True)
+            out.setdefault("data_bytes", 0)
+            out.setdefault("has_data", out["data_bytes"] > 0)
         out["save_path"] = f"/home/couch/couchmix/saves/{self.active}/{g['id']}"  # a directory, the game's /save
         if g["id"] in self.progress and (g["state"] == "downloading" or self.progress[g["id"]].get("updating")):
             out["download"] = self.progress[g["id"]]
@@ -587,7 +591,8 @@ class Fake:
             used = sum(x.get("size") or 0 for x in self.games.values() if x.get("has_cart"))
             return {"ok": True, "free": 41_200_000_000, "total": 63_000_000_000, "reserve": 256 << 20,
                     "carts_bytes": used, "saves_bytes": 3 * 4096, "downloads_bytes": 0,
-                    "caches_bytes": 0, "games": len(self.games)}
+                    "caches_bytes": 0, "data_bytes": sum(x.get("data_bytes", 0) for x in self.games.values()),
+                    "games": len(self.games)}
         if cmd == "add":
             try:
                 nid = game_id(msg.get("url") or "")
@@ -604,7 +609,7 @@ class Fake:
             self.changed()
             return {"ok": True, "id": nid, "duplicate": False}
         if cmd in ("game", "download", "cancel_download", "discard_download", "check_update",
-                   "update", "remove", "clear_save") and not g:
+                   "update", "remove", "clear_save", "set_internet", "clear_data") and not g:
             return {"ok": False, "id": gid, "error": "no_such_game", "detail": "That game isn't in the library."}
         busy = self.running and self.running[0] == gid
         if cmd == "game":
@@ -672,8 +677,20 @@ class Fake:
                 g.update(state="not_installed", error=None)
             self.changed()
             return {"ok": True, "freed": freed}
-        if cmd in ("clear_save", "remove") and busy:
+        if cmd in ("clear_save", "remove", "set_internet", "clear_data") and busy:
             return {"ok": False, "error": "running", "detail": "Quit the game first."}
+        if cmd in ("set_internet", "clear_data") and g.get("kind") == "addon":
+            return {"ok": False, "error": "not_a_game"}
+        if cmd == "set_internet":
+            if type(msg.get("enabled")) is not bool:
+                return {"ok": False, "error": "bad_request"}
+            g["internet"] = msg["enabled"]
+            self.changed()
+            return {"ok": True, "internet": g["internet"]}
+        if cmd == "clear_data":
+            g.update(data_bytes=0, has_data=False)
+            self.changed()
+            return {"ok": True}
         if cmd == "remove":
             if gid in self.cancels:
                 self.cancels[gid].set()

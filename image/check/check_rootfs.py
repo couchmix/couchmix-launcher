@@ -18,6 +18,7 @@ import stat
 import struct
 import subprocess
 import sys
+from pathlib import Path
 
 USER = "couchmix"
 UID = 1000
@@ -634,6 +635,25 @@ def check_packages(img, repo, records, family):
               ", ".join(libmali))
 
 
+def check_game_network(img):
+    required = {"tun", "nf_tables", "nf_conntrack", "nft_ct", "nf_conncount", "nft_connlimit"}
+    configured = img.read("/etc/modules-load.d/couchmix-network.conf", "").split()
+    check("game networking modules loaded at boot", set(configured) == required)
+    kernels = sorted(Path(img.p("/usr/lib/modules")).glob("*/kernel"))
+    check("board kernel module tree installed", bool(kernels))
+    for tree in kernels:
+        kernel = tree.parent
+        config = img.read(f"/boot/config-{kernel.name}", "").splitlines()
+        options = {"CONFIG_NF_TABLES_INET=y", "CONFIG_NF_CONNTRACK_MARK=y"}
+        check(f"inet firewall and conntrack marks in {kernel.name}", options.issubset(config))
+        builtin = img.read(f"/usr/lib/modules/{kernel.name}/modules.builtin", "").splitlines()
+        # modprobe accepts built-ins as well as .ko, .ko.xz, .ko.zst, etc.
+        available = {Path(line).stem for line in builtin}
+        available.update(path.name.split(".ko", 1)[0] for path in tree.rglob("*.ko*") if path.is_file())
+        missing = required - available
+        check(f"game networking modules in {kernel.name}", not missing, ", ".join(sorted(missing)))
+
+
 def packaged(path):
     """Match the source exclusions in customize.sh and the deploy scripts."""
     tree, _, relative = path.partition("/")
@@ -705,6 +725,7 @@ def main():
     print("-- code"); check_code(img); check_git_files(img, a.git_files)
     print("-- system"); check_system(img, a.repo, family)
     print("-- packages"); check_packages(img, a.repo, a.records, family)
+    check_game_network(img)
     fails = results.count("FAIL")
     print(f"\n{len(results)} checks: {results.count('PASS')} passed, {fails} failed")
     return 1 if fails else 0

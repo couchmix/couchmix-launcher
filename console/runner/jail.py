@@ -3,15 +3,17 @@ command line, the seccomp filter, and finding the game's pid.
 
     j = Jail(root, save_dir, manifest.Manifest(...), heartbeat_fd=w, control_fd=r)
     argv, fds = j.build()        # run argv with pass_fds=fds, then j.close()
+    j.start_network()           # releases the game after the filtered TAP is ready
     pid = j.game_pid(timeout)    # the game's pid outside, once bwrap has said
 
 bwrap runs the game as the only thing in new user, pid, network, ipc, uts
 and cgroup namespaces: /usr read-only, the cart's tree read-only at /app,
-its saves at /save, its shader cache at /var/cache/mesa (when it's given
+its saves at /save, shared downloads at /data, its shader cache at /var/cache/mesa (when it's given
 one), a tmpfs /tmp, the GPU's nodes, its pads (the clones in
 /dev/couchmix-pads, as /dev/input), the Wayland and PipeWire PulseAudio
 (pulse/native) sockets, the shim, and nothing else. No capabilities, and a
-seccomp filter on top. Needs bubblewrap and python3-seccomp.
+seccomp filter on top. Needs bubblewrap and python3-seccomp. Online launches
+also use pasta, iproute2 and libnftables to configure the private network.
 
 Its add-ons (docs/DEVELOPING.md, "Add-ons") are read-only at
 /addons/<add-on id>: /addons is there for every game, maybe empty,
@@ -25,10 +27,12 @@ import json
 import os
 import pwd
 import select
+import stat
 import threading
 import time
 
-from runner import hardware, manifest as mf, wayland
+from runner import hardware, manifest as mf, network as game_network, wayland
+from runner.saves import DATA_CAP
 
 try:
     import seccomp
@@ -69,7 +73,7 @@ SHIM_PLACES = (
 
 # Files from the host's /etc a game's libraries read.
 ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
-       "/etc/gai.conf", "/etc/vulkan")
+       "/etc/gai.conf", "/etc/vulkan", "/etc/ssl/certs")
 
 # What Mesa needs to find the GPU from its render node (libdrm reads the
 # device's sysfs entry). Read-only.
@@ -237,7 +241,8 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, addons=None, allow_software_gpu=None):
+                 die_with_parent=True, cache_dir=None, addons=None, allow_software_gpu=None,
+                 network=True, data_dir=None):
         if getattr(man, "is_addon", False):
             raise man.not_a_game()  # an add-on is data for a game, not one to run
         self.addons = checked_addons(addons)
@@ -245,6 +250,14 @@ class Jail:
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
+        self.data_dir = os.path.abspath(data_dir) if data_dir else None
+        self.network = network
+        self.network_lock = threading.Lock()
+        self.network_session = None
+        self.network_released = False
+        self.block_read = self.block_write = None
+        self.net_files = {}
+        self.net_inode = None
         self.man = man
         self.has_writable_save = bool(self.save_dir) and man.save_max > 0
         self.heartbeat_fd = heartbeat_fd
@@ -318,6 +331,9 @@ class Jail:
             # do not duplicate compiled shaders into /save.
             "COUCHMIX_HIDE_SHADER_CACHE": "1",
         })
+        if self.data_dir:
+            e["COUCHMIX_DATA_DIR"] = "/data"
+            e["COUCHMIX_DATA_MAX"] = str(DATA_CAP)
         if not self.man.native_scale:
             # Every output at scale 1, at its logical size: a 4K TV, which
             # couchmix-system runs at scale 2, is a 1920x1080 screen to
@@ -378,6 +394,12 @@ class Jail:
             a += ["--symlink", "usr/lib64", "/lib64"]
         for p in ETC:
             a += ["--ro-bind-try", p, p]
+        if self.block_read is not None:
+            # bwrap also holds a writer. EOF from a crashing supervisor can
+            # never release the barrier; only start_network() writes a byte.
+            a += ["--block-fd", str(self.block_read), "--sync-fd", str(self.block_write)]
+            for path, fd in self.net_files.items():
+                a += ["--ro-bind-data", str(fd), path]
         if not self.allow_software_gpu:
             # Hide the system software Vulkan driver even when a cart selects
             # its own VK_DRIVER_FILES. Keep the hardware ICDs visible as usual.
@@ -390,6 +412,8 @@ class Jail:
         for addon in self.addons:
             # -try: one gone since it was picked is missing, not in the way.
             a += ["--ro-bind-try", addon["root"], f"{JAIL_ADDONS}/{addon['id']}"]
+        if self.data_dir:
+            a += ["--bind", self.data_dir, "/data"]
         if self.has_writable_save:
             a += ["--bind", self.save_dir, "/save"]
         else:
@@ -437,6 +461,10 @@ class Jail:
         RuntimeError if couchmix-shim.so is missing."""
         if not self.shim:
             raise RuntimeError("couchmix-shim.so isn't installed")
+        if self.data_dir:
+            os.makedirs(self.data_dir, mode=0o755, exist_ok=True)
+            if not stat.S_ISDIR(os.lstat(self.data_dir).st_mode):
+                raise ValueError("the game's downloaded data path must be a directory")
         if self.cache_dir:
             prepare_cache_dir(self.cache_dir)
         display = self.display_socket()
@@ -448,26 +476,82 @@ class Jail:
                   "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n").encode()
         group = f"{self.user}:x:{self.gid}:\nnogroup:x:65534:\n".encode()
         sec = seccomp_filter_fd()
+        self.fds.append(sec)
         pw = _memfd("couchmix-passwd", passwd)
+        self.fds.append(pw)
         gr = _memfd("couchmix-group", group)
+        self.fds.append(gr)
         self.info_r, info_w = os.pipe()
-        os.set_inheritable(info_w, True)
-        for fd in (sec, pw, gr):
-            os.set_inheritable(fd, True)
-        self.fds = [sec, pw, gr, info_w]
+        self.fds.append(info_w)
+        if self.network:
+            self.block_read, self.block_write = os.pipe()
+            self.fds.append(self.block_read)
+            for path, content in (
+                ("/etc/resolv.conf", f"nameserver {game_network.DNS}\noptions timeout:1 attempts:2\n"),
+                ("/etc/hosts", "127.0.0.1 localhost\n"),
+                ("/etc/nsswitch.conf", "hosts: files dns\n"),
+            ):
+                fd = _memfd("couchmix-" + os.path.basename(path), content.encode())
+                self.net_files[path] = fd
+                self.fds.append(fd)
         argv = self.argv(sec, pw, gr, info_w)
         fds = list(self.fds)
+        if self.network:
+            fds.append(self.block_write)  # retained by the supervisor until startup succeeds
         for fd in (self.heartbeat_fd, self.control_fd):
             if fd is not None:
                 os.set_inheritable(fd, True)
                 fds.append(fd)
         return argv, fds
 
+    def start_network(self):
+        """Called after bwrap starts. Failures leave the game behind its barrier."""
+        if not self.network:
+            return
+        with self.network_lock:
+            if self.network_released:
+                raise RuntimeError("this game network session has ended")
+            if self.network_session is not None:
+                return
+            pid = self.read_info(timeout=5)
+            if pid is None or type(self.net_inode) is not int:
+                raise RuntimeError("bwrap did not identify a private network namespace")
+            session = game_network.Session(pid, self.net_inode)
+            try:
+                os.write(self.block_write, b"1")
+            except OSError:
+                session.close()
+                raise
+            os.close(self.block_write)
+            self.block_write = None
+            self.network_session = session
+
+    def wait_network(self):
+        """Revoke the TAP even if the reaper itself crashes while the game runs."""
+        with self.network_lock:
+            session = self.network_session
+        if session is None:
+            return
+        session.process.wait()  # release() may be closing it on another thread
+        with self.network_lock:
+            if self.network_session is session:
+                session.close()
+                self.network_session = None
+                self.network_released = True
+
     def release(self):
         """The game is over: its Wayland socket goes (and close()), and
         bwrap's info fd unless a reader has it, which closes it as bwrap's
         end goes."""
         self.close()
+        with self.network_lock:
+            self.network_released = True
+            if self.network_session is not None:
+                self.network_session.close()
+                self.network_session = None
+            if self.block_write is not None:
+                os.close(self.block_write)
+                self.block_write = None
         if self.wayland is not None:
             self.wayland.close()
             self.wayland = None
@@ -514,6 +598,7 @@ class Jail:
                 try:
                     info = json.loads(self.info_buf)
                     self.child_pid = int(info["child-pid"])
+                    self.net_inode = info.get("net-namespace")
                 except (ValueError, KeyError, TypeError):
                     continue
             if self.child_pid is not None:

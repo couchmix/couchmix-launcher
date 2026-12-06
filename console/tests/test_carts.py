@@ -252,11 +252,14 @@ class Jail(unittest.TestCase):
     def test_build_passes_its_fds(self):
         j = self.jail(man())
         try:
-            j.build()
+            argv, fds = j.build()
         except RuntimeError:  # no seccomp in this interpreter
             self.skipTest("needs python3-seccomp")
         try:
-            self.assertEqual(len(j.fds), 4)  # seccomp, passwd, group, info
+            fd_options = {"--seccomp", "--file", "--info-fd", "--ro-bind-data", "--block-fd", "--sync-fd"}
+            self.assertEqual(set(fds), {int(argv[i + 1]) for i, arg in enumerate(argv) if arg in fd_options})
+            for fd in fds:
+                os.fstat(fd)
         finally:
             j.release()
 

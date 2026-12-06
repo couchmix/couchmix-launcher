@@ -139,6 +139,9 @@ Commands (client -> supervisor):
                                        refused ("running") while its game runs
   {"cmd": "clear_save", "id": ...}     moves the active profile's save aside,
                                        never deletes it
+  {"cmd": "clear_data", "id": ...}     clears downloaded data for all profiles
+  {"cmd": "set_internet", "id": ..., "enabled": true|false}
+                                       sets public internet access for the next launch
   {"cmd": "sync"}                      replies once every library write and
                                        every event logged before it are on
                                        disk (tests, tools)
@@ -222,7 +225,8 @@ stays that profile's (Game.profile) until it ends: its
 save, playtime, last played and play count are that profile's.
 A game's saves are a directory, <saves>/<profile>/<id>/ (a dev cart's
 dev-<name>/), bound into its jail as /save, so they live outside the
-library. Games run in a private, offline network namespace.
+library. Downloaded content is shared across profiles in the game's /data.
+Games run in a private network namespace with filtered public internet by default.
 
 Durable saves: games don't fsync their saves (SDL leaves
 it to the game; Defold's sys.save renames a file it never synced). Each save the save
@@ -375,14 +379,13 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import dev_archive, dev_delta, dev_install, store, validate  # noqa: E402
 from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
-from runner.saves import SaveWatch, cache_over, chmod_dirs_nofollow  # noqa: E402
+from runner.saves import SaveWatch, cache_over, chmod_dirs_nofollow, data_over, data_usage  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
 CATALOG_COMMANDS = ("follow_catalog", "catalogs", "catalog", "refresh_catalog", "unfollow_catalog")
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "update",
-                    "cancel_download", "discard_download",
-                    "remove", "clear_save", "storage", "profiles", "add_profile", "edit_profile",
-                    "set_profile", "delete_profile",
+                    "cancel_download", "discard_download", "remove", "clear_save", "clear_data",
+                    "set_internet", "storage", "profiles", "add_profile", "edit_profile", "set_profile", "delete_profile",
                     "link_drop_start", "link_drop_stop", "link_drop_status") + CATALOG_COMMANDS
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
@@ -856,6 +859,10 @@ class Game:
         self.profile = profile      # the profile it was launched for: its save, playtime and plays
         self.save_path = save_path
         self.cache_path = cache_path  # its shader cache, the jail's /var/cache/mesa
+        self.data_path = None
+        self.initial_data = None
+        self.data_thread = None
+        self.internet = True
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.addons = []  # what's at its /addons (Supervisor.game_addons)
         self.stem = stem  # its run's files in runs/, <stem>.log and .frames
@@ -1833,9 +1840,13 @@ class Supervisor:
 
             g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
+            g.data_path = self.library.data_dir(gid) if gid else self.library.dev_data_dir(label)
+            g.internet = rec.get("internet", True) if gid else True
             g.addons = self.game_addons(gid, man) if gid else []
             wait = self.pads_wait()
-            if not wait:
+            g.initial_data = self.library.data_sizes.get(g.data_path)
+            measure = g.initial_data is None and os.path.lexists(g.data_path)
+            if not wait and not measure:
                 r = self.start_game(g)
                 if r.get("ok") and self.state != "launching":
                     self.set_state("launching")
@@ -1895,6 +1906,11 @@ class Supervisor:
         at game.pads_due without them, whichever is first. Not under the
         lock, which pads_ready and a cancel need. Killed meanwhile (a quit
         cancels it), the launch ends here with nothing started."""
+        # A prior run may have ended before its final /data scan. Establish
+        # the reserve baseline before bwrap starts, off the command loop.
+        initial = game.initial_data
+        if game.data_path and initial is None:
+            initial = data_usage(game.data_path)
         game.go.wait(max(0.0, game.pads_due - time.monotonic()))
         nodes = game.pads or []
         # On the console udev makes the nodes (couchmix-pad-node), a moment
@@ -1909,6 +1925,7 @@ class Supervisor:
                 self.game_ended(game, None)
                 r = {"ok": True, "pid": None, "unit": None, "ended": game.kill_reason}
             else:
+                game.initial_data = initial
                 self.events.write("pads", cart=game.cart, game=game.game_id, ready=game.pads is not None,
                                   nodes=nodes, missing=[n for n in nodes if not self.pad_there(game, n)],
                                   waited=time.monotonic() - game.started)
@@ -1960,6 +1977,13 @@ class Supervisor:
         bwrap that won't start is a refusal, and the launch is gone again
         (abandon)."""
         key, gid, profile, save_dir, man = g.cart, g.game_id, g.profile, g.save_path, g.man
+        if g.data_path:
+            if g.initial_data is None:
+                g.initial_data = data_usage(g.data_path)  # fresh installation with no /data yet
+            self.library.publish_data(g.data_path, g.initial_data)
+            detail = data_over(g.data_path, g.initial_data, g.initial_data)
+            if detail:
+                return self.abandon(g, "data_too_large", detail)
         r, w = os.pipe()
         ctl_r, ctl_w = os.pipe()
         env = dict(os.environ)
@@ -1988,6 +2012,8 @@ class Supervisor:
             "bwrap": self.args.bwrap,
             "die_with_parent": False,
             "cache_dir": g.cache_path,
+            "data_dir": g.data_path,
+            "network": g.internet,
             "addons": g.addons,
         }
         j = None
@@ -2077,9 +2103,12 @@ class Supervisor:
             g.played_before = self.library.mark_played(gid, profile)
         g.hb_thread = threading.Thread(target=self.read_heartbeat, args=(g,), daemon=True)
         g.hb_thread.start()
+        if g.data_path:
+            g.data_thread = threading.Thread(target=self.watch_data, args=(g,), daemon=True)
+            g.data_thread.start()
         g.waiter = threading.Thread(target=self.wait_game, args=(g,), daemon=True)
         g.waiter.start()
-        threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
+        threading.Thread(target=self.connect_and_find_game, args=(g,), daemon=True).start()
         if g.saves is not None:
             g.save_thread = threading.Thread(target=self.watch_saves, args=(g,), daemon=True)
             g.save_thread.start()
@@ -2106,6 +2135,20 @@ class Supervisor:
     def game_save_dir(self, gid, profile):
         """A library game's save directory: the store's, <saves>/<profile>/<id>/."""
         return self.library.save_dir(gid, profile)
+
+    def connect_and_find_game(self, game):
+        """Configure the held namespace off the command loop, then watch its transport."""
+        try:
+            game.jail.start_network()
+        except Exception as exc:
+            with self.lock:
+                if self.game is game and not game.kill_reason and game.proc.poll() is None:
+                    self.kill_game("jail_failed", f"couldn't set up the game's internet access: {exc}")
+            return
+        try:
+            self.find_game(game)
+        finally:
+            game.jail.wait_network()
 
     def find_game(self, game):
         """The game's pid outside the jail, from bwrap's info fd: the pid
@@ -2170,6 +2213,28 @@ class Supervisor:
             game.watch_done = True
             game.sync_wanted.set()
 
+    def watch_data(self, game):
+        """Measure downloads off the save worker. A slow scan cannot delay a save's fsync."""
+        while True:
+            gone = game.exited.wait(0.25)
+            usage = data_usage(game.data_path)
+            detail = data_over(game.data_path, usage, game.initial_data)
+            with self.lock:
+                if self.game is not game:
+                    return
+                self.library.publish_data(game.data_path, usage)
+                self.enforce_quota(game, "data_too_large", detail, gone)
+            if gone:
+                return
+
+    def enforce_quota(self, game, reason, detail, gone):
+        if detail and self.game is game and not game.kill_reason:
+            if not gone:
+                self.kill_game(reason, detail)
+            if not game.kill_reason:
+                # May have exited while its files were being counted.
+                game.kill_reason, game.kill_detail = reason, detail
+
     def _watch_saves(self, game):
         while True:
             gone = game.proc.poll() is not None or game.exited.is_set()
@@ -2187,20 +2252,8 @@ class Supervisor:
                 if saved:
                     self.events.write("saved", cart=game.cart, game=game.game_id, bytes=game.saves.total)
                     self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id})
-                if over and self.game is game and not game.kill_reason:
-                    if gone:
-                        game.kill_reason, game.kill_detail = "save_too_large", over
-                    else:
-                        self.kill_game("save_too_large", over)
-                        if game.exited.is_set() and not game.kill_reason:
-                            game.kill_reason, game.kill_detail = "save_too_large", over
-                if cache_full and self.game is game and not game.kill_reason:
-                    if gone:
-                        game.kill_reason, game.kill_detail = "cache_too_large", cache_full
-                    else:
-                        self.kill_game("cache_too_large", cache_full)
-                        if game.exited.is_set() and not game.kill_reason:
-                            game.kill_reason, game.kill_detail = "cache_too_large", cache_full
+                self.enforce_quota(game, "save_too_large", over, gone)
+                self.enforce_quota(game, "cache_too_large", cache_full, gone)
                 if cache_full and gone:
                     self.events.write("cache_cleared", cart=game.cart, game=game.game_id, detail=cache_full)
                     try:
@@ -3000,6 +3053,9 @@ class Supervisor:
                     self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
                                       waited=round(time.monotonic() - t0, 3),
                                       progress=game.saves.sync_progress() if game.saves else None)
+                if getattr(game, "data_thread", None):
+                    remaining = self.args.save_sync_wait - (time.monotonic() - t0)
+                    game.data_thread.join(max(0.0, min(0.5, remaining)))
             step("save_sync_join", _join_saves)
             step("read_oom_kills", lambda: self.read_oom_kills(game))
             step("read_mem_peak", lambda: self.read_mem_peak(game))
@@ -3133,6 +3189,9 @@ class Supervisor:
             if getattr(game, "reaped", False):
                 return
             game.reaped = True
+            if game.data_thread and game.data_thread.is_alive():
+                # A late final scan mustn't supply a stale baseline to the next launch.
+                self.library.forget_data_size(game.data_path)
             game.scope_cleanup_error = None
             reason, detail = game.kill_reason, game.kill_detail
             if not reason:

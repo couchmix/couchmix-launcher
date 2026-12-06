@@ -15,6 +15,7 @@ so neither the game nor the watcher waits for the card. A sync the card
 fails (EIO, ENOSPC) raises, once the rest is synced.
 """
 
+from dataclasses import dataclass
 import errno
 import hashlib
 import os
@@ -23,6 +24,10 @@ import threading
 import time
 
 from runner.manifest import SAVE_FILES_CAP
+
+DATA_CAP = 16 << 30
+DATA_FILES_CAP = 100_000
+DATA_RESERVE = 256 << 20
 
 SYNC_HISTORY_LIMIT = 16
 SYNC_EVENT_LIMIT = 128
@@ -117,78 +122,106 @@ def _open_rel_dir(root_fd, rel_parts, flags):
         raise
 
 
-def _scan(path, max_files=SAVE_FILES_CAP):
-    """(total bytes, files, fingerprint, unreadable) of the tree under path.
-    Uses dir_fd-based traversal with O(1) open fds so symlinks can never be
-    followed during races and wide/deep trees cannot exhaust RLIMIT_NOFILE.
-    unreadable is True when path or an entry cannot be opened/stated, is a
-    symlinked root, or an owned directory lacks owner r+x (0o500)."""
-    total, files, dirs, fp = 0, 0, 0, []
+@dataclass(frozen=True)
+class DataUsage:
+    bytes: int
+    entries: int
+    allocated: int
+    unreadable: bool
+
+    @property
+    def has_data(self):
+        return bool(self.entries or self.unreadable)
+
+
+def _measure(path, max_entries, *, fingerprint):
+    """Measure without following symlinks or holding a descriptor per directory.
+    Only saves need the sorted fingerprint of individual files."""
+    total = entries = allocated = 0
+    fp = []
     euid = os.geteuid()
-    root = _normalize_root(path)
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    root = _normalize_root(path)
+
+    def result(unreadable=False):
+        ok = not unreadable and entries <= max_entries
+        usage = DataUsage(total, entries, allocated, unreadable)
+        return usage, tuple(sorted(fp)) if fingerprint and ok else None
+
     try:
         root_fd = os.open(root, dir_flags)
     except OSError as e:
-        if e.errno == errno.ENOENT:
-            return 0, 0, (), False
-        return 0, 0, None, True
-    stack = [((), root)]
+        return result(unreadable=e.errno != errno.ENOENT)
+    stack = [()]
     try:
         while stack:
-            rel_parts, cur_path = stack.pop()
+            parts = stack.pop()
             try:
-                dfd = _open_rel_dir(root_fd, rel_parts, dir_flags)
+                dfd = _open_rel_dir(root_fd, parts, dir_flags)
             except OSError as e:
-                if rel_parts and e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                    continue
-                return total, files + dirs, None, True
+                if parts and e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    continue  # removed or replaced during the scan
+                raise
             try:
-                try:
-                    st = os.fstat(dfd)
-                except OSError:
-                    return total, files + dirs, None, True
-                if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o500) != 0o500:
-                    return total, files + dirs, None, True
-                try:
-                    names = os.listdir(dfd)
-                except OSError as e:
-                    if e.errno == errno.ENOENT:
-                        continue
-                    return total, files + dirs, None, True
-                for name in names:
-                    child_path = os.path.join(cur_path, name)
-                    try:
-                        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                    except OSError as e:
-                        if e.errno == errno.ENOENT:
+                st = os.fstat(dfd)
+                if st.st_uid == euid and (st.st_mode & 0o500) != 0o500:
+                    return result(unreadable=True)
+                with os.scandir(dfd) as children:
+                    for child in children:
+                        try:
+                            st = child.stat(follow_symlinks=False)
+                        except FileNotFoundError:
                             continue
-                        return total, files + dirs, None, True
-                    if stat.S_ISDIR(st.st_mode):
-                        dirs += 1
-                        if files + dirs > max_files:
-                            return total, files + dirs, None, False
-                        if st.st_uid == euid and (stat.S_IMODE(st.st_mode) & 0o500) != 0o500:
-                            return total, files + dirs, None, True
-                        stack.append(((*rel_parts, name), child_path))
-                    else:
-                        files += 1
-                        total += st.st_size
-                        fp.append((child_path, st.st_size,
-                                   st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
-                        if files + dirs > max_files:
-                            return total, files + dirs, None, False
+                        entries += 1
+                        allocated += st.st_blocks * 512
+                        if stat.S_ISDIR(st.st_mode):
+                            if st.st_uid == euid and (st.st_mode & 0o500) != 0o500:
+                                return result(unreadable=True)
+                            stack.append((*parts, child.name))
+                        else:
+                            total += st.st_size
+                            if fingerprint:
+                                fp.append((os.path.join(root, *parts, child.name), st.st_size,
+                                           st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
+                        if entries > max_entries:
+                            return result()
             finally:
-                try:
-                    os.close(dfd)
-                except OSError:
-                    pass
+                os.close(dfd)
+    except OSError:
+        return result(unreadable=True)
     finally:
+        os.close(root_fd)
+    return result()
+
+
+def _scan(path, max_files=SAVE_FILES_CAP):
+    usage, fp = _measure(path, max_files, fingerprint=True)
+    files = len(fp) if fp is not None else usage.entries
+    return usage.bytes, files, fp, usage.unreadable
+
+
+def data_usage(path):
+    """A bounded count for downloaded data. Includes empty directories and links."""
+    return _measure(path, DATA_FILES_CAP, fingerprint=False)[0]
+
+
+def data_over(path, usage, initial_usage):
+    """A sentence if the game exceeded a cap, or grew into the disk reserve."""
+    if usage.unreadable:
+        return "its downloaded data contains an unreadable directory or file"
+    if usage.entries > DATA_FILES_CAP:
+        return f"its downloaded data is over {DATA_FILES_CAP} files and directories"
+    if max(usage.bytes, usage.allocated) > DATA_CAP:
+        return f"its downloaded data is over {size(DATA_CAP)}"
+    if (usage.bytes > initial_usage.bytes or usage.allocated > initial_usage.allocated
+            or usage.entries > initial_usage.entries):
         try:
-            os.close(root_fd)
+            st = os.statvfs(path)
         except OSError:
-            pass
-    return total, files, tuple(sorted(fp)), False
+            return "the console could not check free space for its downloaded data"
+        if st.f_bavail * st.f_frsize < DATA_RESERVE:
+            return f"its downloaded data grew with less than {size(DATA_RESERVE)} free"
+    return None
 
 
 def scan(path, max_files=SAVE_FILES_CAP):
@@ -404,13 +437,13 @@ def cache_over(path, max_bytes, max_files=SAVE_FILES_CAP):
     """A sentence if the game's shader cache holds more than max_bytes or
     max_files files, else None. Mesa keeps its own under the size it's
     given; more is the game's own doing, and it's ended for it."""
-    total, files, _, unreadable = _scan(path, max_files)
-    if unreadable:
+    usage, _ = _measure(path, max_files, fingerprint=False)
+    if usage.unreadable:
         return "its shader cache contains an unreadable directory or file"
-    if files > max_files:
+    if usage.entries > max_files:
         return f"its shader cache is over {max_files} files and directories"
-    if total > max_bytes:
-        return f"its shader cache takes {size(total)}, more than the {size(max_bytes)} it may have"
+    if usage.bytes > max_bytes:
+        return f"its shader cache takes {size(usage.bytes)}, more than the {size(max_bytes)} it may have"
     return None
 
 

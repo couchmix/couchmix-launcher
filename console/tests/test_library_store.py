@@ -16,6 +16,7 @@ the format and runtime are judged again at a start.
 import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import signal
 import stat
@@ -136,6 +137,7 @@ class FakeSupervisor:
         self.events = Events()
         self.sent = []
         self.failures = {}
+        self.game = None
         self.caps = dict(validate.CAPS)
 
     def broadcast(self, msg, droppable=False):
@@ -287,6 +289,156 @@ class StoreCase(unittest.TestCase):
                     return True
             time.sleep(0.02)
         return False
+
+
+class GameSettings(StoreCase):
+    def wait_counts(self):
+        with self.sup.lock:
+            worker = self.lib._data_indexer
+        if worker:
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+
+    def test_default_internet_for_old_records_and_toggle_survives_restart(self):
+        gid = self.game("demo", "installed", cart=True)
+        old = self.on_disk(gid)
+        del old["internet"]
+        Path(self.lib.record_path(gid)).write_text(json.dumps(old))
+        self.lib = store.Library(self.sup)
+        self.lib.reconcile()
+        self.assertIs(self.cmd("game", id=gid)[0]["game"]["internet"], True)
+        for invalid in ("false", 0, 1, None):
+            self.assertFalse(self.cmd("set_internet", id=gid, enabled=invalid)[0]["ok"])
+        self.assertTrue(self.cmd("set_internet", id=gid, enabled=False)[0]["ok"])
+        self.assertIn({"event": "library_changed", "id": gid}, self.sup.sent)
+        self.assertTrue(self.lib.writer.flush(5))
+        self.lib = store.Library(self.sup)
+        self.lib.reconcile()
+        self.assertIs(self.cmd("game", id=gid)[0]["game"]["internet"], False)
+        with mock.patch.object(self.sup, "running_game_id", return_value=gid):
+            for cmd in ("set_internet", "clear_data"):
+                self.assertEqual(self.cmd(cmd, id=gid, enabled=True)[0]["error"], "running")
+        for cmd in ("set_internet", "clear_data"):
+            self.assertEqual(self.cmd(cmd, id="absent", enabled=True)[0]["error"], "no_such_game")
+
+    def test_shared_downloads_clear_and_delete(self):
+        gid = self.game("demo", "installed", cart=True)
+        data = Path(self.lib.data_dir(gid))
+        locked = data / "assets"
+        locked.mkdir(parents=True)
+        (locked / "content").write_bytes(b"new levels")
+        save = Path(self.lib.save_dir(gid), "progress")
+        save.parent.mkdir(parents=True)
+        save.write_bytes(b"progress")
+        with self.sup.lock:
+            self.assertTrue(self.lib.cmd_clear_save({"id": gid})["had_save"])
+            other = self.lib.cmd_add_profile({"name": "Guest"})["id"]
+            self.lib.cmd_set_profile({"id": other})
+        other_save = Path(self.lib.save_dir(gid), "progress")
+        other_save.parent.mkdir(parents=True)
+        other_save.write_bytes(b"guest")
+        self.cmd("game", id=gid)
+        self.wait_counts()
+        self.assertEqual(self.cmd("game", id=gid)[0]["game"]["data_bytes"], 10)
+        self.assertEqual(self.cmd("storage")[0]["data_bytes"], 10)
+        (locked / "save-link").symlink_to(other_save.parent)
+        locked.chmod(0)
+        self.assertTrue(self.cmd("clear_data", id=gid)[0]["ok"])
+        self.assertFalse(self.cmd("game", id=gid)[0]["game"]["has_data"])
+        self.assertFalse(data.exists())
+        self.assertTrue(self.lib.writer.flush(5))
+        self.assertEqual(list(Path(self.lib.root).glob(".trash-*")), [])
+        self.assertEqual(other_save.read_bytes(), b"guest")
+        locked.mkdir(parents=True)
+        (locked / "new").touch()
+        locked.chmod(0o500)
+        self.assertTrue(self.cmd("remove", id=gid)[0]["ok"])
+        self.assertTrue(self.lib.writer.flush(5))
+        self.assertEqual(os.listdir(self.lib.root), [])
+        self.assertEqual(other_save.read_bytes(), b"guest")
+
+    def test_reconcile_keeps_present_dev_downloads_and_clears_locked_trash(self):
+        self.sup.args.carts = os.path.join(self.root, "carts")
+        os.makedirs(self.sup.args.carts)
+        Path(self.sup.args.carts, "kept.cmx").touch()
+        for name in ("kept", "gone"):
+            path = Path(self.lib.dev_data_dir(name), "pack")
+            path.mkdir(parents=True)
+            (path / "file").write_bytes(b"dlc")
+        Path(self.lib.dev_data_dir("gone"), "pack").chmod(0)
+        trash = Path(self.lib.root, ".trash-removed", "locked")
+        trash.mkdir(parents=True)
+        (trash / "receipt").touch()
+        trash.chmod(0)
+        gid = self.game("demo", "installed", cart=True)
+        cleared = Path(self.lib.dir(gid), ".trash-data-42")
+        cleared.mkdir()
+        (cleared / "receipt").touch()
+        cleared.chmod(0)
+        self.lib.reconcile()
+        self.wait_counts()
+        self.assertTrue(self.lib.writer.flush(5))
+        self.assertFalse(trash.parent.exists())
+        self.assertFalse(cleared.exists())
+        self.assertFalse(os.path.exists(self.lib.dev_data_dir("gone")))
+        self.assertEqual(self.cmd("storage")[0]["data_bytes"], 3)
+
+    def test_clear_remains_available_for_empty_files_or_an_unreadable_root(self):
+        gid = self.game("demo", "installed", cart=True)
+        data = Path(self.lib.data_dir(gid))
+        for lock_root in (False, True):
+            data.mkdir()
+            (data / "empty").touch()
+            if lock_root:
+                data.chmod(0)
+            self.cmd("game", id=gid)
+            self.wait_counts()
+            row = self.cmd("game", id=gid)[0]["game"]
+            self.assertTrue(row["has_data"])
+            self.assertEqual(row["data_bytes"], 0)
+            reply = self.cmd("clear_data", id=gid)[0]
+            self.assertTrue(reply["ok"], reply)
+            self.assertTrue(self.lib.writer.flush(5))
+            self.assertEqual(list(data.parent.glob(".trash-*")), [])
+
+    def test_startup_index_never_blocks_commands_or_restores_stale_counts(self):
+        for action in ("clear_data", "remove", "poll"):
+            with self.subTest(action=action):
+                gid = self.game(action)
+                path = self.lib.data_dir(gid)
+                os.mkdir(path)
+                item = Path(path, "pack")
+                item.write_bytes(b"old")
+                scanned, resume = threading.Event(), threading.Event()
+                measure = store.data_usage
+
+                def delayed(path_to_scan):
+                    usage = measure(path_to_scan)
+                    if path_to_scan == path:
+                        scanned.set()
+                        resume.wait(5)
+                    return usage
+
+                with mock.patch.object(store, "data_usage", delayed):
+                    try:
+                        with self.sup.lock:
+                            self.lib.reconcile()
+                        self.assertTrue(scanned.wait(2))
+                        self.assertIsNone(self.cmd("game", id=gid)[0]["game"]["data_bytes"])
+                        self.assertIsNone(self.cmd("storage")[0]["data_bytes"])
+                        if action == "poll":
+                            item.write_bytes(b"new content")
+                            with self.sup.lock:
+                                self.lib.publish_data(path, measure(path))
+                        else:
+                            self.assertTrue(self.cmd(action, id=gid)[0]["ok"])
+                    finally:
+                        resume.set()
+                        self.wait_counts()
+                if action == "poll":
+                    self.assertEqual(self.cmd("game", id=gid)[0]["game"]["data_bytes"], 11)
+                else:
+                    self.assertNotIn(path, self.lib.data_sizes)
 
 
 class CatalogSnapshotRace(StoreCase):
@@ -939,6 +1091,15 @@ class Addons(StoreCase):
         self.assertEqual(self.lib.games[gid]["parent"], self.base)
         self.assertEqual(self.lib.games[gid]["state"], "installed")
         self.assertTrue(os.path.isdir(self.lib.cart(gid)))
+
+    def test_downloaded_data_and_internet_are_owned_by_game(self):
+        gid = self.installed_addon()
+        game = self.cmd("game", id=gid)[0]["game"]
+        for field in ("internet", "data_bytes", "has_data"):
+            self.assertNotIn(field, game)
+        self.assertFalse(self.cmd("set_internet", id=gid, enabled=False)[0]["ok"])
+        self.assertFalse(self.cmd("clear_data", id=gid)[0]["ok"])
+        self.assertFalse(os.path.exists(self.lib.data_dir(gid)))
 
     def test_what_the_worker_picks_from(self):
         self.sup.args.fetch_python = os.path.join(self.root, "context-fetch")
@@ -1762,6 +1923,10 @@ class Updates(StoreCase):
         save_file = os.path.join(save_dir, "slot1.sav")
         with open(save_file, "wb") as f:
             f.write(b"important-save")
+        content = Path(self.lib.data_dir(gid), "purchased-content")
+        content.parent.mkdir()
+        content.write_bytes(b"levels")
+        self.assertTrue(self.cmd("set_internet", id=gid, enabled=False)[0]["ok"])
         os.makedirs(self.lib.cache_dir(gid), exist_ok=True)
         with open(os.path.join(self.lib.cache_dir(gid), "shader.bin"), "wb") as f:
             f.write(b"old-cache")
@@ -1791,6 +1956,8 @@ class Updates(StoreCase):
         with open(save_file, "rb") as f:
             self.assertEqual(f.read(), b"important-save")
         self.assertFalse(os.path.exists(self.lib.cache_dir(gid)), "shader cache cleared on replace")
+        self.assertEqual(content.read_bytes(), b"levels")
+        self.assertIs(self.cmd("game", id=gid)[0]["game"]["internet"], False)
 
         # 4. Higher release (2) updates cleanly.
         v2 = globals()["cart"](

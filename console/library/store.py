@@ -8,6 +8,8 @@ On-disk layout under one filesystem:
   library/<id>/installed.json  what root/ was unpacked from (the archive's
                                size and SHA-256, its validation); root/ with
                                it is an install, root/ without it half of one
+  library/<id>/data/           the game's writable downloads, shared by profiles
+  data/dev-<name>/             the corresponding downloads for a dev cart
   downloads/<id>.part          a download in progress, and .json to resume it
   saves/<profile>/<id>/        the game's saves, its /save in the jail;
                                remove never touches it
@@ -76,7 +78,7 @@ import traceback
 from library import commit_install_metadata, fetch, link_drop, urls, validate
 from library.catalog_store import CatalogStore
 from runner import hardware, manifest as mf
-from runner.saves import chmod_dirs_nofollow
+from runner.saves import DataUsage, chmod_dirs_nofollow, data_usage
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
@@ -87,6 +89,7 @@ PROFILE_MAX = 8
 PROFILE_FIRST = "default"  # the profile a console starts with: Player 1
 PROFILE_AVATARS = 32  # stable catalogue indices shared with the launcher
 PROFILE_NAME_MAX = 16
+EMPTY_DATA = DataUsage(bytes=0, entries=0, allocated=0, unreadable=False)
 
 
 def save_files(path):
@@ -326,9 +329,7 @@ class Writer:
 
     def remove_tree(self, path):
         self.sync_dir(os.path.dirname(path))
-        chmod_dirs_nofollow(path)
-        shutil.rmtree(path, ignore_errors=True)
-
+        remove_trashed(path)
 
     def sync_dir(self, d):
         """Sync d if it changed since its last sync."""
@@ -351,6 +352,19 @@ def unlink(path):
         return True
     except FileNotFoundError:
         return False
+
+
+def remove_trashed(path):
+    """After rename or on startup: remove even a locked tree or a symlink root."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(mode):
+        chmod_dirs_nofollow(path)
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
 
 
 def pid_alive(pid):
@@ -406,6 +420,10 @@ class Library:
         self.downloads = a.downloads
         self.saves_root = a.saves
         self.caches_root = os.path.join(os.path.dirname(os.path.abspath(a.saves)), "caches")
+        self.dev_data_root = os.path.join(os.path.dirname(os.path.abspath(a.saves)), "data")
+        self.data_sizes = {}  # path -> usage at reconciliation or the latest game poll
+        self._data_jobs = collections.OrderedDict()  # path -> unique queued scan
+        self._data_indexer = None
         self.profiles_path = getattr(a, "profiles", None) or os.path.join(
             os.path.dirname(os.path.abspath(a.saves)), "profiles.json")
         self._link_drop_server = None
@@ -465,6 +483,56 @@ class Library:
     def dev_cache_dir(self, label):
         return os.path.join(self.caches_root, f"dev-{label}")
 
+    def data_dir(self, gid):
+        return os.path.join(self.dir(gid), "data")
+
+    def dev_data_dir(self, label):
+        return os.path.join(self.dev_data_root, f"dev-{label}")
+
+    def publish_data(self, path, usage):
+        """Under the supervisor lock. A launch or poll supersedes any pending scan."""
+        self._data_jobs.pop(path, None)
+        self.data_sizes[path] = usage
+
+    def forget_data_size(self, path):
+        self._data_jobs.pop(path, None)
+        self.data_sizes.pop(path, None)
+
+    def data_for_view(self, path, *, priority=False):
+        """Return known usage, or schedule a count on the one index worker."""
+        with self.sup.lock:
+            if path in self.data_sizes:
+                return self.data_sizes[path]
+            if not os.path.lexists(path):
+                return EMPTY_DATA
+            if self.closing:
+                return None
+            self._data_jobs.setdefault(path, object())
+            if priority:
+                self._data_jobs.move_to_end(path, last=False)
+            if self._data_indexer is None:
+                self._data_indexer = threading.Thread(target=self.index_data, name="data usage", daemon=True)
+                self._data_indexer.start()
+        return None
+
+    def index_data(self):
+        notified = 0.0
+        while True:
+            with self.sup.lock:
+                if not self._data_jobs or self.closing:
+                    self._data_indexer = None
+                    return
+                path, ticket = next(iter(self._data_jobs.items()))
+            usage = data_usage(path)
+            with self.sup.lock:
+                if self._data_jobs.get(path) is not ticket or self.closing:
+                    continue  # cleared, removed, or superseded by the game's own watcher
+                self.publish_data(path, usage)
+                now = time.monotonic()
+                if not self._data_jobs or now - notified >= 1:
+                    self.changed()
+                    notified = now
+
     def clear_cache(self, name):
         """caches/<name>/ renamed aside (caches/.trash-*), and deleted by the
         writer once that's durable. True if there was one."""
@@ -511,6 +579,10 @@ class Library:
         reply says; the file follows. Serialized now, so the writer never
         reads a record the loop is changing."""
         rec["updated"] = time.time()
+        if record_kind(rec) == "game":
+            rec.setdefault("internet", True)
+        else:
+            rec.pop("internet", None)
         data = (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode()
         self.writer.write(self.record_path(rec["id"]), data)
 
@@ -843,6 +915,9 @@ class Library:
             game["parent_name"] = parent.get("name") if parent else None
             game["addons"] = []
         else:
+            usage = self.data_for_view(self.data_dir(gid), priority=True)
+            game.update(internet=rec.get("internet", True), data_bytes=usage.bytes if usage else None,
+                        has_data=usage.has_data if usage else None)
             game["parent_name"] = None
             game["addons"] = [self.addon_summary(r) for r in self.addons_of(gid)]
         return {"ok": True, "game": game}
@@ -1045,9 +1120,55 @@ class Library:
         except FileNotFoundError:
             pass  # already gone from the disk; forgetting it is all that's left
         self.drop_cache(gid)
+        self.forget_data_size(self.data_dir(gid))
         del self.games[gid]
         self.sup.failures.pop(gid, None)
         self.sup.events.write("removed", id=gid, parent=parent)
+
+    def game_setting_error(self, gid):
+        if not isinstance(gid, str) or gid not in self.games:
+            return {"ok": False, "error": "no_such_game"}
+        if record_kind(self.games[gid]) == "addon":
+            return {"ok": False, "error": "not_a_game"}
+        if self.sup.running_game_id() == gid:
+            return {"ok": False, "error": "running", "detail": "quit the game first"}
+        return None
+
+    def cmd_set_internet(self, msg):
+        gid, enabled = msg.get("id"), msg.get("enabled")
+        error = self.game_setting_error(gid)
+        if error:
+            return error
+        if type(enabled) is not bool:
+            return {"ok": False, "error": "bad_request", "detail": "enabled must be true or false"}
+        rec = self.games[gid]
+        rec["internet"] = enabled
+        self.write(rec)
+        self.changed(gid)
+        return {"ok": True, "internet": enabled}
+
+    def cmd_clear_data(self, msg):
+        gid = msg.get("id")
+        error = self.game_setting_error(gid)
+        if error:
+            return error
+        path = self.data_dir(gid)
+        # A game may have made /data itself read-only. A rename within
+        # the same directory needs no write access to /data's ".." entry.
+        trash = os.path.join(self.dir(gid), f".trash-data-{time.time_ns()}")
+        try:
+            os.rename(path, trash)
+        except FileNotFoundError:
+            removed = False
+        except OSError as e:
+            return {"ok": False, "error": "disk_error", "detail": str(e)}
+        else:
+            removed = True
+            self.writer.dirty(self.dir(gid))
+            self.writer.rmtree(trash)
+        self.forget_data_size(path)
+        self.changed(gid)
+        return {"ok": True, "had_data": removed}
 
     def cmd_clear_save(self, msg):
         gid = msg.get("id")
@@ -1081,6 +1202,12 @@ class Library:
         # What the trees unpacked to, as their install recorded it: not a
         # walk of every file, under the lock.
         carts = sum(self.tree_bytes(r) for g, r in self.games.items() if os.path.isdir(self.cart(g)))
+        data = [self.data_for_view(self.data_dir(g)) for g, rec in self.games.items()
+                if record_kind(rec) == "game"]
+        if os.path.isdir(self.dev_data_root):
+            data.extend(self.data_for_view(os.path.join(self.dev_data_root, name))
+                        for name in os.listdir(self.dev_data_root) if name.startswith("dev-"))
+        data_bytes = sum(u.bytes for u in data) if None not in data else None
         # The total is what's used plus what's free to use: not the blocks
         # ext4 keeps for root (5%, about 6 GB of the Pi's card), which no
         # game can ever have.
@@ -1090,7 +1217,7 @@ class Library:
         return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": (used + st.f_bavail) * st.f_frsize,
                 "reserve": self.sup.args.download_reserve, "carts_bytes": carts,
                 "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads),
-                "caches_bytes": du(self.caches_root),
+                "caches_bytes": du(self.caches_root), "data_bytes": data_bytes,
                 # Games only: an add-on's bytes are in carts_bytes, with its game's.
                 "games": sum(1 for r in self.games.values() if record_kind(r) == "game")}
 
@@ -2547,19 +2674,29 @@ class Library:
         has no tree (or dev cart is gone) goes, carts installed or refused
         for runtime or hardware requirements are judged again, and a
         deleted profile's saves go."""
-        for d in (self.root, self.downloads, self.saves_root, self.caches_root):
+        for d in (self.root, self.downloads, self.saves_root, self.caches_root, self.dev_data_root):
             os.makedirs(d, exist_ok=True)
+        self.data_sizes.clear()
+        self._data_jobs.clear()
         notes = []
         for name in sorted(os.listdir(self.root)):
             path = os.path.join(self.root, name)
             if name.startswith(".trash-"):
-                shutil.rmtree(path, ignore_errors=True)
-                notes.append(("trash_emptied", name))
+                try:
+                    remove_trashed(path)
+                except OSError as e:
+                    notes.append(("trash_cleanup_failed", f"{name}: {e}"))
+                else:
+                    notes.append(("trash_emptied", name))
                 continue
-            if not os.path.isdir(path):
+            if os.path.islink(path) or not os.path.isdir(path):
                 continue
             for f in os.listdir(path):
-                if f.startswith(("game.json.tmp", "installed.json.tmp", "manifest.json.tmp")) or (
+                if f.startswith(".trash-data-"):
+                    self.writer.dirty(path)
+                    self.writer.rmtree(os.path.join(path, f))
+                    notes.append(("data_cleanup_queued", f"{name}/{f}"))
+                elif f.startswith(("game.json.tmp", "installed.json.tmp", "manifest.json.tmp")) or (
                     f.startswith("cover.") and ".tmp-" in f
                 ):
                     unlink(os.path.join(path, f))
@@ -2608,6 +2745,7 @@ class Library:
                     self.writer.dirty(self.downloads)
                     notes.append(("sidecar_removed" if f.endswith(".json") else "download_removed", f))
         self.reconcile_caches(notes)
+        self.reconcile_data(notes)
         for name in sorted(os.listdir(self.saves_root)):
             path = os.path.join(self.saves_root, name)
             if name.startswith(".trash-"):
@@ -2678,6 +2816,34 @@ class Library:
                 unlink(path)
             self.writer.dirty(self.caches_root)
             notes.append(("cache_removed", name))
+
+    def reconcile_data(self, notes):
+        """Queue current games for background accounting. Discard retired dev carts' downloads."""
+        for gid, rec in self.games.items():
+            if record_kind(rec) == "game":
+                self.data_for_view(self.data_dir(gid))
+        carts = getattr(self.sup.args, "carts", None)
+        for name in os.listdir(self.dev_data_root):
+            if not name.startswith("dev-"):
+                continue
+            path = os.path.join(self.dev_data_root, name)
+            try:
+                cart = os.path.join(carts, name[4:] + ".cmx") if carts else None
+                belongs = cart and stat.S_ISREG(os.lstat(cart).st_mode)
+            except FileNotFoundError:
+                belongs = False
+            except OSError:
+                belongs = True  # keep downloads if the cart directory can't be read
+            if belongs:
+                self.data_for_view(path)
+            else:
+                try:
+                    remove_trashed(path)
+                except OSError as e:
+                    notes.append(("dev_data_cleanup_failed", f"{name}: {e}"))
+                else:
+                    self.writer.dirty(self.dev_data_root)
+                    notes.append(("dev_data_removed", name))
 
     def _refuse_hardware(self, rec, reason, detail):
         issue = rec.get("unplayable") or {}

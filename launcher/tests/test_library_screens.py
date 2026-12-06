@@ -282,7 +282,7 @@ class GameInfo(Base, unittest.TestCase):
                 cover_left = round(self.box(self.item("pageCover"))[0])
                 self.assertEqual(cover_left, frame.width() // 16)
                 buttons = self.under("buttons", "pageButton")
-                self.assertEqual(len(buttons), 3)
+                self.assertEqual(len(buttons), 4)
                 self.assertEqual(round(self.box(self.item("homeTab"))[0]), cover_left)
                 for item in buttons:
                     _, top, _, bottom = self.box(item)
@@ -340,9 +340,29 @@ class GameInfo(Base, unittest.TestCase):
         # Installed, with a save: Play first, its save's age.
         self.open("Probe")
         self.assertEqual(self.backend.views["page"]["actions"],
-                         ["Play", "Check for updates", "Delete", "Clear save data"])
+                         ["Play", "Check for updates", "Block internet", "Delete", "Clear save data"])
         facts = {f["label"]: f["value"] for f in self.backend.views["page"]["facts"]}
         self.assertEqual(facts["Save data"], "Last written 20 minutes ago")
+
+    def test_toggle_internet_and_clear_shared_downloads_from_the_controller(self):
+        la = self.start()
+        gid = self.open("Probe")
+        with self.fake.lock:
+            self.fake.games[gid]["data_bytes"] = 2_000_000
+        self.fake.changed()
+        self.assertTrue(self.pump(lambda: la.page_rec.get("has_data")))
+        self.tap_to("Block internet")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.page_rec.get("internet") is False))
+        self.assertEqual(la.page_actions()[la.page_index()][0], "Allow internet")
+        self.tap_to("Clear downloaded data")
+        self.tap("a")
+        self.assertEqual(la.dialog_view()["focus"], "no")
+        self.tap("left")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.page_rec.get("has_data") is False))
+        self.assertIn("Clear save data", self.backend.views["page"]["actions"])
+        self.assertNotIn("Clear downloaded data", self.backend.views["page"]["actions"])
 
     def test_the_focus_moves_with_the_buttons(self):
         la = self.start()

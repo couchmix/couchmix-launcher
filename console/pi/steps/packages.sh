@@ -25,7 +25,7 @@ PKGS_CONSOLE=(
   python3 python3-evdev python3-dbus-fast fonts-dejavu-core
   pipewire pipewire-pulse wireplumber pipewire-bin
   bluez
-  bubblewrap python3-seccomp
+  bubblewrap python3-seccomp passt libnftables1
   # addr2line: the supervisor symbolizes a developer cart's crash for couchmix dev.
   binutils
   "${PKGS_RUNTIME[@]}"

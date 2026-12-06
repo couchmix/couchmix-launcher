@@ -184,6 +184,21 @@ Every game runs in the same jail (bubblewrap and a seccomp filter):
   watches it: each change that settles is synced to the card, and going
   over `save.max_bytes` (or 10,000 files) ends the game. Clear save in the
   game's options moves it aside.
+- **Downloaded data.** Every game, including a dev cart, gets a writable
+  `/data` (`COUCHMIX_DATA_DIR`). All profiles share it. You can download a
+  pack to a temporary file there, verify it, rename it into place, and
+  load it during the same session. A native game can also execute a
+  downloaded binary with the same sandbox permissions. Keep each player's
+  progress in `/save`. Your game is responsible for syncing files in
+  `/data` that must survive a sudden power loss.
+  The supervisor checks `/data` periodically. It ends the game if the
+  directory exceeds 16 GiB (`COUCHMIX_DATA_MAX` in bytes) or 100,000
+  entries, becomes unreadable, or grows while the filesystem has less
+  than 256 MiB free. Downloads survive updates and **Clear save data**.
+  Players can use **Clear downloaded data** on the game page to recover
+  space for every profile. Deleting the game removes its downloads too.
+  A dev cart's downloads live beside the saves tree in
+  `data/dev-<cart filename without extension>/`.
 - **Its add-ons:** `/addons` (also `COUCHMIX_ADDONS_DIR`), read-only:
   one directory for each add-on the player has added for this game, named
   by the add-on's `id`. It's there, maybe empty, for every game
@@ -191,7 +206,17 @@ Every game runs in the same jail (bubblewrap and a seccomp filter):
 - **Caches:** `/tmp` is a 256 MiB tmpfs that's emptied after every run.
   Mesa's shader cache persists between runs on its own, so don't
   duplicate it into `/save`.
-- **No network:** the game has no network interfaces but its own loopback.
+- **Internet access.** Installed games and dev carts can make outbound
+  public IPv4 TCP and UDP connections. The jail supplies DNS and the
+  system TLS trust store at `/etc/ssl/certs`. Its loopback belongs to the
+  game. The console, local network, inbound connections and IPv6 are
+  blocked. Players can block internet on an installed game's page before
+  its first launch or after closing it. Handle an offline console like an
+  ordinary connection failure. The console chooses the DNS resolver and
+  records local routes at launch. If a Wi-Fi change introduces a new
+  local network or changes the resolver, relaunch to use the new settings.
+  A suspended game is frozen, so design
+  downloads and sign-in polling to resume after a pause.
 - **No other files:** nothing from the console's home directory, no other
   game's files, and no devices but the GPU, the game's pads and sound.
 - **Memory:** the default game scope reserves 512 MiB of Linux `MemTotal`
@@ -349,7 +374,7 @@ Pass `--cart-url https://cdn.example.com/blocks-1.2.0.cmx` when hosting the
 Updating via **Check for updates** -> **Update** fetches the `.cmx.json` with
 conditional HTTP headers, verifies `release` monotonicity and `cart.sha256`,
 swaps the new tree into place atomically, clears the old shader cache, and
-leaves `/save` untouched. If anything fails, the previous version stays
+preserves `/save` and `/data`. If anything fails, the previous version stays
 installed and playable.
 
 For a direct `.cmx` link without a query, the console checks for a sibling
@@ -373,13 +398,39 @@ an add-on or the other way (`identity_changed`). A game installed before
 `id` was required keeps working; its next release needs an `id`, and may
 add one.
 
+## Selling a game
+
+The studio runs the storefront, handles payment, and decides how its
+game verifies an entitlement. Couchmix offers catalog distribution for
+playable demos and Wi-Fi installation for purchased carts.
+
+- **One-time unlock or DLC.** Show a QR code in the demo for checkout on
+  the player's phone. Have the game retrieve the confirmed purchase from
+  your service, download the full content to `/data`, and load it right
+  away. An in-place unlock keeps the demo's saves.
+- **Subscriptions.** Have your service issue a short-lived device code.
+  Show the verification URL as a QR code and poll for approval. On the
+  phone the player signs in with the studio or Patreon. Your service
+  verifies the tier and issues a game credential. Keep that credential,
+  downloaded content and any expiring offline entitlement in `/data`.
+  All profiles on that console will share the unlock. Support relinking
+  and re-downloading after the player clears downloaded data.
+- **Standalone paid cart.** Deliver the `.cmx` file so the player can
+  upload it through **Add a game**. Re-uploading the same cart ID updates
+  that installation. A demo installed by link and a full game uploaded
+  as a file have separate library entries and saves, even with the same
+  manifest ID. Use an in-place unlock or your own save sync for progress
+  carry-over. Expiring download links make poor library links because
+  updates need a stable URL.
+
 ## Add-ons
 
 An add-on is extra content for a game: levels, tracks, skins, a story
 chapter. It's a cart of data, with no program, published and added the
 same way as a game, and the game it's for sees its files when it runs.
-A game can't download anything itself (it has no network), so this is how
-it gets new content after it's installed.
+A studio can distribute paid DLC as an add-on `.cmx` for players to
+install and remove individually, or have the running game download it
+directly into `/data`.
 
 ```json
 {
@@ -422,7 +473,7 @@ dist/winter-levels.cmx`. A project whose cart is an add-on works with
 yet (they say so): serve or publish it, and add it on the TV by its link.
 
 **How players add one.** Like a game: **Add a game** with its link (the
-QR code, or typed), or from a catalog. The console reads the manifest
+QR code, or typed), a Wi-Fi file upload, or from a catalog. The console reads the manifest
 before it downloads the cart, and finds the game it's for among the
 installed games by `id`. The add-on doesn't get a tile of its own: it
 belongs to that game, updates like one (**Check for updates**, with the

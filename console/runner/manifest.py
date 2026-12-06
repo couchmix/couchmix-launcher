@@ -26,7 +26,7 @@ read-only under /addons. It has no program, and the game-only fields
 finds it (/addons/<id>); the library still keys a cart by its link, so two
 copies of one id from different links are two games.
 
-Every cart runs offline. The library's validator checks a cart against its
+The library's validator checks a cart against its
 manifest at install; the supervisor checks them again at each launch.
 Standard library only.
 """

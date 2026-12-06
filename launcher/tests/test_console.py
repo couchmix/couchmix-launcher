@@ -667,6 +667,43 @@ class GameInfo(Base):
         self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
         self.assertEqual(self.kinds("play_press")[-1]["id"], "a1")
 
+    def test_internet_toggle_keeps_focus_and_shows_the_saved_setting(self):
+        c = self.open("a1")
+        rec = game("a1", "Alpha", internet=True)
+        c.on_sup({"reply_to": "game", "ok": True, "game": rec})
+        self.assertIn({"label": "Internet", "value": "Allowed"}, c.page_view()["facts"])
+        self.press("down", "down", "confirm")
+        self.assertEqual(self.sup.last("set_internet"), {"cmd": "set_internet", "id": "a1", "enabled": False})
+        c.on_sup({"reply_to": "set_internet", "ok": True})
+        c.on_sup({"reply_to": "game", "ok": True, "game": {**rec, "internet": False}})
+        self.assertEqual(self.focused(), "Allow internet")
+        self.assertIn({"label": "Internet", "value": "Blocked"}, c.page_view()["facts"])
+        self.press("confirm")
+        self.assertEqual(self.sup.last("set_internet")["enabled"], True)
+        c.on_sup({"reply_to": "set_internet", "ok": False, "error": "running"})
+        self.assertEqual(c.toasts_said[-1], "Close the game first.")
+        self.assertEqual(self.focused(), "Allow internet")
+
+    def test_clear_downloaded_data_after_quota_exit(self):
+        c = self.open("a1")
+        rec = game("a1", "Alpha", data_bytes=2_000_000, has_data=True, has_save=True)
+        c.on_sup({"reply_to": "game", "ok": True, "game": rec})
+        c.on_ended({"game": "a1", "reason": "data_too_large"})
+        self.assertIn("Clear downloaded data", c.toasts_said[-1])
+        self.assertIn({"label": "Downloads", "value": "2.0 MB"}, c.page_view()["facts"])
+        # An entry-count limit can be exceeded entirely by zero-byte files.
+        c.on_sup({"reply_to": "game", "ok": True, "game": {**rec, "data_bytes": 0}})
+        self.press("down", "down", "confirm")
+        self.assertEqual(c.dialog_view()["focus"], "no")
+        self.assertIn("every player", c.dialog_view()["body"])
+        self.press("confirm")
+        self.assertIsNone(self.sup.last("clear_data"))
+        self.press("confirm", "left", "confirm")
+        self.assertEqual(self.sup.last("clear_data"), {"cmd": "clear_data", "id": "a1"})
+        c.on_sup({"reply_to": "clear_data", "ok": True})
+        self.assertNotIn("Clear downloaded data", self.labels())
+        self.assertIn("Clear save data", self.labels())
+
     def test_download_and_cancel(self):
         """Not installed: Download first. A: it downloads, and Cancel
         download takes its place."""
@@ -894,7 +931,7 @@ class Addons(Base):
 
     def to_list(self):
         """Game info's Add-ons, pressed."""
-        self.c.page_sel = "Add-ons"
+        self.c.page_sel = "addons"
         self.press("confirm")
         self.assertEqual(self.c.picker["kind"], "addons")
 
@@ -961,7 +998,7 @@ class Addons(Base):
         c = self.open()
         self.to_list()
         self.press("confirm")
-        self.addon_page("w1", has_save=True, save={"state": "saved"})
+        self.addon_page("w1", has_save=True, save={"state": "saved"}, internet=True, data_bytes=100)
         self.assertEqual(self.labels(), ["Check for updates", "Delete"])
         self.assertEqual(c.page_status_view()["status"], "Installed.")
         self.press("confirm")

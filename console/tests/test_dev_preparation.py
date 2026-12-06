@@ -22,6 +22,7 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("real_supervisor", %r)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+mod.cartjail.Jail.start_network = lambda self: None  # the kit's fake bwrap
 root = Path(%r)
 original_validate, original_extract = mod.validate.validate, mod.validate.extract
 def held(stage, path):

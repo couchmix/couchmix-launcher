@@ -131,6 +131,8 @@ COMMAND_DEFAULT = "That didn't work. Try again."
 # {size} is how much (the console's words, DISCARD_SIZE).
 CONFIRM = {
     "unfollow_catalog": ("Unfollow {name}?", "You can follow this catalog again using its link.", "Unfollow"),
+    "clear_data": ("Clear downloaded data for {name}?",
+                   "This removes downloaded content and sign-ins for every player. Saved games are kept.", "Clear data"),
     "clear_save": ("Clear the save data for {name}?",
                    "The game will start over the next time you play it.", "Clear save data"),
     "remove": ("Delete {name}?",
@@ -378,6 +380,8 @@ def remove_words(rec, parent_name=None):
             body = "You can add it again from its link."
         return title.format(name=name), body.format(game=game), yes
     title, body, yes = CONFIRM["remove"]
+    if rec.get("has_data"):
+        body = "This clears downloaded content and sign-ins for every player. Saved games are kept."
     n = len(addons_of(rec))
     if n == 1:
         body = f"Its add-on, {display_name(addons_of(rec)[0])}, is deleted too. " + body

@@ -1,3 +1,17 @@
+step_game_network() {
+  say "TUN and firewall modules for game networking"
+  # The runner can create the TAP and firewall in each game's namespaces
+  # without root once its kernel modules are available.
+  local modules=(tun nf_tables nf_conntrack nft_ct nf_conncount nft_connlimit)
+  printf '%s\n' "${modules[@]}" | sudo tee /etc/modules-load.d/couchmix-network.conf > /dev/null
+  if live; then
+    local module
+    for module in "${modules[@]}"; do
+      sudo modprobe "$module"
+    done
+  fi
+}
+
 step_wifi_polkit() {
   say "Wi-Fi from the controller (polkit)"
   # couchmix-system joins, changes and forgets Wi-Fi through

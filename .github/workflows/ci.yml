@@ -34,7 +34,7 @@ jobs:
           RUN apt-get update && apt-get install -y --no-install-recommends \
               gcc make libc6-dev binutils python3 python3-seccomp python3-evdev \
               libwayland-client0 fdisk gdisk dosfstools git openssh-client \
-              dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap \
+              dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap passt libnftables1 \
             && rm -rf /var/lib/apt/lists/*
           RUN (getent group "$CI_GID" >/dev/null || groupadd -g "$CI_GID" ci) \
             && (getent passwd "$CI_UID" >/dev/null || useradd -m -d /home/ci -u "$CI_UID" -g "$CI_GID" -s /bin/bash ci) \
@@ -44,6 +44,7 @@ jobs:
         run: |
           docker run --rm \
             --user "$(id -u):$(id -g)" \
+            --device /dev/net/tun \
             --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined \
             --security-opt systempaths=unconfined \

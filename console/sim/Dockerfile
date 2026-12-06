@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       labwc wlrctl grim \
       libgl1-mesa-dri libegl-mesa0 libgles2 \
       python3 python3-evdev python3-seccomp fonts-dejavu-core \
-      bubblewrap procps psmisc \
+      bubblewrap passt libnftables1 iproute2 procps psmisc \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pi/steps/packages.sh /tmp/couchmix-packages.sh

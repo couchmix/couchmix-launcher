@@ -164,7 +164,7 @@ class Actions(unittest.TestCase):
         self.assertEqual(cmds, {"Play": "play", "Check for updates": "check_update",
                                 "Delete": "remove", "Clear save data": "clear_save"})
         self.assertEqual(dict(lib.actions({"state": "failed"}))["Retry"], "download")
-        self.assertEqual(sorted(lib.CONFIRM), ["clear_save", "discard_download", "remove", "unfollow_catalog"])
+        self.assertEqual(sorted(lib.CONFIRM), ["clear_data", "clear_save", "discard_download", "remove", "unfollow_catalog"])
         title, body, yes = lib.CONFIRM["remove"]
         self.assertEqual((title.format(name="Alpha"), yes), ("Delete Alpha?", "Delete"))
         self.assertIn("save data is kept", body)
@@ -558,6 +558,7 @@ class Addons(unittest.TestCase):
         plain = lib.CONFIRM["remove"][1]
         game = {"id": "b1", "name": "Blocks"}
         self.assertEqual(lib.remove_words(game), ("Delete Blocks?", plain, "Delete"))
+        self.assertIn("clears downloaded content and sign-ins", lib.remove_words({**game, "has_data": True})[1])
         self.assertEqual(lib.remove_words({**game, "addons": [addon()]})[1],
                          "Its add-on, Winter Levels, is deleted too. " + plain)
         self.assertEqual(lib.remove_words({**game, "addons": [addon(), addon(id="h1")]})[1],
