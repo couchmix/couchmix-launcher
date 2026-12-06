@@ -3570,7 +3570,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                      ("Players", lib.players_text(rec))]
             facts.append(("Save data", lib.save_fact(rec)))
             facts.append(("Add-ons", ", ".join(lib.display_name(a) for a in lib.addons_of(rec))))
-        facts.append(("Address", rec.get("url") or rec.get("normalized_url")))
+        if lib.is_local(rec):
+            facts.append(("Source", "Uploaded over Wi-Fi"))
+        else:
+            facts.append(("Address", rec.get("url") or rec.get("normalized_url")))
         acts = self.page_actions()
         page_notes = [safe(n, 300) for n in lib.notes(rec)]
         return {
@@ -4148,9 +4151,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.power_ask:
             verb = POWER_WORDS[self.power_ask][0]
             game = "The game is saved and closed first. " if self.state == "paused" else ""
-            busy = next((g for g, d in self.downloads.items() if d.get("state") in lib.ACTIVE), None)
-            if busy:  # cut off, it's "interrupted" after the restart
-                game += f"{self.name_of(busy)} stops downloading; Resume picks it up later. "
+            busy = [g for g, d in self.downloads.items() if d.get("state") in lib.ACTIVE]
+            if len(busy) == 1:  # cut off, it's "interrupted" after the restart
+                game += f"{self.name_of(busy[0])} stops downloading; Resume picks it up later. "
+            elif len(busy) > 1:
+                game += f"{len(busy)} downloads stop; Resume picks them up later. "
             if self.power_ask == "reboot":
                 return {"kind": "confirm", "title": "Restart the console?",
                         "body": game + "It comes back on by itself.", "yes": verb, "no": "Cancel"}

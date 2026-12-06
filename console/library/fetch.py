@@ -457,7 +457,8 @@ class Fetch:
         self.a = a
         self.url = a.url
         self.target_url = self.url
-        self.part = os.path.join(a.downloads, a.id + ".part")
+        self.local_cart = getattr(a, "local_cart", None)
+        self.part = self.local_cart or os.path.join(a.downloads, a.id + ".part")
         self.side = os.path.join(a.downloads, a.id + ".json")
         self.dest_dir = os.path.join(a.library, a.id)
         self.root = os.path.join(self.dest_dir, "root")
@@ -1266,6 +1267,8 @@ class Fetch:
                     if ".tmp-" in f:
                         unlink(os.path.join(self.dest_dir, f))
             self._recover_dir()
+            if self.local_cart:
+                return self._run_local()
             emit(state="connecting")
             self.check_space()
 
@@ -1306,6 +1309,96 @@ class Fetch:
                 self.open_cart.response.close()
                 self.open_cart = None
             os.close(self.lock_fd)
+
+    def _run_local(self):
+        """Validate and install an already-staged local .cmx file with no network access."""
+        self.phase = "verifying"
+        try:
+            size = os.path.getsize(self.part)
+        except OSError as e:
+            raise Fail("interrupted", f"uploaded cartridge is missing ({e.strerror or e})") from None
+        if size > self.max_bytes:
+            raise Fail(
+                "too_large",
+                f"the cartridge is {validate.mib(size)}; the limit is {validate.mib(self.max_bytes)}",
+                size=size,
+            )
+        self.got = self.total = size
+        try:
+            with open(self.part, "rb") as f:
+                obj, cover = cart_prefix.read_prefix(
+                    f.read,
+                    min(self.caps["manifest_bytes"], mf.MANIFEST_MAX),
+                    validate.COVER_MAX,
+                    include_cover=True,
+                )
+        except OSError as e:
+            raise Fail("interrupted", f"couldn't read uploaded cartridge ({e.strerror or e})") from None
+        except mf.Refused as r:
+            raise self._invalid_manifest(r, r.manifest) from None
+        m = mf.Manifest(obj)
+        if urls.local_url(m.id) != self.url:
+            raise Fail("identity_changed", f"the uploaded cartridge's id ({m.id}) doesn't match {self.url}")
+        remote = {
+            "bare": True,
+            "manifest": obj,
+            "manifest_sha256": mf.manifest_sha256(obj),
+            "base_url": self.url,
+            "release": m.release,
+            "save_max": m.save_max,
+            "kind": m.kind,
+            "id": m.id,
+            "addon_for": m.addon_for,
+            "cart": {"url": self.url, "size": size, "sha256": None},
+            "cover_bytes": cover,
+            "cover_url": None,
+            "cover_note": None,
+        }
+        if self.updating:
+            self.check_identity(remote)
+            installed_rel = getattr(self.a, "current_release", None)
+            if installed_rel is not None and m.release is not None and m.release < installed_rel:
+                raise Fail(
+                    "invalid_cart",
+                    f"release {m.release} is older than installed release {installed_rel}",
+                    reason="rollback",
+                )
+        self._apply_remote_manifest(
+            remote,
+            {"final_url": self.url, "base_url": self.url, "hops": [], "insecure": False},
+        )
+        refused = None
+        if not self.updating:
+            self.parent, refused = self.resolve_parent(remote)
+        elif remote["kind"] == mf.ADDON:
+            pinned = self.context.get("parent")
+            self.parent = pinned if isinstance(pinned, str) and pinned else None
+
+        self.cover_name, self.cover_note = self._fetch_cover(None, None, embedded=cover)
+        meta = validate.page_meta(self.manifest_obj, self.url)
+        meta["save_max"] = remote["save_max"]
+        meta["cover"] = self.cover_name
+        if self.cover_note:
+            meta["notes"].append(self.cover_note)
+        if not self.updating:
+            emit(
+                state="metadata",
+                meta=meta,
+                manifest=self.manifest_obj,
+                size=size,
+                release=self.release,
+                cover=self.cover_name,
+                kind=remote["kind"],
+                manifest_id=remote["id"],
+                addon_for=remote["addon_for"],
+                parent=self.parent,
+            )
+        if refused is not None:
+            raise refused
+        sha = getattr(self.a, "local_sha256", None)
+        if sha:
+            self.expected_sha256 = sha.lower()
+        return self.verify(None)
 
     def restore_sidecar_hops(self, sc):
         prior = sc.get("redirects")
@@ -1671,7 +1764,8 @@ class Fetch:
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
         res = validate.validate(self.part, url=self.url, manifest_obj=self.manifest_obj,
-                                caps=self.caps, progress=checked, embedded_only=self.expected_sha256 is None)
+                                caps=self.caps, progress=checked,
+                                embedded_only=bool(self.local_cart or self.expected_sha256 is None))
         if res["ok"] and not self.cover_name:
             try:
                 with open(self.part, "rb") as src:
@@ -1807,8 +1901,19 @@ def main():
     p.add_argument("--current-final-url", default=None)
     p.add_argument("--context", default=None,
                    help="a JSON file: the installed games an add-on may attach to (resolve_parent)")
+    p.add_argument("--local-cart", default=None,
+                   help="install an already-staged local .cmx archive without network access")
+    p.add_argument("--local-sha256", default=None,
+                   help="precomputed SHA-256 of --local-cart")
     a = p.parse_args()
-    if urls.normalize(a.url) != a.url or urls.game_id(urls.manifest_url(a.url)) != a.id:
+    if a.local_cart:
+        if a.check_update:
+            p.error("--local-cart cannot be combined with --check-update")
+        if not urls.is_local_url(a.url) or urls.game_id(a.url) != a.id:
+            p.error("--url must be a valid local:<id> matching --id for --local-cart")
+        if a.local_sha256 is not None and mf.SHA256_RE.fullmatch(a.local_sha256) is None:
+            p.error("--local-sha256 must be a 64-character hex digest")
+    elif urls.normalize(a.url) != a.url or urls.game_id(urls.manifest_url(a.url)) != a.id:
         p.error("--url must be normalized and --id must be its id")
 
     fx = Fetch(a)
@@ -1850,11 +1955,13 @@ def main():
             raise
     except Cancelled:
         fx.reporting = True
+        if a.local_cart:
+            fx.discard()
         finish("cancelled", got=fx.got, total=fx.total)
         sys.exit(EXIT["cancelled"])
     except Fail as f:
         fx.reporting = True
-        if not a.check_update and f.kind in DISCARD_PART and not f.keep_part:
+        if a.local_cart or (not a.check_update and f.kind in DISCARD_PART and not f.keep_part):
             fx.discard()
         state = "interrupted" if f.kind == "interrupted" else "failed"
         extra = dict(f.extra)
@@ -1866,6 +1973,8 @@ def main():
         sys.exit(EXIT[state])
     except Exception as e:  # noqa: BLE001
         fx.reporting = True
+        if a.local_cart:
+            fx.discard()
         traceback.print_exc()
         finish("interrupted", error=error_dict("interrupted", f"internal error: {describe(e)}"),
                got=fx.got, total=fx.total)

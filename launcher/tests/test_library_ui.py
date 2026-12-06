@@ -383,6 +383,26 @@ class StoreRecords(unittest.TestCase):
         self.assertTrue(lib.is_updatable({"state": "installed"}))
         self.assertTrue(lib.is_updatable({"state": "installed", "url": "https://example.com/game.cmx.json"}))
         self.assertFalse(lib.is_updatable({"state": "installed", "url": "ftp://example.com/game.cmx"}))
+        self.assertFalse(lib.is_updatable({"state": "installed", "normalized_url": "local:com.example.blocks"}))
+        self.assertTrue(lib.is_local({"normalized_url": "local:com.example.blocks"}))
+        self.assertFalse(lib.is_local({"normalized_url": "https://example.com/blocks.cmx"}))
+
+    def test_local_uploaded_game_hides_http_actions(self):
+        local_inst = {"id": "g1", "name": "Blocks", "state": "installed",
+                      "normalized_url": "local:com.example.blocks", "url": "local:com.example.blocks"}
+        self.assertEqual([a[0] for a in lib.actions(local_inst)], ["Play", "Delete"])
+
+        local_failed = {**local_inst, "state": "failed",
+                        "error": {"kind": "interrupted", "retryable": False, "detail": "upload stopped"}}
+        self.assertEqual([a[0] for a in lib.actions(local_failed)], ["Delete"])
+
+        local_missing = {**local_inst, "state": "not_installed"}
+        self.assertEqual([a[0] for a in lib.actions(local_missing)], ["Delete"])
+        self.assertIn("Upload its .cmx file", lib.status(local_missing)[1])
+
+        local_addon = {**local_inst, "kind": "addon", "parent": "p1", "parent_name": "Base"}
+        self.assertEqual([a[0] for a in lib.actions(local_addon)], ["Delete"])
+        self.assertIn("upload it again", lib.remove_words(local_addon)[1])
 
     def test_update_states_status_progress_and_actions(self):
         rec = {"state": "installed", "url": "https://example.com/game.json"}

@@ -29,6 +29,8 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 # (space, controls are refused earlier, non-ASCII, "\"<>\\^`{|}") is encoded.
 _SAFE = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]")
 _HOST_LABEL = re.compile(r"^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$")
+_LOCAL_ID = re.compile(r"^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$")
+_LOCAL_ID_MAX = 128
 
 
 class BadURL(ValueError):
@@ -213,6 +215,27 @@ def catalog_source(raw):
     return None
 
 
+def local_url(manifest_id):
+    """Canonical source identifier for a locally uploaded cartridge."""
+    if (not isinstance(manifest_id, str) or len(manifest_id) > _LOCAL_ID_MAX
+            or _LOCAL_ID.fullmatch(manifest_id) is None):
+        raise BadURL("bad_id", "local cartridge id isn't valid")
+    return f"local:{manifest_id}"
+
+
+def is_local_url(value):
+    """Whether value is a valid local:<manifest_id> source identifier."""
+    if not isinstance(value, str) or not value.startswith("local:"):
+        return False
+    ident = value[6:]
+    return len(ident) <= _LOCAL_ID_MAX and _LOCAL_ID.fullmatch(ident) is not None
+
+
+def record_id(normalized):
+    """Library record ID for a normalized HTTP(S) URL or a local:<id> source."""
+    return game_id(normalized) if is_local_url(normalized) else game_id(manifest_url(normalized))
+
+
 def game_id(normalized):
     """First 16 hex digits of the normalized URL's SHA-256."""
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
@@ -221,6 +244,8 @@ def game_id(normalized):
 def file_stem(normalized):
     """The last path segment without its extension: the name of last resort
     for a cart whose manifest has none. "" when the path is just "/"."""
+    if is_local_url(normalized):
+        return display_text(normalized[6:])
     rest = normalized.split("://", 1)[-1].split("?", 1)[0]
     path = rest[rest.find("/"):] if "/" in rest else ""
     seg = path.rstrip("/").rsplit("/", 1)[-1]

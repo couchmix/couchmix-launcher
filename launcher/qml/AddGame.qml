@@ -42,7 +42,7 @@ Fader {
         width: kbs.width - 2 * kbs.edge
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: "Scan on your phone (same Wi-Fi) to paste a game or catalog link."
+        text: "Scan on your phone (same Wi-Fi) to paste a link or upload a .cmx file."
         color: Theme.muted
         font.family: Theme.sans
         font.weight: Theme.medium
@@ -134,7 +134,7 @@ Fader {
 
             Text {
                 textFormat: Text.PlainText
-                text: "Sent links:"
+                text: "Sent this session:"
                 color: Theme.muted
                 font.family: Theme.sans
                 font.weight: Theme.semibold

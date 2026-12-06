@@ -533,19 +533,60 @@ class Add(Base):
         self.assertEqual(lib[0]["state"], "failed")
         self.assertEqual(lib[0]["error"]["kind"], "not_found")
 
-    def test_one_download_at_a_time(self):
+    def test_concurrent_downloads(self):
         self.srv.always("/big.cmx", {"rate": MiB})
         m = self.c.mark()
         a = self.add("/big.cmx")
         b = self.add("/game.cmx")
-        self.assertEqual((b["started"], b["busy"]), (False, a["id"]))
-        self.assertEqual(self.game(b["id"])["state"], "not_installed")
-        r = self.c.call("download", id=b["id"])
-        self.assertEqual((r["ok"], r["error"], r["busy"]), (False, "busy", a["id"]))
-        self.assertEqual(self.wait_download(a["id"], m)["state"], "installed")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("download", id=b["id"])["ok"])
+        self.assertTrue(a["started"])
+        self.assertTrue(b["started"])
+        # Requesting a download that is already in progress deduplicates cleanly.
+        again = self.c.call("download", id=a["id"])
+        self.assertEqual((again["ok"], again.get("already")), (True, True))
+        # The smaller download completes while the throttled one is still running.
         self.assertEqual(self.wait_download(b["id"], m)["state"], "installed")
+        self.assertEqual(self.wait_download(a["id"], m)["state"], "installed")
+
+    def test_link_drop_upload_concurrent_with_http_download(self):
+        import urllib.error
+        import urllib.request
+
+        self.srv.always("/big.cmx", {"rate": MiB})
+        m = self.c.mark()
+        http_dl = self.add("/big.cmx")
+        self.assertTrue(http_dl["started"])
+
+        ld = self.c.call("link_drop_start")
+        self.assertTrue(ld["ok"] and ld["active"], ld)
+        try:
+            token = ld["url"].rsplit("/", 1)[-1]
+            upload_url = f"http://127.0.0.1:{ld['port']}/{token}/upload"
+
+            mid = "com.example.wifi-upload"
+            blob = cart(manifest={**DEFAULT_MANIFEST, "id": mid, "name": "Wi-Fi Game", "release": 1})
+            req = urllib.request.Request(
+                upload_url,
+                data=blob,
+                headers={"Content-Type": "application/octet-stream", "X-Couchmix-Filename": "wifi-game.cmx"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                up = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(up["ok"], up)
+            up_gid = up["id"]
+
+            # Both the Wi-Fi upload and the concurrent HTTP download finish installed!
+            self.assertEqual(self.wait_download(up_gid, m)["state"], "installed")
+            self.assertEqual(self.wait_download(http_dl["id"], m)["state"], "installed")
+            g = self.game(up_gid)
+            self.assertEqual((g["state"], g["name"], g["normalized_url"]),
+                             ("installed", "Wi-Fi Game", f"local:{mid}"))
+            # Link drop status reflects final "Installed" state.
+            st = self.c.call("link_drop_status")
+            self.assertTrue(any(item.get("id") == up_gid and item.get("status") == "Installed"
+                                for item in st["links"]), st["links"])
+        finally:
+            self.c.call("link_drop_stop")
 
     def test_unknown_ids(self):
         for cmd in ("game", "download", "cancel_download", "remove", "clear_save"):

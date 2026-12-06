@@ -198,6 +198,25 @@ class Ids(unittest.TestCase):
         )
         self.assertIsNone(urls.cart_url_from_manifest("https://example.com/games/latest"))
 
+    def test_local_urls_and_record_id(self):
+        self.assertEqual(urls.local_url("com.example.blocks"), "local:com.example.blocks")
+        self.assertTrue(urls.is_local_url("local:com.example.blocks"))
+        self.assertTrue(urls.is_local_url("local:a-1.b-2.c"))
+        for bad in ("", "blocks", "Com.Example.Blocks", "com..blocks", "com.example.blocks/x",
+                    "a." + "b" * 128, None, 123):
+            with self.subTest(bad=bad):
+                with self.assertRaises(urls.BadURL) as cm:
+                    urls.local_url(bad)
+                self.assertEqual(cm.exception.reason, "bad_id")
+        for non_local in ("", "local:", "local:blocks", "local:Com.Bad", "https://example.com/a.cmx", None):
+            self.assertFalse(urls.is_local_url(non_local), non_local)
+        self.assertEqual(urls.record_id("local:com.example.blocks"), urls.game_id("local:com.example.blocks"))
+        self.assertEqual(
+            urls.record_id("https://example.com/blocks.cmx"),
+            urls.game_id("https://example.com/blocks.cmx.json"),
+        )
+        self.assertEqual(urls.file_stem("local:com.example.blocks"), "com.example.blocks")
+
 
 if __name__ == "__main__":
     unittest.main()

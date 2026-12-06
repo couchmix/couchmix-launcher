@@ -1,20 +1,28 @@
-"""Unit tests for console/library/link_drop.py (temporary Wi-Fi QR link input server)."""
+"""Unit tests for console/library/link_drop.py (temporary Wi-Fi QR link & .cmx upload server)."""
+import hashlib
 import http.client
 import json
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 
 CONSOLE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if TESTS_DIR not in sys.path:
+    sys.path.insert(0, TESTS_DIR)
 
 from library import link_drop  # noqa: E402
+from test_library_kit import DEFAULT_MANIFEST, cart  # noqa: E402
 
 
 class LinkDropServerTests(unittest.TestCase):
@@ -166,6 +174,294 @@ class LinkDropServerTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(srv.active)
         self.assertFalse(events[-1]["active"])
+
+
+class LinkDropUploadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="couchmix-linkdrop-up-")
+        self.staging = os.path.join(self.tmp, "downloads")
+        os.makedirs(self.staging, exist_ok=True)
+        self._srvs = []
+
+    def tearDown(self):
+        for srv in self._srvs:
+            srv.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def make_server(self, **kw):
+        defaults = dict(
+            bind_host="127.0.0.1",
+            advertise_host="127.0.0.1",
+            idle_timeout_s=60.0,
+            staging_dir=self.staging,
+            reserve_bytes=0,
+        )
+        defaults.update(kw)
+        srv = link_drop.LinkDropServer(**defaults)
+        self._srvs.append(srv)
+        return srv
+
+    def post_upload(self, base_url, data, *, content_type="application/octet-stream", filename="game.cmx", extra=None):
+        headers = {}
+        if content_type is not None:
+            headers["Content-Type"] = content_type
+        if filename is not None:
+            headers["X-Couchmix-Filename"] = filename
+        if extra:
+            headers.update(extra)
+        req = urllib.request.Request(base_url + "/upload", data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = json.loads(e.read().decode("utf-8"))
+            e.close()
+            return e.code, body
+
+    def test_page_and_status_advertise_uploads(self):
+        srv = self.make_server()
+        st = srv.start()
+        with urllib.request.urlopen(st["url"], timeout=3) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn('id="file-input"', html)
+        self.assertIn("/upload", html)
+        with urllib.request.urlopen(st["url"] + "/status", timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(data["uploads_enabled"])
+
+        srv_off = self.make_server(staging_dir=None)
+        st_off = srv_off.start()
+        with urllib.request.urlopen(st_off["url"] + "/status", timeout=3) as resp:
+            data_off = json.loads(resp.read().decode("utf-8"))
+        self.assertFalse(data_off["uploads_enabled"])
+        code, body = self.post_upload(st_off["url"], cart())
+        self.assertEqual(code, 503)
+        self.assertEqual(body["error"], "uploads_disabled")
+
+    def test_upload_valid_cmx_streams_and_final_status_wins(self):
+        blob = cart(manifest={**DEFAULT_MANIFEST, "id": "com.example.upload", "name": "Sky Hop"})
+        expected_sha = hashlib.sha256(blob).hexdigest()
+        seen = {}
+
+        def preflight(man, size):
+            seen["pre"] = (man["id"], size)
+            return {"ok": True, "id": "gid1234567890abc", "name": "Sky Hop", "updating": False}
+
+        def complete(gid, staged_path, man, sha, size, entry_id):
+            with open(staged_path, "rb") as f:
+                seen["staged_bytes"] = f.read()
+            os.unlink(staged_path)
+            seen["done"] = (gid, man["id"], sha, size, entry_id)
+            # Simulate a very fast worker completing before on_upload_complete returns!
+            srv.update_link(entry_id, title="Sky Hop", status="Installed", tone="ok", final=True)
+            return {"ok": True, "id": gid, "name": "Sky Hop", "status": "Installing..."}
+
+        srv = self.make_server(on_upload_preflight=preflight, on_upload_complete=complete)
+        st = srv.start()
+        code, res = self.post_upload(st["url"], blob, filename="sky%20hop.cmx")
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["ok"])
+        self.assertEqual(seen["pre"], ("com.example.upload", len(blob)))
+        self.assertEqual(seen["done"][:4], ("gid1234567890abc", "com.example.upload", expected_sha, len(blob)))
+        self.assertEqual(seen["staged_bytes"], blob)
+        self.assertEqual(os.listdir(self.staging), [])
+        # Final status ("Installed") must not have been overwritten by non-final "Installing...".
+        links = srv.status()["links"]
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["title"], "Sky Hop")
+        self.assertEqual(links[0]["url"], "sky hop.cmx")
+        self.assertEqual(links[0]["status"], "Installed")
+        self.assertEqual(links[0]["tone"], "ok")
+
+    def test_upload_byte0_fail_fast_rejects_bad_files_and_cleans_up(self):
+        pre_called = []
+        srv = self.make_server(on_upload_preflight=lambda m, s: pre_called.append(m) or {"ok": True})
+        st = srv.start()
+
+        # Non-ZIP garbage (larger than DRAIN_MAX_BYTES to exercise early-close fail-fast too)
+        code, body = self.post_upload(st["url"], b"not a zip at all" * 64, filename="photo.png")
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "invalid_cart")
+        self.assertEqual(pre_called, [])
+        self.assertEqual(os.listdir(self.staging), [])
+
+        # Standard ZIP whose first entry is NOT stored manifest.json
+        bad_zip_path = os.path.join(self.tmp, "bad.zip")
+        with zipfile.ZipFile(bad_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("hello.txt", "world")
+        with open(bad_zip_path, "rb") as f:
+            bad_zip = f.read()
+        code, body = self.post_upload(st["url"], bad_zip, filename="regular.zip")
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "invalid_cart")
+        self.assertEqual(pre_called, [])
+        self.assertEqual(os.listdir(self.staging), [])
+
+    def test_upload_preflight_rejection_and_midstream_abort(self):
+        blob = cart(manifest={**DEFAULT_MANIFEST, "id": "com.example.abort", "name": "Abortable"},
+                    files=[("assets/big.bin", os.urandom(96 * 1024))])
+        aborts = []
+
+        def reject_preflight(man, size):
+            return {"ok": False, "status": 409, "error": "rollback", "detail": "Older than installed"}
+
+        srv = self.make_server(on_upload_preflight=reject_preflight, on_upload_abort=aborts.append)
+        st = srv.start()
+        code, body = self.post_upload(st["url"], blob, filename="old.cmx")
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "rollback")
+        self.assertEqual(aborts, [])
+        self.assertEqual(os.listdir(self.staging), [])
+
+        # Now accept preflight, send half the file, and disconnect -> on_upload_abort + temp cleanup.
+        reserved = threading.Event()
+        aborted = threading.Event()
+
+        def ok_preflight(man, size):
+            reserved.set()
+            return {"ok": True, "id": "gid-abort", "name": "Abortable"}
+
+        def on_abort(gid):
+            aborts.append(gid)
+            aborted.set()
+
+        srv2 = self.make_server(on_upload_preflight=ok_preflight, on_upload_abort=on_abort)
+        srv2.start()
+        sock = socket.create_connection(("127.0.0.1", srv2.port), timeout=3)
+        req_head = (
+            f"POST /{srv2.token}/upload HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{srv2.port}\r\n"
+            f"Content-Type: application/octet-stream\r\n"
+            f"Content-Length: {len(blob)}\r\n"
+            f"\r\n"
+        ).encode("ascii")
+        sock.sendall(req_head + blob[:4096])
+        self.assertTrue(reserved.wait(3.0))
+        sock.close()
+        self.assertTrue(aborted.wait(3.0))
+        self.assertEqual(aborts, ["gid-abort"])
+        self.assertEqual(os.listdir(self.staging), [])
+
+    def test_upload_header_guards_and_expect_100_continue(self):
+        blob = cart()
+        srv = self.make_server(max_upload_bytes=1024)
+        st = srv.start()
+
+        # 403 wrong token
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=3)
+        conn.request("POST", "/badtoken/upload", body=b"abc",
+                     headers={"Content-Type": "application/octet-stream"})
+        self.assertEqual(conn.getresponse().status, 403)
+        conn.close()
+
+        # 411 missing Content-Length
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=3)
+        conn.putrequest("POST", f"/{srv.token}/upload")
+        conn.putheader("Content-Type", "application/octet-stream")
+        conn.endheaders()
+        self.assertEqual(conn.getresponse().status, 411)
+        conn.close()
+
+        # 413 exceeds max_upload_bytes
+        code, body = self.post_upload(st["url"], b"x" * 2048)
+        self.assertEqual(code, 413)
+        self.assertEqual(body["error"], "payload_too_large")
+
+        # 415 wrong Content-Type
+        code, body = self.post_upload(st["url"], b"x" * 32, content_type="text/plain")
+        self.assertEqual(code, 415)
+        self.assertEqual(body["error"], "unsupported_media_type")
+
+        # 400 empty body
+        code, body = self.post_upload(st["url"], b"")
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "empty")
+
+        # Expect: 100-continue with oversize file rejected before sending body
+        s = socket.create_connection(("127.0.0.1", srv.port), timeout=3)
+        s.sendall((
+            f"POST /{srv.token}/upload HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{srv.port}\r\n"
+            f"Content-Type: application/octet-stream\r\n"
+            f"Content-Length: 999999\r\n"
+            f"Expect: 100-continue\r\n"
+            f"\r\n"
+        ).encode("ascii"))
+        resp = s.recv(4096)
+        s.close()
+        self.assertIn(b"413", resp)
+        self.assertNotIn(b"100 Continue", resp)
+
+        # 507 insufficient free space
+        srv_full = self.make_server(reserve_bytes=1 << 60)
+        st_full = srv_full.start()
+        code, body = self.post_upload(st_full["url"], blob)
+        self.assertEqual(code, 507)
+        self.assertEqual(body["error"], "no_space")
+
+    def test_upload_keeps_watchdog_alive_and_stop_aborts_cleanly(self):
+        blob = cart(manifest={**DEFAULT_MANIFEST, "id": "com.example.slow", "name": "Slow"},
+                    files=[("assets/pad.bin", os.urandom(96 * 1024))])
+        reserved = threading.Event()
+        aborts = []
+
+        srv = self.make_server(
+            idle_timeout_s=0.25,
+            on_upload_preflight=lambda m, s: (reserved.set(), {"ok": True, "id": "gid-slow", "name": "Slow"})[1],
+            on_upload_abort=aborts.append,
+        )
+        srv.start()
+        sock = socket.create_connection(("127.0.0.1", srv.port), timeout=3)
+        try:
+            sock.sendall((
+                f"POST /{srv.token}/upload HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{srv.port}\r\n"
+                f"Content-Type: application/octet-stream\r\n"
+                f"Content-Length: {len(blob)}\r\n"
+                f"\r\n"
+            ).encode("ascii") + blob[:4096])
+            self.assertTrue(reserved.wait(3.0))
+            # Sleep well past idle_timeout_s: server must stay active during upload.
+            time.sleep(0.55)
+            self.assertTrue(srv.active)
+            # Explicit stop() must abort the active upload, clean staging, and notify on_upload_abort.
+            self.assertTrue(srv.stop())
+            self.assertEqual(aborts, ["gid-slow"])
+            self.assertEqual(os.listdir(self.staging), [])
+        finally:
+            sock.close()
+
+    def test_concurrent_uploads_in_parallel(self):
+        c1 = cart(manifest={**DEFAULT_MANIFEST, "id": "com.example.one", "name": "One"})
+        c2 = cart(manifest={**DEFAULT_MANIFEST, "id": "com.example.two", "name": "Two"})
+        done = {}
+        lock = threading.Lock()
+
+        def complete(gid, staged_path, man, sha, size, entry_id):
+            with open(staged_path, "rb") as f:
+                raw = f.read()
+            os.unlink(staged_path)
+            with lock:
+                done[man["id"]] = (sha, len(raw))
+            return {"ok": True, "id": man["id"], "name": man["name"], "status": "Installed"}
+
+        srv = self.make_server(on_upload_complete=complete)
+        st = srv.start()
+        results = []
+
+        def run(blob, fname):
+            results.append(self.post_upload(st["url"], blob, filename=fname))
+
+        t1 = threading.Thread(target=run, args=(c1, "one.cmx"))
+        t2 = threading.Thread(target=run, args=(c2, "two.cmx"))
+        t1.start()
+        t2.start()
+        t1.join(5)
+        t2.join(5)
+        self.assertEqual([r[0] for r in results], [200, 200])
+        self.assertEqual(done["com.example.one"], (hashlib.sha256(c1).hexdigest(), len(c1)))
+        self.assertEqual(done["com.example.two"], (hashlib.sha256(c2).hexdigest(), len(c2)))
+        self.assertEqual(os.listdir(self.staging), [])
 
 
 if __name__ == "__main__":

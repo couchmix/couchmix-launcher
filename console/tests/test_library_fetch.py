@@ -2108,6 +2108,146 @@ class Addons(FetchBase):
         self.assertEqual((x.state, x.kind), ("failed", "identity_changed"), x)
 
 
+class LocalCartInstall(FetchBase):
+    """Installing and replacing a locally staged .cmx via --local-cart (LAN Wi-Fi upload)."""
+
+    def run_local(self, manifest_id, data, extra=(), *, sha256=None):
+        os.makedirs(self.dl, exist_ok=True)
+        url = urls.local_url(manifest_id)
+        gid = urls.game_id(url)
+        self.gid = gid
+        os.makedirs(os.path.join(self.lib, gid), exist_ok=True)
+        staged = os.path.join(self.dl, f".upload-test-{time.time_ns()}.cmx.part")
+        with open(staged, "wb") as f:
+            f.write(data)
+        cmd = [
+            sys.executable, WORKER, "--url", url, "--id", gid,
+            "--library", self.lib, "--downloads", self.dl,
+            "--local-cart", staged,
+            *(("--local-sha256", sha256) if sha256 is not None else ()),
+            *extra,
+        ]
+        t0 = time.monotonic()
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        lines = [json.loads(raw) for raw in p.stdout]
+        rc = p.wait()
+        r = Result(rc, lines, p.stderr.read(), time.monotonic() - t0)
+        p.stderr.close()
+        p.stdout.close()
+        if r.kind:
+            FetchBase.kinds_seen.add(r.kind)
+        return r, staged
+
+    def test_fresh_install_with_embedded_cover_and_cleanup(self):
+        m = {**DEFAULT_MANIFEST, "id": "com.example.lan-game", "name": "LAN Game",
+             "version": "1.0.0", "release": 2}
+        blob = cart(manifest=m, cover=PNG, files=[("assets/hello.txt", b"hi")])
+        sha = hashlib.sha256(blob).hexdigest()
+        r, staged = self.run_local("com.example.lan-game", blob, sha256=sha)
+        self.assertInstalled(r, blob, cover="cover.png")
+        self.assertFalse(os.path.exists(staged), "staged upload file must be removed after install")
+        inst = self.installed()
+        self.assertEqual(inst["release"], 2)
+        self.assertEqual(inst["cover"], "cover.png")
+        self.assertEqual(inst["sha256"], sha)
+        with open(os.path.join(self.game_dir(), "cover.png"), "rb") as f:
+            self.assertEqual(f.read(), PNG)
+
+    def test_replace_allows_higher_same_and_omitted_release_and_dedups_identical(self):
+        mid = "com.example.lan-replace"
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "id": mid, "name": "LanGame", "version": "1.0", "release": 2},
+                  files=[("assets/ver.txt", b"v1")])
+        r1, s1 = self.run_local(mid, v1, sha256=hashlib.sha256(v1).hexdigest())
+        self.assertInstalled(r1, v1)
+        self.assertFalse(os.path.exists(s1))
+
+        # Identical bytes + manifest -> up_to_date and staged file removed.
+        cur = ("--replace", "--current-sha256", r1.last["sha256"],
+               "--current-manifest-sha256", r1.last["manifest_sha256"], "--current-release", "2")
+        same, s_same = self.run_local(mid, v1, extra=cur, sha256=hashlib.sha256(v1).hexdigest())
+        self.assertEqual((same.rc, same.state), (0, "up_to_date"), same)
+        self.assertFalse(os.path.exists(s_same))
+
+        # Same release (2) with different bytes (hotfix) -> allowed to replace in place!
+        hotfix = cart(manifest={**DEFAULT_MANIFEST, "id": mid, "name": "LanGame", "version": "1.0.1", "release": 2},
+                      files=[("assets/ver.txt", b"hotfix")])
+        r_hot, s_hot = self.run_local(mid, hotfix, extra=cur, sha256=hashlib.sha256(hotfix).hexdigest())
+        self.assertInstalled(r_hot, hotfix)
+        self.assertFalse(os.path.exists(s_hot))
+        self.assertTree(hotfix)
+
+        # Omitted release with different bytes -> allowed to replace in place!
+        no_rel_m = {k: v for k, v in DEFAULT_MANIFEST.items() if k != "release"}
+        no_rel_m.update(id=mid, name="LanGame", version="dev")
+        dev = cart(manifest=no_rel_m, files=[("assets/ver.txt", b"dev")])
+        cur_hot = ("--replace", "--current-sha256", r_hot.last["sha256"],
+                   "--current-manifest-sha256", r_hot.last["manifest_sha256"], "--current-release", "2")
+        r_dev, s_dev = self.run_local(mid, dev, extra=cur_hot)
+        self.assertInstalled(r_dev, dev)
+        self.assertFalse(os.path.exists(s_dev))
+        self.assertTree(dev)
+
+        # Higher release -> allowed!
+        v3 = cart(manifest={**DEFAULT_MANIFEST, "id": mid, "name": "LanGame", "version": "3.0", "release": 3},
+                  files=[("assets/ver.txt", b"v3")])
+        cur_dev = ("--replace", "--current-sha256", r_dev.last["sha256"],
+                   "--current-manifest-sha256", r_dev.last["manifest_sha256"])
+        r_v3, s_v3 = self.run_local(mid, v3, extra=cur_dev)
+        self.assertInstalled(r_v3, v3)
+        self.assertFalse(os.path.exists(s_v3))
+        self.assertEqual(self.installed()["release"], 3)
+
+    def test_replace_blocks_rollback_and_identity_change_and_cleans_staged(self):
+        mid = "com.example.lan-guard"
+        v3 = cart(manifest={**DEFAULT_MANIFEST, "id": mid, "release": 3}, files=[("assets/v.txt", b"v3")])
+        r3, _ = self.run_local(mid, v3)
+        self.assertInstalled(r3, v3)
+
+        cur = ("--replace", "--current-sha256", r3.last["sha256"],
+               "--current-manifest-sha256", r3.last["manifest_sha256"], "--current-release", "3")
+
+        # Lower release -> rollback refused, v3 intact, staged file deleted.
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "id": mid, "release": 2}, files=[("assets/v.txt", b"v2")])
+        r_old, s_old = self.run_local(mid, v2, extra=cur)
+        self.assertEqual((r_old.state, r_old.kind, r_old.error.get("reason")), ("failed", "invalid_cart", "rollback"), r_old)
+        self.assertFalse(os.path.exists(s_old))
+        self.assertTree(v3)
+
+        # Same id but changed kind (game -> addon) -> identity_changed refused, v3 intact.
+        as_addon = cart(program=False, manifest={**ADDON_MANIFEST, "id": mid, "release": 4},
+                        files=[("levels/1.dat", b"x")])
+        r_kind, s_kind = self.run_local(mid, as_addon, extra=cur)
+        self.assertEqual((r_kind.state, r_kind.kind), ("failed", "identity_changed"), r_kind)
+        self.assertFalse(os.path.exists(s_kind))
+        self.assertTree(v3)
+
+        # Bad SHA-256 hint -> hash_mismatch, staged file deleted.
+        v4 = cart(manifest={**DEFAULT_MANIFEST, "id": mid, "release": 4}, files=[("assets/v.txt", b"v4")])
+        r_sha, s_sha = self.run_local(mid, v4, extra=cur, sha256="0" * 64)
+        self.assertEqual((r_sha.state, r_sha.kind, r_sha.error.get("reason")),
+                         ("failed", "invalid_cart", "hash_mismatch"), r_sha)
+        self.assertFalse(os.path.exists(s_sha))
+        self.assertTree(v3)
+
+    def test_local_addon_needs_parent_then_attaches(self):
+        addon_id = "com.example.lan-addon"
+        levels = cart(program=False, manifest={**ADDON_MANIFEST, "id": addon_id}, files=[("levels/1.dat", b"abc")])
+        ctx_path = os.path.join(self.tmp, "ctx.json")
+        with open(ctx_path, "w") as f:
+            json.dump({"games": [], "attached": {}, "parent": None}, f)
+        r_miss, s_miss = self.run_local(addon_id, levels, extra=("--context", ctx_path))
+        self.assertEqual((r_miss.state, r_miss.kind), ("failed", "addon_needs_game"), r_miss)
+        self.assertFalse(os.path.exists(s_miss))
+
+        with open(ctx_path, "w") as f:
+            json.dump({"games": [{"gid": "g1", "manifest_id": DEFAULT_MANIFEST["id"], "name": "Blocks"}],
+                       "attached": {}, "parent": None}, f)
+        r_ok, s_ok = self.run_local(addon_id, levels, extra=("--context", ctx_path))
+        self.assertInstalled(r_ok, levels)
+        self.assertEqual(self.installed()["parent"], "g1")
+        self.assertFalse(os.path.exists(s_ok))
+
+
 class ZzCoverage(FetchBase):
     @unittest.skipUnless(FULL, "only in the full test container")
     def test_zz_every_error_kind_was_produced(self):

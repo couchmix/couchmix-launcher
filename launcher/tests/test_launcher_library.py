@@ -328,18 +328,17 @@ class Errors(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "running", 15), self.sup.output())
         self.assertEqual(la.game, gid)
 
-    def test_one_download_at_a_time(self):
+    def test_concurrent_downloads_and_pause_resume(self):
         la = self.la
         self.srv.always("/big.cmx", {"rate": 256 * 1024})
         big = self.add_by_pasting("/big.cmx")
         self.assertTrue(self.pump(lambda: (la.downloads.get(big) or {}).get("state") == "downloading"))
         la.close_game()
-        self.add_by_pasting("/game.cmx")
-        self.assertTrue(self.said("is downloading; download this one when it's done"))
-        self.assertEqual(lib.status(la.page_rec)[1], "Not installed. Download it to play.")
+        small = self.add_by_pasting("/game.cmx")
+        self.assertTrue(self.pump(lambda: (la.page_rec or {}).get("id") == small
+                                  and la.page_rec.get("state") == "installed", 15))
+        self.assertEqual((la.downloads.get(big) or {}).get("state"), "downloading")
         self.tap("b")
-        self.tap("a")  # A on it: Download
-        self.assertTrue(self.said("is downloading. Wait for it to finish, or cancel it first."))
         # Cancel the big one from its Options: it keeps the part to resume,
         # and Discard download is there for the space.
         self.on_tile(big)

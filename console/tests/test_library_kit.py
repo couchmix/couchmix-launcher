@@ -599,7 +599,10 @@ class Supervisor:
             out += [p for p in (game["bwrap"], game["game"], game["jail"]) if p]
         try:
             with open(os.path.join(self.dirs["run"], "couchmix-fetch.pid")) as f:
-                out.append(int(f.read().split()[0]))
+                for line in f:
+                    parts = line.split()
+                    if parts:
+                        out.append(int(parts[0]))
         except (OSError, ValueError, IndexError):
             pass
         return out

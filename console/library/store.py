@@ -1,5 +1,5 @@
-"""The library as the supervisor keeps it: records on disk, the one download
-at a time, and putting things right after a crash.
+"""The library as the supervisor keeps it: records on disk, concurrent
+downloads and local uploads, and putting things right after a crash.
 
 On-disk layout under one filesystem:
 
@@ -375,9 +375,12 @@ def du(path):
 
 
 class Download:
-    def __init__(self, gid, updating=False):
+    def __init__(self, gid, updating=False, *, local_cart=None, local_sha256=None, upload_entry_id=None):
         self.gid = gid
         self.updating = updating
+        self.local_cart = local_cart
+        self.local_sha256 = local_sha256
+        self.upload_entry_id = upload_entry_id
         self.proc = None  # the worker, once the writer has the record on disk
         self.unit = None
         self.state = "connecting"
@@ -409,7 +412,8 @@ class Library:
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
         self.active = PROFILE_FIRST
         self.games = {}
-        self.dl = None
+        self.dls = {}
+        self._uploading = set()
         self._update_checks = {}
         self.seq = 0
         self.writer = Writer(self.write_failed)
@@ -607,8 +611,9 @@ class Library:
                # Resume and Discard download, with the size.
                "partial": rec.get("partial"),
                "kind": record_kind(rec)}
-        if self.dl and self.dl.gid == gid:
-            out["download"] = self.download_view(self.dl)
+        dl = self.dls.get(gid)
+        if dl is not None:
+            out["download"] = self.download_view(dl)
         return out
 
     def addon_summary(self, rec):
@@ -621,8 +626,9 @@ class Library:
                "added": rec.get("added"), "installed_at": rec.get("installed_at"),
                "error": rec.get("error"), "unplayable": rec.get("unplayable"), "update": upd,
                "partial": rec.get("partial"), "cover_file": self.cover_file(rec), "download": None}
-        if self.dl and self.dl.gid == gid:
-            out["download"] = self.download_view(self.dl)
+        dl = self.dls.get(gid)
+        if dl is not None:
+            out["download"] = self.download_view(dl)
         return out
 
     # ── add-ons ──
@@ -647,17 +653,21 @@ class Library:
         found is for its id. A first download's kind isn't known until its
         manifest is in (the metadata line, a moment), and nothing is held
         up on a guess."""
-        dl = self.dl
-        rec = self.games.get(dl.gid) if dl is not None else None
-        if rec is None:
-            return None
-        if self.attached(rec):  # or pinned there, before its manifest is in
-            return rec if rec["parent"] == gid else None
-        if rec.get("kind") != "addon":
-            return None
         game = self.games.get(gid) or {}
-        want = rec.get("addon_for") or (rec.get("validation") or {}).get("addon_for")
-        return rec if want and game.get("manifest_id") == want else None
+        for dl in self.dls.values():
+            rec = self.games.get(dl.gid)
+            if rec is None:
+                continue
+            if self.attached(rec):  # or pinned there, before its manifest is in
+                if rec["parent"] == gid:
+                    return rec
+                continue
+            if rec.get("kind") != "addon":
+                continue
+            want = rec.get("addon_for") or (rec.get("validation") or {}).get("addon_for")
+            if want and game.get("manifest_id") == want:
+                return rec
+        return None
 
     def fetch_context(self, rec):
         """What the worker picks an add-on's game from (fetch.py --context):
@@ -679,7 +689,7 @@ class Library:
         game's page yet and isn't downloading: True if it was."""
         if rec.get("parent") or rec.get("kind") == "game" or rec["state"] not in ("failed", "not_installed"):
             return False
-        if rec["id"] == parent or (self.dl and self.dl.gid == rec["id"]):
+        if rec["id"] == parent or rec["id"] in self.dls:
             return False
         rec["parent"] = parent
         self.write(rec)
@@ -792,8 +802,9 @@ class Library:
         game["playtime_s"] = self.playtime(gid)
         game["cover_file"] = self.cover_file(rec)
         game["download"] = None
-        if self.dl and self.dl.gid == gid:
-            game["download"] = self.download_view(self.dl)
+        dl = self.dls.get(gid)
+        if dl is not None:
+            game["download"] = self.download_view(dl)
         game["kind"] = record_kind(rec)
         game["manifest_id"] = rec.get("manifest_id")
         game["parent"] = rec.get("parent")
@@ -821,8 +832,8 @@ class Library:
 
     def cmd_cancel_download(self, msg):
         gid = msg.get("id")
-        dl = self.dl
-        if not dl or dl.gid != gid:
+        dl = self.dls.get(gid)
+        if dl is None:
             return {"ok": False, "error": "not_downloading"}
         dl.cancelled = True
         if dl.proc is None:
@@ -836,7 +847,7 @@ class Library:
 
     def _kill_late(self, dl):
         with self.sup.lock:
-            if self.dl is dl:
+            if self.dls.get(dl.gid) is dl:
                 self.signal_worker(dl, signal.SIGKILL)
 
     def cmd_check_update(self, msg):
@@ -849,7 +860,7 @@ class Library:
             return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be checked for updates."}
         if rec["state"] != "installed" or self.installed_info(gid) is None:
             return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
-        if self.dl and self.dl.gid == gid:
+        if gid in self.dls:
             return {"ok": False, "error": "downloading", "detail": "This game is currently downloading."}
         if gid in self._update_checks:
             return {"ok": True, "already": True}
@@ -916,7 +927,7 @@ class Library:
         rec = self.games.get(gid)
         if not rec:
             return {"ok": False, "error": "no_such_game"}
-        if self.dl and self.dl.gid == gid:
+        if gid in self.dls:
             return {"ok": False, "error": "downloading", "detail": "cancel the download first"}
         if self.parent_running(rec):
             return {"ok": False, "error": "running", "detail": "quit the game first"}
@@ -1262,6 +1273,172 @@ class Library:
         with self.sup.lock:
             return self.cmd_add({"url": raw_url, "kind": kind})
 
+    def _check_upload_addon_parent(self, gid, man, rec):
+        ctx = self.fetch_context(rec or {"id": gid, "parent": None})
+        games = ctx["games"]
+        attached = ctx["attached"]
+        want = man.addon_for
+        pinned = ctx.get("parent")
+        if pinned:
+            matches = [g for g in games if g["gid"] == pinned]
+            if not matches:
+                return {"ok": False, "status": 400, "error": "addon_needs_game",
+                        "detail": f"This add-on is for {want}, which isn't installed."}
+            mid = matches[0].get("manifest_id")
+            if mid != want:
+                label = matches[0].get("name") or want
+                return {"ok": False, "status": 400, "error": "addon_wrong_game",
+                        "detail": f"This add-on is for {want}, not for {label}."}
+        else:
+            matches = [g for g in games if g.get("manifest_id") == want]
+            if not matches:
+                return {"ok": False, "status": 400, "error": "addon_needs_game",
+                        "detail": f"This add-on is for {want}: install that game first."}
+            if len(matches) > 1:
+                label = matches[0].get("name") or want
+                return {"ok": False, "status": 400, "error": "addon_ambiguous",
+                        "detail": f"More than one copy of {label} is installed: delete the extra copy first."}
+        parent = matches[0]
+        for other in attached.get(parent["gid"]) or ():
+            if other.get("manifest_id") == man.id and other.get("gid") != gid:
+                label = parent.get("name") or want
+                return {"ok": False, "status": 409, "error": "addon_id_taken",
+                        "detail": f"{label} already has an add-on with id {man.id}."}
+        if self.sup.running_game_id() == parent["gid"]:
+            return {"ok": False, "status": 409, "error": "running",
+                    "detail": "Quit the game first before adding an add-on."}
+        return None
+
+    def _check_upload_target(self, gid, man, manifest_obj):
+        rec = self.games.get(gid)
+        updating = bool(rec and rec["state"] == "installed" and self.installed_info(gid) is not None)
+        if rec and (self.sup.running_game_id() == gid or self.parent_running(rec)):
+            return None, {"ok": False, "status": 409, "error": "running",
+                          "detail": "Quit the game first before replacing it."}
+        if updating:
+            if self.busy_addon(gid) is not None:
+                return None, {"ok": False, "status": 409, "error": "busy",
+                              "detail": "Wait for this game's add-on to finish installing first."}
+            mpath = self.manifest_path(gid)
+            if os.path.lexists(mpath):
+                try:
+                    installed_obj = mf.read_file(mpath, label="installed manifest.json")
+                except mf.Refused as r:
+                    return None, {"ok": False, "status": 400, "error": "identity_changed", "detail": r.detail}
+                why = mf.identity_change(installed_obj, manifest_obj)
+                if why:
+                    return None, {"ok": False, "status": 400, "error": "identity_changed", "detail": why}
+            cur_rel = rec.get("release")
+            if cur_rel is not None and man.release is not None and man.release < cur_rel:
+                return None, {"ok": False, "status": 409, "error": "rollback",
+                              "detail": f"Release {man.release} is older than installed release {cur_rel}."}
+        elif man.is_addon:
+            err = self._check_upload_addon_parent(gid, man, rec)
+            if err is not None:
+                return None, err
+        return updating, None
+
+    def _on_link_drop_upload_preflight(self, manifest_obj, size):
+        try:
+            man = mf.Manifest(manifest_obj)
+            source_url = urls.local_url(man.id)
+        except (mf.Refused, urls.BadURL) as e:
+            return {"ok": False, "status": 400, "error": "invalid_cart", "detail": e.detail}
+        gid = urls.game_id(source_url)
+        name = validate.page_meta(manifest_obj, source_url)["name"]
+        with self.sup.lock:
+            if self.closing:
+                return {"ok": False, "status": 503, "error": "server_stopping",
+                        "detail": "Console is shutting down."}
+            if gid in self._uploading or gid in self.dls:
+                return {"ok": False, "status": 409, "error": "busy",
+                        "detail": f"{name} is already installing."}
+            updating, err = self._check_upload_target(gid, man, manifest_obj)
+            if err is not None:
+                return err
+            self._uploading.add(gid)
+        return {"ok": True, "id": gid, "url": source_url, "name": name,
+                "updating": updating, "kind": man.kind}
+
+    def _on_link_drop_upload_abort(self, gid):
+        with self.sup.lock:
+            self._uploading.discard(gid)
+
+    def _on_link_drop_upload_complete(self, gid, staged_path, manifest_obj, sha256, size, entry_id):
+        try:
+            man = mf.Manifest(manifest_obj)
+            source_url = urls.local_url(man.id)
+        except (mf.Refused, urls.BadURL) as e:
+            unlink(staged_path)
+            with self.sup.lock:
+                self._uploading.discard(gid)
+            return {"ok": False, "status": 400, "error": "invalid_cart", "detail": e.detail}
+        with self.sup.lock:
+            self._uploading.discard(gid)
+            if self.closing:
+                unlink(staged_path)
+                return {"ok": False, "status": 503, "error": "server_stopping",
+                        "detail": "Console is shutting down."}
+            if gid in self.dls:
+                unlink(staged_path)
+                return {"ok": False, "status": 409, "error": "busy",
+                        "detail": "This game is already installing."}
+            updating, err = self._check_upload_target(gid, man, manifest_obj)
+            if err is not None:
+                unlink(staged_path)
+                return err
+            rec = self.games.get(gid)
+            meta = validate.page_meta(manifest_obj, source_url)
+            if updating:
+                if (rec.get("sha256") == sha256.lower()
+                        and rec.get("manifest_sha256") == mf.manifest_sha256(manifest_obj)):
+                    unlink(staged_path)
+                    return {"ok": True, "id": gid, "name": rec.get("name") or meta["name"],
+                            "duplicate": True, "updating": False, "status": "Already installed"}
+                dl = Download(gid, updating=True, local_cart=staged_path, local_sha256=sha256,
+                              upload_entry_id=entry_id)
+                dl.got = dl.total = size
+                dl.state = "verifying"
+                self.dls[gid] = dl
+                rec["update"] = {"state": "downloading", "phase": "download", "error": None}
+                self.write(rec)
+                self.event(dl, "verifying")
+                self.changed(gid)
+                self.notify_parent(rec.get("parent"))
+                self.writer.after(lambda: self.spawn(dl))
+                return {"ok": True, "id": gid, "name": rec.get("name") or meta["name"],
+                        "duplicate": False, "updating": True, "status": "Installing update..."}
+            os.makedirs(self.dir(gid), exist_ok=True)
+            self.writer.dirty(self.root)
+            if rec is None:
+                rec = self.new_record(source_url, source_url, gid)
+                self.games[gid] = rec
+            self.apply_meta(rec, meta)
+            rec.update(state="downloading", size=size, error=None, unplayable=None, partial=None,
+                       kind=man.kind, manifest_id=man.id,
+                       addon_for=man.addon_for if man.is_addon else None)
+            dl = Download(gid, updating=False, local_cart=staged_path, local_sha256=sha256,
+                          upload_entry_id=entry_id)
+            dl.got = dl.total = size
+            dl.state = "verifying"
+            self.dls[gid] = dl
+            self.write(rec)
+            self.sup.events.write("game_added", id=gid, url=source_url)
+            self.event(dl, "verifying")
+            self.changed(gid)
+            self.notify_parent(rec.get("parent"))
+            self.writer.after(lambda: self.spawn(dl))
+            return {"ok": True, "id": gid, "name": rec.get("name") or meta["name"],
+                    "duplicate": False, "updating": False, "status": "Installing..."}
+
+    def _notify_upload_entry(self, entry_id, *, title=None, status=None, tone=None):
+        if entry_id is None:
+            return
+        with self._link_drop_lock:
+            srv = self._link_drop_server
+        if srv is not None and srv.active:
+            srv.update_link(entry_id, title=title, status=status, tone=tone, final=True)
+
     def _release_sup_lock_all(self):
         """Release self.sup.lock if owned by the current thread (RLock), returning count."""
         lock = getattr(self.sup, "lock", None)
@@ -1291,6 +1468,12 @@ class Library:
             bind_host="0.0.0.0",
             on_link=self._on_link_drop_submit,
             on_change=self._on_link_drop_change,
+            staging_dir=self.downloads,
+            max_upload_bytes=self.sup.caps.get("cart_bytes", validate.CAPS["cart_bytes"]),
+            reserve_bytes=self.sup.args.download_reserve,
+            on_upload_preflight=self._on_link_drop_upload_preflight,
+            on_upload_complete=self._on_link_drop_upload_complete,
+            on_upload_abort=self._on_link_drop_upload_abort,
         )
         try:
             st = srv.start()
@@ -1415,7 +1598,7 @@ class Library:
         rec = self.games.get(gid)
         if rec is None or rec["state"] != "installed":
             return
-        if self.dl and self.dl.gid == gid:
+        if gid in self.dls:
             return
 
         prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
@@ -1484,14 +1667,14 @@ class Library:
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
             return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be downloaded directly."}
-        if self.dl:
-            if self.dl.gid == gid:
-                return {"ok": True, "already": True}
-            return {"ok": False, "error": "busy", "busy": self.dl.gid}
+        if gid in self.dls:
+            return {"ok": True, "already": True}
+        if gid in self._uploading:
+            return {"ok": False, "error": "busy", "busy": gid}
         if rec["state"] == "installed" or self.installed_info(gid) is not None:
             return {"ok": False, "error": "already_installed"}
         dl = Download(gid)
-        self.dl = dl
+        self.dls[gid] = dl
         rec.update(state="downloading", error=None, unplayable=None)
         self.write(rec)
         self.event(dl, "connecting")
@@ -1507,13 +1690,13 @@ class Library:
             return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be updated directly."}
         if rec["state"] != "installed" or self.installed_info(gid) is None:
             return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
-        if self.dl:
-            if self.dl.gid == gid:
-                return {"ok": True, "already": True}
-            return {"ok": False, "error": "busy", "busy": self.dl.gid}
+        if gid in self.dls:
+            return {"ok": True, "already": True}
+        if gid in self._uploading:
+            return {"ok": False, "error": "busy", "busy": gid}
         self.cancel_update_check(gid)
         dl = Download(gid, updating=True)
-        self.dl = dl
+        self.dls[gid] = dl
         prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
         rec["update"] = {**prev, "state": "downloading", "phase": "download", "error": None}
         self.write(rec)
@@ -1527,7 +1710,9 @@ class Library:
         """On the writer's thread, everything queued before the download
         now durable."""
         with self.sup.lock:
-            if self.dl is not dl or self.closing:
+            if self.dls.get(dl.gid) is not dl or self.closing:
+                if dl.local_cart:
+                    unlink(dl.local_cart)
                 return  # cancelled or removed meanwhile, or shutting down
             gid = dl.gid
             a = self.sup.args
@@ -1537,6 +1722,10 @@ class Library:
                    "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
                    "--caps", json.dumps(self.sup.caps, sort_keys=True)]
             cmd += ["--front-flag", self.front_flag()]
+            if dl.local_cart:
+                cmd += ["--local-cart", dl.local_cart]
+                if dl.local_sha256:
+                    cmd += ["--local-sha256", dl.local_sha256]
             try:
                 ctx = self.context_path(gid)
                 with open(ctx, "w") as f:
@@ -1578,7 +1767,8 @@ class Library:
                     )
             except OSError as e:
                 dl.final = {"state": "interrupted", "error": {
-                    "kind": "interrupted", "retryable": True, "detail": f"the download couldn't start: {e}"}}
+                    "kind": "interrupted", "retryable": not bool(dl.local_cart),
+                    "detail": f"the {'upload' if dl.local_cart else 'download'} couldn't start: {e}"}}
                 self.on_exit(dl, None)
                 return
             dl.unit = unit
@@ -1588,9 +1778,14 @@ class Library:
 
     def write_pidfile(self):
         try:
-            if self.dl and self.dl.proc:
+            lines = [
+                f"{dl.proc.pid} {dl.unit or ''}\n"
+                for dl in self.dls.values()
+                if dl.proc is not None
+            ]
+            if lines:
                 with open(self.pidfile(), "w") as f:
-                    f.write(f"{self.dl.proc.pid} {self.dl.unit or ''}\n")
+                    f.writelines(lines)
             else:
                 unlink(self.pidfile())
         except OSError:
@@ -1625,8 +1820,8 @@ class Library:
     def drop_download(self, gid):
         """Kill this game's download outright, and forget it: its outcome
         no longer matters, the game is being removed."""
-        dl = self.dl
-        if not dl or dl.gid != gid:
+        dl = self.dls.get(gid)
+        if not dl:
             return
         dl.dropped = True
         if dl.proc:
@@ -1635,11 +1830,15 @@ class Library:
                 dl.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
-        self.dl = None
+        if self.dls.get(gid) is dl:
+            del self.dls[gid]
+        if dl.local_cart:
+            unlink(dl.local_cart)
         self.write_pidfile()
         unlink(self.context_path(gid))
         self.sup.events.write("download_dropped", id=gid)
         self.event(dl, "cancelled")
+        self._notify_upload_entry(dl.upload_entry_id, status="Cancelled", tone="bad")
 
     def event(self, dl, state, error=None, progress=False):
         """progress: the same state as the last event, further on."""
@@ -1713,10 +1912,12 @@ class Library:
             self.event(dl, state, progress=not changed)
 
     def on_exit(self, dl, rc):
-        if self.dl is dl:
-            self.dl = None
+        if self.dls.get(dl.gid) is dl:
+            del self.dls[dl.gid]
             self.write_pidfile()
         unlink(self.context_path(dl.gid))
+        if dl.local_cart:
+            unlink(dl.local_cart)
         rec = self.games.get(dl.gid)
         if dl.dropped or rec is None:
             return
@@ -1730,8 +1931,9 @@ class Library:
                 msg = {"state": "cancelled"}
             else:
                 msg = {"state": "interrupted", "error": {
-                    "kind": "interrupted", "retryable": True,
-                    "detail": f"the download stopped unexpectedly (exit {rc})"}}
+                    "kind": "interrupted", "retryable": not bool(dl.local_cart),
+                    "detail": (f"the upload stopped unexpectedly (exit {rc})"
+                               if dl.local_cart else f"the download stopped unexpectedly (exit {rc})")}}
         state = msg["state"]
         err = msg.get("error")
         dl.state = state
@@ -1769,39 +1971,48 @@ class Library:
                     self.sup.failures.pop(dl.gid, None)
                     self.drop_cache(dl.gid)
             elif state == "up_to_date":
-                if "manifest_sha256" in msg:
-                    for key in ("etag", "weak_etag", "last_modified", "final_url"):
-                        rec[key] = msg.get(key)
-                new_rel = msg.get("release")
-                old_rel = rec.get("release")
-                if new_rel is not None and (old_rel is None or new_rel >= old_rel):
-                    rec["release"] = new_rel
-                rec.update(
-                    state="installed",
-                    update={"state": "up_to_date", "checked_at": time.time(), "error": None, "partial": None},
-                )
-            elif state == "cancelled":
-                p = self.partial(dl.gid)
-                prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
-                if p:
-                    rec["update"] = {**prev, "state": "paused", "phase": "download", "error": None, "partial": p}
-                elif has_update_offer(prev):
-                    rec["update"] = {**prev, "state": "available", "phase": "download", "error": None, "partial": None}
+                if dl.local_cart:
+                    rec.update(state="installed", update=None)
                 else:
+                    if "manifest_sha256" in msg:
+                        for key in ("etag", "weak_etag", "last_modified", "final_url"):
+                            rec[key] = msg.get(key)
+                    new_rel = msg.get("release")
+                    old_rel = rec.get("release")
+                    if new_rel is not None and (old_rel is None or new_rel >= old_rel):
+                        rec["release"] = new_rel
+                    rec.update(
+                        state="installed",
+                        update={"state": "up_to_date", "checked_at": time.time(), "error": None, "partial": None},
+                    )
+            elif state == "cancelled":
+                if dl.local_cart:
                     rec["update"] = None
+                else:
+                    p = self.partial(dl.gid)
+                    prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
+                    if p:
+                        rec["update"] = {**prev, "state": "paused", "phase": "download", "error": None, "partial": p}
+                    elif has_update_offer(prev):
+                        rec["update"] = {**prev, "state": "available", "phase": "download", "error": None, "partial": None}
+                    else:
+                        rec["update"] = None
                 rec["state"] = "installed"
             else:
-                p = self.partial(dl.gid)
-                prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
                 rec["state"] = "installed"
-                rec["update"] = {
-                    **prev,
-                    "state": "failed",
-                    "phase": "download",
-                    "error": err,
-                    "partial": p,
-                    "checked_at": time.time(),
-                }
+                if dl.local_cart:
+                    rec["update"] = None
+                else:
+                    p = self.partial(dl.gid)
+                    prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
+                    rec["update"] = {
+                        **prev,
+                        "state": "failed",
+                        "phase": "download",
+                        "error": err,
+                        "partial": p,
+                        "checked_at": time.time(),
+                    }
         elif state == "installed" and inst is not None:
             self.apply_validation(rec, msg.get("validation") or {})
             if record_kind(rec) == "addon" and not rec.get("parent"):
@@ -1837,7 +2048,8 @@ class Library:
             # (a shutdown stops its scope too): what it got stays, and
             # Resume picks it up. Discard download (cmd_discard_download)
             # is what gives the space back, after a question.
-            rec.update(state="not_installed", error=None, partial=self.partial(dl.gid))
+            rec.update(state="not_installed", error=None,
+                       partial=None if dl.local_cart else self.partial(dl.gid))
         elif err and err.get("kind") == "invalid_cart":
             if msg.get("validation"):
                 self.apply_validation(rec, msg["validation"])
@@ -1846,13 +2058,28 @@ class Library:
         elif err and err.get("kind") == "offline":
             rec.update(state="not_installed", error=err, partial=self.partial(dl.gid))
         else:
-            rec.update(state="failed", error=err, partial=self.partial(dl.gid))
+            rec.update(state="failed", error=err,
+                       partial=None if dl.local_cart else self.partial(dl.gid))
         before_parent = rec.get("parent")
         if not dl.updating and rec["state"] == "installed":
-            # Its game may have gone while it downloaded.
+            # Its game may have gone while it downloaded, or another add-on with
+            # the same manifest id may have finished attaching concurrently.
             problem = self.attach_problem(rec)
+            err_kind = "addon_needs_game"
+            if not problem and record_kind(rec) == "addon" and rec.get("parent") and rec.get("manifest_id"):
+                for other in self.addons_of(rec["parent"]):
+                    if (other["id"] != rec["id"] and other["state"] == "installed"
+                            and other.get("manifest_id") == rec["manifest_id"]):
+                        parent_rec = self.games.get(rec["parent"]) or {}
+                        label = parent_rec.get("name") or rec["parent"]
+                        problem = f"{label} already has an add-on with id {rec['manifest_id']}"
+                        err_kind = "addon_id_taken"
+                        break
             if problem:
                 self.detach(rec, problem)
+                rec["error"]["kind"] = err_kind
+                if err_kind == "addon_id_taken" or dl.local_cart:
+                    rec["error"]["retryable"] = False
                 state, err = "failed", rec["error"]
                 dl.state = state
         self.write(rec)
@@ -1860,6 +2087,22 @@ class Library:
         self.changed(dl.gid)
         for p in {before_parent, rec.get("parent")} - {None}:
             self.notify_parent(p)
+        if dl.upload_entry_id is not None:
+            title = rec.get("name") or dl.gid
+            if state == "installed":
+                status = "Updated" if dl.updating else "Installed"
+                tone = "ok"
+            elif state == "up_to_date":
+                status = "Already installed"
+                tone = "ok"
+            elif state == "cancelled":
+                status = "Cancelled"
+                tone = "bad"
+            else:
+                detail = (err or {}).get("detail") if isinstance(err, dict) else None
+                status = detail or "Install failed"
+                tone = "bad"
+            self._notify_upload_entry(dl.upload_entry_id, title=title, status=status, tone=tone)
 
     def _sidecar_updating(self, gid):
         try:
@@ -2215,7 +2458,11 @@ class Library:
                 if not isinstance(rec, dict) or rec.get("id") != name or rec.get("state") not in GAME_STATES:
                     raise ValueError("not a record for this directory")
                 url = rec.get("normalized_url")
-                if not isinstance(url, str) or urls.game_id(urls.manifest_url(urls.normalize(url))) != name:
+                if not isinstance(url, str):
+                    raise ValueError("its URL isn't this game's")
+                expected_id = (urls.game_id(url) if urls.is_local_url(url)
+                               else urls.game_id(urls.manifest_url(urls.normalize(url))))
+                if expected_id != name:
                     raise ValueError("its URL isn't this game's")
             except (OSError, ValueError, RecursionError) as e:
                 # No record: the add was cut off before game.json landed
@@ -2322,10 +2569,16 @@ class Library:
 
     def reconcile_one(self, rec, notes):
         gid = rec["id"]
+        is_local = urls.is_local_url(rec.get("normalized_url"))
         if rec["state"] == "downloading":
-            rec.update(state="failed", partial=self.partial(gid), error={
-                "kind": "interrupted", "retryable": True,
-                "detail": "the download stopped when the console restarted"})
+            if is_local:
+                rec.update(state="failed", partial=None, error={
+                    "kind": "interrupted", "retryable": False,
+                    "detail": "the upload stopped when the console restarted"})
+            else:
+                rec.update(state="failed", partial=self.partial(gid), error={
+                    "kind": "interrupted", "retryable": True,
+                    "detail": "the download stopped when the console restarted"})
             notes.append(("download_interrupted", gid))
         if self.clear_half_install(gid):
             notes.append(("half_install_removed", gid))
@@ -2344,17 +2597,20 @@ class Library:
                 if refusal is None:
                     upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
                     if upd and upd.get("state") == "downloading":
-                        rec["update"] = {
-                            **upd,
-                            "state": "failed",
-                            "phase": "download",
-                            "partial": self.partial(gid),
-                            "error": {
-                                "kind": "interrupted",
-                                "retryable": True,
-                                "detail": "the update stopped when the console restarted",
-                            },
-                        }
+                        if is_local:
+                            rec["update"] = None
+                        else:
+                            rec["update"] = {
+                                **upd,
+                                "state": "failed",
+                                "phase": "download",
+                                "partial": self.partial(gid),
+                                "error": {
+                                    "kind": "interrupted",
+                                    "retryable": True,
+                                    "detail": "the update stopped when the console restarted",
+                                },
+                            }
                         notes.append(("update_interrupted", gid))
                     elif upd and upd.get("state") == "checking":
                         if has_update_offer(upd):

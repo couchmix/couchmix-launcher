@@ -21,6 +21,10 @@ how to get it onto the TV while you work on it.
      edit the listing separately, also host `game.cmx.json` and its cover. On the TV: **Add a game** — scan the QR code on your
      phone (same Wi-Fi) to paste a link to `.cmx.json` or `.cmx`, or choose
      **Type a game link** to enter it with the on-screen keyboard.
+   - **Wi-Fi upload.** On the TV: **Add a game** — scan the QR code or open the
+     local address in any browser on the same Wi-Fi, then choose or drop a
+     `.cmx` file to upload it straight to the console. Re-uploading a `.cmx`
+     with the same `id` updates it in place and keeps its saves.
    - **Developer mode**, on from the console's first boot. On your
      computer, on the same network, run `couchmix find` and `couchmix pair`
      (choose Allow on the TV), then `couchmix push game.cmx --launch`. From
@@ -102,8 +106,10 @@ payload files are visible under `/app`.
   you own, reversed (`com.example.blocks`), or a name that's yours
   (`alice.blocks`). `couchmix new` writes `local.<directory>`: give the
   game its real one before you publish it (`couchmix new --id`, or edit
-  the manifest). The console still keeps each game by its link, so two
-  links to carts with one id are two games.
+  the manifest). For links, the console keeps each game by its link, so two
+  links to carts with one id are two games. Cartridges uploaded directly over
+  Wi-Fi are keyed by their `id`, so re-uploading updates the same game and
+  keeps its saves.
 - The program must be an **ELF64 aarch64 executable, dynamically linked**
   with `/lib/ld-linux-aarch64.so.1` as its interpreter. Static binaries
   are refused, because the console sees a game's frames through the

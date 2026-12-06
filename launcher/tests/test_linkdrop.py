@@ -137,6 +137,65 @@ class LinkDropLauncherTests(unittest.TestCase):
         self.assertEqual(sup.last("link_drop_start"), {"cmd": "link_drop_start"})
         self.assertTrue(c.kb_view()["starting"])
 
+    def test_upload_status_transitions_refresh_library_without_progress_spam(self):
+        c, sup = make_console()
+        c.open_add()
+        url = "http://192.168.1.50:43210/tok123"
+        c.on_sup({"reply_to": "link_drop_start", "ok": True, "active": True, "url": url, "links": []})
+
+        def lib_count():
+            return sum(1 for m in sup.sent if m.get("cmd") == "library")
+
+        # Initial upload entry triggers one refresh.
+        before = lib_count()
+        c.on_sup({
+            "event": "link_drop", "active": True, "url": url,
+            "links": [{"entry_id": 1, "id": "g1", "url": "game.cmx", "title": "Game",
+                       "status": "Uploading 20%", "tone": "ok"}],
+        })
+        self.assertEqual(lib_count(), before + 1)
+
+        # Progress ticks do not spam library refresh.
+        c.on_sup({
+            "event": "link_drop", "active": True, "url": url,
+            "links": [{"entry_id": 1, "id": "g1", "url": "game.cmx", "title": "Game",
+                       "status": "Uploading 75%", "tone": "ok"}],
+        })
+        self.assertEqual(lib_count(), before + 1)
+
+        # Transition to Installed refreshes library.
+        c.on_sup({
+            "event": "link_drop", "active": True, "url": url,
+            "links": [{"entry_id": 1, "id": "g1", "url": "game.cmx", "title": "Game",
+                       "status": "Installed", "tone": "ok"}],
+        })
+        self.assertEqual(lib_count(), before + 2)
+
+    def test_local_game_info_source_and_multi_download_power_dialog(self):
+        c, _ = make_console()
+        rec = {
+            "id": "g_local", "name": "Blocks", "state": "installed",
+            "url": "local:com.example.blocks", "normalized_url": "local:com.example.blocks",
+            "version": "1.0", "players": 2, "size": 4096, "kind": "game", "addons": [],
+        }
+        c.on_sup({"reply_to": "library", "ok": True, "games": [rec]})
+        c.screen = "game"
+        c.page = "g_local"
+        c.page_rec = rec
+        pv = c.page_view()
+        facts = {f["label"]: f["value"] for f in pv["facts"]}
+        self.assertEqual(facts.get("Source"), "Uploaded over Wi-Fi")
+        self.assertNotIn("Address", facts)
+
+        # Two concurrent active downloads in power confirm dialog
+        c.downloads = {
+            "a": {"id": "a", "state": "downloading"},
+            "b": {"id": "b", "state": "verifying"},
+        }
+        c.power_ask = "poweroff"
+        dlg = c.system_dialog()
+        self.assertIn("2 downloads stop", dlg["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

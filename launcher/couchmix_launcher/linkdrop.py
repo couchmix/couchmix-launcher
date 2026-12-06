@@ -73,7 +73,12 @@ class LinkDropScreen:
 
     def _apply_linkdrop_payload(self, msg):
         st = self.linkdrop_state
-        prev_count = len(st.get("links") or [])
+        prev_links = st.get("links") or []
+        prev_count = len(prev_links)
+        prev_statuses = [
+            (item.get("entry_id"), item.get("id"), item.get("status"), item.get("tone"))
+            for item in prev_links
+        ]
         if "active" in msg:
             st["active"] = bool(msg.get("active"))
         if isinstance(msg.get("url"), str):
@@ -88,8 +93,21 @@ class LinkDropScreen:
             st["error"] = ""
         btns = self.linkdrop_buttons()
         self.linkdrop_btn = max(0, min(self.linkdrop_btn, len(btns) - 1))
-        if len(st.get("links") or []) > prev_count:
+        cur_links = st.get("links") or []
+        cur_statuses = [
+            (item.get("entry_id"), item.get("id"), item.get("status"), item.get("tone"))
+            for item in cur_links
+        ]
+        if len(cur_links) > prev_count:
             self.refresh_library()
+        elif cur_statuses != prev_statuses:
+            changed_non_progress = any(
+                not str(cur[2] or "").startswith("Uploading ")
+                for cur, old in zip(cur_statuses, prev_statuses)
+                if cur != old
+            )
+            if changed_non_progress:
+                self.refresh_library()
 
     def linkdrop_view(self):
         st = self.linkdrop_state

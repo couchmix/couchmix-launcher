@@ -366,7 +366,12 @@ def remove_words(rec, parent_name=None):
     if is_addon(rec):
         title, body, yes = REMOVE_ADDON
         game = rec.get("parent_name") or parent_name
-        if not (isinstance(game, str) and game.strip()):
+        if is_local(rec):
+            if isinstance(game, str) and game.strip():
+                body = "It's taken out of {game}. You can upload it again anytime."
+            else:
+                body = "You can upload it again anytime."
+        elif not (isinstance(game, str) and game.strip()):
             body = "You can add it again from its link."
         return title.format(name=name), body.format(game=game), yes
     title, body, yes = CONFIRM["remove"]
@@ -522,6 +527,17 @@ def update_resumable(rec):
         and p["got"] > 0
 
 
+def is_local(rec):
+    """True when the game or add-on was uploaded locally over Wi-Fi (local:<id>)."""
+    if not isinstance(rec, dict):
+        return False
+    for k in ("normalized_url", "url"):
+        u = rec.get(k)
+        if isinstance(u, str) and u.strip():
+            return u.strip().lower().startswith("local:")
+    return False
+
+
 def is_updatable(rec):
     if not isinstance(rec, dict):
         return True
@@ -654,6 +670,12 @@ def status(rec, dl=None):
         return "dim", "Download paused", f"{saved} of {total} saved" if total else f"{saved} saved", None
     if dl and dl.get("state") == "cancelled":
         return "dim", "Download paused", None, None
+    if is_local(rec):
+        if is_addon(rec):
+            return "dim", "Not installed. Upload its .cmx file to add it to its game.", None, None
+        if has_save(rec):
+            return "dim", "Not installed. Its save data is kept for when you upload it again.", None, None
+        return "dim", "Not installed. Upload its .cmx file to play.", None, None
     if is_addon(rec):
         return "dim", "Not installed. Download it to add it to its game.", None, None
     if has_save(rec):
@@ -708,16 +730,18 @@ def actions(rec, dl=None):
     elif st == "downloading":
         out.append(("Pause update" if is_updating(dl) else "Pause download", "cancel_download"))
     elif st == "failed":
-        e = error_of(rec, dl) or {}
-        out.append(("Resume download" if e.get("kind") == "interrupted" else "Retry", "download"))
+        if is_updatable(rec):
+            e = error_of(rec, dl) or {}
+            out.append(("Resume download" if e.get("kind") == "interrupted" else "Retry", "download"))
     elif st == "not_installed":
-        e = error_of(rec, dl)
-        if e and e.get("kind"):
-            out.append(("Retry", "download"))
-        elif resumable(rec):
-            out.append(("Resume download", "download"))
-        else:
-            out.append(("Download", "download"))
+        if is_updatable(rec):
+            e = error_of(rec, dl)
+            if e and e.get("kind"):
+                out.append(("Retry", "download"))
+            elif resumable(rec):
+                out.append(("Resume download", "download"))
+            else:
+                out.append(("Download", "download"))
     if st in ("failed", "not_installed") and resumable(rec):
         out.append(("Discard download", "discard_download"))
     out.append(("Delete", "remove"))

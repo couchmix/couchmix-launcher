@@ -283,7 +283,7 @@ class StoreCase(unittest.TestCase):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self.sup.lock:
-                if self.lib.dl is None:
+                if not self.lib.dls:
                     return True
             time.sleep(0.02)
         return False
@@ -381,9 +381,11 @@ class WriterTest(StoreCase):
         self.assertEqual(self.cmd("game", id=a)[0]["game"]["save"]["state"], "cleared")
         self.assertIsNone(self.on_disk(b))
         self.assertEqual(self.on_disk(a)["played"], {})  # the old version, whole
-        self.assertIsNone(self.lib.dl.proc)
-        busy = self.cmd("download", id=a)[0]
-        self.assertEqual((busy["ok"], busy["error"], busy["busy"]), (False, "busy", b))
+        self.assertIsNone(self.lib.dls[b].proc)
+        dup_dl = self.cmd("download", id=b)[0]
+        self.assertEqual((dup_dl["ok"], dup_dl.get("already")), (True, True))
+        already = self.cmd("download", id=a)[0]
+        self.assertEqual((already["ok"], already["error"]), (False, "already_installed"))
 
         self.assertTrue(self.lib.writer.flush(30))
         self.assertGreaterEqual(time.monotonic() - t0, STALL - 0.5, "the stall didn't happen")
@@ -492,7 +494,7 @@ class WriterTest(StoreCase):
         self.assertTrue(r["ok"])
         self.assertLess(dt, 0.25)
         with self.sup.lock:
-            self.assertIsNone(self.lib.dl)
+            self.assertEqual(self.lib.dls, {})
             self.assertEqual(self.lib.games[b]["state"], "not_installed")
         self.assertEqual([m["state"] for m in self.sup.sent if m.get("event") == "download"],
                          ["connecting", "cancelled"])
@@ -569,8 +571,9 @@ class KeptDownloads(StoreCase):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             with self.sup.lock:
-                if self.lib.dl and self.lib.dl.state == "downloading":
-                    return gid, self.lib.dl
+                dl = self.lib.dls.get(gid)
+                if dl and dl.state == "downloading":
+                    return gid, dl
             time.sleep(0.02)
         self.fail("the worker didn't start")
 
@@ -883,7 +886,8 @@ class Addons(StoreCase):
     def run_download(self, gid, lines, final, updating=False):
         """A worker's lines and outcome, as read_worker hands them on."""
         with self.sup.lock:
-            dl = self.lib.dl = store.Download(gid, updating=updating)
+            dl = store.Download(gid, updating=updating)
+            self.lib.dls[gid] = dl
             for m in lines:
                 self.lib.on_line(dl, m)
             dl.final = final
@@ -1021,12 +1025,12 @@ class Addons(StoreCase):
         other = self.game("other", state="installed", cart=True)
         with self.sup.lock:
             self.lib.games[other]["manifest_id"] = "com.example.other"
-            self.lib.dl = store.Download(gid)
+            self.lib.dls[gid] = store.Download(gid)
             self.assertIsNone(self.lib.busy_addon(self.base), "its kind isn't known yet")
             self.lib.games[gid].update(kind="addon", addon_for=DEFAULT_MANIFEST["id"])
             self.assertEqual(self.lib.busy_addon(self.base)["id"], gid)
             self.assertIsNone(self.lib.busy_addon(other))
-            self.lib.dl = None
+            self.lib.dls.pop(gid, None)
 
     def test_a_game_from_before_ids_is_one_to_pin_to(self):
         """In the worker's context with no id, so a pin to it can say an
@@ -1052,11 +1056,11 @@ class Addons(StoreCase):
         a2 = self.installed_addon("a2", manifest={**ADDON_MANIFEST, "id": "com.example.spring"})
         other = self.game("other", state="installed", cart=True)
         with self.sup.lock:
-            self.lib.dl = store.Download(a2)  # its update under way
+            self.lib.dls[a2] = store.Download(a2)  # its update under way
         r, _ = self.cmd("remove", id=self.base)
         self.assertEqual((r["ok"], sorted(r["addons_removed"])), (True, sorted([a1, a2])))
         self.assertEqual(set(self.lib.games), {other})
-        self.assertIsNone(self.lib.dl)
+        self.assertEqual(self.lib.dls, {})
         self.assertTrue(self.lib.writer.flush(10))
         self.assertEqual(sorted(n for n in os.listdir(self.lib.root) if not n.startswith(".")), [other])
         removed = {e["id"]: e["parent"] for e in self.sup.events.kinds("removed")}
@@ -1089,10 +1093,10 @@ class Addons(StoreCase):
         """The game's directory went and the console with it before its
         add-ons': they go at the start; and an installed add-on whose
         game isn't there to attach to is detached."""
-        gone = self.installed_addon("gone")
-        kept = self.installed_addon("kept")
+        gone = self.installed_addon("gone", manifest={**ADDON_MANIFEST, "id": "com.example.gone"})
+        kept = self.installed_addon("kept", manifest={**ADDON_MANIFEST, "id": "com.example.kept"})
         other = self.game("other", state="installed", cart=True)
-        stray = self.installed_addon("stray")
+        stray = self.installed_addon("stray", manifest={**ADDON_MANIFEST, "id": "com.example.stray"})
         with self.sup.lock:
             self.lib.games[stray]["parent"] = None
             self.lib.write(self.lib.games[stray])
@@ -1545,6 +1549,190 @@ class Updates(StoreCase):
 
         stopped = self.cmd("link_drop_stop")[0]
         self.assertTrue(stopped["ok"] and not stopped["active"], stopped)
+
+    def test_link_drop_upload_end_to_end_replace_rollback_addon_and_saves(self):
+        import urllib.error
+        import urllib.request
+
+        # Use the real fetch.py worker so staged uploads are genuinely validated & unpacked.
+        self.sup.args.fetch_python = sys.executable
+
+        r = self.cmd("link_drop_start")[0]
+        self.assertTrue(r["ok"] and r["active"], r)
+        self.addCleanup(lambda: self.cmd("link_drop_stop"))
+        upload_url = f"http://127.0.0.1:{r['port']}/{r['url'].rsplit('/', 1)[-1]}/upload"
+
+        def upload(blob, name="game.cmx"):
+            req = urllib.request.Request(
+                upload_url,
+                data=blob,
+                headers={"Content-Type": "application/octet-stream", "X-Couchmix-Filename": name},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                body = json.loads(e.read().decode("utf-8"))
+                e.close()
+                return e.code, body
+
+        # 1. Fresh upload with embedded cover.png
+        mid = "com.example.lan-drop"
+        v1 = globals()["cart"](
+            manifest={**DEFAULT_MANIFEST, "id": mid, "name": "Lan Drop", "version": "1.0", "release": 1},
+            cover=PNG,
+            files=[("assets/v.txt", b"v1")],
+        )
+        code, res = upload(v1, "lan-drop.cmx")
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["ok"])
+        gid = res["id"]
+        self.assertEqual(gid, urls.game_id(f"local:{mid}"))
+        self.assertTrue(self.wait_download_end())
+        self.assertTrue(self.lib.writer.flush(10))
+
+        game = self.cmd("game", id=gid)[0]["game"]
+        self.assertEqual(game["state"], "installed")
+        self.assertEqual(game["normalized_url"], f"local:{mid}")
+        self.assertEqual(game["release"], 1)
+        self.assertTrue(game["cover_file"] and os.path.isfile(game["cover_file"]))
+        # Local uploads cannot be checked for updates via HTTP.
+        chk = self.cmd("check_update", id=gid)[0]
+        self.assertEqual((chk["ok"], chk["error"]), (False, "not_downloadable"))
+
+        # Create a save file + shader cache to verify saves survive updates while cache clears.
+        save_dir = self.lib.save_dir(gid)
+        os.makedirs(save_dir, exist_ok=True)
+        save_file = os.path.join(save_dir, "slot1.sav")
+        with open(save_file, "wb") as f:
+            f.write(b"important-save")
+        os.makedirs(self.lib.cache_dir(gid), exist_ok=True)
+        with open(os.path.join(self.lib.cache_dir(gid), "shader.bin"), "wb") as f:
+            f.write(b"old-cache")
+
+        # 2. Re-uploading identical bytes short-circuits as duplicate / Already installed.
+        code_dup, res_dup = upload(v1, "lan-drop.cmx")
+        self.assertEqual(code_dup, 200, res_dup)
+        self.assertTrue(res_dup["ok"] and res_dup["duplicate"])
+        self.assertEqual(res_dup["status"], "Already installed")
+
+        # 3. Same release (1) with different bytes replaces in place and keeps /save.
+        hotfix = globals()["cart"](
+            manifest={**DEFAULT_MANIFEST, "id": mid, "name": "Lan Drop", "version": "1.0.1", "release": 1},
+            files=[("assets/v.txt", b"hotfix")],
+        )
+        code_hot, res_hot = upload(hotfix, "lan-drop-hotfix.cmx")
+        self.assertEqual(code_hot, 200, res_hot)
+        self.assertTrue(res_hot["ok"] and res_hot["updating"])
+        self.assertTrue(self.wait_download_end())
+        self.assertTrue(self.lib.writer.flush(10))
+        with open(os.path.join(self.lib.cart(gid), "assets", "v.txt"), "rb") as f:
+            self.assertEqual(f.read(), b"hotfix")
+        with open(save_file, "rb") as f:
+            self.assertEqual(f.read(), b"important-save")
+        self.assertFalse(os.path.exists(self.lib.cache_dir(gid)), "shader cache cleared on replace")
+
+        # 4. Higher release (2) updates cleanly.
+        v2 = globals()["cart"](
+            manifest={**DEFAULT_MANIFEST, "id": mid, "name": "Lan Drop", "version": "2.0", "release": 2},
+            files=[("assets/v.txt", b"v2")],
+        )
+        code_v2, res_v2 = upload(v2, "lan-drop-v2.cmx")
+        self.assertEqual(code_v2, 200, res_v2)
+        self.assertTrue(self.wait_download_end())
+        self.assertEqual(self.cmd("game", id=gid)[0]["game"]["release"], 2)
+
+        # 5. Explicit lower release (1 < 2) rejected with 409 rollback at pre-flight!
+        code_old, res_old = upload(v1, "lan-drop-old.cmx")
+        self.assertEqual(code_old, 409, res_old)
+        self.assertEqual(res_old["error"], "rollback")
+        with open(os.path.join(self.lib.cart(gid), "assets", "v.txt"), "rb") as f:
+            self.assertEqual(f.read(), b"v2")
+
+        # 6. Running game cannot be replaced (409 running).
+        with mock.patch.object(self.sup, "running_game_id", return_value=gid):
+            v3 = globals()["cart"](
+                manifest={**DEFAULT_MANIFEST, "id": mid, "name": "Lan Drop", "release": 3},
+                files=[("assets/v.txt", b"v3")],
+            )
+            code_run, res_run = upload(v3, "lan-drop-v3.cmx")
+            self.assertEqual(code_run, 409, res_run)
+            self.assertEqual(res_run["error"], "running")
+
+        # 7. Add-on for missing game fails fast (400 addon_needs_game); add-on for installed game attaches!
+        missing_addon = globals()["cart"](
+            program=False,
+            manifest={**ADDON_MANIFEST, "id": "com.example.missing-dlc", "addon": {"for": "com.example.nobody"}},
+            files=[("levels/1.dat", b"1")],
+        )
+        code_miss, res_miss = upload(missing_addon, "missing-dlc.cmx")
+        self.assertEqual(code_miss, 400, res_miss)
+        self.assertEqual(res_miss["error"], "addon_needs_game")
+
+        valid_addon = globals()["cart"](
+            program=False,
+            manifest={**ADDON_MANIFEST, "id": "com.example.lan-dlc", "name": "LAN DLC", "addon": {"for": mid}},
+            files=[("levels/1.dat", b"dlc")],
+        )
+        code_ad, res_ad = upload(valid_addon, "lan-dlc.cmx")
+        self.assertEqual(code_ad, 200, res_ad)
+        self.assertTrue(self.wait_download_end())
+        self.assertTrue(self.lib.writer.flush(10))
+        parent_game = self.cmd("game", id=gid)[0]["game"]
+        self.assertEqual([a["manifest_id"] for a in parent_game["addons"]], ["com.example.lan-dlc"])
+        # No leftover staged upload files in downloads/.
+        self.assertEqual(os.listdir(self.lib.downloads), [])
+
+    def test_reconcile_local_records_and_orphaned_upload_staging(self):
+        # 1. Installed local game whose update was interrupted by restart -> stays installed, update cleared.
+        mid_ok = "com.example.local-ok"
+        url_ok = urls.local_url(mid_ok)
+        gid_ok = urls.game_id(url_ok)
+        os.makedirs(self.lib.dir(gid_ok), exist_ok=True)
+        rec_ok = self.lib.new_record(url_ok, url_ok, gid_ok)
+        res, sha = install(self.lib, gid_ok, globals()["cart"](manifest={**DEFAULT_MANIFEST, "id": mid_ok}),
+                           manifest={**DEFAULT_MANIFEST, "id": mid_ok})
+        self.lib.apply_validation(rec_ok, res)
+        rec_ok.update(state="installed", sha256=sha, installed_at=1.0,
+                      update={"state": "downloading", "phase": "download", "error": None})
+
+        # 2. Fresh local upload interrupted mid-install -> failed, retryable=False, partial=None.
+        mid_cut = "com.example.local-cut"
+        url_cut = urls.local_url(mid_cut)
+        gid_cut = urls.game_id(url_cut)
+        os.makedirs(self.lib.dir(gid_cut), exist_ok=True)
+        rec_cut = self.lib.new_record(url_cut, url_cut, gid_cut)
+        rec_cut.update(state="downloading")
+
+        with self.sup.lock:
+            self.lib.games[gid_ok] = rec_ok
+            self.lib.games[gid_cut] = rec_cut
+            self.lib.write(rec_ok)
+            self.lib.write(rec_cut)
+        self.assertTrue(self.lib.writer.flush(10))
+
+        # 3. Orphaned staged upload file in downloads/ -> removed automatically.
+        orphan = os.path.join(self.lib.downloads, ".upload-deadbeef12345678.cmx.part")
+        with open(orphan, "wb") as f:
+            f.write(b"partial upload bytes")
+
+        reconciled = store.Library(self.sup)
+        self.addCleanup(reconciled.writer.flush, 10)
+        notes = reconciled.reconcile()
+
+        self.assertIn(gid_ok, reconciled.games)
+        self.assertEqual(reconciled.games[gid_ok]["state"], "installed")
+        self.assertIsNone(reconciled.games[gid_ok]["update"])
+
+        self.assertIn(gid_cut, reconciled.games)
+        self.assertEqual(reconciled.games[gid_cut]["state"], "failed")
+        self.assertIsNone(reconciled.games[gid_cut]["partial"])
+        self.assertFalse(reconciled.games[gid_cut]["error"]["retryable"])
+        self.assertIn("upload", reconciled.games[gid_cut]["error"]["detail"])
+
+        self.assertFalse(os.path.exists(orphan))
+        self.assertIn(("download_removed", ".upload-deadbeef12345678.cmx.part"), notes)
 
 
 if __name__ == "__main__":

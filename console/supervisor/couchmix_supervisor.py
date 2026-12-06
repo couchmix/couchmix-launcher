@@ -1708,8 +1708,13 @@ class Supervisor:
             if not self.library.profile(profile):
                 return {"ok": False, "error": f"no such profile: {profile}"}
             if game:
-                dl = getattr(self.library, "dl", None)
-                if dl and dl.gid == game:
+                dls = getattr(self.library, "dls", None)
+                if dls is not None:
+                    is_downloading = game in dls
+                else:
+                    dl = getattr(self.library, "dl", None)
+                    is_downloading = bool(dl and dl.gid == game)
+                if is_downloading:
                     return {"ok": False, "error": "downloading", "detail": "wait for the download or update to finish"}
                 busy = self.library.busy_addon(game) if hasattr(self.library, "busy_addon") else None
                 if busy is not None:
