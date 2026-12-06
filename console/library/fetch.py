@@ -32,7 +32,9 @@ to a game this isn't an add-on for, or pinned and a game, not an add-on).
 An update (--replace) and --check-update refuse a manifest whose kind,
 "addon"."for" or "id" isn't the installed manifest.json's (an installed
 one with no id may gain one): identity_changed, and the installed version
-stays.
+stays. A candidate that exceeds the console's hardware profile is skipped.
+If a probe recovers during an update, the supervisor puts the new profile
+in --context and the worker checks again before replacing the old release.
 
 Files:
   downloads/<id>.part            the .cmx download so far
@@ -73,7 +75,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import Fail, commit_install_metadata, dev_publisher, urls, validate  # noqa: E402
-from runner import cart_prefix, manifest as mf  # noqa: E402
+from runner import cart_prefix, hardware, manifest as mf  # noqa: E402
 
 MiB = 1 << 20
 USER_AGENT = "Couchmix-console/0.4 (+couchmix_fetch)"
@@ -748,7 +750,7 @@ class Fetch:
         if isinstance(m.cover, str) and m.cover.lower().startswith(("http://", "https://")):
             cover_url, cover_note = mf.resolve_cover(obj, base_url, allow_http=self.url.startswith("http://"))
         return dict(bare=True, manifest=obj, manifest_sha256=mf.manifest_sha256(obj), base_url=base_url,
-                    release=m.release, save_max=m.save_max, kind=m.kind, id=m.id, addon_for=m.addon_for,
+                    release=m.release, save_max=m.save_max, kind=m.kind, id=m.id, addon_for=m.addon_for, hardware=m.hardware,
                     cart=dict(url=url, size=total, sha256=None),
                     cover_bytes=cover, cover_url=cover_url, cover_note=cover_note), prefix
 
@@ -932,6 +934,14 @@ class Fetch:
         for b in backups:
             shutil.rmtree(b, ignore_errors=True)
 
+    def hardware_refusal(self, remote):
+        profile = getattr(self.a, "hardware_profile", None)
+        if remote["kind"] == mf.GAME and profile is not None:
+            result = hardware.evaluate(remote["hardware"], profile)
+            if result["status"] == "refuse":
+                return result
+        return None
+
     def check_update(self):
         emit(state="connecting")
         cond = {}
@@ -964,6 +974,11 @@ class Fetch:
                 raise Fail("publisher_unavailable", "the server returned HTTP 304 for an unconditional manifest request")
 
         self.check_identity(remote)
+        if self.hardware_refusal(remote):
+            # Keep the installed release and its HTTP validators. A later check
+            # on another console may be able to offer this release.
+            finish("checked", status="up_to_date")
+            return 0
         cmp = mf.compare_update(
             getattr(self.a, "current_sha256", None),
             getattr(self.a, "current_release", None),
@@ -1001,6 +1016,7 @@ class Fetch:
         finish(
             "checked",
             status="update_available",
+            hardware=remote["hardware"],
             release=remote["release"],
             version=meta["version"],
             name=meta["name"],
@@ -1150,6 +1166,7 @@ class Fetch:
                                "the server returned HTTP 304 for an unconditional manifest request",
                                keep_part=True)
 
+        hardware_issue = self.hardware_refusal(remote)
         if self.updating:
             self.check_identity(remote)
             cmp = mf.compare_update(
@@ -1164,6 +1181,10 @@ class Fetch:
                 else:
                     detail = f"release {remote['release']} is older than installed release {self.a.current_release}"
                 raise Fail("invalid_cart", detail, reason="rollback")
+            if hardware_issue:
+                self.discard()
+                finish("up_to_date")
+                return None
             if cmp == "up_to_date":
                 self.discard()
                 finish(
@@ -1188,6 +1209,20 @@ class Fetch:
                 raise Restart()
             self.discard()
             have, sc = 0, None
+        self._publish_metadata(remote, have, hardware_issue)
+
+        if not have and self.expected_size is not None:
+            if self.expected_size > self.max_bytes:
+                raise Fail(
+                    "too_large",
+                    f"the cartridge is {validate.mib(self.expected_size)}; the limit is {validate.mib(self.max_bytes)}",
+                    size=self.expected_size,
+                )
+            self.check_space(self.expected_size)
+        return have, sc
+
+    def _publish_metadata(self, remote, have, hardware_issue):
+        """Publish the game page even if a hardware or add-on requirement refuses installation."""
         # An add-on's game, picked before its cart is fetched. An update's
         # was picked at its install, and check_identity keeps it the same.
         refused = None
@@ -1217,6 +1252,7 @@ class Fetch:
                 state="metadata",
                 meta=meta,
                 manifest=self.manifest_obj,
+                hardware=remote["hardware"],
                 size=self.expected_size,
                 release=self.release,
                 cover=self.cover_name,
@@ -1225,18 +1261,13 @@ class Fetch:
                 addon_for=remote["addon_for"],
                 parent=self.parent,
             )
+        if hardware_issue:
+            reason, detail = hardware_issue["reason"], hardware_issue["detail"]
+            validation = {"ok": False, "reason": reason, "detail": detail, "manifest": self.manifest_obj,
+                          "id": remote["id"], "kind": remote["kind"], "meta": meta}
+            raise Fail("invalid_cart", detail, reason=reason, validation=validation)
         if refused is not None:
             raise refused
-
-        if not have and self.expected_size is not None:
-            if self.expected_size > self.max_bytes:
-                raise Fail(
-                    "too_large",
-                    f"the cartridge is {validate.mib(self.expected_size)}; the limit is {validate.mib(self.max_bytes)}",
-                    size=self.expected_size,
-                )
-            self.check_space(self.expected_size)
-        return have, sc
 
     def _can_resume(self, sc):
         if sc.get("cart_url") != self.target_url or sc.get("expected_sha256") != self.expected_sha256:
@@ -1349,11 +1380,13 @@ class Fetch:
             "kind": m.kind,
             "id": m.id,
             "addon_for": m.addon_for,
+            "hardware": m.hardware,
             "cart": {"url": self.url, "size": size, "sha256": None},
             "cover_bytes": cover,
             "cover_url": None,
             "cover_note": None,
         }
+        hardware_issue = self.hardware_refusal(remote)
         if self.updating:
             self.check_identity(remote)
             installed_rel = getattr(self.a, "current_release", None)
@@ -1363,38 +1396,15 @@ class Fetch:
                     f"release {m.release} is older than installed release {installed_rel}",
                     reason="rollback",
                 )
+            if hardware_issue:
+                self.discard()
+                finish("up_to_date")
+                return 0
         self._apply_remote_manifest(
             remote,
             {"final_url": self.url, "base_url": self.url, "hops": [], "insecure": False},
         )
-        refused = None
-        if not self.updating:
-            self.parent, refused = self.resolve_parent(remote)
-        elif remote["kind"] == mf.ADDON:
-            pinned = self.context.get("parent")
-            self.parent = pinned if isinstance(pinned, str) and pinned else None
-
-        self.cover_name, self.cover_note = self._fetch_cover(None, None, embedded=cover)
-        meta = validate.page_meta(self.manifest_obj, self.url)
-        meta["save_max"] = remote["save_max"]
-        meta["cover"] = self.cover_name
-        if self.cover_note:
-            meta["notes"].append(self.cover_note)
-        if not self.updating:
-            emit(
-                state="metadata",
-                meta=meta,
-                manifest=self.manifest_obj,
-                size=size,
-                release=self.release,
-                cover=self.cover_name,
-                kind=remote["kind"],
-                manifest_id=remote["id"],
-                addon_for=remote["addon_for"],
-                parent=self.parent,
-            )
-        if refused is not None:
-            raise refused
+        self._publish_metadata(remote, 0, hardware_issue)
         sha = getattr(self.a, "local_sha256", None)
         if sha:
             self.expected_sha256 = sha.lower()
@@ -1781,7 +1791,9 @@ class Fetch:
         if not res["ok"]:
             raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
         self.check_progress(hashed + size, to_check, force=True)
-        self.install(res, size, sha, hashed + size, to_check)
+        if not self.install(res, size, sha, hashed + size, to_check):
+            finish("up_to_date")
+            return 0
         finish("installed", size=self.got, sha256=sha,
                manifest_sha256=self.manifest_sha256,
                etag=self.manifest_etag, weak_etag=self.manifest_weak_etag,
@@ -1828,7 +1840,18 @@ class Fetch:
                 raise Fail("no_space", "the disk filled up while unpacking the game", keep_part=True) from None
             raise
         self.check_progress(to_check, to_check, force=True)
+        if self.updating and res["kind"] == mf.GAME:
+            profile = load_context(getattr(self.a, "context", None)).get("hardware_profile")
+            if profile and hardware.evaluate(self.manifest_obj.get("hardware"), profile)["status"] == "refuse":
+                # A probe recovered while this update was in flight. The
+                # installed release and its validators are still current.
+                shutil.rmtree(self.root_part)
+                for name in ("cover.new.png", "cover.new.jpg"):
+                    unlink(os.path.join(self.dest_dir, name))
+                self.discard()
+                return False
         self._commit_root(res, size, sha)
+        return True
 
     def insecure(self):
         return (
@@ -1893,6 +1916,7 @@ def main():
                    help="replace an already-installed cart atomically in place")
     p.add_argument("--check-update", action="store_true",
                    help="check the manifest URL for updates without modifying disk")
+    p.add_argument("--hardware-profile", type=json.loads, help="console hardware capabilities as JSON")
     p.add_argument("--current-sha256", default=None)
     p.add_argument("--current-manifest-sha256", default=None)
     p.add_argument("--current-etag", default=None)

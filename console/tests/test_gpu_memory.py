@@ -2,6 +2,7 @@
 """Unit tests for MemoryMax scaling, VRAM budget clamping, and oom_score_adj."""
 
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -26,29 +27,20 @@ class MemoryReserveAndBudgetTests(unittest.TestCase):
         return path
 
     def test_memory_reserve_and_auto_scaling(self):
-        self.assertEqual(sup_mod.MEMORY_RESERVE, 768 << 20)
-        self.assertEqual(sup_mod.VRAM_BUDGET_CEILING, 1536 << 20)
-
         with tempfile.TemporaryDirectory(prefix="cmx-meminfo-") as d:
-            # 1 GB board clamps at the 512 MiB floor (1024 - 768 = 256 -> 512 MiB).
-            self.assertEqual(sup_mod.resolve_memory_max("auto", self._meminfo(d, 1024)), 512 << 20)
-            # 2 GB ROCK 5C (1,967 MiB MemTotal -> 1,199 MiB; raw 2,048 MiB -> 1,280 MiB).
-            self.assertEqual(sup_mod.resolve_memory_max("auto", self._meminfo(d, 1967)), 1199 << 20)
-            self.assertEqual(sup_mod.resolve_memory_max("auto", self._meminfo(d, 2048)), 1280 << 20)
-            # 4 GB boards (3,788 MiB -> 3,020 MiB; raw 4,096 MiB -> 3,328 MiB).
-            self.assertEqual(sup_mod.resolve_memory_max("auto", self._meminfo(d, 3788)), 3020 << 20)
-            self.assertEqual(sup_mod.resolve_memory_max("auto", self._meminfo(d, 4096)), 3328 << 20)
-            # 8 GB+ boards clamp at the 3.5 GiB ceiling.
-            self.assertEqual(sup_mod.resolve_memory_max("auto", self._meminfo(d, 8192)), 3584 << 20)
+            for total in (256, 512, 1024, 1967, 2048, 3788, 4096, 8192, 16384):
+                with self.subTest(total=total):
+                    self.assertEqual(sup_mod.resolve_memory_max("auto", self._meminfo(d, total)),
+                                     max(0, total - 512) << 20)
             self.assertEqual(sup_mod.resolve_memory_max("auto", "/nonexistent/meminfo"), 3584 << 20)
             # Explicit overrides bypass auto scaling.
             self.assertEqual(sup_mod.resolve_memory_max("1G", self._meminfo(d, 1967)), 1 << 30)
 
     def test_resolve_vram_budget(self):
-        # auto -> min(mem_max // 2, 1.5 GiB)
+        # Auto follows the enforced scope budget.
         self.assertEqual(sup_mod.resolve_vram_budget("auto", 1199 << 20), (1199 << 20) // 2)
         self.assertEqual(sup_mod.resolve_vram_budget("AUTO", 1200 << 20), 600 << 20)
-        self.assertEqual(sup_mod.resolve_vram_budget("auto", 3584 << 20), 1536 << 20)
+        self.assertEqual(sup_mod.resolve_vram_budget("auto", 15872 << 20), 7936 << 20)
         # 0 or negative disables clamping
         self.assertEqual(sup_mod.resolve_vram_budget("0", 1199 << 20), 0)
         self.assertEqual(sup_mod.resolve_vram_budget(0, 1199 << 20), 0)
@@ -145,6 +137,21 @@ class SupervisorTests(unittest.TestCase):
         self.sups.append(sup)
         return sup
 
+    def test_probe_failure_and_recovery(self):
+        sup = self.make_supervisor()
+        for failure in (subprocess.TimeoutExpired("probe", 5), subprocess.CalledProcessError(-11, "probe")):
+            with mock.patch.object(sup_mod.subprocess, "run", side_effect=failure):
+                self.assertIsNone(sup.probe_hardware())
+                compat = sup_mod.hardware.evaluate({"graphics": {"gles": "3.0"}}, sup.hardware_profile)
+                self.assertEqual(compat["status"], "ok")
+        recovered = dict(sup.hardware_profile, graphics={"gles": "3.1"})
+        with mock.patch.object(sup.probe_stop, "wait", return_value=False), \
+             mock.patch.object(sup, "probe_hardware", return_value=recovered), \
+             mock.patch.object(sup.library, "recheck_hardware") as recheck:
+            sup.retry_hardware_probe()
+            recheck.assert_called_once()
+            self.assertEqual(sup.hardware_profile, recovered)
+
     def test_spawn_game_passes_vram_budget_respects_game_env_and_sets_oom_score_adj(self):
         # Create fake proc entries for wrapper pid 7100, jail reaper child_pid 7101, and game_pid 7102
         for pid in (7100, 7101, 7102):
@@ -194,7 +201,10 @@ class SupervisorTests(unittest.TestCase):
             return sup, captured_jail_kwargs["extra_env"]
 
         # 1. Default --vram-budget auto with --memory-max 1024M -> 512 MiB, and oom_score_adj=300 on all 3 PIDs
-        _, extra_env = run_spawn([])
+        _, extra_env = run_spawn(["--hardware-profile", '{"graphics":{"gles":"3.1"},"tier":"high"}'])
+        self.assertEqual(extra_env["COUCHMIX_MEMORY_MAX"], str(1024 << 20))
+        self.assertEqual(extra_env["COUCHMIX_HARDWARE_TIER"], "high")
+        self.assertEqual(extra_env["COUCHMIX_PREFERRED_GRAPHICS"], "gles")
         self.assertEqual(extra_env["COUCHMIX_VRAM_BUDGET"], str(512 << 20))
         for pid in (7100, 7101, 7102):
             with open(os.path.join(self.proc_root, str(pid), "oom_score_adj")) as f:

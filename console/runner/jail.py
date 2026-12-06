@@ -20,6 +20,7 @@ add-on is data.
 """
 
 import errno
+import glob
 import json
 import os
 import pwd
@@ -27,7 +28,7 @@ import select
 import threading
 import time
 
-from runner import manifest as mf, wayland
+from runner import hardware, manifest as mf, wayland
 
 try:
     import seccomp
@@ -236,7 +237,7 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, addons=None):
+                 die_with_parent=True, cache_dir=None, addons=None, allow_software_gpu=None):
         if getattr(man, "is_addon", False):
             raise man.not_a_game()  # an add-on is data for a game, not one to run
         self.addons = checked_addons(addons)
@@ -250,6 +251,8 @@ class Jail:
         self.control_fd = control_fd
         self.fullscreen = fullscreen
         self.environ = dict(os.environ if environ is None else environ)
+        self.allow_software_gpu = (hardware.software_gpu_allowed(self.environ) if allow_software_gpu is None
+                                   else allow_software_gpu)
         self.extra_env = dict(extra_env or {})
         self.dri = dri_nodes() if dri is None else list(dri)
         self.bwrap = bwrap
@@ -375,6 +378,11 @@ class Jail:
             a += ["--symlink", "usr/lib64", "/lib64"]
         for p in ETC:
             a += ["--ro-bind-try", p, p]
+        if not self.allow_software_gpu:
+            # Hide the system software Vulkan driver even when a cart selects
+            # its own VK_DRIVER_FILES. Keep the hardware ICDs visible as usual.
+            for path in sorted(glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")):
+                a += ["--ro-bind", "/dev/null", path]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
               "--ro-bind", self.root, "/app"]
         # Read-only with the rest of the jail's root (--remount-ro, below).

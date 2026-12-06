@@ -407,7 +407,8 @@ class ManifestRules(Base):
         self.assertTrue(result["ok"], result["detail"])
         self.assertEqual((result["meta"]["name"], result["meta"]["players"]), ("Renamed", 4))
         for change in ({"id": "com.example.other"}, {"release": 2}, {"exec": ["bin/game", "--extra"]},
-                       {"env": {"FLAGS": "2"}}, {"save": {"max_bytes": 42}}, {"native_scale": True}):
+                       {"env": {"FLAGS": "2"}}, {"save": {"max_bytes": 42}}, {"native_scale": True},
+                       {"hardware": {"graphics": {"vulkan": "1.2"}}}):
             with self.subTest(change=change):
                 result = validate.validate(path, manifest_obj={**sidecar, **change})
                 self.assertEqual(result["reason"], "manifest_mismatch")

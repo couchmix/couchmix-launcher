@@ -77,8 +77,8 @@ class Screenshot(unittest.TestCase):
 
 
 class SmokeTest(unittest.TestCase):
-    def run_smoke(self, termination, memory=None, final=None, board=None):
-        state = {"cart": "dev.cmx", "state": "running", "pid": 20,
+    def run_smoke(self, termination, memory=None, final=None, board=None, minimum=None):
+        state = {"cart": "dev.cmx", "state": "running", "pid": 20, "hardware": {"memory_max_mb": 3900},
                  "game_pid": 22, "process_start_ticks": 123, "launch_id": "tested-launch"}
         agent = mock.Mock()
 
@@ -117,7 +117,7 @@ class SmokeTest(unittest.TestCase):
              mock.patch.object(cmdev.time, "sleep"), mock.patch.object(cmdev.subprocess, "run") as remote:
             remote.return_value = SimpleNamespace(returncode=0, stdout=b".101\n")
             report = {}
-            cmdev.check_runtime(agent, project, report, board)
+            cmdev.check_runtime(agent, project, report, board, hardware={"memory_mb": minimum})
         script, pid, ticks = agent.target.python.call_args.args
         self.assertIn("pidfd_send_signal", script)
         self.assertEqual((pid, ticks), ("22", "123"))
@@ -129,6 +129,12 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(result["pause_mode"], "cooperative")
         self.assertEqual(result["exit_reason"], "exited")
         self.assertEqual(result["fits_memory_budget"], {"2GB": False, "4GB": True, "8GB": True})
+
+    def test_check_reports_hardware_and_warns_about_declared_memory(self):
+        report = self.run_smoke("exited", minimum=1024)
+        self.assertEqual(report["hardware"]["memory_max_mb"], 3900)
+        self.assertIn("2000 MiB", report["warnings"][0])
+        self.assertNotIn("warnings", self.run_smoke("exited", minimum=2000))
 
     def test_selected_board_memory_budget(self):
         with self.assertRaisesRegex(cmdev.Fail, "2GB board memory budget"):
@@ -142,9 +148,9 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(report["peak_bytes"], 1220 << 20)
         self.assertEqual(report["scope_budget_bytes"], 1240 << 20)
         self.assertTrue(report["fits_scope_budget"])
-        self.assertFalse(report["fits_memory_budget"]["2GB"])
+        self.assertTrue(report["fits_memory_budget"]["2GB"])
         self.assertEqual(report["board_budget_bytes"], {k: v << 20 for k, v in
-                         [("2GB", 1177), ("4GB", 3020), ("8GB", 3584)]})
+                         [("2GB", 1433), ("4GB", 3276), ("8GB", 7680)]})
 
     def test_unscoped_game_uses_maximum_local_rss_sample(self):
         report = self.run_smoke("exited", [{"source": "rss", "peak": 99 << 20},

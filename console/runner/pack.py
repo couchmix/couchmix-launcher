@@ -114,7 +114,7 @@ def _checked_tree(src, obj, manifest_path):
         files = [entry for entry in files if os.path.abspath(entry[1]) != mpath]
     m.check_files((rel, os.path.getsize(full)) for rel, full, _ in files)
     if m.is_addon:
-        return m, files
+        return m, files, []
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
         raise manifest.Refused("bad_exec", f"the program {m.exec[0]} isn't a file in the tree")
@@ -129,7 +129,7 @@ def _checked_tree(src, obj, manifest_path):
             with open(full, "rb") as lf:
                 manifest.check_shared_lib(lambda off, n, _f=lf: (_f.seek(off), _f.read(n))[1],
                                           os.path.getsize(full), f"the library {rel}")
-    return m, files
+    return m, files, info["needed"]
 
 
 def check(src, manifest_path=None):
@@ -183,14 +183,17 @@ def write_prefix(archive, embedded_obj, cover_bytes=None):
 
 
 def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=True, stored_limit=None,
-         large_first=False, hashes=None, external_dev_cover=False):
+         large_first=False, hashes=None, external_dev_cover=False, warn=None):
     """Writes src's tree to out as a self-contained .cmx and writes
     the sibling out.json (.cmx.json) beside it. Returns the Manifest.
     An optional PackHashes receives the combined digest and stored member hashes."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
     if release is not None:
         obj["release"] = release
-    m, files = _checked_tree(src, obj, manifest_path)
+    m, files, needed = _checked_tree(src, obj, manifest_path)
+    if warn is not None:
+        for message in warnings(m, needed):
+            warn(message)
     local_cover = _local_cover_rel(src, obj)
 
     out_abs = os.path.abspath(out)
@@ -299,15 +302,21 @@ def add_arguments(p):
                    help="positive integer release number for monotonic update protection")
 
 
-def warnings(m):
+def warnings(m, needed=()):
     """What the packer says about a manifest it packs anyway."""
-    return [f'"{k}" is only for a game; the console ignores it on an add-on' for k in m.ignored]
+    out = [f'"{k}" is only for a game; the console ignores it on an add-on' for k in m.ignored]
+    graphics = (m.hardware or {}).get("graphics")
+    if graphics and graphics.keys() <= {"gl", "gles"} and "libvulkan.so.1" in needed:
+        out.append("The cart links libvulkan.so.1 but declares only OpenGL in hardware.graphics. "
+                   "Check that it can run without a Vulkan device.")
+    return out
 
 
 def run(a):
     try:
         m = pack(a.src, a.output, manifest_path=a.manifest_path,
-                 cart_url=a.cart_url, release=a.release)
+                 cart_url=a.cart_url, release=a.release,
+                 warn=lambda w: print(f"couchmix-pack: warning: {w}", file=sys.stderr))
     except manifest.Refused as e:
         print(f"couchmix-pack: refused {e.reason}: {e.detail}", file=sys.stderr)
         return 1
@@ -317,8 +326,6 @@ def run(a):
     if m.release is None:
         print("couchmix-pack: warning: set release and increase it for payload-only updates to a standalone .cmx",
               file=sys.stderr)
-    for w in warnings(m):
-        print(f"couchmix-pack: warning: {w}", file=sys.stderr)
     sidecar = manifest.sidecar_path(a.output)
     kind = f" (an add-on for {m.addon_for})" if m.is_addon else ""
     print(f"{a.output}: {m.name or os.path.basename(a.src)}{kind}, {os.path.getsize(a.output)} bytes")

@@ -374,7 +374,7 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import dev_archive, dev_delta, dev_install, store, validate  # noqa: E402
-from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
+from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import SaveWatch, cache_over, chmod_dirs_nofollow  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
@@ -412,7 +412,7 @@ HEARTBEAT_LINE_MAX = 4096  # longer is junk: skipped as it's read (heartbeat_lin
 # A dev cart's refusals that say what kind of program it is, kept as the
 # validator gives them; any other is "malformed".
 DEV_REASONS = ("format_unsupported", "runtime_unsupported",
-               "save_too_large", "bad_addon")
+               "save_too_large", "bad_addon", "hardware_memory", "hardware_graphics")
 
 # Lines in a run's log that say why a game never started: the dynamic
 # loader's, and bwrap's own (the jail couldn't be built).
@@ -600,12 +600,6 @@ def catches_sigterm(pid):
     return None
 
 
-MEMORY_MAX_MIN = 512 << 20
-MEMORY_MAX_CEILING = 3584 << 20  # 3.5 GiB: the game memory ceiling on 8 GB+ consoles
-MEMORY_RESERVE = 768 << 20       # OS, labwc, launcher, PipeWire and GPU driver headroom
-VRAM_BUDGET_CEILING = 1536 << 20  # 1.5 GiB: advertised Vulkan heap budget ceiling
-
-
 def parse_bytes(s):
     s = str(s).strip().upper()
     mult = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
@@ -614,39 +608,47 @@ def parse_bytes(s):
     return int(s)
 
 
-def memtotal_bytes(meminfo="/proc/meminfo"):
-    """Total system RAM in bytes from /proc/meminfo, or None when unreadable."""
-    try:
-        with open(meminfo) as f:
-            for line in f:
-                if line.startswith("MemTotal:"):
-                    return int(line.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
-
-
 def resolve_memory_max(spec, meminfo="/proc/meminfo"):
-    """Each game scope's MemoryMax in bytes: explicit --memory-max, or 'auto'
-    scaled from MemTotal (reserving 768 MiB, clamped to [512 MiB, 3.5 GiB])."""
     if str(spec).strip().lower() != "auto":
-        return parse_bytes(spec)
-    total = memtotal_bytes(meminfo)
-    if total is None:
-        return MEMORY_MAX_CEILING
-    usable = ((total - MEMORY_RESERVE) // (1 << 20)) << 20
-    return max(MEMORY_MAX_MIN, min(MEMORY_MAX_CEILING, usable))
+        return max(0, parse_bytes(spec))
+    return hardware.auto_memory_max(hardware.memtotal_bytes(meminfo))
+
+
+def hardware_override(spec):
+    """Read an operator-supplied profile at argument parsing time."""
+    try:
+        if spec.lstrip().startswith("{"):
+            profile = json.loads(spec)
+        else:
+            with open(spec) as f:
+                profile = json.load(f)
+        if not isinstance(profile, dict):
+            raise ValueError("expected a profile object")
+        if profile.get("tier", "standard") not in ("light", "standard", "high"):
+            raise ValueError("invalid tier")
+        if profile.get("preferred_graphics", "gles") not in ("gles", "vulkan"):
+            raise ValueError("invalid preferred_graphics")
+        graphics = profile.get("graphics")
+        if not isinstance(graphics, dict) or not all(
+                isinstance(v, str) and re.fullmatch(r"[0-9]+\.[0-9]+", v) for v in graphics.values()):
+            raise ValueError("graphics must map API names to major.minor versions")
+        for key in ("memory_total_mb", "memory_max_mb"):
+            if key in profile and (type(profile[key]) is not int or profile[key] < 0):
+                raise ValueError(f"{key} must be a nonnegative integer")
+        return profile
+    except (ValueError, OSError) as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
 
 
 def resolve_vram_budget(spec, mem_max):
     """Advertised Vulkan heap budget in bytes (COUCHMIX_VRAM_BUDGET): 'auto'
-    clamps heaps to min(MemoryMax // 2, 1.5 GiB); '0' or <= 0 disables clamping."""
+    sets the heap budget to half of MemoryMax; '0' or <= 0 disables clamping."""
     if isinstance(spec, (int, float)):
         val = int(spec)
         return val if val > 0 else 0
     s = str(spec).strip()
     if s.lower() == "auto":
-        return max(0, min(int(mem_max) // 2, VRAM_BUDGET_CEILING))
+        return max(0, int(mem_max) // 2)
     val = parse_bytes(s)
     return val if val > 0 else 0
 
@@ -1018,6 +1020,26 @@ class Supervisor:
         self.launch_seq = self.last_run()
         self.proc_root = "/proc"
         self.mem_max = resolve_memory_max(args.memory_max)
+        total = hardware.memtotal_bytes()
+        self.allow_software_gpu = args.allow_software_gpu or hardware.software_gpu_allowed()
+        self.hardware_profile = {
+            "arch": os.uname().machine, "graphics": None, "tier": "standard",
+            "memory_total_mb": total >> 20 if total is not None else None,
+            "memory_max_mb": self.mem_max >> 20, "preferred_graphics": "gles",
+            "software_gpu": False, "details": {},
+        }
+        if args.hardware_profile is not None:
+            # A simulated console can constrain the real game scope.
+            self.hardware_profile.update(args.hardware_profile)
+            if "memory_max_mb" in args.hardware_profile:
+                self.mem_max = min(self.mem_max, args.hardware_profile["memory_max_mb"] << 20)
+            elif "memory_total_mb" in args.hardware_profile:
+                simulated_max = hardware.auto_memory_max(args.hardware_profile["memory_total_mb"] << 20)
+                self.mem_max = min(self.mem_max, simulated_max)
+            if total is not None and total < hardware.MEMORY_RESERVE:
+                self.mem_max = 0
+            self.hardware_profile["memory_max_mb"] = self.mem_max >> 20
+        self.probe_stop = threading.Event()
         self.vram_budget = resolve_vram_budget(getattr(args, "vram_budget", "auto"), self.mem_max)
         if self.thread_sampler.identity.get("gpu_render_error"):
             self.events.write("gpu_render_error", detail=self.thread_sampler.identity["gpu_render_error"])
@@ -1037,6 +1059,38 @@ class Supervisor:
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
+
+    def probe_hardware(self):
+        cmd = [sys.executable, "-m", "runner.hardware", "--memory-max-mb", str(self.mem_max >> 20)]
+        if self.allow_software_gpu:
+            cmd.append("--allow-software")
+        try:
+            result = subprocess.run(cmd, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                    capture_output=True, timeout=5, check=True)
+            profile = json.loads(result.stdout)
+            if not isinstance(profile, dict) or not isinstance(profile.get("graphics"), dict):
+                raise ValueError("incomplete graphics probe")
+            return profile
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            stderr = getattr(e, "stderr", None)
+            detail = str(e)
+            if stderr:
+                detail += "\n" + stderr[-1024:].decode("utf-8", "replace").strip()
+            self.events.write("hardware_probe_failed", detail=detail)
+            return None
+
+    def retry_hardware_probe(self):
+        while not self.probe_stop.wait(30):
+            profile = self.probe_hardware()
+            if profile is not None:
+                with self.lock:
+                    if self.stopping:
+                        return
+                    self.hardware_profile = profile
+                    self.library.recheck_hardware()
+                    self.events.write("hardware_probe_recovered")
+                    self.broadcast({"event": "hardware_changed"})
+                return
 
     def running_game_id(self):
         return self.game.game_id if self.game else None
@@ -1629,7 +1683,9 @@ class Supervisor:
                                             "not a game: it's played from inside its game")
         if rec["state"] == "unplayable":
             u = rec.get("unplayable") or {}
-            return rec, None, ("unplayable", u.get("detail") or u.get("reason") or "this game can't run here")
+            reason = u.get("reason")
+            return rec, None, (reason if reason in validate.HARDWARE_REASONS else "unplayable",
+                               u.get("detail") or reason or "this game can't run here")
         if rec["state"] != "installed":
             return None, None, f"not installed (state {rec['state']})"
         problem = self.library.check_installed(gid)
@@ -1760,6 +1816,9 @@ class Supervisor:
                     man = self._read_manifest_nofollow(tree)
                     if man.is_addon:
                         raise man.not_a_game() if gid else cartmanifest.Refused("bad_addon", dev_install.ADDON_NOT_YET)
+                    compatibility = hardware.evaluate(man.hardware, self.hardware_profile)
+                    if compatibility["status"] == "refuse":
+                        problem = (compatibility["reason"], compatibility["detail"])
                 except cartmanifest.Refused as e:
                     problem = (e.reason, e.detail)
                 except OSError as e:
@@ -1916,7 +1975,11 @@ class Supervisor:
             extra_env["COUCHMIX_DEV_TRACE"] = "1"
         if getattr(self, "vram_budget", 0) > 0:
             extra_env.setdefault("COUCHMIX_VRAM_BUDGET", str(self.vram_budget))
+        extra_env.setdefault("COUCHMIX_HARDWARE_TIER", self.hardware_profile["tier"])
+        extra_env.setdefault("COUCHMIX_PREFERRED_GRAPHICS", self.hardware_profile["preferred_graphics"])
+        extra_env.setdefault("COUCHMIX_MEMORY_MAX", str(self.mem_max))
         jail_kwargs = {
+            "allow_software_gpu": self.allow_software_gpu,
             "heartbeat_fd": w,
             "control_fd": ctl_r,
             "fullscreen": self.args.fullscreen,
@@ -3990,6 +4053,7 @@ class Supervisor:
                 "ok": True,
                 "state": self.state,
                 "dev_delta_max_bytes": self.caps["cart_bytes"],
+                "hardware": self.hardware_profile,
                 "cart": g.cart if g else None,
                 "game": g.game_id if g else None,
                 "pid": g.pid if g else None,
@@ -4056,6 +4120,10 @@ class Supervisor:
         sel.register(srv, selectors.EVENT_READ, "listen")
         sel.register(self.wake_r, selectors.EVENT_READ, "wake")
         try:
+            if self.args.hardware_profile is None:
+                profile = self.probe_hardware()
+                if profile is not None:
+                    self.hardware_profile = profile
             self.reap_stale()
             # Restore all three source names before recovery tickets can retire
             # the prior install or a client can play a partially promoted cart.
@@ -4074,6 +4142,8 @@ class Supervisor:
             # What reconcile repaired, and the launches load_failures counted,
             # are on disk before anyone is answered.
             self.library.writer.flush()
+            if self.hardware_profile["graphics"] is None:
+                threading.Thread(target=self.retry_hardware_probe, daemon=True).start()
             threading.Thread(target=self.watchdog, daemon=True).start()
             self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
             sd_notify("READY=1")
@@ -4150,6 +4220,7 @@ class Supervisor:
                                 resp["reply_to"] = msg.get("cmd")
                                 self.reply(c, resp)
         finally:
+            self.probe_stop.set()
             for key in list(sel.get_map().values()):
                 c = key.data
                 if isinstance(c, Client):
@@ -4213,12 +4284,16 @@ def arg_parser():
                    help="at most this long after a game's first frame, the launcher on top (hold_raise)")
     p.add_argument("--scope", action=argparse.BooleanOptionalAction, default=True,
                    help="run each game in a systemd user scope (default on)")
+    p.add_argument("--allow-software-gpu", action="store_true",
+                   help="include software graphics drivers in the profile and jail")
+    p.add_argument("--hardware-profile", type=hardware_override, metavar="JSON-OR-PATH",
+                   help="simulate a hardware profile for development")
     p.add_argument("--memory-max", default="auto",
-                   help="each game scope's memory limit, or 'auto' to scale from MemTotal up to 3.5 GiB "
+                   help="each game scope's memory limit, or 'auto' to reserve 512 MiB of MemTotal "
                         "(ignored with --no-scope)")
     p.add_argument("--vram-budget", default="auto",
                    help="Vulkan heap budget advertised via COUCHMIX_VRAM_BUDGET: 'auto' clamps advertised "
-                        "Vulkan heaps to min(MemoryMax/2, 1.5 GiB); '0' disables clamping")
+                        "Vulkan heaps to MemoryMax/2; '0' disables clamping")
     p.add_argument("--oom-score-adj", type=int, default=300,
                    help="oom_score_adj written to /proc/<pid>/oom_score_adj for game processes (0 leaves "
                         "unchanged)")

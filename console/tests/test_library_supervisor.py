@@ -924,6 +924,31 @@ class GameFront(Base):
         self.assertFalse(os.path.exists(flag))
 
 
+class HardwareLaunch(Base):
+    extra = ("--hardware-profile", '{"graphics":{"gles":"3.0"},"memory_max_mb":512,"tier":"light"}')
+
+    def test_dev_launch_checks_the_live_profile(self):
+        profile = self.c.call("status")["hardware"]
+        self.assertEqual(profile["memory_max_mb"], 512)
+        self.assertEqual(profile["graphics"], {"gles": "3.0"})
+        for requirement, reason in (({"graphics": {"gles": "3.1"}}, "hardware_graphics"),
+                                    ({"memory_mb": 513}, "hardware_memory")):
+            with self.subTest(reason=reason):
+                name = reason + ".cmx"
+                put_cart(self.sup.dirs["carts"], name, manifest={**DEFAULT_MANIFEST, "hardware": requirement})
+                self.assertEqual(self.rejected_cart(name)["reason"], reason)
+
+
+class LowMemoryConsole(Base):
+    extra = ("--hardware-profile", '{"graphics":{},"memory_total_mb":511}')
+
+    def test_refuses_even_a_game_without_a_declaration(self):
+        put_cart(self.sup.dirs["carts"], "legacy.cmx", cart())
+        refusal = self.rejected_cart("legacy.cmx")
+        self.assertEqual(refusal["reason"], "hardware_memory")
+        self.assertIn("511 MiB", refusal["detail"])
+
+
 class Covers(Base):
     """Covers for the launcher's tiles and pages. A library game's is
     cover_file in the library's list and its game reply: the downloaded
@@ -2003,20 +2028,9 @@ class MemoryMaxScaling(unittest.TestCase):
 
     def test_auto_scales_for_2gb_4gb_8gb_16gb_and_32gb_boards(self):
         resolve = self.mod.resolve_memory_max
-        # 1 GB edge case clamps at the 512 MiB floor.
-        self.assertEqual(resolve("auto", self.meminfo(1024 * 1024)), 512 << 20)
-        # 2 GB ROCK 5C (~1.90-1.92 GiB usable after kernel/CMA carveouts -> 1177-1199 MiB; raw 2 GiB -> 1280 MiB).
-        self.assertEqual(resolve("auto", self.meminfo(1945 * 1024)), 1177 << 20)
-        self.assertEqual(resolve("auto", self.meminfo(1967 * 1024)), 1199 << 20)
-        self.assertEqual(resolve("auto", self.meminfo(2048 * 1024)), 1280 << 20)
-        # 4 GB ROCK 5C / Pi 5 (~3.70 GiB usable -> ~2.95 GiB = 3020 MiB; raw 4 GiB -> 3328 MiB).
-        self.assertEqual(resolve("auto", self.meminfo(3788 * 1024)), 3020 << 20)
-        self.assertEqual(resolve("auto", self.meminfo(4096 * 1024)), 3328 << 20)
-        # 8 GB, 16 GB, and 32 GB boards all cap at the 3.5 GiB ceiling.
-        for gib in (8, 16, 32):
-            with self.subTest(gib=gib):
-                self.assertEqual(resolve("auto", self.meminfo(gib * 1024 * 1024)), 3758096384)
-        # Unreadable /proc/meminfo falls back to the 3.5 GiB ceiling.
+        for mib in (512, 1024, 1945, 1967, 2048, 3788, 4096, 8192, 16384, 32768):
+            with self.subTest(mib=mib):
+                self.assertEqual(resolve("auto", self.meminfo(mib * 1024)), (mib - 512) << 20)
         self.assertEqual(resolve("auto", "/nonexistent/meminfo"), 3758096384)
 
     def test_explicit_memory_max_overrides_auto(self):

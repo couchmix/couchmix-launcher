@@ -153,6 +153,8 @@ REASONS = {
     "repeated_failures": "keeps failing, so it was blocked",
     "format_unsupported": "is in a cartridge format this console doesn't play",
     "runtime_unsupported": "was built for a different version of this console's software",
+    "hardware_graphics": "can't run on this console's graphics hardware",
+    "hardware_memory": "needs more memory than this console has for games",
     "bad_exec": "couldn't be started: its cartridge doesn't say how",
     "bad_env": "asks for settings this console doesn't allow",
     "bad_elf": "isn't built for this console",
@@ -3085,7 +3087,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.on_download(msg)
         elif ev == "update_check":
             self.on_update_check(msg)
-        elif ev == "library_changed":
+        elif ev in ("library_changed", "hardware_changed"):
             self.refresh_library()
             self.request_catalog_page()
         elif ev == "profiles" or rt == "profiles":
@@ -3397,7 +3399,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             elif st == "failed":
                 t.update(badge="Download failed", brief="Failed", tone="coral", icon="bad")
             elif st == "unplayable":
-                t.update(badge="Can't be played", brief="Can't play", tone="coral", icon="bad")
+                reason = (rec.get("unplayable") or {}).get("reason")
+                if reason in ("hardware_memory", "hardware_graphics"):
+                    t.update(badge="Can't run", brief="Can't run", tone="coral", icon="bad")
+                else:
+                    t.update(badge="Can't be played", brief="Can't play", tone="coral", icon="bad")
         elif key[0] == "cart":
             t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1], self.cart_covers.get(key[1])))
         elif key[0] == "all":
@@ -3575,12 +3581,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         else:
             facts.append(("Address", rec.get("url") or rec.get("normalized_url")))
         acts = self.page_actions()
-        page_notes = [safe(n, 300) for n in lib.notes(rec)]
+        page_notes = [safe(n, 300) for n in lib.notes(rec, include_hardware=False)]
         return {
             "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec.get("cover_file")),
             "subtitle": safe(lib.addon_title(rec), 200) if addon else "",
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
-            "notes": page_notes,
+            "notes": page_notes, "hardwareNote": safe(" ".join(lib.hardware_warnings(rec)), 300),
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
         }
 

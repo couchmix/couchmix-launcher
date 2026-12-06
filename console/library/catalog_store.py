@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from library import catalog, fetch, urls
 from library.catalog_metadata import CatalogMetadata
+from runner import hardware
 
 
 REFRESH_INTERVAL = 6 * 3600
@@ -245,9 +246,13 @@ class CatalogStore:
                             "state": rec["state"], "cover_file": self.library.cover_file(rec),
                             "kind": "addon" if rec.get("kind") == "addon" else "game",
                             "addon_for": (rec.get("validation") or {}).get("addon_for")}
+                    compat = self.library.hardware_compat(rec)
                 else:
                     meta = self.metadata.get(url)
-                rows.append({**entry, "id": gid, **meta})
+                    compat = None
+                    if "hardware" in meta and meta.get("kind") != "addon":
+                        compat = hardware.evaluate(meta["hardware"], getattr(self.sup, "hardware_profile", None))
+                rows.append({**entry, "id": gid, **meta, "hardware_compat": compat})
         return {"ok": True, "id": cid, "catalog": self._summary(source), "offset": offset, "games": rows}
 
     def cmd_unfollow_catalog(self, msg):

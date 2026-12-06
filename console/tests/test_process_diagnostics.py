@@ -403,6 +403,7 @@ class KillDeadlineTests(unittest.TestCase):
         self.sup.state, self.sup.slots, self.sup.later_slots = "running", {}, None
         self.sup.library = types.SimpleNamespace(active="default")
         self.sup.caps = {"cart_bytes": 64 << 20}
+        self.sup.hardware_profile = {"tier": "standard", "graphics": {"gles": "3.1"}}
         with mock.patch.object(self.module, "process_stat", return_value=stat()):
             self.sup.find_game(self.game)
         event = self.sup.events.write.call_args.kwargs
@@ -417,6 +418,7 @@ class KillDeadlineTests(unittest.TestCase):
         )
         row = self.sup.handle(None, {"cmd": "status"})
         self.assertEqual(row["dev_delta_max_bytes"], self.sup.caps["cart_bytes"])
+        self.assertEqual(row["hardware"], self.sup.hardware_profile)
         self.assertEqual(
             (row["pid"], row["game_pid"], row["process_start_ticks"]), (100, 101, 42)
         )

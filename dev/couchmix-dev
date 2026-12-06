@@ -1735,8 +1735,8 @@ def dev_session(args, project, target, captures):
                         copy_mac_screenshot(filename)
                 elif key == "c":
                     checked = {}
-                    cart_audit(project, tick=agent.poll_keys)
-                    check_runtime(agent, project, checked, tick=agent.poll_keys)
+                    audit = cart_audit(project, tick=agent.poll_keys)
+                    check_runtime(agent, project, checked, hardware=audit.get("hardware"), tick=agent.poll_keys)
                     say("Check passed: " + json.dumps(checked))
                     play(agent, project.console_cart)
             except (Fail, RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, runner_modules()[0].Refused) as e:
@@ -2339,10 +2339,9 @@ def cart_audit(project, *, bundle_from=None, tick=None):
     return audit_module().audit_tree(project.cart, bundle_from=libraries)
 
 
-# Reference auto limits for usable MemTotal values measured on these board
-# classes (see supervisor.resolve_memory_max and test_gpu_memory). Firmware
-# reservations vary; the running scope supplies its own exact limit.
-CHECK_BUDGETS = {board: mib << 20 for board, mib in (("2GB", 1177), ("4GB", 3020), ("8GB", 3584))}
+# The small reference boards reported 1945 and 3788 MiB of usable RAM.
+# Use nominal capacity for the 8 GiB estimate. Status gives the live budget.
+CHECK_BUDGETS = {board: (mib - 512) << 20 for board, mib in (("2GB", 1945), ("4GB", 3788), ("8GB", 8192))}
 # What a check of an add-on can still do.
 STATIC_HINT = f"; {COMMAND} check --static checks its files"
 
@@ -2367,7 +2366,7 @@ def record_check_memory(report, memory):
         report["fits_scope_budget"] = peak <= report["scope_budget_bytes"]
 
 
-def check_runtime(agent, project, report, board=None, *, tick=None):
+def check_runtime(agent, project, report, board=None, *, hardware=None, tick=None):
     project.refuse_addon(STATIC_HINT)
     options = delta_pack_options(agent) if project.tree else {}
     hashes = runner_modules()[1].PackHashes() if options else None
@@ -2381,6 +2380,7 @@ def check_runtime(agent, project, report, board=None, *, tick=None):
     cart = project.console_cart
     launch_id = None
     try:
+        report["hardware"] = agent.sup("status").get("hardware")
         _, first_frame = play(agent, cart)
         report["first_frame_s"] = round(first_frame, 4)
         if first_frame >= 15:
@@ -2456,9 +2456,19 @@ print(time.monotonic() - start)
         report["exit_reason"] = end["reason"]
         if "peak_bytes" not in report:
             raise Fail("the console did not report peak memory")
+        minimum = (hardware or {}).get("memory_mb")
+        if minimum and report["peak_bytes"] > minimum << 20:
+            peak_mib = (report["peak_bytes"] + (1 << 20) - 1) >> 20
+            report.setdefault("warnings", []).append(
+                f"Observed peak was {peak_mib} MiB, above the declared hardware.memory_mb of {minimum} MiB.")
         if board and not report["fits_memory_budget"][board]:
             raise Fail(f"peak memory exceeds the {board} board memory budget")
-        if not any(report["fits_memory_budget"].values()) or report.get("fits_scope_budget") is False:
+        budget = report.get("scope_budget_bytes")
+        if budget is None:
+            live_mib = (report["hardware"] or {}).get("memory_max_mb")
+            # Older unscoped consoles only provide an RSS estimate.
+            budget = live_mib << 20 if live_mib is not None else max(CHECK_BUDGETS.values())
+        if report["peak_bytes"] > budget:
             raise Fail("peak memory exceeds the available game memory budget")
     finally:
         if not agent.closed:
@@ -2497,7 +2507,7 @@ def cmd_check(args):
             agent = Agent(target)
             try:
                 report["runtime"] = {}
-                check_runtime(agent, project, report["runtime"], args.board)
+                check_runtime(agent, project, report["runtime"], args.board, hardware=report["static"].get("hardware"))
             finally:
                 agent.close()
         report["ok"] = True

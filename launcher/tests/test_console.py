@@ -1179,6 +1179,48 @@ class Addons(Base):
                          {"cmd": "add", "url": "https://x.example/s9.cmx.json", "kind": "game"})
 
 
+class CatalogHardware(Base):
+    def test_download_badge_before_library_record_arrives(self):
+        c = self.connect()
+        c.open_catalog("cat1")
+        c.on_sup({"reply_to": "catalog", "ok": True, "offset": 0,
+                  "catalog": {"id": "cat1", "count": 1},
+                  "games": [{"id": "new", "manifest": "https://x.example/new.cmx.json"}]})
+        c.on_sup({"event": "download", "id": "new", "state": "downloading", "got": 3, "total": 4})
+        self.assertIsNone(c.game_rec("new"))
+        card = c.catalog_view()["cards"][0]
+        self.assertEqual((card["badge"], card["icon"], card["progress"]), ("Downloading 75%", "busy", .75))
+
+    def test_catalog_hardware_notes_badges_and_actions(self):
+        c = self.connect()
+        c.open_catalog("cat1")
+        detail = "Needs Vulkan 1.2. This console has OpenGL ES 3.0."
+        warning = "Made for faster consoles — may run slowly on this one."
+        compat = [{"status": "refuse", "detail": detail, "reason": "hardware_graphics"},
+                  {"status": "warn", "warnings": [warning]}, {"status": "ok"}]
+        games = [{"id": f"g{i}", "manifest": f"https://x.example/g{i}.cmx.json", "hardware_compat": hw}
+                 for i, hw in enumerate(compat)]
+        c.on_sup({"reply_to": "catalog", "ok": True, "offset": 0,
+                  "catalog": {"id": "cat1", "count": len(games)}, "games": games})
+        view = c.catalog_view()
+        self.assertEqual([card["badge"] for card in view["cards"]], ["Can't run", "", ""])
+        previous = self.sup.cmds().count("catalog")
+        c.on_sup({"event": "hardware_changed"})
+        self.assertEqual(self.sup.cmds().count("catalog"), previous + 1)
+        self.assertEqual(view["note"], detail)
+        self.assertNotIn("Add game", view["confirmHint"])
+        self.press("confirm")
+        self.assertEqual(c.toasts_said[-1], detail)
+        self.assertIsNone(self.sup.last("add"))
+        self.press("right")
+        self.assertEqual(c.catalog_view()["note"], warning)
+        self.assertTrue(c.catalog_view()["confirmHint"].endswith("Add game"))
+        self.press("right")
+        self.assertEqual(c.catalog_view()["note"], "")
+        self.press("left", "confirm")
+        self.assertEqual(self.sup.last("add")["url"], games[1]["manifest"])
+
+
 class Launching(Base):
     def test_clear_first_then_launch(self):
         c = self.connect()

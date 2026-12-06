@@ -73,9 +73,9 @@ import threading
 import time
 import traceback
 
-from library import commit_install_metadata, link_drop, urls, validate
+from library import commit_install_metadata, fetch, link_drop, urls, validate
 from library.catalog_store import CatalogStore
-from runner import manifest as mf
+from runner import hardware, manifest as mf
 from runner.saves import chmod_dirs_nofollow
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
@@ -562,10 +562,28 @@ class Library:
             if cov in ("cover.png", "cover.jpg", None):
                 rec["cover"] = cov
 
+    def hardware_compat(self, rec):
+        profile = getattr(self.sup, "hardware_profile", None)
+        if profile is None or record_kind(rec) == "addon":
+            return None
+        if "hardware" in rec:
+            return hardware.evaluate(rec["hardware"], profile)
+        # Installs made by earlier consoles still have the original manifest.
+        obj = (rec.get("validation") or {}).get("manifest")
+        if isinstance(obj, dict):
+            try:
+                man = mf.Manifest(obj, require_id=False)
+            except mf.Refused:
+                return None
+            if not man.is_addon:
+                return hardware.evaluate(man.hardware, profile)
+        return None
+
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result, and what
         the cart is (its kind and id), once its manifest has been read."""
         self.apply_meta(rec, res.get("meta") or {})
+        rec.pop("hardware", None)  # the completed manifest supersedes download metadata
         rec["validation"] = res
         if res.get("kind") in ("game", "addon"):
             rec["kind"] = res["kind"]
@@ -805,6 +823,7 @@ class Library:
         dl = self.dls.get(gid)
         if dl is not None:
             game["download"] = self.download_view(dl)
+        game["hardware_compat"] = self.hardware_compat(rec)
         game["kind"] = record_kind(rec)
         game["manifest_id"] = rec.get("manifest_id")
         game["parent"] = rec.get("parent")
@@ -879,6 +898,7 @@ class Library:
             "--library", self.root, "--downloads", self.downloads,
             "--stall", str(a.download_stall),
             "--caps", json.dumps(self.sup.caps, sort_keys=True),
+            "--hardware-profile", json.dumps(getattr(self.sup, "hardware_profile", None)),
         ]
         if rec.get("sha256"):
             cmd += ["--current-sha256", rec["sha256"]]
@@ -1311,7 +1331,14 @@ class Library:
 
     def _check_upload_target(self, gid, man, manifest_obj):
         rec = self.games.get(gid)
-        updating = bool(rec and rec["state"] == "installed" and self.installed_info(gid) is not None)
+        if not man.is_addon:
+            compat = hardware.evaluate(man.hardware, getattr(self.sup, "hardware_profile", None))
+            if compat["status"] == "refuse":
+                return None, {"ok": False, "status": 400, "error": compat["reason"], "detail": compat["detail"]}
+        # A game blocked on this board still owns its installed release.
+        updating = bool(rec and (rec["state"] == "installed"
+                                 or (rec.get("unplayable") or {}).get("reason") in validate.HARDWARE_REASONS)
+                        and self.installed_info(gid) is not None)
         if rec and (self.sup.running_game_id() == gid or self.parent_running(rec)):
             return None, {"ok": False, "status": 409, "error": "running",
                           "detail": "Quit the game first before replacing it."}
@@ -1606,6 +1633,11 @@ class Library:
         now = time.time()
         if isinstance(msg, dict) and msg.get("state") == "checked":
             status = msg.get("status")
+            profile = getattr(self.sup, "hardware_profile", None)
+            if status == "update_available" and profile and msg.get("hardware"):
+                if hardware.evaluate(msg["hardware"], profile)["status"] == "refuse":
+                    status = "up_to_date"
+                    msg = {}  # Keep the installed release's HTTP validators.
             if status == "update_available":
                 rec["update"] = {
                     "state": "available",
@@ -1614,6 +1646,7 @@ class Library:
                     "size": msg.get("size"),
                     "sha256": msg.get("sha256"),
                     "cart_url": msg.get("cart_url"),
+                    "hardware": msg.get("hardware"),
                     "etag": msg.get("etag"),
                     "last_modified": msg.get("last_modified"),
                     "checked_at": now,
@@ -1720,17 +1753,18 @@ class Library:
             cmd = [a.fetch_python, FETCH, "--url", rec["normalized_url"], "--id", gid,
                    "--library", self.root, "--downloads", self.downloads,
                    "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
-                   "--caps", json.dumps(self.sup.caps, sort_keys=True)]
+                   "--caps", json.dumps(self.sup.caps, sort_keys=True),
+                   "--hardware-profile", json.dumps(getattr(self.sup, "hardware_profile", None))]
             cmd += ["--front-flag", self.front_flag()]
             if dl.local_cart:
                 cmd += ["--local-cart", dl.local_cart]
                 if dl.local_sha256:
                     cmd += ["--local-sha256", dl.local_sha256]
+            ctx = self.context_path(gid)
+            cmd += ["--context", ctx]
             try:
-                ctx = self.context_path(gid)
                 with open(ctx, "w") as f:
                     json.dump(self.fetch_context(rec), f)
-                cmd += ["--context", ctx]
             except OSError as e:
                 # Without it an add-on finds no game (addon_needs_game, to retry).
                 self.sup.events.write("fetch_context_failed", id=gid, error=str(e))
@@ -1874,6 +1908,8 @@ class Library:
             rec = self.games.get(dl.gid)
             if rec is not None and not dl.updating:
                 self.apply_meta(rec, msg.get("meta"))
+                if "hardware" in msg:
+                    rec["hardware"] = msg["hardware"]
                 if msg.get("size") is not None:
                     rec["size"] = msg["size"]
                 if msg.get("release") is not None:
@@ -2060,6 +2096,9 @@ class Library:
         else:
             rec.update(state="failed", error=err,
                        partial=None if dl.local_cart else self.partial(dl.gid))
+        # The worker used the profile it was given when it started. A probe
+        # retry can finish while a download is in flight.
+        self._recheck_hardware(rec)
         before_parent = rec.get("parent")
         if not dl.updating and rec["state"] == "installed":
             # Its game may have gone while it downloaded, or another add-on with
@@ -2082,6 +2121,10 @@ class Library:
                     rec["error"]["retryable"] = False
                 state, err = "failed", rec["error"]
                 dl.state = state
+        if state == "installed" and rec["state"] == "unplayable":
+            issue = rec["unplayable"]
+            state = dl.state = "failed"
+            err = {"kind": "invalid_cart", "reason": issue["reason"], "detail": issue["detail"], "retryable": False}
         self.write(rec)
         self.event(dl, state, err)
         self.changed(dl.gid)
@@ -2105,12 +2148,17 @@ class Library:
             self._notify_upload_entry(dl.upload_entry_id, title=title, status=status, tone=tone)
 
     def _sidecar_updating(self, gid):
+        return bool(self._update_sidecar(gid))
+
+    def _update_sidecar(self, gid):
         try:
             with open(self.sidecar(gid)) as f:
                 sc = json.load(f)
-            return isinstance(sc, dict) and bool(sc.get("updating"))
+            if isinstance(sc, dict) and sc.get("updating"):
+                return sc
         except (OSError, ValueError, RecursionError):
-            return False
+            pass
+        return {}
 
     def partial(self, gid):
         try:
@@ -2433,7 +2481,7 @@ class Library:
         doesn't know is adopted from its installed.json, a record whose
         tree is missing is no longer installed, a shader cache whose game
         has no tree (or dev cart is gone) goes, carts installed or refused
-        for their format or runtime are judged by today's rule, and a
+        for runtime or hardware requirements are judged again, and a
         deleted profile's saves go."""
         for d in (self.root, self.downloads, self.saves_root, self.caches_root):
             os.makedirs(d, exist_ok=True)
@@ -2567,6 +2615,92 @@ class Library:
             self.writer.dirty(self.caches_root)
             notes.append(("cache_removed", name))
 
+    def _refuse_hardware(self, rec, reason, detail):
+        issue = rec.get("unplayable") or {}
+        changed = rec["state"] != "unplayable" or (issue.get("reason"), issue.get("detail")) != (reason, detail)
+        if changed:
+            self.set_unplayable(rec, reason, detail, "validation")
+            rec["error"] = None
+        if rec.get("partial") is not None or rec.get("update") is not None:
+            rec.update(partial=None, update=None)
+            changed = True
+        # A live worker still owns its part. on_exit rechecks the game
+        # once the worker has committed or stopped using it.
+        gid = rec["id"]
+        if gid not in self.dls:
+            if unlink(self.part(gid)) | unlink(self.sidecar(gid)):
+                self.writer.dirty(self.downloads)
+        return changed
+
+    def _recheck_hardware(self, rec):
+        """Change only hardware-dependent playability, preserving the installed tree."""
+        issue = rec.get("unplayable") or {}
+        blocked = issue.get("reason") in validate.HARDWARE_REASONS
+        if rec["state"] not in ("installed", "not_installed") and not blocked:
+            return False
+        compat = self.hardware_compat(rec)
+        if compat is None:
+            return False
+        changed = False
+        if compat["status"] == "refuse":
+            return self._refuse_hardware(rec, compat["reason"], compat["detail"])
+        if blocked:
+            installed = self.installed_info(rec["id"]) is not None
+            rec.update(state="installed" if installed else "not_installed", error=None, unplayable=None)
+            changed = True
+        return self._suppress_unplayable_update(rec) or changed
+
+    def _suppress_unplayable_update(self, rec):
+        upd = rec.get("update")
+        profile = getattr(self.sup, "hardware_profile", None)
+        if (not isinstance(upd, dict) or profile is None or record_kind(rec) == "addon"
+                or upd.get("state") not in ("available", "paused", "failed")):
+            return False
+        if "hardware" not in upd:
+            # Old available offers predate compatibility checks. Ask the
+            # publisher on the next check. A partial still has its manifest.
+            if upd.get("partial"):
+                manifest = self._update_sidecar(rec["id"]).get("manifest")
+                if not isinstance(manifest, dict):
+                    return False
+                try:
+                    requirements = mf.Manifest(manifest, require_id=False).hardware
+                except mf.Refused:
+                    return False
+            elif upd["state"] == "available":
+                rec["update"] = None
+                return True
+            else:
+                return False
+        else:
+            requirements = upd["hardware"]
+        if hardware.evaluate(requirements, profile)["status"] != "refuse":
+            return False
+        if upd.get("partial"):
+            unlink(self.part(rec["id"]))
+            unlink(self.sidecar(rec["id"]))
+            self.writer.dirty(self.downloads)
+        rec["update"] = None
+        return True
+
+    def recheck_hardware(self):
+        """Called under the supervisor lock when a new probe result is available."""
+        for gid, dl in self.dls.items():
+            if not dl.updating or dl.proc is None:
+                continue
+            # An update that started before the probe recovered must check
+            # today's profile before swapping out the playable release.
+            try:
+                fetch.write_json_atomic(self.context_path(gid), {
+                    **self.fetch_context(self.games[gid]), "hardware_profile": self.sup.hardware_profile,
+                })
+            except OSError as e:
+                self.sup.events.write("fetch_context_failed", id=gid, error=str(e))
+                self.cmd_cancel_download({"id": gid})
+        for rec in self.games.values():
+            if self._recheck_hardware(rec):
+                self.write(rec)
+
     def reconcile_one(self, rec, notes):
         gid = rec["id"]
         is_local = urls.is_local_url(rec.get("normalized_url"))
@@ -2584,17 +2718,23 @@ class Library:
             notes.append(("half_install_removed", gid))
         u = rec.get("unplayable") or {}
         inst = self.installed_info(gid)
+        profile = getattr(self.sup, "hardware_profile", None)
         if inst is not None:
             same = (
                 inst["sha256"] == rec.get("sha256")
                 and (not inst.get("manifest_sha256") or inst.get("manifest_sha256") == rec.get("manifest_sha256"))
             )
-            if rec["state"] == "installed" and same:
-                # Installed for a format or runtime this console no longer
-                # has: refused now, so its page says why before anyone
-                # presses Play.
-                refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
+            hardware_blocked = u.get("reason") in validate.HARDWARE_REASONS
+            if same and (rec["state"] == "installed" or hardware_blocked):
+                # A hardware-only mismatch is reversible when the card
+                # moves between consoles. Keep the install and its add-ons.
+                refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"), profile)
+                if refusal and refusal[0] in validate.HARDWARE_REASONS:
+                    self._refuse_hardware(rec, *refusal)
+                    return
                 if refusal is None:
+                    if hardware_blocked:
+                        rec.update(state="installed", error=None, unplayable=None)
                     upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
                     if upd and upd.get("state") == "downloading":
                         if is_local:
@@ -2636,6 +2776,7 @@ class Library:
                             },
                         }
                         notes.append(("update_interrupted", gid))
+                    self._suppress_unplayable_update(rec)
                     return
                 self.remove_tree(gid)
                 self.set_unplayable(rec, *refusal, "validation")
@@ -2647,13 +2788,10 @@ class Library:
             # An install the record doesn't know: the worker installed it
             # and the supervisor died before writing the record, or the
             # record is out of date. Only the worker writes installed.json,
-            # after its full check, so what it says is taken, judged again
-            # only for the format and runtime.
+            # after its full check. Recheck the requirements against this console.
             res = inst["validation"]
-            refusal = validate.runtime_refusal(
-                res.get("manifest"),
-            )
-            if refusal:
+            refusal = validate.runtime_refusal(res.get("manifest"), profile)
+            if refusal and refusal[0] not in validate.HARDWARE_REASONS:
                 self.remove_tree(gid)
                 self.apply_validation(rec, res)
                 self.set_unplayable(rec, *refusal, "validation")
@@ -2698,18 +2836,23 @@ class Library:
             # killed in between, it's here still.
             if unlink(self.part(gid)) | unlink(self.sidecar(gid)):
                 self.writer.dirty(self.downloads)
+            if refusal:
+                self.set_unplayable(rec, *refusal, "validation")
             notes.append(("cart_adopted", gid))
             return
         if rec["state"] == "unplayable" and u.get("source") == "validation" and u.get("reason") in validate.RUNTIME_REASONS:
-            # Refused for its format or runtime: judged again by today's,
-            # so a console that gains a runtime takes its carts. Re-check the manifest when one is available.
+            # This cart was refused before installation. A changed console
+            # may now qualify to download it.
             manifest = (rec.get("validation") or {}).get("manifest")
             if not isinstance(manifest, dict):
+                self._recheck_hardware(rec)
                 return
-            refusal = validate.runtime_refusal(manifest)
+            refusal = validate.runtime_refusal(manifest, profile)
             if refusal is None:
                 rec.update(state="not_installed", error=None, unplayable=None, partial=None)
                 notes.append(("runtime_now_playable", gid))
+            elif refusal[0] in validate.HARDWARE_REASONS:
+                self._refuse_hardware(rec, *refusal)
             elif (u["reason"], u.get("detail")) != refusal:
                 self.set_unplayable(rec, *refusal, "validation")
                 if isinstance(rec.get("error"), dict):
@@ -2718,6 +2861,7 @@ class Library:
         if rec["state"] == "installed" or (rec["state"] == "unplayable" and u.get("source") == "runner"):
             rec.update(state="not_installed", installed_at=None, unplayable=None)
             notes.append(("cart_missing", gid))
+        self._recheck_hardware(rec)
 
 
 CART_CHANGED = "the installed cartridge changed on disk; download it again"

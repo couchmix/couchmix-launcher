@@ -51,6 +51,28 @@ def unaligned_program():
 
 
 class Manifest(unittest.TestCase):
+    def test_hardware_requirements(self):
+        graphics = {"gles": "3.10", "vulkan": "1.2", "webgpu": "1.0"}
+        hw = {"graphics": graphics, "memory_mb": 1, "tier": "standard"}
+        self.assertIsNone(man().hardware)
+        self.assertEqual(man(hardware={"future": "ignored"}).hardware, {})
+        self.assertEqual(man(hardware={**hw, "future": 3}).hardware, hw)
+        remote = {**NATIVE_MANIFEST, "hardware": hw, "cart": {"url": "a.cmx", "sha256": "a" * 64}}
+        self.assertEqual(manifest.parse_remote(remote, "https://a.example/a.cmx.json")["hardware"], hw)
+        addon = manifest.Manifest({"couchmix": 1, "id": "com.example.levels",
+                                   "addon": {"for": "com.example.game"}, "hardware": False})
+        self.assertIsNone(addon.hardware)
+        self.assertIn("hardware", addon.ignored)
+
+    def test_malformed_hardware(self):
+        for value in (None, [], {"graphics": {}}, {"graphics": {"Vulkan": "1.2"}},
+                      {"graphics": {"gl": "4"}}, {"graphics": {"gles": 3.1}},
+                      {"graphics": {"gles": "3x1"}}, {"graphics": {"gl": "３.1"}},
+                      {"memory_mb": True}, {"memory_mb": 1.5}, {"memory_mb": 0},
+                      {"memory_mb": 1048577}, {"tier": "fast"}):
+            with self.subTest(value=value):
+                self.assertEqual(refused({**NATIVE_MANIFEST, "hardware": value}), "manifest_damaged")
+
     def test_the_default_runtime_is_native(self):
         m = man()
         self.assertEqual(manifest.Manifest({k: v for k, v in NATIVE_MANIFEST.items() if k != "runtime"}).runtime,

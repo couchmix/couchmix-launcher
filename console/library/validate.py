@@ -46,7 +46,7 @@ import zlib
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import urls  # noqa: E402
-from runner import cart_prefix, manifest as mf
+from runner import cart_prefix, hardware, manifest as mf
 
 MiB = 1 << 20
 GiB = 1 << 30
@@ -141,20 +141,25 @@ def page_meta(obj, url):
 
 # ─── refusals judged again later ──────────────────────────────────────────
 
-# The refusals for what this console has: the cart format and the runtime
-# (runner/manifest.py). The store judges these again at every start, so a
-# console that gains a runtime takes its carts.
-RUNTIME_REASONS = ("format_unsupported", "runtime_unsupported")
+# The store rechecks these at boot. Moving the card to another console
+# can change both its runtime and the resources available to games.
+HARDWARE_REASONS = ("hardware_graphics", "hardware_memory")
+RUNTIME_REASONS = ("format_unsupported", "runtime_unsupported", *HARDWARE_REASONS)
 
 
-def runtime_refusal(obj):
+def runtime_refusal(obj, hardware_profile=None):
     if not isinstance(obj, dict):
         return None
     try:
-        mf.Manifest(obj, require_id=False)
+        manifest = mf.Manifest(obj, require_id=False)
     except Refused as r:
         if r.reason in RUNTIME_REASONS:
             return r.reason, r.detail
+    else:
+        if hardware_profile is not None and manifest.kind == mf.GAME:
+            result = hardware.evaluate(manifest.hardware, hardware_profile)
+            if result["status"] == "refuse":
+                return result["reason"], result["detail"]
     return None
 
 

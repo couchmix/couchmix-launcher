@@ -259,6 +259,17 @@ class GameInfo(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))  # the full record
         return gid
 
+    def test_hardware_note_stays_visible_on_a_full_game_page(self):
+        la = self.start()
+        self.open("Probe")
+        warning = "Made for faster consoles — may run slowly on this one."
+        la.page_rec["hardware_compat"] = {"status": "warn", "warnings": [warning]}
+        la.page_rec["notes"] = ["Publisher note."] * 10
+        self.view.resize(1280, 720)
+        drawn = self.on_screen("hardwareNote", size=(1280, 720))
+        self.assertEqual(drawn[0][0].property("text"), warning)
+        self.assertIn("Play", self.backend.views["page"]["actions"])
+
     def test_header_cover_and_actions_share_a_left_edge(self):
         self.start(seed="design")
         self.open("Mansion")

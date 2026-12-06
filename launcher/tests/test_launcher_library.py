@@ -140,6 +140,8 @@ class Base(Driver):
 
 
 class Shelves(Base, unittest.TestCase):
+    sup_args = ("--hardware-profile", '{"graphics":{"gles":"2.0"},"tier":"light"}')
+
     def test_catalog_discovery_install_and_unfollow(self):
         games = [{"manifest": f"game-{i}.cmx.json", "note": f"Pick {i}"} for i in range(7)]
         doc = {"couchmix_catalog": 1, "name": "Co-op", "games": games}
@@ -159,7 +161,8 @@ class Shelves(Base, unittest.TestCase):
         self.assertEqual(self.srv.requests("/studio/game-6.cmx.json"), [])
         self.tap("rb")
         self.assertTrue(self.pump(lambda: la.catalog_view()["cards"] and la.catalog_view()["cards"][0]["name"] == "Game 6"))
-        self.assertEqual(self.item("catalogNote").property("text"), "Pick 6")
+        self.assertEqual(self.item("catalogNote").property("text"),
+                         "Hardware requirements not specified — may run slowly on this console. Pick 6")
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.screen == "game"))
         self.assertEqual(self.settle()[1], "Ready to play.")

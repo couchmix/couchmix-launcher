@@ -54,8 +54,8 @@ game.cmx
 The packer also writes a sibling `game.cmx.json` and copies local artwork
 beside it. The example below shows the sidecar. The embedded manifest omits
 `cart`. Both manifests must agree on the format, ID, release, game or add-on
-type, command or parent game, runtime, environment, save limit and native
-scaling. You can revise display fields such as the name or cover in the
+type, command or parent game, runtime, environment, save limit, native
+scaling, and hardware requirements. You can revise display fields such as the name or cover in the
 sidecar. Catalog previews use the sidecar's artwork when present. If the
 image fails to load, the preview tries the embedded cover. Omitting the
 sidecar's `cover` field keeps the preview text-only until installation,
@@ -92,6 +92,7 @@ payload files are visible under `/app`.
 | `exec` | The command line. Its first item is the program, a path inside the `.cmx`; at most 32 items. An add-on has `addon` instead. |
 | `addon` | Only on an add-on: `{"for": "<its game's id>"}` ([Add-ons](#add-ons)). |
 | `env` | Up to 32 variables of the game's own (below). |
+| `hardware` | Optional game requirements for graphics, memory and performance tier (below). |
 | `runtime` | `"couchmix-1"`, the default: the libraries the game can count on (below). |
 | `name`, `version`, `creator`, `description` | The game's page. Without `name`, the link's file name is used. |
 | `cover` | Optional relative path or absolute http(s) URL to a PNG or JPEG image (at most 8 MiB), resolved against the `.cmx.json` base URL (supports CDNs). Without one, the tile draws its own. |
@@ -123,9 +124,48 @@ payload files are visible under `/app`.
 - `env` can't set what the console sets (`LD_*`, `XDG_*`, `WAYLAND_*`,
   `PULSE_*`, `COUCHMIX_*`, `HOME`, `PATH`, the `SDL_*` keys the jail sets,
   Mesa's cache).
-- Your game picks its own renderer: GLES, desktop GL or Vulkan are all
-  there. The ROCK 5C's Mali-G610 runs Vulkan well; the Pi 5's is better
-  with GLES.
+
+### Declaring hardware requirements
+
+A game can include this object in its manifest. Each field is optional.
+
+```json
+{
+  "couchmix": 1,
+  "id": "com.example.blocks",
+  "exec": ["bin/game"],
+  "hardware": {
+    "graphics": { "gles": "3.1", "vulkan": "1.2" },
+    "memory_mb": 1024,
+    "tier": "standard"
+  }
+}
+```
+
+- **Graphics.** List each renderer the game can use and its minimum
+  `major.minor` API version. The example can start with OpenGL ES 3.1
+  **or** Vulkan 1.2. Use `gl` for desktop OpenGL. Consoles measure
+  driver capabilities at startup. A probe failure defers the graphics
+  check until a retry succeeds.
+- **Memory.** Give the minimum game budget in whole MiB (1–1,048,576).
+  The console compares it with the game's actual budget before downloading
+  or launching. An update that exceeds the console's capabilities leaves
+  the installed release playable.
+- **Tier.** Choose `light`, `standard` or `high` to tell players where the
+  game performs well. Players can still play on a lower tier. Light consoles
+  show an advisory for older games that omit the entire hardware declaration.
+
+At launch the console provides `COUCHMIX_HARDWARE_TIER`,
+`COUCHMIX_MEMORY_MAX` (bytes), and `COUCHMIX_PREFERRED_GRAPHICS`
+(`gles` or `vulkan`). Use them to select quality settings or a renderer
+the game supports. The tier is a heuristic based on the CPU, graphics and
+game memory budget. The Pi 5 prefers GLES and the ROCK 5C can prefer Vulkan.
+
+For local testing, pass `--hardware-profile` with a JSON object or a profile
+file to the supervisor. Its `graphics` object describes the console's
+available APIs. The supervisor's `status` reply contains a full example.
+The headless simulator allows software drivers. Developers can explicitly
+enable them with `--allow-software-gpu` or `COUCHMIX_ALLOW_SOFTWARE_GPU=1`.
 
 [console/carts](../console/carts/) has small examples in C (SDL2, SDL3,
 GLES). An engine's Linux arm64 export is packed like any program: its
@@ -154,9 +194,12 @@ Every game runs in the same jail (bubblewrap and a seccomp filter):
 - **No network:** the game has no network interfaces but its own loopback.
 - **No other files:** nothing from the console's home directory, no other
   game's files, and no devices but the GPU, the game's pads and sound.
-- **Memory:** each game gets a systemd scope whose `MemoryMax` scales with
-  the board's RAM: about 1.2 GiB on 2 GB boards, about 3 GiB on 4 GB
-  boards, and at most 3.5 GiB above that. A game that goes over is killed.
+- **Memory:** the default game scope reserves 512 MiB of Linux `MemTotal`
+  for the console and gives the remaining whole MiB to the game. Firmware
+  reservations mean a nominal 4 GB board typically gives games about
+  3.2 GiB. The default Vulkan heap budget is half the game budget.
+  Games require at least 512 MiB of system memory and a positive game budget.
+  A game that exceeds its scope limit is killed.
 
 ## What a cart can count on
 
@@ -494,6 +537,8 @@ The game's page says why, in a sentence. The reasons:
 | `bad_addon` | The manifest has both `exec` and `addon`, or `addon.for` isn't an id; or an add-on was started on its own, or run as a dev cart. |
 | `bad_env` | `env` sets something the console owns. |
 | `bad_tree` | A symlink or a special file in the cart, or an add-on with no files. |
+| `hardware_graphics` | Supply a renderer the console supports, or play on a console with one of the declared APIs. |
+| `hardware_memory` | The game needs more memory than the console can provide. |
 | `runtime_unsupported` | A `runtime` other than `couchmix-1`. |
 | `manifest_damaged` | Check the embedded manifest and any sidecar for invalid JSON, a size over 64 KiB, or invalid fields. |
 | `manifest_mismatch` | The embedded launch or update fields disagree with the sidecar, or the embedded manifest changed during download. |

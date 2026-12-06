@@ -163,6 +163,9 @@ class CatalogScreen:
             if self.game_rec(entry["id"]) or entry.get("state"):
                 self.page_from = "catalog"
                 self.open_game(entry["id"])
+            elif (entry.get("hardware_compat") or {}).get("status") == "refuse":
+                compat = entry["hardware_compat"]
+                self.say(self.safe_text(compat.get("detail") or lib.unplayable_sentence(compat["reason"])))
             elif self.catalog_install is None and self.add_pending is None:
                 if self.send_add(cmd="add", url=entry["manifest"], kind="game"):
                     self.catalog_install = (self.catalog_id, entry["id"])
@@ -180,8 +183,13 @@ class CatalogScreen:
             card = self.tile(("game", entry["id"]), record)
             if record.get("state") == "installed" and not card["badge"]:
                 card.update(badge="Installed", brief="Installed", icon="check")
-            elif entry.get("available") is False and not record.get("state"):
-                card.update(badge="Game details unavailable", brief="Unavailable", tone="coral", icon="bad")
+            elif not record.get("state") and lib.state_of(record, self.downloads.get(entry["id"])) == "not_installed":
+                if (entry.get("hardware_compat") or {}).get("status") == "refuse":
+                    card.update(badge="Can't run", brief="Can't run", tone="coral", icon="bad")
+                elif entry.get("available") is False:
+                    card.update(badge="Game details unavailable", brief="Unavailable", tone="coral", icon="bad")
+                else:
+                    card.update(badge="", brief="", icon="", tone="text")
             cards.append(card)
         entry = self.selected_catalog_entry() or {}
         err = rec.get("error") or {}
@@ -197,7 +205,17 @@ class CatalogScreen:
         elif not cards:
             status = "Loading games…"
         add = "Add add-on" if entry.get("kind") == "addon" else "Add game"  # an add-on attaches to its game
-        choice = "Game info" if entry and (entry.get("state") or self.game_rec(entry["id"])) else add
+        owned = entry and (entry.get("state") or self.game_rec(entry["id"]))
+        choice = "Game info" if owned else add
+        compat = entry.get("hardware_compat") or {}
+        notes = []
+        if compat.get("status") == "refuse" and not owned:
+            choice = "Why it can't run"
+            notes.append(compat.get("detail") or lib.unplayable_sentence(compat["reason"]))
+        elif compat.get("status") == "warn":
+            notes.extend(compat.get("warnings", []))
+        if entry.get("note"):
+            notes.append(entry["note"])
         return {
             "title": self.safe_text(rec.get("name") or "Catalog"),
             "description": self.safe_text(rec.get("description") or ""),
@@ -205,7 +223,7 @@ class CatalogScreen:
             "cards": cards, "index": self.catalog_index - self.catalog_offset,
             "position": self.catalog_index + 1 if count else 0,
             "action": self.catalog_action or ("" if count else "refresh"),
-            "note": self.safe_text(entry.get("note") or ""),
+            "note": self.safe_text(" ".join(notes)),
             "gameDescription": self.safe_text(entry.get("description") or ""),
             "confirmHint": f"{self.glyph('A')}  {choice}",
             "pageHint": f"{self.glyph('LB')}/{self.glyph('RB')}  Page",

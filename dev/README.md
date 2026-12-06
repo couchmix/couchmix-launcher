@@ -228,14 +228,15 @@ and a copy of the artwork for hosts that serve a separate listing. Increase
 Both check modes run the project's configured build before auditing its cart.
 The runtime check plays it on the paired TV and reports the game's observed
 peak in bytes. It compares that
-peak with representative game budgets of 1,177 MiB on a 2 GB board, 3,020 MiB
-on a 4 GB board and 3,584 MiB on an 8 GB board. Firmware reservations vary.
+peak with representative game budgets of 1,433 MiB on a 2 GB board, 3,276 MiB
+on a 4 GB board and 7,680 MiB on an 8 GB board. Firmware reservations vary.
 On a scoped game, `scope_budget_bytes` reports that console's enforced
 `MemoryMax` and `fits_scope_budget` gives the comparison. A console without
 a game scope reports an RSS estimate. The check samples after launch and
 resume and includes the scope peak from the final supervisor event when available.
-By default, the check fails if the peak exceeds the actual scope limit or the
-largest reference budget (3,584 MiB). Use `couchmix check --board 2GB` or
+The runtime report includes the console's hardware profile. A peak above
+the manifest's `hardware.memory_mb` produces a warning. By default the
+check fails when the peak exceeds the live game budget. Use `couchmix check --board 2GB` or
 `--board 4GB` to require a fit on a smaller board as well.
 
 If a project has a `build` command in `couchmix-dev.json`, choose `--build` or

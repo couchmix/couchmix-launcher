@@ -290,6 +290,22 @@ class StoreCase(unittest.TestCase):
 
 
 class CatalogSnapshotRace(StoreCase):
+    def test_catalog_evaluates_cached_requirements_against_current_profile(self):
+        catalogs = self.lib.catalogs
+        source = catalogs._source("https://example.test/catalog.json")
+        source["checked_at"] = source["attempt"] = time.time()
+        cid = source["id"]
+        catalogs.sources[cid] = source
+        entry_url = self.url("browse")
+        catalogs.entries[cid] = [{"manifest": entry_url}]
+        record = {"name": "Browse", "hardware": {"graphics": {"gles": "3.1"}}}
+        catalogs.metadata._cache(entry_url, record, 30)
+        for version, expected in [("2.0", "refuse"), ("3.2", "ok")]:
+            self.sup.hardware_profile = {"graphics": {"gles": version}}
+            row = catalogs.cmd_catalog({"id": cid})["games"][0]
+            self.assertEqual(row["hardware_compat"]["status"], expected)
+        self.assertNotIn("hardware_compat", catalogs.metadata.get(entry_url))
+
     def test_late_snapshot_read_cannot_replace_a_completed_refresh(self):
         catalogs = self.lib.catalogs
         url = "https://studio.example/catalog.json"
@@ -912,6 +928,18 @@ class Addons(StoreCase):
         self.assertEqual(rec["state"], "installed", rec)
         return gid
 
+    def test_hardware_blocked_game_keeps_installed_addons(self):
+        gid = self.installed_addon()
+        game = self.lib.games[self.base]
+        game["validation"]["manifest"]["hardware"] = {"memory_mb": 4096}
+        self.sup.hardware_profile = {"memory_max_mb": 1024}
+        self.lib.reconcile_one(game, [])
+        self.lib.reconcile_addons([])
+        self.assertEqual(game["unplayable"]["reason"], "hardware_memory")
+        self.assertEqual(self.lib.games[gid]["parent"], self.base)
+        self.assertEqual(self.lib.games[gid]["state"], "installed")
+        self.assertTrue(os.path.isdir(self.lib.cart(gid)))
+
     def test_what_the_worker_picks_from(self):
         self.sup.args.fetch_python = os.path.join(self.root, "context-fetch")
         with open(self.sup.args.fetch_python, "w") as f:
@@ -1318,6 +1346,106 @@ class Trees(unittest.TestCase):
         self.assertEqual((rec["state"], rec["unplayable"]), ("not_installed", None))
         self.assertIn(("runtime_now_playable", gid), notes)
 
+    def test_hardware_refusal_survives_reboot_and_reprobe_restores_the_install(self):
+        gid, rec = self.put("hardware")
+        rec["validation"]["manifest"]["hardware"] = {"graphics": {"vulkan": "1.2"}}
+        self.sup.hardware_profile = {"graphics": {"gles": "3.0"}, "memory_max_mb": 2048}
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual(rec["unplayable"]["reason"], "hardware_graphics")
+        self.assertTrue(os.path.isdir(self.lib.cart(gid)))
+        # Reboot after moving the card to a machine whose first probe fails.
+        self.sup.hardware_profile["graphics"] = None
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual(rec["state"], "installed")
+        # The retry now identifies the actual hardware.
+        self.sup.hardware_profile["graphics"] = {"vulkan": "1.1"}
+        self.lib.recheck_hardware()
+        self.assertEqual(rec["state"], "unplayable")
+        self.sup.hardware_profile["graphics"] = {"vulkan": "1.2"}
+        self.lib.recheck_hardware()
+        self.assertEqual(rec["state"], "installed")
+        self.assertIsNone(self.lib.check_installed(gid))
+
+    def test_probe_recovery_during_update_preserves_refusal_and_cleans_partial_on_exit(self):
+        self.sup.hardware_profile = {"graphics": {"gles": "3.0"}}
+        for outcome in ("up_to_date", "cancelled", "failed"):
+            with self.subTest(outcome):
+                gid, rec = self.put(outcome)
+                rec["validation"]["manifest"]["hardware"] = {"graphics": {"vulkan": "1.2"}}
+                self.lib.dls[gid] = dl = store.Download(gid, updating=True)
+                rec["update"] = {"state": "downloading"}
+                files = (self.lib.part(gid), self.lib.sidecar(gid))
+                for path in files:
+                    with open(path, "wb") as stream:
+                        stream.write(b"{}")
+                self.lib.recheck_hardware()
+                self.assertEqual(rec["state"], "unplayable")
+                self.assertTrue(all(os.path.exists(path) for path in files))
+                dl.final = {"state": outcome}
+                self.lib.on_exit(dl, 0)
+                self.assertEqual((rec["state"], rec["unplayable"]["reason"]), ("unplayable", "hardware_graphics"))
+                self.assertIsNone(rec["update"])
+                self.assertFalse(any(os.path.exists(path) for path in files))
+                self.assertTrue(os.path.isdir(self.lib.cart(gid)))
+
+    def test_reboot_repairs_stale_installed_state_and_removes_paused_update(self):
+        gid, rec = self.put("blocked-on-boot")
+        req = {"graphics": {"vulkan": "1.2"}}
+        rec["validation"]["manifest"]["hardware"] = req
+        self.sup.hardware_profile = {"graphics": {"gles": "2.0"}}
+        self.lib.reconcile_one(rec, [])
+        # A stale installed record already contains the correct refusal reason.
+        rec.update(state="installed", update={"state": "paused", "partial": {"got": 7}})
+        for path in (self.lib.part(gid), self.lib.sidecar(gid)):
+            with open(path, "wb") as stream:
+                stream.write(b"partial")
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual((rec["state"], rec["unplayable"]["reason"]), ("unplayable", "hardware_graphics"))
+        self.assertIsNone(rec["update"])
+        self.assertFalse(os.path.exists(self.lib.part(gid)))
+        self.assertFalse(os.path.exists(self.lib.sidecar(gid)))
+
+    def test_reprobe_frees_a_paused_download_when_the_console_cannot_run_it(self):
+        gid, rec = self.put("paused-cart", state="not_installed", record=False)
+        shutil.rmtree(self.lib.cart(gid))
+        os.unlink(self.lib.installed_path(gid))
+        rec.update(hardware={"graphics": {"vulkan": "1.2"}}, partial={"got": 7})
+        for path in (self.lib.part(gid), self.lib.sidecar(gid)):
+            with open(path, "wb") as stream:
+                stream.write(b"partial")
+        self.sup.hardware_profile = {"graphics": {}}
+        self.lib.recheck_hardware()
+        self.assertEqual(rec["state"], "unplayable")
+        self.assertIsNone(rec["partial"])
+        self.assertFalse(os.path.exists(self.lib.part(gid)))
+        self.assertFalse(os.path.exists(self.lib.sidecar(gid)))
+
+    def test_install_finishing_after_probe_recovery_reports_hardware_failure(self):
+        gid, rec = self.put("late-install", state="downloading")
+        res = rec["validation"]
+        res["manifest"]["hardware"] = {"graphics": {"vulkan": "1.2"}}
+        self.lib.dls[gid] = dl = store.Download(gid)
+        self.sup.hardware_profile = {"graphics": {}}
+        self.lib.recheck_hardware()
+        dl.final = {"state": "installed", "validation": res, "sha256": rec["sha256"], "size": rec["size"]}
+        self.lib.on_exit(dl, 0)
+        event = self.sup.events.kinds("download")[-1]
+        self.assertEqual(rec["state"], "unplayable")
+        self.assertEqual((dl.state, event["state"], event["error"]["kind"]), ("failed", "failed", "invalid_cart"))
+        self.assertEqual(event["error"]["reason"], rec["unplayable"]["reason"])
+        self.assertEqual(event["error"]["detail"], rec["unplayable"]["detail"])
+
+    def test_reprobe_refreshes_every_active_update_context(self):
+        self.sup.hardware_profile = {"graphics": {"gles": "3.0"}}
+        for name in ("one", "two"):
+            gid, _ = self.put(name)
+            self.lib.dls[gid] = dl = store.Download(gid, updating=True)
+            dl.proc = object()
+        self.lib.recheck_hardware()
+        for gid in self.lib.dls:
+            with open(self.lib.context_path(gid)) as f:
+                self.assertEqual(json.load(f)["hardware_profile"], self.sup.hardware_profile)
+
     def test_an_install_for_a_runtime_this_console_lost(self):
         gid, rec = self.put("h")
         old = validate.mf.RUNTIMES
@@ -1389,6 +1517,31 @@ class Updates(StoreCase):
                 self.assertEqual({k: rec.get(k) for k in old}, want)
                 self.assertEqual(rec["update"]["state"], "up_to_date")
         self.assertTrue(self.lib.writer.flush(5))
+
+    def test_stale_offers_and_unplayable_partial_never_displace_installed_game(self):
+        gid = self.game("offers", state="installed", cart=True)
+        rec = self.lib.games[gid]
+        self.sup.hardware_profile = {"graphics": {"gles": "2.0"}}
+        hardware = {"graphics": {"gles": "3.1"}}
+        # A reply from a worker started before the supervisor probe recovered.
+        msg = {"state": "checked", "status": "update_available", "hardware": hardware}
+        self.lib._on_update_check_done(gid, {"cancelled": False}, msg, 0, None)
+        self.assertEqual(rec["update"]["state"], "up_to_date")
+        for offer in ({"state": "available", "hardware": hardware}, {"state": "available"}):
+            rec["update"] = offer
+            self.lib.reconcile_one(rec, [])
+            self.assertIsNone(rec["update"])
+        # A pre-profile paused update can still be identified from its sidecar.
+        rec["update"] = {"state": "paused", "partial": {"got": 7, "total": 42}}
+        with open(self.lib.sidecar(gid), "w") as f:
+            json.dump({"updating": True, "manifest": {**DEFAULT_MANIFEST, "hardware": hardware}}, f)
+        with open(self.lib.part(gid), "wb") as f:
+            f.write(b"partial")
+        self.lib.reconcile_one(rec, [])
+        self.assertIsNone(rec["update"])
+        self.assertFalse(os.path.exists(self.lib.part(gid)))
+        self.assertEqual(rec["state"], "installed")
+        self.assertTrue(os.path.isdir(self.lib.cart(gid)))
 
     def test_check_and_update_command_guards(self):
         self.assertEqual(self.cmd("check_update", id="missing")[0]["error"], "no_such_game")
@@ -1579,8 +1732,10 @@ class Updates(StoreCase):
 
         # 1. Fresh upload with embedded cover.png
         mid = "com.example.lan-drop"
+        self.sup.hardware_profile = {"graphics": {"vulkan": "1.2"}}
         v1 = globals()["cart"](
-            manifest={**DEFAULT_MANIFEST, "id": mid, "name": "Lan Drop", "version": "1.0", "release": 1},
+            manifest={**DEFAULT_MANIFEST, "id": mid, "name": "Lan Drop", "version": "1.0", "release": 1,
+                      "hardware": {"graphics": {"vulkan": "1.2"}}},
             cover=PNG,
             files=[("assets/v.txt", b"v1")],
         )
@@ -1618,6 +1773,10 @@ class Updates(StoreCase):
         self.assertEqual(res_dup["status"], "Already installed")
 
         # 3. Same release (1) with different bytes replaces in place and keeps /save.
+        with self.sup.lock:
+            self.sup.hardware_profile = {"graphics": {"gles": "2.0"}}
+            self.lib.recheck_hardware()
+        self.assertEqual(self.cmd("game", id=gid)[0]["game"]["state"], "unplayable")
         hotfix = globals()["cart"](
             manifest={**DEFAULT_MANIFEST, "id": mid, "name": "Lan Drop", "version": "1.0.1", "release": 1},
             files=[("assets/v.txt", b"hotfix")],
@@ -1644,6 +1803,7 @@ class Updates(StoreCase):
         self.assertEqual(self.cmd("game", id=gid)[0]["game"]["release"], 2)
 
         # 5. Explicit lower release (1 < 2) rejected with 409 rollback at pre-flight!
+        self.sup.hardware_profile = {"graphics": {"vulkan": "1.2"}}
         code_old, res_old = upload(v1, "lan-drop-old.cmx")
         self.assertEqual(code_old, 409, res_old)
         self.assertEqual(res_old["error"], "rollback")
@@ -1683,6 +1843,23 @@ class Updates(StoreCase):
         self.assertEqual([a["manifest_id"] for a in parent_game["addons"]], ["com.example.lan-dlc"])
         # No leftover staged upload files in downloads/.
         self.assertEqual(os.listdir(self.lib.downloads), [])
+
+    def test_upload_checks_hardware_before_receiving_file_and_before_queueing_worker(self):
+        manifest = {**DEFAULT_MANIFEST, "hardware": {"graphics": {"vulkan": "1.2"}}}
+        self.sup.hardware_profile = {"graphics": {}}
+        rejected = self.lib._on_link_drop_upload_preflight(manifest, 1024)
+        self.assertEqual(rejected["error"], "hardware_graphics")
+        self.sup.hardware_profile["graphics"] = None
+        accepted = self.lib._on_link_drop_upload_preflight(manifest, 1024)
+        self.assertTrue(accepted["ok"], accepted)
+        self.sup.hardware_profile["graphics"] = {}
+        path = os.path.join(self.lib.downloads, "staged-upload")
+        with open(path, "wb") as f:
+            f.write(b"staged")
+        result = self.lib._on_link_drop_upload_complete(accepted["id"], path, manifest, "0" * 64, 1024, 1)
+        self.assertEqual(result["error"], "hardware_graphics")
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(self.lib.dls)
 
     def test_reconcile_local_records_and_orphaned_upload_staging(self):
         # 1. Installed local game whose update was interrupted by restart -> stays installed, update cleared.

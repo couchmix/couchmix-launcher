@@ -12,6 +12,8 @@ import threading
 import time
 from pathlib import Path
 
+from runner.hardware import software_gpu_allowed
+
 THREAD_LIMIT = 64
 STAT_BYTES = 4096
 WAIT_BYTES = 128
@@ -209,12 +211,7 @@ def gpu_render_status(
     VOP2 creates card0 while Mali is fused off) and missing GPU firmware or
     DT overlays (panthor / v3d) when not running the headless software sim.
     """
-    env = os.environ if environ is None else environ
-    software_sim = (
-        env.get("LIBGL_ALWAYS_SOFTWARE") == "1"
-        or env.get("WLR_BACKENDS") == "headless"
-        or env.get("WLR_RENDERER") == "pixman"
-    )
+    software_sim = software_gpu_allowed(environ)
     try:
         entries = sorted(os.listdir(dri))
     except OSError:

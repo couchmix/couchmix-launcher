@@ -116,6 +116,39 @@ class AuditAndArtifacts(unittest.TestCase):
         pack.pack(str(tree), str(cart))
         self.assertEqual(audit.audit_archive(cart), none)
 
+    def test_hardware_warnings_from_pack_and_static_audit(self):
+        tree, archive = self.root / "tree", self.root / "game.cmx"
+        obj = {"couchmix": 1, "id": "example.game", "exec": ["bin/game"],
+               "hardware": {"graphics": {"gles": "3.1"}}}
+        make_tree(tree, manifest=obj, program=elf(needed=("libvulkan.so.1",)))
+        warnings = []
+        pack.pack(tree, archive, warn=warnings.append)
+        self.assertIn("libvulkan.so.1", warnings[0])
+        for report in (audit.audit_tree(tree), audit.audit_archive(archive)):
+            self.assertEqual(report["warnings"], warnings)
+            self.assertEqual(report["hardware"], obj["hardware"])
+        obj["hardware"]["graphics"]["vulkan"] = "1.0"
+        (tree / "manifest.json").write_text(json.dumps(obj))
+        self.assertNotIn("warnings", audit.audit_tree(tree))
+        obj["hardware"]["graphics"] = {}
+        (tree / "manifest.json").write_text(json.dumps(obj))
+        with self.assertRaisesRegex(manifest.Refused, "hardware.graphics"):
+            audit.audit_tree(tree)
+        del obj["exec"]
+        obj["addon"] = {"for": "example.game"}
+        (tree / "manifest.json").write_text(json.dumps(obj))
+        self.assertIn('"hardware"', audit.audit_tree(tree)["warnings"][0])
+
+    def test_bundled_engine_linking_vulkan_warns_for_opengl_only_game(self):
+        tree, archive = self.root / "tree", self.root / "game.cmx"
+        make_tree(tree, manifest={"couchmix": 1, "id": "example.game", "exec": ["bin/game"],
+                                  "hardware": {"graphics": {"gl": "3.0"}}},
+                  program=elf(needed=("libengine.so.1",)),
+                  files=[("lib/libengine.so.1", elf(interp=False, needed=("libvulkan.so.1",)))])
+        pack.pack(tree, archive)
+        for report in (audit.audit_tree(tree), audit.audit_archive(archive)):
+            self.assertIn("libvulkan.so.1", report["warnings"][0])
+
     def test_transitive_dt_needed_and_lib_alignment(self):
         tree = self.root / "tree"
         make_tree(tree, program=elf(needed=("libengine.so.1",)))

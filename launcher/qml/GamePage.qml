@@ -203,6 +203,19 @@ Fader {
         spacing: 14 * page.u
         readonly property real room: page.floor - y
 
+        Text {
+            objectName: "hardwareNote"
+            width: parent.width
+            visible: text !== ""
+            textFormat: Text.PlainText
+            text: page.info.hardwareNote || ""
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.medium
+            font.pixelSize: 28 * page.u
+            wrapMode: Text.Wrap
+        }
+
         Repeater {
             model: page.info.facts || []
             delegate: Item {

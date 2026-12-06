@@ -118,8 +118,8 @@ To provision a development ROCK 5C (or another of these boards):
    when `setup.sh` asks so the `panthor-gpu` overlay and kernel args take
    effect.
 3. The supervisor automatically scales each game scope's `MemoryMax` from
-   `/proc/meminfo` (`~1.2 GiB` on 2 GB boards, `~3 GiB` on 4 GB boards,
-   capped at `3.5 GiB` on 8 GB – 32 GB boards). The cap includes the game's
+   `/proc/meminfo` by reserving 512 MiB for the console and assigning the
+   remaining whole MiB to the game. The limit includes the game's
    GPU buffers: the kernel charges them to the game's scope. The supervisor
    adds the GPU driver memory that the kernel does not charge (panthor's
    tiler heaps). `couchmix-lsto` uses

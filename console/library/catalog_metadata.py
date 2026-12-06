@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import fetch, urls, validate
+from runner import manifest as mf
 
 
 FRESH_SECONDS = 6 * 3600
@@ -44,13 +45,15 @@ def read_record(directory, url):
         record = json.loads((directory / "preview.json").read_bytes())
         if (record.get("url") == url and isinstance(record.get("name"), str)
                 and type(record.get("checked")) in (float, int)):
+            if record.get("hardware") is not None:
+                record["hardware"] = mf.parse_hardware(record["hardware"])
             cover = record.get("cover")
             if cover and (not isinstance(cover, str) or not COVER_NAME.fullmatch(cover)):
                 return {}
             if cover and not (directory / cover).is_file():
                 record.update(cover=None, cover_retry=True)
             return record
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, mf.Refused):
         pass
     return {}
 
@@ -93,7 +96,8 @@ def refresh(root, url, allow_private):
     ))
     headers = {}
     final_url = previous.get("final_url")
-    if final_url and previous.get("base_url") and "bare" in previous and not previous.get("cover_retry"):
+    if (final_url and previous.get("base_url") and "bare" in previous and "hardware" in previous
+            and not previous.get("cover_retry")):
         if previous.get("etag"):
             headers["If-None-Match"] = previous["etag"]
         elif previous.get("last_modified"):
@@ -118,6 +122,7 @@ def refresh(root, url, allow_private):
         cover, retry = preview_cover(directory, reader, remote, previous)
         record = dict(url=url, name=meta["name"], description=meta["description"],
                       kind=remote["kind"], addon_for=remote["addon_for"], bare=bool(remote.get("bare")),
+                      hardware=remote["hardware"],
                       cover=cover, cover_retry=retry, cover_url=remote["cover_url"], final_url=info["final_url"],
                       base_url=info["base_url"], manifest_sha256=remote["manifest_sha256"],
                       etag=info["etag"] or info["weak_etag"],
@@ -179,6 +184,8 @@ class CatalogMetadata:
                         cover_file=str(cover_path) if cover_path and cover_path.is_file() else None,
                         available=True, kind="addon" if record.get("kind") == "addon" else "game",
                         addon_for=record.get("addon_for") if record.get("kind") == "addon" else None)
+            if "hardware" in record:
+                data["hardware"] = record["hardware"]
         with self.lock:
             if self.closed:
                 return
@@ -198,7 +205,7 @@ class CatalogMetadata:
             if record:
                 age = time.time() - record["checked"]
                 interval = fresh_for(record)
-                ttl = interval - age if 0 <= age < interval else 0
+                ttl = interval - age if "hardware" in record and 0 <= age < interval else 0
                 self._cache(url, record, ttl)
                 if ttl:
                     return

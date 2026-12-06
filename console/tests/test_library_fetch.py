@@ -491,6 +491,24 @@ class Standalone(FetchBase):
         self.assertInstalled(updated, data, cover="cover.png")
         self.assertEqual(updated.last["validation"]["meta"]["name"], "New title")
 
+    def test_bare_hardware_refusal_reads_only_metadata(self):
+        requirements = {"graphics": {"gles": "3.1"}}
+        obj = {**DEFAULT_MANIFEST, "hardware": requirements}
+        data = cart(manifest=obj, cover=PNG)
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            payload_start = z.infolist()[2].header_offset
+        self.srv.put("/hardware.cmx", data)
+        # The server withholds everything after the manifest and cover.
+        self.srv.script("/hardware.cmx", {"kind": "short", "after": payload_start})
+        result = self.run_worker(self.srv.url("/hardware.cmx"), extra=(
+            "--hardware-profile", '{"graphics":{"gles":"2.0"}}'))
+        self.assertFailed(result, "invalid_cart")
+        self.assertEqual(result.error["reason"], "hardware_graphics")
+        self.assertEqual(result.last["validation"]["manifest"]["hardware"], requirements)
+        self.assertEqual(result.last["validation"]["meta"]["cover"], "cover.png")
+        self.assertNotIn("downloading", result.states())
+        self.assertFalse(os.path.exists(self.part()))
+
     def test_probe_fallback_and_failures(self):
         data = cart()
         self.srv.put("/probe.cmx", data)
@@ -1291,6 +1309,83 @@ class ManifestsAndUpdates(FetchBase):
             sha256=sha,
             size="auto" if size is True else size,
         )
+
+    def test_hardware_refusal_keeps_page_and_never_fetches_the_archive(self):
+        requirements = {"graphics": {"gles": "3.1"}}
+        obj = {**DEFAULT_MANIFEST, "hardware": requirements}
+        self.put_cart("/new.cmx", cart(manifest=obj), {**obj, "cover": "page.png"})
+        self.srv.put("/page.png", PNG)
+        profile = json.dumps({"graphics": {"gles": "2.0"}, "memory_max_mb": 2048})
+        result = self.run_worker(self.srv.url("/new.cmx.json"), extra=("--hardware-profile", profile))
+        self.assertFailed(result, "invalid_cart")
+        self.assertEqual(result.error["reason"], "hardware_graphics")
+        validation = result.last["validation"]
+        self.assertEqual(validation["manifest"]["hardware"], requirements)
+        self.assertEqual(validation["meta"]["cover"], "cover.png")
+        self.assertEqual(validation["meta"]["name"], DEFAULT_MANIFEST["name"])
+        self.assertEqual(self.srv.requests("/new.cmx"), [])
+
+    def test_resumed_download_checks_cached_manifest_on_this_console(self):
+        url = self.srv.url("/resume.cmx.json")
+        obj = {**DEFAULT_MANIFEST, "hardware": {"memory_mb": 2048}}
+        self.put_cart("/resume.cmx", big_cart(MiB, manifest=obj), obj,
+                      etag='"cart"', manifest_etag='"manifest"')
+        self.srv.script("/resume.cmx", {"kind": "short", "after": 400_000})
+        self.assertFailed(self.run_worker(url), "interrupted", state="interrupted")
+        profile = json.dumps({"graphics": {}, "memory_max_mb": 1024})
+        result = self.run_worker(url, extra=("--hardware-profile", profile))
+        self.assertFailed(result, "invalid_cart")
+        self.assertEqual(result.error["reason"], "hardware_memory")
+        self.assertEqual(self.srv.requests("/resume.cmx.json")[-1]["if_none_match"], '"manifest"')
+        self.assertEqual(len(self.srv.requests("/resume.cmx")), 1)
+
+    def test_incompatible_update_is_hidden_and_installed_release_survives(self):
+        original = {**DEFAULT_MANIFEST, "release": 1}
+        installed = cart(manifest=original)
+        self.put_cart("/original.cmx", installed, original, manifest_path="/stable.cmx.json")
+        url = self.srv.url("/stable.cmx.json")
+        first = self.run_worker(url)
+        self.assertInstalled(first, installed)
+        before = self.installed()
+        new = {**DEFAULT_MANIFEST, "release": 2, "hardware": {"memory_mb": 4096}}
+        self.put_cart("/new.cmx", cart(manifest=new), new, manifest_path="/stable.cmx.json")
+        args = ("--hardware-profile", json.dumps({"memory_max_mb": 1024, "graphics": {}}),
+                "--current-sha256", before["sha256"], "--current-manifest-sha256", before["manifest_sha256"],
+                "--current-release", "1")
+        checked = self.run_worker(url, extra=("--check-update", *args))
+        self.assertEqual((checked.state, checked.last["status"]), ("checked", "up_to_date"))
+        self.assertNotIn("etag", checked.last)
+        updated = self.run_worker(url, extra=("--replace", *args))
+        self.assertEqual(updated.state, "up_to_date")
+        self.assertEqual(self.installed(), before)
+        self.assertTree(installed)
+        self.assertEqual(self.srv.requests("/new.cmx"), [])
+
+    def test_recovered_probe_blocks_update_before_replacing_playable_release(self):
+        original = {**DEFAULT_MANIFEST, "release": 1}
+        installed = cart(manifest=original)
+        self.put_cart("/original.cmx", installed, original, manifest_path="/stable.cmx.json")
+        url = self.srv.url("/stable.cmx.json")
+        self.assertInstalled(self.run_worker(url), installed)
+        before = self.installed()
+        new = {**DEFAULT_MANIFEST, "release": 2, "hardware": {"graphics": {"vulkan": "1.2"}}}
+        self.put_cart("/later.cmx", big_cart(MiB, manifest=new), {**new, "cover": "new-art.png"},
+                      manifest_path="/stable.cmx.json")
+        self.srv.put("/new-art.png", PNG)
+        context = os.path.join(self.tmp, "context.json")
+
+        def reprobe(proc, line):
+            if line["state"] == "downloading":
+                fetch.write_json_atomic(context, {"hardware_profile": {"graphics": {"gles": "3.1"}}})
+
+        result = self.run_worker(url, on_line=reprobe, extra=(
+            "--replace", "--context", context, "--hardware-profile", '{"graphics":null}',
+            "--current-sha256", before["sha256"], "--current-release", "1"))
+        self.assertEqual(result.state, "up_to_date", result)
+        self.assertEqual(self.installed(), before)
+        self.assertTree(installed)
+        self.assertFalse(os.path.exists(self.root() + ".part"))
+        self.assertFalse(os.path.exists(os.path.join(self.game_dir(), "cover.new.png")))
 
     def test_manifest_download_and_relative_url(self):
         v1 = cart(files=[("payload/v1.txt", b"v1")], manifest={**DEFAULT_MANIFEST, "release": 1})
@@ -2152,6 +2247,25 @@ class LocalCartInstall(FetchBase):
         self.assertEqual(inst["sha256"], sha)
         with open(os.path.join(self.game_dir(), "cover.png"), "rb") as f:
             self.assertEqual(f.read(), PNG)
+
+    def test_hardware_refused_local_upload_preserves_page_and_installed_release(self):
+        mid = DEFAULT_MANIFEST["id"]
+        candidate = cart(manifest={**DEFAULT_MANIFEST, "hardware": {"memory_mb": 2048}}, cover=PNG)
+        profile = ("--hardware-profile", '{"memory_max_mb":1024}')
+        refused, staged = self.run_local(mid, candidate, extra=profile)
+        self.assertFailed(refused, "invalid_cart")
+        self.assertEqual(refused.error["reason"], "hardware_memory")
+        self.assertEqual(refused.last["validation"]["meta"]["cover"], "cover.png")
+        self.assertNotIn("verifying", refused.states())
+        self.assertFalse(os.path.exists(staged))
+
+        self.assertInstalled(self.run_local(mid, self.small, extra=profile)[0], self.small)
+        before = self.installed()
+        skipped, staged = self.run_local(mid, candidate, extra=("--replace", *profile))
+        self.assertEqual((skipped.rc, skipped.state), (0, "up_to_date"), skipped)
+        self.assertFalse(os.path.exists(staged))
+        self.assertEqual(self.installed(), before)
+        self.assertTree(self.small)
 
     def test_replace_allows_higher_same_and_omitted_release_and_dedups_identical(self):
         mid = "com.example.lan-replace"

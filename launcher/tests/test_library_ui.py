@@ -314,6 +314,16 @@ class StoreRecords(unittest.TestCase):
             rec = store_record(state="unplayable", unplayable={"reason": reason, "detail": "x"})
             self.assertNotEqual(lib.status(rec)[1], lib.UNPLAYABLE_DEFAULT, reason)
 
+    def test_hardware_warning_allows_play_and_download(self):
+        warning = "Made for faster consoles — may run slowly on this one."
+        for state, action in (("installed", "Play"), ("not_installed", "Download")):
+            rec = store_record(state=state, hardware_compat={"status": "warn", "warnings": [warning]})
+            self.assertIn(warning, lib.notes(rec))
+            self.assertEqual(lib.actions(rec)[0][0], action)
+        detail = "Needs 4 GiB of memory."
+        rec = store_record(state="unplayable", unplayable={"reason": "hardware_memory", "detail": detail})
+        self.assertEqual(lib.status(rec)[1:3], (lib.UNPLAYABLE["hardware_memory"], detail))
+
     def test_one_file_too_big_isnt_a_game_too_big(self):
         # A 16 GB game installs; what's usually refused is one asset over
         # 512 MiB, which a 0.6 MB cart of deflated zeros can have. "Bigger

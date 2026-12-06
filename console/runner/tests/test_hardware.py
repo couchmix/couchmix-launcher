@@ -1,0 +1,167 @@
+"""The hardware gate, CPU-renderer filtering and the profile exposed to games."""
+
+import ctypes
+from pathlib import Path
+import struct
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from runner import graphics_probe as gpu, hardware, jail, manifest
+
+
+class Evaluation(unittest.TestCase):
+    profile = {"graphics": {"gles": "3.10", "gl": "4.5"}, "memory_max_mb": 1024, "tier": "standard"}
+
+    def test_numeric_versions_and_alternatives(self):
+        for requirement in ({"gles": "3.2", "vulkan": "1.3"}, {"gl": "04.05"}, {"webgpu": "1.0", "gl": "3.1"}):
+            result = hardware.evaluate({"graphics": requirement}, self.profile)
+            self.assertEqual(result, {"status": "ok", "reason": None, "detail": None, "warnings": []})
+        for requirement in ({"gles": "3.11", "vulkan": "1.2"}, {"webgpu": "1.0"}, {"gles": "5" * 5000 + ".0"}):
+            self.assertEqual(hardware.evaluate({"graphics": requirement}, self.profile)["reason"], "hardware_graphics")
+
+    def test_unknown_after_probe_error_differs_from_known_gpu_absence(self):
+        req = {"graphics": {"gles": "2.0"}}
+        self.assertEqual(hardware.evaluate(req, {**self.profile, "graphics": {}})["reason"], "hardware_graphics")
+        self.assertEqual(hardware.evaluate(req, {**self.profile, "graphics": None})["status"], "ok")
+        result = hardware.evaluate({**req, "memory_mb": 1025}, {**self.profile, "graphics": None})
+        self.assertEqual(result["reason"], "hardware_memory")
+        self.assertIn("1,024 MiB", result["detail"])
+
+    def test_memory_and_tier(self):
+        self.assertEqual(hardware.evaluate({"memory_mb": 1024}, self.profile)["status"], "ok")
+        for minimum in ({"memory_total_mb": 511}, {"memory_max_mb": 0}):
+            self.assertEqual(hardware.evaluate(None, {**self.profile, **minimum})["reason"], "hardware_memory")
+        for requirement, console_tier, expected in ((None, "light", "warn"), ({}, "light", "ok"),
+                                                    (None, "standard", "ok"), (None, "high", "ok"),
+                                                    ({"tier": "high"}, "standard", "warn"),
+                                                    ({"tier": "standard"}, "standard", "ok")):
+            result = hardware.evaluate(requirement, {**self.profile, "tier": console_tier})
+            self.assertEqual(result["status"], expected)
+            self.assertEqual(bool(result["warnings"]), expected == "warn")
+
+
+class GraphicsProbe(unittest.TestCase):
+    def test_egl_renderer_identification(self):
+        egl = mock.Mock()
+        def choose(display, attrs, config, size, count):
+            count._obj.value = 1
+            return True
+        egl.choose.side_effect = choose
+        for name, software in (("llvmpipe", True), ("softpipe", True), ("swrast", True),
+                               ("SwiftShader", True), ("zink (Mesa V3D)", False)):
+            with self.subTest(name=name):
+                get_string = {0x1F01: name.encode(), 0x1F02: b"OpenGL ES 3.2 Mesa"}.get
+                with mock.patch.object(gpu, "_bind", side_effect=[get_string, mock.Mock()]):
+                    d = gpu.EGL.context(egl, 1, 4, gpu.attrs(), None, "gles", False)
+                self.assertEqual((d.version, d.software), ("3.2", software))
+
+    def test_surfaceless_context_on_window_only_wayland_config(self):
+        egl = mock.Mock()
+
+        def choose(display, attrs, config, size, count):
+            # Only window-capable configs exist on this display.
+            count._obj.value = int(attrs[1] == 0)
+            return True
+
+        egl.choose.side_effect = choose
+        renderer = gpu.Device("gles", "3.1", "Mali", False)
+        with mock.patch.object(gpu, "gl_device", return_value=renderer):
+            self.assertEqual(gpu.EGL.context(egl, 1, 4, gpu.attrs(), None, "gles", False), renderer)
+        egl.pbuffer.assert_not_called()
+        egl.destroy.assert_called_once()
+
+    def test_selects_pbuffer_config_when_surfaceless_binding_fails(self):
+        egl = mock.Mock()
+        chosen = []
+
+        def choose(display, attrs, config, size, count):
+            chosen.append(attrs[1])
+            config._obj.value = 11 if attrs[1] == 0 else 22
+            count._obj.value = 1
+            return True
+
+        egl.choose.side_effect = choose
+        egl.create.side_effect = lambda display, config, *unused: config.value
+        egl.pbuffer.side_effect = lambda display, config, attrs: 88 if config.value == 22 else None
+        egl.current.side_effect = lambda display, draw, read, ctx: ctx is None or (draw, read, ctx) == (88, 88, 22)
+        renderer = gpu.Device("gles", "3.1", "Mali", False)
+        with mock.patch.object(gpu, "gl_device", return_value=renderer):
+            self.assertEqual(gpu.EGL.context(egl, 1, 4, gpu.attrs(), None, "gles", False), renderer)
+        self.assertEqual(chosen, [0, 1])
+        self.assertEqual(egl.destroy.call_args_list, [mock.call(1, 11), mock.call(1, 22)])
+        egl.destroy_surface.assert_called_once_with(1, 88)
+
+    def test_display_failures_are_indeterminate_if_hardware_was_available(self):
+        sw = gpu.Device("gles", "3.2", "llvmpipe", True)
+        with mock.patch.object(gpu, "_library", return_value=True), mock.patch.object(gpu, "EGL") as factory:
+            egl = factory.return_value
+            egl.displays.return_value = [(1, False, "surfaceless"), (2, True, "device")]
+            egl.init.side_effect = lambda display, *unused: display == 2
+            egl.context.return_value = sw
+            with mock.patch.object(gpu.glob, "glob", return_value=["/dev/dri/renderD128"]):
+                with self.assertRaises(gpu.EGLFailure):
+                    list(gpu.egl_devices())
+                with mock.patch.object(gpu, "vulkan_devices", return_value=[]):
+                    self.assertEqual(gpu.detect(allow_software=True), {"gles": sw})
+                # A failed fallback to X on a headless system is expected.
+                egl.displays.return_value = [(1, False, "default"), (2, True, "device")]
+                self.assertTrue(all(d.software for d in gpu.egl_devices()))
+            with mock.patch.object(gpu.glob, "glob", return_value=[]):
+                egl.displays.return_value = [(1, False, "device"), (2, True, "device")]
+                with self.assertRaises(gpu.EGLFailure):
+                    list(gpu.egl_devices())
+                egl.displays.return_value = [(1, False, "device"), (2, False, "surfaceless")]
+                egl.context.return_value = gpu.Device("gles", "3.2", "Mali", False)
+                self.assertTrue(any(not d.software for d in gpu.egl_devices()))
+
+    def test_vulkan_cpu_device_and_version(self):
+        def enumerate_devices(instance, count, devices):
+            count._obj.value = 1
+            if devices is not None:
+                devices[0] = 42
+            return 0
+        def properties(device, buf):
+            struct.pack_into("=5I", buf, 0, (1 << 22) | (3 << 12) | 287, 0, 0, 0, 4)
+            ctypes.memmove(ctypes.addressof(buf) + 20, b"lavapipe", 8)
+        destroy = mock.Mock()
+        with mock.patch.object(gpu, "_library", return_value=True), mock.patch.object(
+                gpu, "_bind", side_effect=[mock.Mock(return_value=0), enumerate_devices, properties, destroy]):
+            self.assertEqual(list(gpu.vulkan_devices()), [gpu.Device("vulkan", "1.3", "lavapipe", True)])
+        destroy.assert_called_once()
+
+    def test_profile_filters_software(self):
+        egl = gpu.Device("gles", "3.2", "llvmpipe", True, 16384)
+        vk = gpu.Device("vulkan", "1.4", "lavapipe", True)
+        with mock.patch.object(gpu, "egl_devices", return_value=[egl]), mock.patch.object(
+                gpu, "vulkan_devices", return_value=[vk]):
+            self.assertEqual(hardware.probe(False, 3000)["graphics"], {})
+            sim = hardware.probe(True, 3000)
+        self.assertEqual(sim["graphics"], {"gles": "3.2", "vulkan": "1.4"})
+        self.assertTrue(sim["software_gpu"])
+        self.assertEqual((sim["preferred_graphics"], sim["tier"]), ("gles", "standard"))
+
+    def test_low_and_high_performance_signals(self):
+        apis = {"gles": "3.2", "vulkan": "1.2"}
+        tier = hardware.performance_tier
+        self.assertEqual(tier(apis, 8192, {0xd03, 0xd05}, 8, "Mali-G610"), "light")
+        self.assertEqual(tier(apis, 1000, {0xd0b}, 8, "Mali-G610"), "light")
+        self.assertEqual(tier(apis, 3000, {0xd0b}, 4, "V3D 7.1.7"), "standard")
+        self.assertEqual(tier(apis, 3000, {0xd0b}, 8, "other Vulkan GPU"), "high")
+        self.assertEqual(tier(apis, 3000, set(), 4, "Mali-G610"), "high")
+
+    def test_software_overrides_and_icd_mask(self):
+        for env in ({"WLR_RENDERER": "pixman"}, {"WLR_BACKENDS": "headless"}, {"LIBGL_ALWAYS_SOFTWARE": "1"},
+                    {"COUCHMIX_ALLOW_SOFTWARE_GPU": "1"}):
+            self.assertTrue(hardware.software_gpu_allowed(env))
+        self.assertFalse(hardware.software_gpu_allowed({}))
+        path = "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"
+        game = manifest.Manifest({"id": "example.game", "couchmix": 1, "exec": ["game"],
+                                  "env": {"VK_DRIVER_FILES": path}})
+        with mock.patch.object(jail.glob, "glob", return_value=[path]):
+            def masked(allow):
+                argv = jail.Jail("/cart", None, game, allow_software_gpu=allow).argv(3, 4, 5, 6)
+                return any(argv[i:i + 3] == ["--ro-bind", "/dev/null", path] for i in range(len(argv)))
+            self.assertTrue(masked(False))
+            self.assertFalse(masked(True))

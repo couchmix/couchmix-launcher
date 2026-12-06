@@ -37,7 +37,7 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual([r["path"] for r in self.srv.requests()], [self.path, "/poster.png", self.path])
 
     def test_bare_preview_refresh_uses_cached_mode(self):
-        obj = {**DEFAULT_MANIFEST, "name": "Inside"}
+        obj = {**DEFAULT_MANIFEST, "name": "Inside", "hardware": {"memory_mb": 256}}
         data = cart(manifest=obj, cover=PNG)
         self.srv.put("/only.cmx", data)
         for path in ("/only.cmx", "/play"):
@@ -49,6 +49,7 @@ class PreviewTests(unittest.TestCase):
                 catalog_metadata.refresh(self.root_cache, url, True)
                 record = catalog_metadata.read_record(directory, url)
                 self.assertEqual(record["name"], "Inside")
+                self.assertEqual(record["hardware"], {"memory_mb": 256})
                 self.assertEqual((directory / record["cover"]).read_bytes(), PNG)
                 catalog_metadata.refresh(self.root_cache, url, True)
                 self.assertEqual(len(self.srv.requests("/only.cmx.json")), 1)
@@ -88,6 +89,18 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual([r["path"] for r in self.srv.requests()],
                          ["/only.cmx.json", "/missing.png", "/only.cmx", "/only.cmx.json"])
         self.assertTrue(all(r["range"] is None for r in self.srv.requests()))
+
+    def test_pre_profile_cache_fetches_requirements_even_with_valid_etag(self):
+        self.srv.put(self.path, cart_manifest_bytes(b"payload", {**DEFAULT_MANIFEST,
+                                                                "hardware": {"graphics": {"gl": "4.0"}}}))
+        catalog_metadata.refresh(self.root_cache, self.url, True)
+        path = self.directory / "preview.json"
+        old = json.loads(path.read_bytes())
+        self.assertEqual(old.pop("hardware"), {"graphics": {"gl": "4.0"}})
+        path.write_text(json.dumps(old))
+        catalog_metadata.refresh(self.root_cache, self.url, True)
+        self.assertFalse(self.srv.requests(self.path)[-1].get("if_none_match"))
+        self.assertEqual(json.loads(path.read_bytes())["hardware"], {"graphics": {"gl": "4.0"}})
 
     def test_an_add_on_says_so(self):
         """An add-on's manifest previews as one ("Add-on" in Browse), and

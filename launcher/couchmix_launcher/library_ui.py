@@ -67,6 +67,8 @@ _DAMAGED = "This cartridge is damaged or incomplete."
 UNPLAYABLE = {
     "format_unsupported": "This cartridge is in a format this console doesn't play.",
     "runtime_unsupported": "This game was built for a different version of this console's software.",
+    "hardware_graphics": "This game can't run on this console's graphics hardware.",
+    "hardware_memory": "This game needs more memory than this console has for games.",
     "bad_exec": "This cartridge doesn't say how to start the game.",
     "bad_env": "This game asks for settings this console doesn't allow.",
     "bad_elf": "This game isn't built for this console.",
@@ -391,7 +393,12 @@ def sentence(s):
     return s if s[-1] in ".!?" else s + "."
 
 
-def notes(rec):
+def hardware_warnings(rec):
+    compat = rec.get("hardware_compat") or {}
+    return compat.get("warnings", []) if compat.get("status") == "warn" else []
+
+
+def notes(rec, *, include_hardware=True):
     """The notes under the game's facts: the supervisor's own notes, as
     sentences, then a plain-http warning."""
     out = []
@@ -399,6 +406,8 @@ def notes(rec):
         n = str(n) if n else ""
         if n:
             out.append(sentence(n))
+    if include_hardware:
+        out.extend(hardware_warnings(rec))
     # Plain http if it was asked for, or if a redirect went there (urllib
     # follows https -> http without a word).
     def scheme(k):

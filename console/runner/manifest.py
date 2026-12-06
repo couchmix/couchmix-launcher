@@ -14,7 +14,7 @@ A cart's first ZIP entry holds its manifest.json. An optional sibling
 An add-on (docs/DEVELOPING.md, "Add-ons") is a cart of data for a game: it
 has "addon" in place of "exec", naming its game's id, and the game sees it
 read-only under /addons. It has no program, and the game-only fields
-(runtime, env, save, players, native_scale) mean nothing on it:
+(runtime, env, save, players, native_scale, hardware) mean nothing on it:
 
   {"couchmix": 1, "id": "com.example.winter-levels", "release": 1,
    "name": "Winter Levels", "version": "1.0.0", "cover": "cover.png",
@@ -58,7 +58,8 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$")
 ID_MAX = 128
 GAME, ADDON = "game", "addon"
 # What only a game's manifest means: an add-on's are ignored (pack warns).
-GAME_ONLY = ("runtime", "env", "save", "players", "native_scale")
+GAME_ONLY = ("runtime", "env", "save", "players", "native_scale", "hardware")
+HARDWARE_TIERS = ("light", "standard", "high")
 
 # The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
 EM_AARCH64 = 183
@@ -208,6 +209,34 @@ def manifest_kind(obj):
     return ADDON if isinstance(obj, dict) and obj.get("addon") is not None and obj.get("exec") is None else GAME
 
 
+def parse_hardware(value):
+    """Keep the requirements this format understands. Unknown graphics APIs
+    stay in the any-of list so the console can evaluate the alternatives."""
+    if not isinstance(value, dict):
+        raise Refused("manifest_damaged", '"hardware" must be an object')
+    out = {}
+    if "graphics" in value:
+        graphics = value["graphics"]
+        if not isinstance(graphics, dict) or not graphics:
+            raise Refused("manifest_damaged", '"hardware.graphics" must be a non-empty object')
+        for api, version in graphics.items():
+            if not isinstance(api, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", api):
+                raise Refused("manifest_damaged", '"hardware.graphics" needs lowercase API names')
+            if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+", version):
+                raise Refused("manifest_damaged", f'"hardware.graphics.{api}" needs a version like "3.1"')
+        out["graphics"] = dict(graphics)
+    if "memory_mb" in value:
+        memory = value["memory_mb"]
+        if type(memory) is not int or not 1 <= memory <= 1_048_576:
+            raise Refused("manifest_damaged", '"hardware.memory_mb" must be an integer from 1 to 1048576 MiB')
+        out["memory_mb"] = memory
+    if "tier" in value:
+        if value["tier"] not in HARDWARE_TIERS:
+            raise Refused("manifest_damaged", '"hardware.tier" must be "light", "standard", or "high"')
+        out["tier"] = value["tier"]
+    return out
+
+
 class Manifest:
     """What the runner needs from a manifest, checked: a game's (kind
     "game", with a program) or an add-on's (kind "addon", is_addon, with
@@ -252,6 +281,7 @@ class Manifest:
             self.env = {}
             self.save_max = None
             self.native_scale = False
+            self.hardware = None
         else:
             self.kind = GAME
             self.addon_for = None
@@ -269,6 +299,7 @@ class Manifest:
         self.cover = cover if isinstance(cover, str) and cover.strip() else None
 
     def _game(self, obj):
+        self.hardware = parse_hardware(obj["hardware"]) if "hardware" in obj else None
         runtime = obj.get("runtime", NATIVE)
         if not isinstance(runtime, str):
             raise Refused("manifest_damaged", "\"runtime\" isn't a string")
@@ -635,6 +666,7 @@ def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None,
         "base_url": base_url,
         "release": m.release,
         "save_max": m.save_max,
+        "hardware": m.hardware,
         "kind": m.kind,
         "id": m.id,
         "addon_for": m.addon_for,

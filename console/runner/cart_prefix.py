@@ -100,6 +100,6 @@ def read_archive_prefix(stream, infos, manifest_limit=manifest.MANIFEST_MAX, cov
 def check_contract(sidecar_obj, embedded_obj):
     """Compare the normalized fields which govern execution, identity and updates."""
     sidecar, embedded = manifest.Manifest(sidecar_obj), manifest.Manifest(embedded_obj)
-    for field in ("id", "release", "kind", "exec", "addon_for", "runtime", "env", "save_max", "native_scale"):
+    for field in ("id", "release", "kind", "exec", "addon_for", "runtime", "env", "save_max", "native_scale", "hardware"):
         if getattr(sidecar, field) != getattr(embedded, field):
             raise manifest.Refused("manifest_mismatch", f"the sidecar and embedded manifest disagree on {field}")
