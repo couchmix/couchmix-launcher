@@ -2214,10 +2214,26 @@ class Supervisor:
             game.sync_wanted.set()
 
     def watch_data(self, game):
-        """Measure downloads off the save worker. A slow scan cannot delay a save's fsync."""
+        """Count downloads off the save worker, spacing out expensive tree walks."""
+        delay = 1.0
+        last_frozen_at = None
         while True:
-            gone = game.exited.wait(0.25)
+            gone = game.exited.wait(delay)
+            with self.lock:
+                if self.game is not game:
+                    return
+                # A cooperative pause can leave download threads running.
+                # Once the whole scope is frozen, count its last writes once.
+                # A resume and another freeze between polls have a new paused_at.
+                frozen_at = game.paused_at if game.cgroup_frozen else None
+            if not gone and frozen_at is not None and frozen_at == last_frozen_at:
+                continue
+            last_frozen_at = frozen_at
+            started = time.monotonic()
             usage = data_usage(game.data_path)
+            # Allow roughly four times the scan duration for play, with a
+            # bounded interval for quota and disk-reserve enforcement.
+            delay = max(1.0, min(4.0, 4 * (time.monotonic() - started)))
             detail = data_over(game.data_path, usage, game.initial_data)
             with self.lock:
                 if self.game is not game:

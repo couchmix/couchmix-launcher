@@ -1564,6 +1564,41 @@ class SaveWorkerObservations(unittest.TestCase):
             self.assertEqual(summary["progress"]["current"]["event"], "end")
 
 
+class DownloadWatch(unittest.TestCase):
+    def test_expensive_scans_back_off_and_each_freeze_is_counted_once(self):
+        mod = load_supervisor()
+        game = mod.Game("game", None, None)
+        game.data_path = "/data"
+        game.initial_data = store.EMPTY_DATA
+        supervisor = mod.Supervisor.__new__(mod.Supervisor)
+        supervisor.game, supervisor.lock, supervisor.library = game, threading.RLock(), mock.Mock()
+        # Each timeout represents a snapshot of the game's pause state. A new
+        # paused_at can appear if the game resumed and paused between checks.
+        ticks = iter([(None, False, False), (10, False, False), (10, True, False),
+                      (10, True, False), (20, True, False), (20, True, True)])
+        waits, scans = [], []
+        now = 0.0
+
+        def wait(seconds):
+            waits.append(seconds)
+            game.paused_at, game.cgroup_frozen, gone = next(ticks)
+            return gone
+
+        def count(path):
+            nonlocal now
+            scans.append((game.paused_at, game.cgroup_frozen))
+            now += 2.0 if len(scans) == 1 else 0.01
+            return store.EMPTY_DATA
+
+        with mock.patch.object(game.exited, "wait", wait), mock.patch.object(mod, "data_usage", count), \
+                mock.patch.object(mod.time, "monotonic", lambda: now):
+            supervisor.watch_data(game)
+
+        self.assertEqual(waits, [1, 4, 1, 1, 1, 1])
+        self.assertEqual(scans, [(None, False), (10, False), (10, True), (20, True), (20, True)])
+        self.assertEqual(supervisor.library.publish_data.call_count, len(scans))
+
+
 class ControlPipeClose(unittest.TestCase):
     """wait_game closes the game's control pipe, which to_game and
     close_window write S, R and Q to under the lock, only under the lock:
@@ -2246,6 +2281,7 @@ class Launch(Base):
         self.assertIsNotNone(self.c.wait_event("state", mark, 10, state="paused"))
         self.assertEqual(self.c.call("set_internet", id=gid, enabled=False)["error"], "running")
         self.assertEqual(self.c.call("clear_data", id=gid)["error"], "running")
+        self.assertTrue(self.c.call("resume")["ok"])
         # A sparse file exercises the real watchdog without filling the test volume.
         with open(os.path.join(data, "large.pack"), "wb") as f:
             f.truncate(int(start["env"]["COUCHMIX_DATA_MAX"]) + 1)

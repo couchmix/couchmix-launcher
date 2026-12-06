@@ -212,11 +212,12 @@ Every game runs in the same jail (bubblewrap and a seccomp filter):
   game. The console, local network, inbound connections and IPv6 are
   blocked. Players can block internet on an installed game's page before
   its first launch or after closing it. Handle an offline console like an
-  ordinary connection failure. The console chooses the DNS resolver and
-  records local routes at launch. If a Wi-Fi change introduces a new
-  local network or changes the resolver, relaunch to use the new settings.
-  A suspended game is frozen, so design
-  downloads and sign-in polling to resume after a pause.
+  ordinary connection failure. The system resolver uses the console's
+  configured DNS server. Games can also query a public IPv4 resolver
+  directly over UDP or TCP port 53. If a Wi-Fi change introduces a new
+  local network or changes the console's resolver, relaunch to use the
+  new settings. Pausing can freeze the entire game, so make downloads
+  and sign-in polling resumable.
 - **No other files:** nothing from the console's home directory, no other
   game's files, and no devices but the GPU, the game's pads and sound.
 - **Memory:** the default game scope reserves 512 MiB of Linux `MemTotal`

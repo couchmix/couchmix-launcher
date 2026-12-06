@@ -41,28 +41,39 @@ NS_GET_USERNS = 0xB701
 def forbidden_networks(interfaces, routes):
     """Host addresses and on-link destinations, including public-numbered LANs."""
     destinations = list(FORBIDDEN4)
+    tunnels = set()
     for interface in interfaces:
-        for addr in interface["addr_info"]:
+        kind = interface.get("linkinfo", {}).get("info_kind")
+        if "POINTOPOINT" in interface.get("flags", ()) or kind in ("tun", "wireguard"):
+            tunnels.add(interface["ifname"])
+        for addr in interface.get("addr_info", ()):
             if addr["family"] == "inet":
                 destinations.append(addr["local"])
     for route in routes:
-        direct = route.get("scope") in ("link", "host")
+        if route.get("type", "unicast") not in ("unicast", "local", "broadcast", "anycast"):
+            continue
+        dst = None if route["dst"] == "default" else ipaddress.IPv4Network(route["dst"])
         for hop in route.get("nexthops") or [route]:
-            if "gateway" in hop:
-                destinations.append(hop["gateway"])
-            elif "dev" in hop and "via" not in hop:
-                direct = True  # e.g. a directly attached tunnel
-        if route["dst"] != "default" and direct:
-            destinations.append(route["dst"])
+            gateway = hop.get("gateway") or hop.get("via", {}).get("host")
+            if gateway:
+                address = ipaddress.ip_address(gateway)
+                if address.version == 4:
+                    destinations.append(address)
+            elif dst and dst.prefixlen and ("dev" in hop or route.get("scope") in ("link", "host")):
+                # A VPN can route the Internet as two /1s. On Ethernet, a
+                # gateway-less /1 really is on-link and must stay blocked.
+                if dst.prefixlen != 1 or hop.get("dev") not in tunnels:
+                    destinations.append(dst)
     return tuple(ipaddress.collapse_addresses(ipaddress.IPv4Network(d) for d in destinations))
 
 
 def snapshot():
     def query(*args):
-        output = subprocess.check_output(["ip", "-j", "-4", *args], timeout=SETUP_TIMEOUT)
+        output = subprocess.check_output(["ip", "-j", *args], timeout=SETUP_TIMEOUT)
         return json.loads(output)
 
-    return forbidden_networks(query("address"), query("route", "show", "table", "all"))
+    # Include unnumbered tunnel devices when identifying split defaults.
+    return forbidden_networks(query("-details", "address"), query("-4", "route", "show", "table", "all"))
 
 
 def nameserver():
@@ -103,7 +114,6 @@ def ruleset(forbidden, resolver):
     oifname != "{TAP}" drop
     {dns_rule}
     ip daddr @forbidden4 drop
-    meta l4proto {{ tcp, udp }} th dport 53 drop
     meta l4proto {{ tcp, udp }} jump outgoing
   }}
   chain input {{
@@ -190,24 +200,54 @@ def _child_setup(parent):
         resource.setrlimit(kind, (limit, limit))
 
 
-def _ready(process, timeout):
-    if not select.select([process.stdout], [], [], timeout)[0]:
-        raise RuntimeError("game network setup timed out")
-    reply = process.stdout.readline(2048).decode(errors="replace").strip()
-    if reply != "ready":
-        raise RuntimeError(reply or "game network setup exited before it was ready")
+def _setup_wait(inputs, cancelled, timeout):
+    ready = select.select([*inputs, *cancelled], [], [], timeout)[0]
+    if any(fd in ready for fd in cancelled):
+        raise RuntimeError("game network setup was cancelled")
+    return ready
 
 
-def _wait_pasta(process, pidfile):
+def _ready(stream, timeout, cancelled=()):
+    deadline = time.monotonic() + timeout
+    reply = b""
+    while b"\n" not in reply and len(reply) < 2048:
+        if not _setup_wait([stream], cancelled, max(0, deadline - time.monotonic())):
+            raise RuntimeError("game network setup timed out")
+        chunk = os.read(stream.fileno(), 2048 - len(reply))
+        if not chunk:
+            break
+        reply += chunk
+    message = reply.decode(errors="replace").strip()
+    if message != "ready":
+        raise RuntimeError(message or "game network setup exited before it was ready")
+
+
+def _wait_pasta(process, pidfile, cancelled):
     deadline = time.monotonic() + SETUP_TIMEOUT
-    while process.poll() is None and time.monotonic() < deadline:
-        try:
-            if pidfile.read_bytes() == f"{process.pid}\n".encode():
-                return
-        except FileNotFoundError:
-            pass
-        time.sleep(.005)
-    raise RuntimeError(f"pasta did not configure the TAP (exit {process.poll()})")
+    stderr = process.stderr
+    tail = b""
+    while True:
+        rc = process.poll()
+        if time.monotonic() >= deadline:
+            break
+        if rc is None:
+            try:
+                if pidfile.read_bytes() == f"{process.pid}\n".encode():
+                    return
+            except FileNotFoundError:
+                pass
+        ready = _setup_wait([stderr] if stderr else [], cancelled, .005 if rc is None else 0)
+        if stderr in ready:
+            chunk = os.read(stderr.fileno(), 16384)
+            if chunk:
+                tail = (tail + chunk)[-1024:]
+                continue
+            stderr = None
+        if rc is not None:
+            break
+    reason = "timed out" if rc is None else f"exit {rc}"
+    detail = tail.decode(errors="replace").strip()
+    raise RuntimeError(f"pasta did not configure the TAP ({reason})" + (f": {detail}" if detail else ""))
 
 
 def stop(process):
@@ -216,10 +256,23 @@ def stop(process):
     process.wait()
 
 
+def _revoke(directory):
+    # Remove the watch path atomically before unlinking its entry. A pasta
+    # that already watches the directory receives IN_DELETE; one still
+    # installing its watch cannot miss the unlink and then start watching.
+    revoked = directory / "revoked"
+    try:
+        (directory / "watch").rename(revoked)
+    except FileNotFoundError:
+        pass
+    (revoked / "game.netns").unlink(missing_ok=True)
+
+
 def _serve(pid, net_inode, directory):
     parent = os.getpid()
     pidfd = os.pidfd_open(pid)
-    netns = directory / "game.netns"
+    cancelled = [sys.stdin, pidfd]
+    netns = directory / "watch" / "game.netns"
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as changes:
         # RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE. Subscribe before taking the
         # snapshot; shut down the transport if a newly local range wasn't blocked.
@@ -227,6 +280,7 @@ def _serve(pid, net_inode, directory):
         blocked = snapshot()
         resolver = nameserver()
         pasta = None
+        configured = False
         try:
             installer = subprocess.Popen(
                 [sys.executable, SCRIPT, "--install", str(pid), str(net_inode)],
@@ -234,16 +288,17 @@ def _serve(pid, net_inode, directory):
             try:
                 installer.stdin.write(json.dumps(ruleset(blocked, resolver)).encode() + b"\n")
                 installer.stdin.flush()
-                _ready(installer, SETUP_TIMEOUT)
+                _ready(installer.stdout, SETUP_TIMEOUT, cancelled)
                 # pasta watches this directory for removal, even when AppArmor
                 # forbids its parent from signalling it. Keeping the watch on
                 # a private directory also avoids pinning a host /proc dirfd.
                 netns.symlink_to(f"/proc/{pid}/ns/net")
                 pidfile = directory / "pasta.pid"
                 pasta = subprocess.Popen(pasta_command(installer.pid, pidfile, resolver, netns),
-                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                          preexec_fn=lambda: _child_setup(parent))
-                _wait_pasta(pasta, pidfile)
+                _wait_pasta(pasta, pidfile, cancelled)
+                configured = True
             finally:
                 installer.stdin.close()
                 installer.stdout.close()
@@ -251,23 +306,36 @@ def _serve(pid, net_inode, directory):
             if select.select([pidfd], [], [], 0)[0]:
                 raise RuntimeError("game exited during network setup")
             transport_fd = os.pidfd_open(pasta.pid)
-            inputs = [sys.stdin, pidfd, transport_fd, changes]
+            inputs = [*cancelled, transport_fd, changes, pasta.stderr]
             timeout = 0  # process changes queued during setup before allowing the game to run
             while True:
                 ready = select.select(inputs, [], [], timeout)[0]
                 if not ready:
                     print("ready", flush=True)
                     timeout = None
-                elif ready == [changes]:
+                if any(fd in ready for fd in (*cancelled, transport_fd)):
+                    break
+                if pasta.stderr in ready:
+                    # Keep stderr drained for the lifetime of the transport.
+                    chunk = os.read(pasta.stderr.fileno(), 16384)
+                    if chunk:
+                        os.write(2, chunk)
+                    else:
+                        inputs.remove(pasta.stderr)
+                if changes in ready:
                     changes.recv(65536)
                     current = snapshot()
                     if any(not any(net.subnet_of(old) for old in blocked) for net in current):
                         break
-                else:
-                    break
         finally:
-            netns.unlink(missing_ok=True)
+            _revoke(directory)
             if pasta is not None:
+                pasta.stderr.close()
+                if not configured:
+                    try:
+                        pasta.kill()
+                    except PermissionError:
+                        pass  # AppArmor: pasta exits when its watch path goes
                 try:
                     pasta.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
@@ -278,28 +346,35 @@ class Session:
     """The supervisor's handle on a network reaper. Closing stdin revokes access."""
 
     def __init__(self, pid, net_inode):
-        self.directory = tempfile.TemporaryDirectory(prefix="couchmix-net-")
-        self.process = None
+        self.directory = tempfile.TemporaryDirectory(prefix="couchmix-net-", ignore_cleanup_errors=True)
         try:
+            (Path(self.directory.name) / "watch").mkdir()
             self.process = subprocess.Popen(
                 [sys.executable, SCRIPT, "--serve", str(pid), str(net_inode), self.directory.name],
                 env=HELPER_ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
-            _ready(self.process, 2 * SETUP_TIMEOUT + 2)
         except BaseException:
-            self.close()
+            self.directory.cleanup()
             raise
 
+    def wait_ready(self):
+        # This thread owns stdout even if the game exits during the handshake.
+        with self.process.stdout as stream:
+            _ready(stream, 2 * SETUP_TIMEOUT + 2)
+
     def close(self):
-        # The reaper normally unlinks game.netns itself. The supervisor owns
-        # the directory too so even a crashed reaper cannot leave a live TAP.
-        self.directory.cleanup()
-        if self.process is not None:
-            self.process.stdin.close()
+        # Revoke even if the reaper has crashed. It may still be creating
+        # files during startup; remove the directory only after it exits.
+        try:
             try:
-                self.process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                stop(self.process)
-            self.process.stdout.close()
+                _revoke(Path(self.directory.name))
+            finally:
+                self.process.stdin.close()
+                try:
+                    self.process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    stop(self.process)
+        finally:
+            self.directory.cleanup()
 
 
 if __name__ == "__main__":

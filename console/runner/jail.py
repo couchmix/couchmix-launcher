@@ -253,6 +253,7 @@ class Jail:
         self.data_dir = os.path.abspath(data_dir) if data_dir else None
         self.network = network
         self.network_lock = threading.Lock()
+        self.network_start_lock = threading.Lock()
         self.network_session = None
         self.network_released = False
         self.block_read = self.block_write = None
@@ -508,23 +509,30 @@ class Jail:
         """Called after bwrap starts. Failures leave the game behind its barrier."""
         if not self.network:
             return
-        with self.network_lock:
-            if self.network_released:
-                raise RuntimeError("this game network session has ended")
-            if self.network_session is not None:
-                return
+        # Serialize repeat starts without making release() wait for bwrap
+        # or pasta. Only publishing the session and opening the barrier need
+        # to be atomic with teardown.
+        with self.network_start_lock:
             pid = self.read_info(timeout=5)
-            if pid is None or type(self.net_inode) is not int:
-                raise RuntimeError("bwrap did not identify a private network namespace")
-            session = game_network.Session(pid, self.net_inode)
+            with self.network_lock:
+                if self.network_released:
+                    raise RuntimeError("this game network session has ended")
+                if self.network_session is not None:
+                    return
+                if pid is None or type(self.net_inode) is not int:
+                    raise RuntimeError("bwrap did not identify a private network namespace")
+                session = self.network_session = game_network.Session(pid, self.net_inode)
             try:
-                os.write(self.block_write, b"1")
-            except OSError:
-                session.close()
+                session.wait_ready()
+                with self.network_lock:
+                    if self.network_released:
+                        raise RuntimeError("this game network session has ended")
+                    os.write(self.block_write, b"1")
+                    os.close(self.block_write)
+                    self.block_write = None
+            except BaseException:
+                self._end_network()
                 raise
-            os.close(self.block_write)
-            self.block_write = None
-            self.network_session = session
 
     def wait_network(self):
         """Revoke the TAP even if the reaper itself crashes while the game runs."""
@@ -533,33 +541,34 @@ class Jail:
         if session is None:
             return
         session.process.wait()  # release() may be closing it on another thread
+        self._end_network()
+
+    def _end_network(self):
         with self.network_lock:
-            if self.network_session is session:
-                session.close()
-                self.network_session = None
-                self.network_released = True
+            self.network_released = True
+            session, self.network_session = self.network_session, None
+            if self.block_write is not None:
+                os.close(self.block_write)
+                self.block_write = None
+        if session is not None:
+            session.close()
 
     def release(self):
         """The game is over: its Wayland socket goes (and close()), and
         bwrap's info fd unless a reader has it, which closes it as bwrap's
         end goes."""
         self.close()
-        with self.network_lock:
-            self.network_released = True
-            if self.network_session is not None:
-                self.network_session.close()
-                self.network_session = None
-            if self.block_write is not None:
-                os.close(self.block_write)
-                self.block_write = None
-        if self.wayland is not None:
-            self.wayland.close()
-            self.wayland = None
-        if self.info_lock.acquire(blocking=False):
-            try:
-                self._close_info()
-            finally:
-                self.info_lock.release()
+        try:
+            self._end_network()
+        finally:
+            if self.wayland is not None:
+                self.wayland.close()
+                self.wayland = None
+            if self.info_lock.acquire(blocking=False):
+                try:
+                    self._close_info()
+                finally:
+                    self.info_lock.release()
 
     def close(self):
         """Closes the fds bwrap was given (once it has been started)."""
@@ -605,6 +614,8 @@ class Jail:
                 self._close_info()
             return self.child_pid
         finally:
+            if self.network_released:  # release() may have found a reader here
+                self._close_info()
             self.info_lock.release()
 
     def _close_info(self):

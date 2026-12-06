@@ -38,6 +38,36 @@ class Firewall(unittest.TestCase):
         self.assertLess(rules.index("ip daddr 10.0.2.3"), rules.index("ip daddr @forbidden4 drop"))
         self.assertNotIn("ip daddr 10.0.2.3", network.ruleset(nets, None))
 
+    def test_vpn_split_defaults_leave_internet_routable_and_local_routes_blocked(self):
+        for device in ({"flags": ["POINTOPOINT"]}, {"linkinfo": {"info_kind": "tun"}},
+                       {"linkinfo": {"info_kind": "wireguard"}}):
+            with self.subTest(device=device):
+                nets = network.forbidden_networks(
+                    [{"ifname": "vpn0", **device}],
+                    [{"dst": "0.0.0.0/1", "dev": "vpn0", "scope": "link"},
+                     {"dst": "128.0.0.0/1", "dev": "vpn0", "scope": "link"},
+                     {"dst": "16.0.0.0/24", "dev": "vpn0"},
+                     {"dst": "0.0.0.0/1", "dev": "eth0", "gateway": "17.0.0.1"}])
+                for addr in ("8.8.8.8", "200.0.0.1"):
+                    self.assertFalse(any(ipaddress.IPv4Address(addr) in n for n in nets), addr)
+                for addr in ("16.0.0.3", "17.0.0.1"):
+                    self.assertTrue(any(ipaddress.IPv4Address(addr) in n for n in nets), addr)
+        # A wide, directly attached Ethernet LAN still takes precedence.
+        nets = network.forbidden_networks([{"ifname": "eth0", "flags": ["BROADCAST"]}],
+                                          [{"dst": "128.0.0.0/1", "dev": "eth0", "scope": "link"}])
+        self.assertTrue(any(ipaddress.IPv4Address("200.0.0.1") in n for n in nets))
+
+    def test_ipv4_routes_with_ipv6_nexthops_and_policy_routes(self):
+        nets = network.forbidden_networks([], [
+            {"dst": "15.0.0.0/8", "via": {"family": "inet6", "host": "fe80::1"}, "dev": "eth0"},
+            {"dst": "16.0.0.0/8", "nexthops": [{"gateway": "fe80::2", "dev": "eth0"},
+                                                 {"gateway": "18.0.0.1", "dev": "eth1"}]},
+            *({"dst": "17.0.0.0/8", "dev": "lo", "type": t}
+              for t in ("blackhole", "unreachable", "prohibit", "throw"))])
+        for addr in ("15.0.0.1", "16.0.0.1", "17.0.0.1"):
+            self.assertFalse(any(ipaddress.IPv4Address(addr) in n for n in nets), addr)
+        self.assertTrue(any(ipaddress.IPv4Address("18.0.0.1") in n for n in nets))
+
     def test_transport_disables_port_and_loopback_mapping(self):
         argv = network.pasta_command(123, "/private/pid", "127.0.0.53", "/private/game.netns")
         for option in ("--tcp-ports", "--tcp-ns", "--udp-ports", "--udp-ns",
@@ -110,21 +140,24 @@ print("namespace", flush=True)
 sys.stdin.readline()
 tcp = socket.create_server(("", 6000), backlog=512)
 dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-dns.bind(("", 53))
+dns.bind(("10.23.0.1", 53))
+public_dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+public_dns.bind(("16.9.8.7", 53))
 tcp_dns = socket.create_server(("", 53))
 conns = []
 print("listening", flush=True)
 while True:
-    for s in select.select([tcp, tcp_dns, dns], [], [])[0]:
-        if s is dns:
+    for s in select.select([tcp, tcp_dns, dns, public_dns], [], [])[0]:
+        if s in (dns, public_dns):
             request, sender = s.recvfrom(512)
             # One IPv4 A answer to the original question.
             question = request[12:request.index(bytes([0]), 12) + 5]
             reply = request[:2] + bytes.fromhex("81800001000100000000") + question
-            dns.sendto(reply + bytes.fromhex("c00c000100010000003c000410090807"), sender)
+            s.sendto(reply + bytes.fromhex("c00c000100010000003c0004") + socket.inet_aton(
+                "16.9.8.7" if s is dns else "16.9.8.8"), sender)
         elif s is tcp_dns:
             c, _ = s.accept()
-            c.sendall(b"dns")
+            c.sendall(socket.inet_aton(c.getsockname()[0]))
             c.close()
         else:
             c, _ = s.accept()
@@ -199,7 +232,18 @@ def isolated_cases():
             with socket.create_server(("127.0.0.1", 6000)), held_game(root, """
                     import os, socket
                     assert socket.gethostbyname("game.example") == "16.9.8.7"
-                    assert socket.create_connection(("10.0.2.3", 53), 1).recv(3) == b"dns"
+                    for addr, dest in (("10.0.2.3", "10.23.0.1"), ("16.9.8.7", "16.9.8.7")):
+                        with socket.create_connection((addr, 53), 1) as s:
+                            assert s.recv(4, socket.MSG_WAITALL) == socket.inet_aton(dest)
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                        s.settimeout(1)
+                        question = bytes.fromhex("1234010000010000000000000467616d65076578616d706c650000010001")
+                        s.sendto(question, ("16.9.8.7", 53))
+                        assert s.recv(512)[-4:] == socket.inet_aton("16.9.8.8")
+                    for addr in ("10.23.0.1", "17.23.0.1"):
+                        try: socket.create_connection((addr, 53), .15)
+                        except OSError: pass
+                        else: raise AssertionError(addr)
                     for addr in ("127.0.0.1", "10.23.0.1", "17.23.0.1", "10.0.2.3"):
                         try: socket.create_connection((addr, 6000), .15)
                         except OSError: pass
@@ -250,6 +294,20 @@ def isolated_cases():
                             pass
                         else:
                             raise AssertionError("network process group survived shutdown")
+            # A console without an IPv4 resolver still permits a game's
+            # explicit public DNS, while the private forwarder stays closed.
+            resolv.write_text("")
+            with held_game(root, """
+                    import socket
+                    with socket.create_connection(("16.9.8.7", 53), 1) as s:
+                        assert s.recv(4, socket.MSG_WAITALL) == socket.inet_aton("16.9.8.7")
+                    try: socket.create_connection(("10.0.2.3", 53), .15)
+                    except OSError: pass
+                    else: raise AssertionError("unexpected DNS forwarder")
+                    """) as (j, p):
+                j.start_network()
+                _, err = p.communicate(timeout=3)
+                assert p.returncode == 0, err
             with held_game(root, """
                     import socket
                     assert socket.if_nameindex() == [(1, 'lo')]
