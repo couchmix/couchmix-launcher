@@ -37,7 +37,7 @@ class LinkDropScreen:
         st["starting"] = True
         self.linkdrop_state = st
         self.linkdrop_btn = 0
-        if not self.sup.send(cmd="link_drop_start"):
+        if not self.sup.send(cmd="link_drop_start", scene=self.room_scene()):
             self.linkdrop_state["starting"] = False
             self.linkdrop_state["error"] = "The console isn't answering."
 

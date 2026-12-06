@@ -215,6 +215,40 @@ class CatalogStore:
             self._queue(source, refresh=True)
         return {"ok": True, "id": cid, "catalog": self._summary(source), "duplicate": duplicate}
 
+    def follow_detected(self, raw_url, raw=None):
+        """Follow a catalog discovered during a link fetch, adopting its already-fetched snapshot."""
+        try:
+            url = urls.normalize(urls.catalog_source(raw_url) or raw_url)
+            if len(url) > 4096:
+                raise urls.BadURL("too_long", "catalog address is too long")
+        except urls.BadURL as exc:
+            return {"ok": False, "error": "bad_url", "reason": exc.reason, "detail": exc.detail}
+        cid = urls.game_id(url)
+        source = self.sources.get(cid)
+        duplicate = source is not None
+        if source is None:
+            os.makedirs(self.directory, exist_ok=True)
+            self.library.writer.dirty(os.path.dirname(self.directory))
+            source = self._source(url)
+            self.sources[cid] = source
+        doc = None
+        if isinstance(raw, (bytes, bytearray)):
+            try:
+                doc = catalog.parse_catalog(bytes(raw), url)
+            except Exception:  # noqa: BLE001
+                doc = None
+        if doc is not None:
+            self._publish(source, doc, bytes(raw))
+            self._changed(cid)
+        else:
+            if not duplicate:
+                self._persist_sources()
+            if not duplicate or self._due(source):
+                self._queue(source, refresh=True)
+            else:
+                self._changed(cid)
+        return {"ok": True, "id": cid, "catalog": self._summary(source), "duplicate": duplicate}
+
     def cmd_refresh_catalog(self, msg):
         cid = msg.get("id")
         source = self.sources.get(cid)

@@ -375,12 +375,14 @@ def du(path):
 
 
 class Download:
-    def __init__(self, gid, updating=False, *, local_cart=None, local_sha256=None, upload_entry_id=None):
+    def __init__(self, gid, updating=False, *, local_cart=None, local_sha256=None,
+                 upload_entry_id=None, allow_catalog=False):
         self.gid = gid
         self.updating = updating
         self.local_cart = local_cart
         self.local_sha256 = local_sha256
         self.upload_entry_id = upload_entry_id
+        self.allow_catalog = bool(allow_catalog)
         self.proc = None  # the worker, once the writer has the record on disk
         self.unit = None
         self.state = "connecting"
@@ -490,6 +492,9 @@ class Library:
 
     def sidecar(self, gid):
         return os.path.join(self.downloads, gid + ".json")
+
+    def catalog_staging(self, gid):
+        return os.path.join(self.downloads, gid + ".catalog.json")
 
     def front_flag(self):
         """There while a game is launching or in front: the fetch worker
@@ -754,6 +759,8 @@ class Library:
             url = urls.normalize(entered)
         except urls.BadURL as e:
             return {"ok": False, "error": "bad_url", "reason": e.reason, "detail": e.detail}
+        if msg.get("kind") != "game" and urls.game_id(url) in self.catalogs.sources:
+            return self.catalogs.cmd_follow_catalog({"url": url})
         gid = urls.game_id(urls.manifest_url(url))
         parent = msg.get("parent")
         if parent is not None:
@@ -781,6 +788,8 @@ class Library:
         self.writer.dirty(self.root)
         rec = self.new_record(entered.strip(), url, gid)
         rec["parent"] = parent
+        if msg.get("kind") == "game":
+            rec["game_only"] = True
         self.games[gid] = rec
         self.write(rec)
         self.sup.events.write("game_added", id=gid, url=url)
@@ -980,6 +989,7 @@ class Library:
         freed = (self.partial(gid) or {}).get("got") or 0
         unlink(self.part(gid))
         unlink(self.sidecar(gid))
+        unlink(self.catalog_staging(gid))
         self.writer.dirty(self.downloads)
         # The part was what Resume would have picked up: without it, it's a
         # game to download, not a download that was cut off.
@@ -1021,6 +1031,7 @@ class Library:
         self.drop_download(gid)
         unlink(self.part(gid))
         unlink(self.sidecar(gid))
+        unlink(self.catalog_staging(gid))
         # One rename takes the record and the cart away together. The writer
         # empties the trash once the rename is durable, or reconcile does
         # after a crash. A write of the record still queued would fail, or
@@ -1466,6 +1477,12 @@ class Library:
         if srv is not None and srv.active:
             srv.update_link(entry_id, title=title, status=status, tone=tone, final=True)
 
+    def _notify_link_drop_gid(self, gid, *, new_gid=None, title=None, status=None, tone=None):
+        with self._link_drop_lock:
+            srv = self._link_drop_server
+        if srv is not None and srv.active:
+            srv.update_link_by_gid(gid, new_gid=new_gid, title=title, status=status, tone=tone, final=True)
+
     def _release_sup_lock_all(self):
         """Release self.sup.lock if owned by the current thread (RLock), returning count."""
         lock = getattr(self.sup, "lock", None)
@@ -1491,6 +1508,7 @@ class Library:
 
     def cmd_link_drop_start(self, msg=None):
         self.stop_link_drop()
+        scene = msg.get("scene") if isinstance(msg, dict) else None
         srv = link_drop.LinkDropServer(
             bind_host="0.0.0.0",
             on_link=self._on_link_drop_submit,
@@ -1501,6 +1519,7 @@ class Library:
             on_upload_preflight=self._on_link_drop_upload_preflight,
             on_upload_complete=self._on_link_drop_upload_complete,
             on_upload_abort=self._on_link_drop_upload_abort,
+            scene=scene,
         )
         try:
             st = srv.start()
@@ -1706,7 +1725,13 @@ class Library:
             return {"ok": False, "error": "busy", "busy": gid}
         if rec["state"] == "installed" or self.installed_info(gid) is not None:
             return {"ok": False, "error": "already_installed"}
-        dl = Download(gid)
+        allow_catalog = (
+            not rec.get("game_only")
+            and rec.get("parent") is None
+            and rec.get("installed_at") is None
+            and rec.get("kind") is None
+        )
+        dl = Download(gid, allow_catalog=allow_catalog)
         self.dls[gid] = dl
         rec.update(state="downloading", error=None, unplayable=None)
         self.write(rec)
@@ -1776,6 +1801,8 @@ class Library:
                     cmd += ["--current-manifest-sha256", rec["manifest_sha256"]]
                 if rec.get("release") is not None:
                     cmd += ["--current-release", str(rec["release"])]
+            if dl.allow_catalog and not dl.updating and not dl.local_cart:
+                cmd.append("--allow-catalog")
             if getattr(a, "allow_private", False):
                 cmd.append("--allow-private")
             unit = None
@@ -1870,6 +1897,7 @@ class Library:
             unlink(dl.local_cart)
         self.write_pidfile()
         unlink(self.context_path(gid))
+        unlink(self.catalog_staging(gid))
         self.sup.events.write("download_dropped", id=gid)
         self.event(dl, "cancelled")
         self._notify_upload_entry(dl.upload_entry_id, status="Cancelled", tone="bad")
@@ -1939,7 +1967,7 @@ class Library:
         dl.rate = msg.get("rate", dl.rate)
         dl.checked = msg.get("checked", dl.checked)
         dl.to_check = msg.get("to_check", dl.to_check)
-        if state in ("installed", "up_to_date", "failed", "interrupted", "cancelled"):
+        if state in ("installed", "up_to_date", "catalog", "failed", "interrupted", "cancelled"):
             dl.final = msg
             return
         changed = state != dl.state
@@ -1955,7 +1983,9 @@ class Library:
         if dl.local_cart:
             unlink(dl.local_cart)
         rec = self.games.get(dl.gid)
+        snap_path = self.catalog_staging(dl.gid)
         if dl.dropped or rec is None:
+            unlink(snap_path)
             return
         if dl.unit:
             subprocess.run(["systemctl", "--user", "reset-failed", dl.unit + ".scope"], capture_output=True)
@@ -1975,6 +2005,40 @@ class Library:
         dl.state = state
         self.sup.events.write("download_end", id=dl.gid, rc=rc, state=state, error=err,
                               took=time.monotonic() - dl.started, updating=dl.updating)
+        if state == "catalog" and dl.allow_catalog and not dl.updating and not dl.local_cart:
+            raw = None
+            try:
+                with open(snap_path, "rb") as f:
+                    raw = f.read()
+            except OSError:
+                raw = None
+            unlink(snap_path)
+            source_url = rec["normalized_url"]
+            before_parent = rec.get("parent")
+            self.forget(dl.gid)
+            cat_res = self.catalogs.follow_detected(source_url, raw=raw)
+            if cat_res.get("ok"):
+                cat = cat_res.get("catalog") or {}
+                self.sup.broadcast({
+                    "event": "catalog_promoted",
+                    "from_id": dl.gid,
+                    "id": cat_res["id"],
+                    "catalog": cat,
+                    "duplicate": bool(cat_res.get("duplicate")),
+                })
+                self._notify_link_drop_gid(
+                    dl.gid,
+                    new_gid=cat_res["id"],
+                    title=cat.get("name"),
+                    status="Already following" if cat_res.get("duplicate") else "Following catalog",
+                    tone="ok",
+                )
+            self.event(dl, "cancelled")
+            self.changed(dl.gid)
+            if before_parent:
+                self.notify_parent(before_parent)
+            return
+        unlink(snap_path)
         # A worker killed while it unpacked, or between its rename and its
         # installed.json, leaves half a tree: it goes (or restores .root-old-*).
         self.clear_half_install(dl.gid)
@@ -2530,7 +2594,7 @@ class Library:
         self.reconcile_addons(notes)
         for f in sorted(os.listdir(self.downloads)):
             gid = f.split(".", 1)[0]
-            if gid not in self.games or ".tmp" in f:
+            if gid not in self.games or ".tmp" in f or f.endswith(".catalog.json"):
                 unlink(os.path.join(self.downloads, f))
                 notes.append(("download_removed", f))
             elif self.games[gid]["state"] == "installed" and f in (gid + ".json", gid + ".part"):

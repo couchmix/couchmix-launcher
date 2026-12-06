@@ -1911,6 +1911,78 @@ class Updates(StoreCase):
         self.assertFalse(os.path.exists(orphan))
         self.assertIn(("download_removed", ".upload-deadbeef12345678.cmx.part"), notes)
 
+    def test_arbitrary_catalog_url_auto_detected_and_promoted_via_link_drop_and_add(self):
+        import urllib.request
+        from fault_server import FaultServer
+
+        self.sup.args.fetch_python = sys.executable
+        self.sup.args.allow_private = True
+
+        srv = FaultServer().start()
+        self.addCleanup(srv.stop)
+        cat_doc = {
+            "couchmix_catalog": 1,
+            "name": "Studio Picks",
+            "description": "Arbitrary path catalog",
+            "games": [{"manifest": srv.url("/blocks.cmx.json"), "note": "Fun"}],
+        }
+        srv.put("/picks", json.dumps(cat_doc).encode("utf-8"))
+        picks_url = srv.url("/picks")
+
+        # 1. Start LAN drop server and submit non-/catalog.json URL with NO kind="catalog" flag.
+        r = self.cmd("link_drop_start")[0]
+        self.assertTrue(r["ok"] and r["active"], r)
+        self.addCleanup(lambda: self.cmd("link_drop_stop"))
+        submit_url = f"http://127.0.0.1:{r['port']}/{r['url'].rsplit('/', 1)[-1]}/submit"
+        req = urllib.request.Request(
+            submit_url,
+            data=json.dumps({"url": picks_url}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(body["ok"], body)
+        temp_gid = body["id"]
+
+        # Wait for real fetch.py worker to detect "couchmix_catalog": 1 and promote it.
+        self.assertTrue(self.wait_download_end())
+        self.assertTrue(self.lib.writer.flush(10))
+
+        # Temporary game record is removed; catalog is followed with real name and count.
+        self.assertNotIn(temp_gid, self.lib.games)
+        cid = urls.game_id(urls.normalize(picks_url))
+        self.assertIn(cid, self.lib.catalogs.sources)
+        source = self.lib.catalogs.sources[cid]
+        self.assertEqual(source["name"], "Studio Picks")
+        self.assertEqual(source["count"], 1)
+
+        # Broadcast included catalog_promoted, and LAN drop session entry updated to Following catalog.
+        promoted = [e for e in self.sup.sent if e.get("event") == "catalog_promoted"]
+        self.assertEqual(len(promoted), 1)
+        self.assertEqual((promoted[0]["from_id"], promoted[0]["id"]), (temp_gid, cid))
+        ld_links = self.cmd("link_drop_status")[0]["links"]
+        self.assertEqual(ld_links[-1]["title"], "Studio Picks")
+        self.assertEqual(ld_links[-1]["status"], "Following catalog")
+        self.assertEqual(ld_links[-1]["id"], cid)
+
+        # 2. Re-submitting the same arbitrary catalog URL immediately returns duplicate catalog (no temp game).
+        dup = self.cmd("add", url=picks_url)[0]
+        self.assertTrue(dup["ok"] and dup["duplicate"] and dup.get("catalog"), dup)
+        self.assertEqual(dup["id"], cid)
+        self.assertNotIn(temp_gid, self.lib.games)
+
+        # 3. Explicit kind="game" (e.g. an entry inside a catalog) must NEVER auto-promote to a catalog.
+        srv.put("/sneaky", json.dumps(cat_doc).encode("utf-8"))
+        sneaky_url = srv.url("/sneaky")
+        add_game = self.cmd("add", url=sneaky_url, kind="game")[0]
+        self.assertTrue(add_game["ok"], add_game)
+        self.assertTrue(self.wait_download_end())
+        self.assertTrue(self.lib.writer.flush(10))
+        self.assertNotIn(urls.game_id(urls.normalize(sneaky_url)), self.lib.catalogs.sources)
+        self.assertIn(add_game["id"], self.lib.games)
+        self.assertEqual(self.lib.games[add_game["id"]]["state"], "unplayable")
+
 
 if __name__ == "__main__":
     unittest.main()

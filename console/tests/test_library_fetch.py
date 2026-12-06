@@ -2362,6 +2362,55 @@ class LocalCartInstall(FetchBase):
         self.assertFalse(os.path.exists(s_ok))
 
 
+class CatalogDetection(FetchBase):
+    def test_allow_catalog_detects_small_and_large_catalogs_and_refuses_without_flag(self):
+        small_doc = {
+            "couchmix_catalog": 1,
+            "name": "Studio Picks",
+            "description": "Curated games",
+            "games": [{"manifest": "https://example.org/blocks.cmx.json", "note": "Great"}],
+        }
+        small_raw = json.dumps(small_doc).encode("utf-8")
+        self.srv.put("/picks", small_raw)
+
+        # Without --allow-catalog (e.g. kind="game" or update), catalog JSON is refused as invalid_cart.
+        r_off = self.run_worker(self.srv.url("/picks"))
+        self.assertFailed(r_off, "invalid_cart")
+
+        # With --allow-catalog, valid catalog JSON exits 0 with state="catalog" and stages snapshot bytes.
+        r_ok = self.run_worker(self.srv.url("/picks"), extra=("--allow-catalog",))
+        self.assertEqual((r_ok.rc, r_ok.state), (0, "catalog"), r_ok)
+        self.assertEqual(r_ok.last["name"], "Studio Picks")
+        self.assertEqual(r_ok.last["count"], 1)
+        snap = r_ok.last["snapshot"]
+        self.assertTrue(os.path.isfile(snap))
+        with open(snap, "rb") as f:
+            self.assertEqual(f.read(), small_raw)
+
+        # Large (> 64 KiB, <= 4 MiB) catalog JSON at an arbitrary URL also succeeds.
+        big_games = [{"manifest": f"https://example.org/g{i}.cmx.json", "note": "x" * 120} for i in range(600)]
+        big_raw = json.dumps({"couchmix_catalog": 1, "name": "Mega Catalog", "games": big_games}).encode("utf-8")
+        self.assertGreater(len(big_raw), 64 * 1024)
+        self.srv.put("/big-picks", big_raw)
+        r_big = self.run_worker(self.srv.url("/big-picks"), extra=("--allow-catalog",))
+        self.assertEqual((r_big.rc, r_big.state), (0, "catalog"), r_big)
+        self.assertEqual(r_big.last["name"], "Mega Catalog")
+        self.assertEqual(r_big.last["count"], 600)
+
+        # Malformed catalog JSON fails cleanly with invalid_catalog.
+        bad_cat = json.dumps({"couchmix_catalog": 1, "name": ""}).encode("utf-8")
+        self.srv.put("/broken-picks", bad_cat)
+        r_bad = self.run_worker(self.srv.url("/broken-picks"), extra=("--allow-catalog",))
+        self.assertFailed(r_bad, "invalid_catalog")
+
+        # Oversized non-catalog JSON (> 64 KiB without couchmix_catalog) still refuses as manifest_damaged.
+        junk_big = json.dumps({"pad": "a" * (80 * 1024)}).encode("utf-8")
+        self.srv.put("/junk-big", junk_big)
+        r_junk = self.run_worker(self.srv.url("/junk-big"), extra=("--allow-catalog",))
+        self.assertFailed(r_junk, "invalid_cart")
+        self.assertEqual(r_junk.error.get("reason"), "manifest_damaged")
+
+
 class ZzCoverage(FetchBase):
     @unittest.skipUnless(FULL, "only in the full test container")
     def test_zz_every_error_kind_was_produced(self):

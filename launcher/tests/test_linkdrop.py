@@ -1,7 +1,8 @@
 """Tests for Add Game QR link-entry mode + OSK fallback in launcher Console."""
 import unittest
 
-from couchmix_launcher import console as con, osk
+from couchmix_launcher import console as con, osk, theme
+from library import link_drop
 
 
 class FakeConn:
@@ -37,7 +38,7 @@ class LinkDropLauncherTests(unittest.TestCase):
         c, sup = make_console()
         c.open_add()
         self.assertEqual(c.screen, "add")
-        self.assertEqual(sup.last("link_drop_start"), {"cmd": "link_drop_start"})
+        self.assertEqual(sup.last("link_drop_start"), {"cmd": "link_drop_start", "scene": c.room_scene()})
         kv = c.kb_view()
         self.assertTrue(kv["qrMode"])
         self.assertTrue(kv["starting"])
@@ -82,7 +83,7 @@ class LinkDropLauncherTests(unittest.TestCase):
         c.press("back", "pad")
         self.assertEqual(c.screen, "add")
         self.assertTrue(c.kb_view()["qrMode"])
-        self.assertEqual(sup.last("link_drop_start"), {"cmd": "link_drop_start"})
+        self.assertEqual(sup.last("link_drop_start"), {"cmd": "link_drop_start", "scene": c.room_scene()})
 
         # Pressing B from QR mode closes Add Game and stops server
         c.press("back", "pad")
@@ -134,8 +135,56 @@ class LinkDropLauncherTests(unittest.TestCase):
 
         # Confirm on button 0 restarts QR server
         c.press("confirm", "pad")
-        self.assertEqual(sup.last("link_drop_start"), {"cmd": "link_drop_start"})
+        self.assertEqual(sup.last("link_drop_start"), {"cmd": "link_drop_start", "scene": c.room_scene()})
         self.assertTrue(c.kb_view()["starting"])
+
+    def test_link_drop_forwards_active_room_scene_and_matches_launcher_palette(self):
+        c, sup = make_console()
+        for scene in link_drop.ROOM_SCENES:
+            c.background = scene
+            c.open_add()
+            self.assertEqual(sup.last("link_drop_start"), {"cmd": "link_drop_start", "scene": scene})
+            c.press("back", "pad")
+
+            expected = theme.room_theme(scene)
+            actual = link_drop._SCENE_THEMES[scene]
+            self.assertEqual(actual["scheme"], "light" if expected["light"] else "dark", scene)
+            for ld_key, th_key in (
+                ("ground", "ground"),
+                ("raised", "raised"),
+                ("raised2", "raised2"),
+                ("text", "text"),
+                ("muted", "muted"),
+                ("accent", "accent"),
+                ("on_accent", "onAccent"),
+                ("ring", "ring"),
+                ("focus_tint", "focusTint"),
+                ("focus_text", "focusText"),
+                ("focus_detail", "focusDetail"),
+                ("sky", "sky"),
+                ("coral", "coral"),
+                ("coral_on_panel", "coralOnPanel"),
+            ):
+                self.assertEqual(actual[ld_key], expected[th_key], f"{scene}.{ld_key}")
+
+    def test_catalog_promoted_transitions_from_game_page_to_catalog(self):
+        c, sup = make_console()
+        c.open_add()
+        c.press("confirm", "pad")  # OSK game link mode
+        c.type_text("https://studio.example/picks", paste=True)
+        c.press("start", "pad")
+        c.on_sup({"reply_to": "add", "ok": True, "id": "g_tmp", "duplicate": False, "started": True})
+        self.assertEqual((c.screen, c.page), ("game", "g_tmp"))
+        c.on_sup({"event": "download", "id": "g_tmp", "state": "connecting"})
+        self.assertIn("g_tmp", c.downloads)
+
+        summary = {"id": "c_picks", "url": "https://studio.example/picks", "name": "Studio Picks",
+                   "description": "", "count": 2, "loading": False, "error": None}
+        c.on_sup({"event": "catalog_promoted", "from_id": "g_tmp", "id": "c_picks", "catalog": summary})
+        self.assertEqual((c.screen, c.catalog_id), ("catalog", "c_picks"))
+        self.assertNotIn("g_tmp", c.downloads)
+        self.assertEqual(c.catalogs["c_picks"]["name"], "Studio Picks")
+        self.assertEqual(sup.last("catalog"), {"cmd": "catalog", "id": "c_picks", "limit": 6, "offset": 0})
 
     def test_upload_status_transitions_refresh_library_without_progress_spam(self):
         c, sup = make_console()

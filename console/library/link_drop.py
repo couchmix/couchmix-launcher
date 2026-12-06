@@ -189,271 +189,1178 @@ class _DeadlineRawIO(io.RawIOBase):
                 super().close()
 
 
-# ─── mobile-first HTML5 page (Graphite + Signal Orange) ───────────────────
+# ─── responsive RoomGlass HTML5 page (matches Couchmix Launcher) ───────────
 
-_PAGE_HTML = """<!doctype html>
-<html lang="en">
+ROOM_SCENES = ("dawn", "midday", "golden-hour", "dusk", "late-night")
+
+_LIGHT_TOKENS = {
+    "scheme": "light",
+    "ground": "#F4F4F1",
+    "raised": "#E4E4DF",
+    "raised2": "#D3D3CF",
+    "glass_row": "rgba(228, 228, 223, 0.58)",
+    "glass_row_hover": "rgba(211, 211, 207, 0.76)",
+    # Matches RoomGlass.qml: 0.43 glass over ground vs 0.46 menu over ground => (1 - 0.065) * 0.46 = 0.43.
+    "pane_bg": "rgba(244, 244, 241, 0.065)",
+    "pane_fallback": "rgba(244, 244, 241, 0.86)",
+    "row_sep": "rgba(244, 244, 241, 0.58)",
+    "field_bg": "#E4E4DF",
+    "field_focus": "#F4F4F1",
+    "text": "#191915",
+    "muted": "#64645D",
+    "divider": "rgba(25, 25, 21, 0.36)",
+    "drop_stroke": "rgba(25, 25, 21, 0.22)",
+    "accent": "#FF6B2C",
+    "on_accent": "#22110B",
+    "ring": "#E9570B",
+    "ring_glow": "rgba(233, 87, 11, 0.22)",
+    "sky": "#0D6ABB",
+    "sky_bg": "rgba(13, 106, 187, 0.13)",
+    "coral": "#996302",
+    "coral_on_panel": "#7D5002",
+    "coral_bg": "rgba(153, 99, 2, 0.13)",
+    "ok_bg": "rgba(25, 25, 21, 0.08)",
+    "track_bg": "rgba(25, 25, 21, 0.12)",
+    "room_opacity": "0.46",
+    "room_zoom": "1",
+    "btn_hover_filter": "brightness(0.95)",
+}
+
+_DARK_TOKENS = {
+    "scheme": "dark",
+    "ground": "#121316",
+    "raised": "#1E2023",
+    "raised2": "#2C2D31",
+    # Exact Theme.qml glassRow: #dc414a5d -> rgba(65, 74, 93, 0.863)
+    "glass_row": "rgba(65, 74, 93, 0.863)",
+    "glass_row_hover": "rgba(79, 90, 112, 0.92)",
+    # Matches RoomGlass.qml: 0.35 glass over ground vs 0.36 menu over ground => (1 - 0.028) * 0.36 = 0.35.
+    "pane_bg": "rgba(18, 19, 22, 0.028)",
+    "pane_fallback": "rgba(18, 19, 22, 0.86)",
+    "row_sep": "rgba(18, 19, 22, 0.72)",
+    "field_bg": "#1E2023",
+    "field_focus": "#25272B",
+    "text": "#F4F5F8",
+    "muted": "#AAABAE",
+    "divider": "rgba(244, 245, 248, 0.36)",
+    "drop_stroke": "rgba(244, 245, 248, 0.22)",
+    "accent": "#FF6B2C",
+    "on_accent": "#22110B",
+    "ring": "#FF6B2C",
+    "ring_glow": "rgba(255, 107, 44, 0.26)",
+    "sky": "#8EC2FD",
+    "sky_bg": "rgba(142, 194, 253, 0.15)",
+    "coral": "#FEBC66",
+    "coral_on_panel": "#FEBC66",
+    "coral_bg": "rgba(254, 188, 102, 0.15)",
+    "ok_bg": "rgba(244, 245, 248, 0.12)",
+    "track_bg": "rgba(18, 19, 22, 0.65)",
+    "room_opacity": "0.36",
+    "room_zoom": "1",
+    "btn_hover_filter": "brightness(1.08)",
+}
+
+# Synced with launcher/couchmix_launcher/theme.py room_theme().
+_SCENE_THEMES = {
+    "dawn": {
+        **_LIGHT_TOKENS,
+        "focus_tint": "#FFD2A8",
+        "focus_text": "#191915",
+        "focus_detail": "#5A5A54",
+        "ambient": (
+            "radial-gradient(circle at 82% 18%, rgba(255, 198, 178, 0.46), transparent 52%),"
+            "radial-gradient(circle at 18% 82%, rgba(140, 152, 206, 0.34), transparent 55%)"
+        ),
+    },
+    "midday": {
+        **_LIGHT_TOKENS,
+        "focus_tint": "#9FDEFF",
+        "focus_text": "#191915",
+        "focus_detail": "#5A5A54",
+        "ambient": (
+            "radial-gradient(circle at 80% 18%, rgba(132, 205, 255, 0.44), transparent 54%),"
+            "radial-gradient(circle at 20% 80%, rgba(196, 174, 220, 0.32), transparent 55%)"
+        ),
+    },
+    "golden-hour": {
+        **_LIGHT_TOKENS,
+        "focus_tint": "#FFD2A8",
+        "focus_text": "#191915",
+        "focus_detail": "#5A5A54",
+        "ambient": (
+            "radial-gradient(circle at 80% 22%, rgba(255, 176, 92, 0.46), transparent 52%),"
+            "radial-gradient(circle at 18% 82%, rgba(154, 108, 128, 0.30), transparent 55%)"
+        ),
+    },
+    "dusk": {
+        **_DARK_TOKENS,
+        "focus_tint": "#603121",
+        "focus_text": "#F4F5F8",
+        "focus_detail": "#AAABAE",
+        "ambient": (
+            "radial-gradient(circle at 82% 20%, rgba(212, 108, 118, 0.34), transparent 52%),"
+            "radial-gradient(circle at 20% 80%, rgba(104, 62, 134, 0.34), transparent 56%)"
+        ),
+    },
+    "late-night": {
+        **_DARK_TOKENS,
+        "focus_tint": "#38F2DE",
+        "focus_text": "#191915",
+        "focus_detail": "#5A5A54",
+        "room_zoom": "1.075",
+        "ambient": (
+            "radial-gradient(circle at 82% 16%, rgba(72, 116, 212, 0.32), transparent 48%),"
+            "radial-gradient(circle at 24% 82%, rgba(68, 48, 138, 0.36), transparent 56%)"
+        ),
+    },
+}
+
+_FONT_ASSETS = (
+    ("Figtree-SemiBold.ttf", "fonts/Figtree-SemiBold.ttf", 600),
+    ("Figtree-Bold.ttf", "fonts/Figtree-Bold.ttf", 700),
+    ("Figtree-ExtraBold.ttf", "fonts/Figtree-ExtraBold.ttf", 800),
+)
+
+
+def default_room_scene(local_hour=None):
+    """Match launcher/couchmix_launcher/console.py's time-of-day room schedule."""
+    if local_hour is None:
+        local_hour = time.localtime().tm_hour
+    if local_hour < 5 or local_hour >= 21:
+        return "late-night"
+    if local_hour < 9:
+        return "dawn"
+    if local_hour < 16:
+        return "midday"
+    if local_hour < 19:
+        return "golden-hour"
+    return "dusk"
+
+
+def normalize_scene(scene):
+    if isinstance(scene, str) and scene in _SCENE_THEMES:
+        return scene
+    return default_room_scene()
+
+
+def _discover_launcher_assets_dir(explicit=None):
+    """Locate the sibling launcher directory (repo `launcher/` or Pi `couchmix-launcher/`)."""
+    if explicit is not None:
+        if explicit and os.path.isdir(explicit):
+            if os.path.isdir(os.path.join(explicit, "fonts")) or os.path.isdir(os.path.join(explicit, "assets", "room")):
+                return explicit
+        return None
+    parent = os.path.dirname(_CONSOLE_DIR)
+    for cand in (
+        os.path.join(parent, "launcher"),
+        os.path.join(parent, "couchmix-launcher"),
+    ):
+        if os.path.isdir(cand):
+            if os.path.isdir(os.path.join(cand, "fonts")) or os.path.isdir(os.path.join(cand, "assets", "room")):
+                return cand
+    return None
+
+
+def _build_asset_map(assets_dir, scene):
+    """Build a strict allowlist mapping URL asset names to (abs_path, content_type)."""
+    if not assets_dir:
+        return {}
+    mapping = {}
+    for name, rel, _weight in _FONT_ASSETS:
+        p = os.path.join(assets_dir, rel)
+        if os.path.isfile(p):
+            mapping[name] = (p, "font/ttf")
+    menu_jpg = os.path.join(assets_dir, "assets", "room", "menu", f"{scene}.jpg")
+    if os.path.isfile(menu_jpg):
+        mapping["room-menu.jpg"] = (menu_jpg, "image/jpeg")
+    return mapping
+
+
+def render_page_html(
+    *,
+    scene=None,
+    asset_prefix="",
+    has_room_image=False,
+    has_fonts=False,
+    uploads_enabled=True,
+):
+    """Render the responsive Couchmix RoomGlass HTML page for the active room scene."""
+    resolved_scene = normalize_scene(scene)
+    t = _SCENE_THEMES[resolved_scene]
+
+    font_rules = []
+    if has_fonts and asset_prefix:
+        for name, _rel, weight in _FONT_ASSETS:
+            font_rules.append(
+                f'@font-face {{ font-family: "Figtree"; src: url("{asset_prefix}/{name}") format("truetype"); '
+                f'font-weight: {weight}; font-style: normal; font-display: swap; }}'
+            )
+    font_css = "\n  ".join(font_rules)
+
+    room_img_css = ""
+    if has_room_image and asset_prefix:
+        room_img_css = (
+            f'.room-photo {{ background-image: url("{asset_prefix}/room-menu.jpg"); }}'
+        )
+
+    lead_text = (
+        "Paste a link or drop a .cmx cartridge — it appears on your TV right away."
+        if uploads_enabled
+        else "Paste a link — it appears on your TV right away."
+    )
+    upload_hidden = "" if uploads_enabled else " hidden"
+
+    return _PAGE_TEMPLATE.format(
+        scene=resolved_scene,
+        font_css=font_css,
+        room_img_css=room_img_css,
+        lead_text=lead_text,
+        upload_hidden=upload_hidden,
+        **t,
+    )
+
+
+_PAGE_TEMPLATE = """<!doctype html>
+<html lang="en" data-scene="{scene}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="{ground}">
 <title>Add a game or catalog · Couchmix</title>
 <style>
-  :root {
-    --ground: #121316;
-    --raised: #1B1D22;
-    --raised2: #252830;
-    --border: #313540;
-    --text: #F5F6F8;
-    --muted: #9FA4B0;
-    --accent: #FF6B2C;
-    --accent-hover: #FF7F47;
-    --on-accent: #121316;
-    --ok: #3AD28B;
-    --bad: #FF6E6E;
-  }
-  * { box-sizing: border-box; }
-  body {
+  {font_css}
+  :root {{
+    color-scheme: {scheme};
+    --ground: {ground};
+    --raised: {raised};
+    --raised2: {raised2};
+    --glass-row: {glass_row};
+    --glass-row-hover: {glass_row_hover};
+    --pane-bg: {pane_bg};
+    --pane-fallback: {pane_fallback};
+    --row-sep: {row_sep};
+    --field-bg: {field_bg};
+    --field-focus: {field_focus};
+    --text: {text};
+    --muted: {muted};
+    --divider: {divider};
+    --drop-stroke: {drop_stroke};
+    --accent: {accent};
+    --on-accent: {on_accent};
+    --ring: {ring};
+    --ring-glow: {ring_glow};
+    --focus-tint: {focus_tint};
+    --focus-text: {focus_text};
+    --focus-detail: {focus_detail};
+    --sky: {sky};
+    --sky-bg: {sky_bg};
+    --coral: {coral};
+    --coral-on-panel: {coral_on_panel};
+    --coral-bg: {coral_bg};
+    --ok-bg: {ok_bg};
+    --track-bg: {track_bg};
+    --room-opacity: {room_opacity};
+    --room-zoom: {room_zoom};
+    --btn-hover-filter: {btn_hover_filter};
+    --font-sans: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }}
+
+  *, *::before, *::after {{ box-sizing: border-box; }}
+
+  html, body {{
     margin: 0;
-    min-height: 100vh;
-    background: var(--ground);
+    padding: 0;
+    background-color: var(--ground);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    padding: 20px 16px 40px;
-  }
-  .wrap { max-width: 560px; margin: 0 auto; }
-  header {
+    font-family: var(--font-sans);
+    font-weight: 600;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }}
+
+  /* Full-bleed living room backdrop, matching Main.qml */
+  .room-bg {{
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    background-color: var(--ground);
+    background-image: {ambient};
+  }}
+  .room-photo {{
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: calc(100% * var(--room-zoom));
+    height: calc(100% * var(--room-zoom));
+    background-size: cover;
+    background-position: right bottom;
+    background-repeat: no-repeat;
+    opacity: var(--room-opacity);
+  }}
+  {room_img_css}
+
+  .shell {{
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    max-width: 1080px;
+    margin: 0 auto;
+    padding:
+      max(16px, env(safe-area-inset-top))
+      max(12px, env(safe-area-inset-right))
+      max(32px, env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+  }}
+
+  /* Top bar matching TopBar.qml: title | hairline | context, status pill on right */
+  .topbar {{
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin-bottom: 18px;
-  }
-  .mark {
-    width: 12px; height: 28px; border-radius: 6px;
-    background: var(--accent);
-  }
-  h1 { font-size: 1.35rem; margin: 0; letter-spacing: -0.01em; }
-  .card {
-    background: var(--raised);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 18px;
-    margin-bottom: 14px;
-  }
-  .card-label {
-    font-size: 0.78rem; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.08em; color: var(--muted); margin-bottom: 10px;
-  }
-  .sub { font-size: 0.9rem; color: var(--muted); margin: 0 0 14px; line-height: 1.4; }
-  input[name=url] {
-    width: 100%;
-    padding: 14px 14px;
-    font-size: 1rem;
-    color: var(--text);
-    background: var(--raised2);
-    border: 1.5px solid var(--border);
-    border-radius: 12px;
-    outline: none;
-    margin-bottom: 12px;
-  }
-  input[name=url]:focus { border-color: var(--accent); }
-  .catalog-choice { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-  .catalog-choice input { margin: 0; accent-color: var(--accent); }
-  .btn {
-    width: 100%;
-    background: var(--accent);
-    color: var(--on-accent);
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 8px 16px;
+  }}
+  .brand-group {{
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }}
+  .brand {{
+    font-size: 1.2rem;
     font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--text);
+    white-space: nowrap;
+  }}
+  .hairline {{
+    width: 2px;
+    height: 1.2rem;
+    border-radius: 1px;
+    background: var(--divider);
+    flex-shrink: 0;
+  }}
+  .context {{
+    font-size: 0.96rem;
+    font-weight: 600;
+    color: var(--text);
+    opacity: 0.72;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .conn-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 2px;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }}
+  .conn-pill.bad {{ color: var(--coral); }}
+  .conn-pill svg {{
+    width: 19px;
+    height: 19px;
+    flex-shrink: 0;
+  }}
+
+  /* Frosted RoomGlass main pane — matches RoomGlass.qml:
+     only the sampled artwork is soft, clipped cleanly with no rim or drop shadow. */
+  .pane {{
+    background: var(--pane-bg);
+    -webkit-backdrop-filter: blur(42px);
+    backdrop-filter: blur(42px);
+    border-radius: 22px;
+    overflow: hidden;
+    padding: 22px 18px 24px;
+  }}
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {{
+    .pane {{
+      background: var(--pane-fallback);
+    }}
+  }}
+
+  .pane-head {{
+    margin-bottom: 24px;
+  }}
+  h1 {{
+    margin: 0 0 8px;
+    font-size: clamp(1.55rem, 1.25rem + 1.3vw, 2.2rem);
+    font-weight: 800;
+    letter-spacing: -0.024em;
+    line-height: 1.1;
+    color: var(--text);
+  }}
+  .lead {{
+    margin: 0;
+    font-size: clamp(0.92rem, 0.88rem + 0.25vw, 1.02rem);
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--muted);
+    max-width: 64ch;
+    text-wrap: balance;
+  }}
+
+  /* Responsive SplitPane workspace */
+  .workspace {{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+    align-items: start;
+  }}
+  .actions-col {{
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    min-width: 0;
+  }}
+  .session-col {{
+    min-width: 0;
+  }}
+
+  .sec {{
+    min-width: 0;
+  }}
+  .sec[hidden] {{
+    display: none;
+  }}
+  .sec-head {{
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+  }}
+  .sec-title {{
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }}
+  .sec-meta {{
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+  }}
+  .sec-sub {{
+    margin: 0 0 12px;
+    font-size: 0.88rem;
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--muted);
+  }}
+  .sec-sub strong {{
+    color: var(--text);
+    font-weight: 700;
+  }}
+
+  /* Link input form */
+  .link-form {{
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }}
+  .link-bar {{
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }}
+  input[name=url] {{
+    width: 100%;
+    min-width: 0;
+    height: 54px;
+    padding: 0 16px;
+    font-family: var(--font-sans);
     font-size: 1rem;
-    padding: 14px 20px;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--field-bg);
+    border: 2px solid transparent;
+    border-radius: 16px;
+    outline: none;
+    transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+  }}
+  input[name=url]::placeholder {{
+    color: var(--muted);
+    opacity: 0.85;
+  }}
+  input[name=url]:focus {{
+    background: var(--field-focus);
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px var(--ring-glow);
+  }}
+
+  /* Primary button matching Ringed + FocusLift */
+  .btn-primary {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    height: 54px;
+    padding: 0 22px;
     border: 0;
-    border-radius: 12px;
+    border-radius: 16px;
+    background: var(--focus-tint);
+    color: var(--focus-text);
+    font-family: var(--font-sans);
+    font-size: 0.98rem;
+    font-weight: 700;
+    letter-spacing: -0.005em;
     cursor: pointer;
-  }
-  .btn:hover { background: var(--accent-hover); }
-  .btn:disabled { opacity: 0.6; cursor: default; }
-  .dropzone {
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: transform 180ms cubic-bezier(0.22, 1.4, 0.36, 1), filter 150ms ease, opacity 150ms ease;
+  }}
+  .btn-primary:hover:not(:disabled) {{
+    transform: scale(1.014);
+    filter: var(--btn-hover-filter);
+  }}
+  .btn-primary:active:not(:disabled) {{
+    transform: scale(0.99);
+  }}
+  .btn-primary:focus-visible {{
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }}
+  .btn-primary:disabled {{
+    opacity: 0.62;
+    cursor: default;
+  }}
+
+  /* Inline feedback line matching AddGame.qml addNote (collapsed when empty) */
+  .msg {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 2px 0;
+    font-size: 0.92rem;
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--text);
+  }}
+  .msg:empty {{
+    display: none;
+  }}
+  .msg.busy {{
+    color: var(--sky);
+  }}
+  .msg.ok {{
+    color: var(--text);
+  }}
+  .msg.bad {{
+    color: var(--coral-on-panel);
+  }}
+  .msg svg {{
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }}
+
+  /* Tactile .cmx dropzone */
+  .dropzone {{
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: 8px;
     width: 100%;
-    padding: 22px 16px;
-    border-radius: 12px;
-    background: var(--raised2);
-    border: 1.5px dashed var(--border);
+    min-height: 142px;
+    padding: 24px 20px;
+    border-radius: 20px;
+    background: var(--glass-row);
+    border: 2px dashed var(--drop-stroke);
     cursor: pointer;
     text-align: center;
-    transition: border-color 0.15s ease, background 0.15s ease;
-  }
-  .dropzone:hover, .dropzone.drag {
-    border-color: var(--accent);
-    background: rgba(255,107,44,0.08);
-  }
-  .dropzone input[type=file] { display: none; }
-  .drop-title { font-weight: 700; font-size: 1rem; color: var(--text); }
-  .drop-hint { font-size: 0.84rem; color: var(--muted); }
-  .uploads { display: grid; gap: 8px; margin-top: 12px; }
-  .uploads:empty { display: none; }
-  .up-row {
-    padding: 10px 12px; border-radius: 12px; background: var(--raised2);
-  }
-  .up-head {
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    margin-bottom: 6px;
-  }
-  .up-name { font-weight: 600; font-size: 0.9rem; word-break: break-word; }
-  .up-state { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
-  .up-state.ok { color: var(--ok); font-weight: 600; }
-  .up-state.bad { color: var(--bad); font-weight: 600; }
-  .bar-track {
-    width: 100%; height: 6px; border-radius: 999px;
-    background: var(--ground); overflow: hidden;
-  }
-  .bar-fill {
-    height: 100%; width: 0%; border-radius: 999px;
-    background: var(--accent);
-    transition: width 0.12s linear;
-  }
-  .bar-fill.ok { background: var(--ok); }
-  .bar-fill.bad { background: var(--bad); }
-  .msg {
-    margin-top: 12px;
-    font-size: 0.9rem;
+    color: var(--text);
+    transition:
+      background-color 180ms ease,
+      border-color 180ms ease,
+      color 180ms ease,
+      transform 200ms cubic-bezier(0.22, 1.4, 0.36, 1);
+  }}
+  .dropzone input[type=file] {{
+    display: none;
+  }}
+  .drop-badge {{
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: var(--field-bg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text);
+    transition: background-color 180ms ease, color 180ms ease;
+  }}
+  .drop-badge svg {{
+    width: 22px;
+    height: 22px;
+  }}
+  .drop-title {{
+    font-size: 1rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: inherit;
+  }}
+  .drop-hint {{
+    font-size: 0.86rem;
     font-weight: 600;
-    min-height: 1.2em;
-  }
-  .msg.ok { color: var(--ok); }
-  .msg.bad { color: var(--bad); }
-  .links { display: grid; gap: 8px; }
-  .link-row {
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    padding: 10px 12px; border-radius: 12px; background: var(--raised2);
-  }
-  .link-name { font-weight: 600; font-size: 0.92rem; word-break: break-word; }
-  .link-url { font-size: 0.78rem; color: var(--muted); word-break: break-all; margin-top: 2px; }
-  .tag {
-    font-size: 0.74rem; font-weight: 700; padding: 4px 8px; border-radius: 8px;
+    color: var(--muted);
+    transition: color 180ms ease;
+  }}
+  .dropzone:hover, .dropzone.drag {{
+    background: var(--focus-tint);
+    border-style: solid;
+    border-color: var(--focus-tint);
+    color: var(--focus-text);
+    transform: scale(1.01);
+  }}
+  .dropzone:hover .drop-badge, .dropzone.drag .drop-badge {{
+    background: rgba(25, 25, 21, 0.12);
+    color: var(--focus-text);
+  }}
+  .dropzone:hover .drop-hint, .dropzone.drag .drop-hint {{
+    color: var(--focus-detail);
+  }}
+  .dropzone:focus-within {{
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }}
+
+  /* Grouped rows matching Settings.qml & Pairing.qml (2px ground dividers) */
+  .group-panel {{
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border-radius: 20px;
+    overflow: hidden;
+    background: var(--row-sep);
+  }}
+  .group-panel:empty {{
+    display: none;
+  }}
+  .uploads {{
+    margin-top: 12px;
+  }}
+
+  .up-row {{
+    background: var(--glass-row);
+    padding: 13px 16px;
+  }}
+  .up-head {{
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 9px;
+  }}
+  .up-name {{
+    min-width: 0;
+    flex: 1 1 auto;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--text);
     white-space: nowrap;
-  }
-  .tag.ok { background: rgba(58,210,139,0.16); color: var(--ok); }
-  .tag.bad { background: rgba(255,110,110,0.16); color: var(--bad); }
-  .empty { font-size: 0.86rem; color: var(--muted); margin: 0; }
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .up-state {{
+    flex-shrink: 0;
+    font-size: 0.82rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--sky);
+    text-align: right;
+  }}
+  .up-state.ok {{ color: var(--text); }}
+  .up-state.bad {{ color: var(--coral-on-panel); }}
+  .up-head.wrap-err {{
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }}
+  .up-head.wrap-err .up-state {{
+    flex-basis: 100%;
+    text-align: left;
+  }}
+
+  /* ProgressBar.qml style pill track */
+  .bar-track {{
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--track-bg);
+    overflow: hidden;
+  }}
+  .bar-fill {{
+    height: 100%;
+    width: 0%;
+    min-width: 7px;
+    border-radius: 999px;
+    background: var(--sky);
+    transition: width 140ms linear, background-color 180ms ease;
+  }}
+  .bar-fill.ok {{ background: var(--text); }}
+  .bar-fill.bad {{ background: var(--coral-on-panel); }}
+
+  /* Sent This Session rows */
+  .session-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    background: var(--glass-row);
+    padding: 14px 16px;
+  }}
+  .row-main {{
+    min-width: 0;
+    flex: 1 1 170px;
+  }}
+  .row-title {{
+    font-size: 0.94rem;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .row-sub {{
+    margin-top: 2px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .row-status {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    max-width: 100%;
+    padding: 5px 10px;
+    border-radius: 10px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+  }}
+  .row-status svg {{
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }}
+  .row-status.ok {{
+    background: var(--ok-bg);
+    color: var(--text);
+  }}
+  .row-status.busy {{
+    background: var(--sky-bg);
+    color: var(--sky);
+  }}
+  .row-status.bad {{
+    background: var(--coral-bg);
+    color: var(--coral-on-panel);
+  }}
+
+  /* Empty state inside session panel */
+  .empty-state {{
+    background: var(--glass-row);
+    padding: 28px 20px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }}
+  .empty-icon {{
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--field-bg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }}
+  .empty-icon svg {{
+    width: 20px;
+    height: 20px;
+  }}
+  .empty-title {{
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--text);
+  }}
+  .empty-sub {{
+    margin: 0;
+    font-size: 0.84rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--muted);
+    max-width: 30ch;
+  }}
+
+  @media (max-width: 479px) {{
+    .session-row {{
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+    }}
+    .row-main {{
+      flex: none;
+      width: 100%;
+    }}
+  }}
+
+  @media (max-width: 380px) {{
+    .hairline, .context {{ display: none; }}
+  }}
+
+  /* Tablet */
+  @media (min-width: 560px) {{
+    .shell {{
+      padding:
+        max(24px, env(safe-area-inset-top))
+        max(24px, env(safe-area-inset-right))
+        max(44px, env(safe-area-inset-bottom))
+        max(24px, env(safe-area-inset-left));
+    }}
+    .topbar {{
+      padding: 4px 10px 20px;
+    }}
+    .pane {{
+      border-radius: 26px;
+      padding: 30px 28px 32px;
+    }}
+    .link-bar {{
+      flex-direction: row;
+      align-items: stretch;
+    }}
+    .link-bar input[name=url] {{
+      flex: 1 1 auto;
+    }}
+    .btn-primary {{
+      width: auto;
+    }}
+  }}
+
+  /* Desktop SplitPane */
+  @media (min-width: 880px) {{
+    .shell {{
+      padding:
+        max(36px, env(safe-area-inset-top))
+        max(40px, env(safe-area-inset-right))
+        max(56px, env(safe-area-inset-bottom))
+        max(40px, env(safe-area-inset-left));
+    }}
+    .topbar {{
+      padding: 0 12px 24px;
+    }}
+    .brand {{
+      font-size: 1.35rem;
+    }}
+    .pane {{
+      padding: 38px 40px 42px;
+    }}
+    .pane-head {{
+      margin-bottom: 30px;
+    }}
+    .workspace {{
+      grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.92fr);
+      gap: 38px;
+    }}
+    .actions-col {{
+      gap: 32px;
+    }}
+    .session-col {{
+      position: sticky;
+      top: 24px;
+    }}
+    .dropzone {{
+      min-height: 164px;
+      padding: 30px 24px;
+    }}
+    .empty-state {{
+      padding: 44px 24px;
+    }}
+  }}
+
+  @media (prefers-reduced-motion: reduce) {{
+    *, *::before, *::after {{
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }}
+  }}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div class="mark"></div>
-    <h1>Add a game or catalog</h1>
+<div class="room-bg" aria-hidden="true"><div class="room-photo"></div></div>
+
+<div class="shell">
+  <header class="topbar">
+    <div class="brand-group">
+      <span class="brand">Couchmix</span>
+      <span class="hairline" aria-hidden="true"></span>
+      <span class="context">Wi-Fi drop</span>
+    </div>
+    <div id="conn-pill" class="conn-pill" role="status" aria-live="polite">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 19.5h.01M9.17 16.17a4 4 0 0 1 5.66 0M6.34 13.34a8 8 0 0 1 11.32 0M3.51 10.51a12 12 0 0 1 16.98 0"/>
+      </svg>
+      <span id="conn-text">Connected</span>
+    </div>
   </header>
 
-  <section class="card">
-    <div class="card-label">Paste a Link</div>
-    <p class="sub">Paste a <strong>.cmx.json</strong> or <strong>.cmx</strong> game link, a <strong>catalog.json</strong> link, or a GitHub <strong>owner/repo</strong>.</p>
-    <form id="link-form" autocomplete="off">
-      <input id="url-input" name="url" type="text" inputmode="url"
-             placeholder="https://example.com/game.cmx.json"
-             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-             required autofocus>
-      <label class="catalog-choice"><input type="checkbox" id="follow-catalog"> Follow as a catalog</label>
-      <button id="send-btn" class="btn" type="submit">Add to Couchmix</button>
-      <div id="msg" class="msg" role="status" aria-live="polite"></div>
-    </form>
-  </section>
+  <main class="pane">
+    <div class="pane-head">
+      <h1>Add a game or catalog</h1>
+      <p id="lead-text" class="lead">{lead_text}</p>
+    </div>
 
-  <section id="upload-card" class="card">
-    <div class="card-label">Upload a .cmx File</div>
-    <p class="sub">Send a <strong>.cmx</strong> cartridge straight from your phone or computer over Wi-Fi. Re-uploading updates an existing game in place and keeps its saves.</p>
-    <label id="dropzone" class="dropzone" for="file-input">
-      <span class="drop-title">Choose .cmx file</span>
-      <span class="drop-hint">or drag and drop here</span>
-      <input id="file-input" type="file" accept=".cmx,application/octet-stream,application/zip" multiple>
-    </label>
-    <div id="upload-list" class="uploads"></div>
-  </section>
+    <div class="workspace">
+      <div class="actions-col">
+        <section class="sec" aria-labelledby="link-heading">
+          <div class="sec-head">
+            <h2 id="link-heading" class="sec-title">Paste a link</h2>
+          </div>
+          <p class="sec-sub">Supports <strong>.cmx.json</strong>, <strong>.cmx</strong>, <strong>catalog.json</strong>, or GitHub <strong>owner/repo</strong>.</p>
+          <form id="link-form" class="link-form" autocomplete="off">
+            <div class="link-bar">
+              <input id="url-input" name="url" type="text" inputmode="url"
+                     placeholder="https://example.com/game.cmx.json"
+                     autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                     required autofocus>
+              <button id="send-btn" class="btn-primary" type="submit">Add to Couchmix</button>
+            </div>
+            <div id="msg" class="msg" role="status" aria-live="polite"></div>
+          </form>
+        </section>
 
-  <section class="card">
-    <div class="card-label">Sent This Session</div>
-    <div id="links" class="links"><p class="empty">Nothing sent yet.</p></div>
-  </section>
+        <section id="upload-card" class="sec" aria-labelledby="upload-heading"{upload_hidden}>
+          <div class="sec-head">
+            <h2 id="upload-heading" class="sec-title">Upload a .cmx file</h2>
+            <span class="sec-meta">Updates keep saves</span>
+          </div>
+          <label id="dropzone" class="dropzone" for="file-input">
+            <span class="drop-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 16V5M7.5 9.5 12 5l4.5 4.5M5 20h14"/>
+              </svg>
+            </span>
+            <span class="drop-title">Choose .cmx files</span>
+            <span class="drop-hint">or drag and drop here</span>
+            <input id="file-input" type="file" accept=".cmx,application/octet-stream,application/zip" multiple>
+          </label>
+          <div id="upload-list" class="group-panel uploads"></div>
+        </section>
+      </div>
+
+      <section class="sec session-col" aria-labelledby="session-heading">
+        <div class="sec-head">
+          <h2 id="session-heading" class="sec-title">Sent this session</h2>
+          <span id="links-count" class="sec-meta"></span>
+        </div>
+        <div id="links" class="group-panel">
+          <div class="empty-state">
+            <span class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7.5 7h9A4.5 4.5 0 0 1 21 11.5v1.8a3.7 3.7 0 0 1-6.7 2.2L13.3 14h-2.6l-1 1.5A3.7 3.7 0 0 1 3 13.3v-1.8A4.5 4.5 0 0 1 7.5 7zM8 9.8v3.4M6.3 11.5h3.4M15.5 10.5h.01M17.5 12.5h.01"/>
+              </svg>
+            </span>
+            <p class="empty-title">Nothing sent yet</p>
+            <p class="empty-sub">Links and cartridges you send here appear on your TV right away.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
 </div>
+
 <script>
-(function() {
+(function() {{
   var base = window.location.pathname.replace(/\\/+$/, "");
   var form = document.getElementById("link-form");
   var input = document.getElementById("url-input");
   var btn = document.getElementById("send-btn");
   var msg = document.getElementById("msg");
   var linksEl = document.getElementById("links");
+  var linksCount = document.getElementById("links-count");
   var uploadCard = document.getElementById("upload-card");
+  var leadText = document.getElementById("lead-text");
   var dropzone = document.getElementById("dropzone");
   var fileInput = document.getElementById("file-input");
   var uploadList = document.getElementById("upload-list");
+  var connPill = document.getElementById("conn-pill");
+  var connText = document.getElementById("conn-text");
   var pollTimer = null;
+  var closed = false;
 
-  function fmtBytes(n) {
+  var ICON_PATHS = {{
+    check: "M5 12.5l4.5 4.5L19 7.5",
+    busy: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14",
+    bad: "M12 7v6M12 17h.01M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z",
+    pad: "M7.5 7h9A4.5 4.5 0 0 1 21 11.5v1.8a3.7 3.7 0 0 1-6.7 2.2L13.3 14h-2.6l-1 1.5A3.7 3.7 0 0 1 3 13.3v-1.8A4.5 4.5 0 0 1 7.5 7zM8 9.8v3.4M6.3 11.5h3.4M15.5 10.5h.01M17.5 12.5h.01"
+  }};
+
+  function makeIcon(name) {{
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS(ns, "path");
+    path.setAttribute("d", ICON_PATHS[name] || ICON_PATHS.check);
+    svg.appendChild(path);
+    return svg;
+  }}
+
+  function setMsg(tone, text) {{
+    msg.textContent = "";
+    if (!text) {{
+      msg.className = "msg";
+      return;
+    }}
+    msg.className = "msg " + (tone || "ok");
+    msg.appendChild(makeIcon(tone === "bad" ? "bad" : tone === "busy" ? "busy" : "check"));
+    var span = document.createElement("span");
+    span.textContent = text;
+    msg.appendChild(span);
+  }}
+
+  function setConn(state, text) {{
+    connPill.className = "conn-pill" + (state === "bad" ? " bad" : "");
+    connText.textContent = text;
+  }}
+
+  function fmtBytes(n) {{
     if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
     if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
     if (n >= 1024) return Math.round(n / 1024) + " KB";
     return n + " B";
-  }
+  }}
 
-  function renderLinks(items) {
+  function isActiveStatus(st) {{
+    return st.indexOf("...") !== -1 || st.indexOf("Uploading") === 0;
+  }}
+
+  function renderLinks(items) {{
     linksEl.textContent = "";
-    if (!items || !items.length) {
-      var p = document.createElement("p");
-      p.className = "empty";
-      p.textContent = "Nothing sent yet.";
-      linksEl.appendChild(p);
+    if (!items || !items.length) {{
+      linksCount.textContent = "";
+      var empty = document.createElement("div");
+      empty.className = "empty-state";
+      var iconWrap = document.createElement("span");
+      iconWrap.className = "empty-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.appendChild(makeIcon("pad"));
+      var title = document.createElement("p");
+      title.className = "empty-title";
+      title.textContent = "Nothing sent yet";
+      var sub = document.createElement("p");
+      sub.className = "empty-sub";
+      sub.textContent = "Links and cartridges you send here appear on your TV right away.";
+      empty.appendChild(iconWrap);
+      empty.appendChild(title);
+      empty.appendChild(sub);
+      linksEl.appendChild(empty);
       return false;
-    }
+    }}
+
+    linksCount.textContent = items.length === 1 ? "1 item" : (items.length + " items");
     var busy = false;
-    items.slice().reverse().forEach(function(item) {
+    items.slice().reverse().forEach(function(item) {{
       var st = item.status || "";
-      if (st.indexOf("...") !== -1 || st.indexOf("Uploading") === 0) busy = true;
+      var active = isActiveStatus(st);
+      if (active) busy = true;
+
       var row = document.createElement("div");
-      row.className = "link-row";
-      var left = document.createElement("div");
+      row.className = "session-row";
+
+      var main = document.createElement("div");
+      main.className = "row-main";
       var nm = document.createElement("div");
-      nm.className = "link-name";
+      nm.className = "row-title";
       nm.textContent = item.title || item.url || "Link";
       var meta = document.createElement("div");
-      meta.className = "link-url";
+      meta.className = "row-sub";
       meta.textContent = item.url || "";
-      left.appendChild(nm);
-      left.appendChild(meta);
-      var tag = document.createElement("span");
-      var ok = item.tone !== "bad";
-      tag.className = "tag " + (ok ? "ok" : "bad");
-      tag.textContent = st || (ok ? "Added" : "Error");
-      row.appendChild(left);
-      row.appendChild(tag);
-      linksEl.appendChild(row);
-    });
-    return busy;
-  }
+      main.appendChild(nm);
+      if (item.url && item.url !== item.title) main.appendChild(meta);
 
-  function schedulePoll(fast) {
+      var bad = item.tone === "bad";
+      var kind = bad ? "bad" : (active ? "busy" : "ok");
+      var badge = document.createElement("span");
+      badge.className = "row-status " + kind;
+      badge.appendChild(makeIcon(bad ? "bad" : (active ? "busy" : "check")));
+      var label = document.createElement("span");
+      label.textContent = st || (bad ? "Error" : "Added");
+      badge.appendChild(label);
+
+      row.appendChild(main);
+      row.appendChild(badge);
+      linksEl.appendChild(row);
+    }});
+    return busy;
+  }}
+
+  function schedulePoll(fast) {{
+    if (closed) return;
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = setTimeout(refreshStatus, fast ? 1500 : 4000);
-  }
+  }}
 
-  function refreshStatus() {
-    fetch(base + "/status", { cache: "no-store" })
-      .then(function(r) { return r.ok ? r.json() : null; })
-      .then(function(data) {
-        if (!data) return schedulePoll(false);
-        if (data.uploads_enabled === false && uploadCard) {
-          uploadCard.style.display = "none";
-        }
+  function refreshStatus() {{
+    if (closed) return;
+    fetch(base + "/status", {{ cache: "no-store" }})
+      .then(function(r) {{
+        if (r.status === 403 || r.status === 503) {{
+          closed = true;
+          setConn("bad", "Session ended");
+          return null;
+        }}
+        return r.ok ? r.json() : null;
+      }})
+      .then(function(data) {{
+        if (closed) return;
+        if (!data) {{
+          setConn("bad", "Reconnecting...");
+          return schedulePoll(false);
+        }}
+        setConn("ok", "Connected");
+        if (data.uploads_enabled === false && uploadCard) {{
+          uploadCard.hidden = true;
+          if (leadText) {{
+            leadText.textContent = "Paste a link — it appears on your TV right away.";
+          }}
+        }}
         var busy = renderLinks(data.links || []);
         schedulePoll(busy);
-      })
-      .catch(function() { schedulePoll(false); });
-  }
+      }})
+      .catch(function() {{
+        if (!closed) {{
+          setConn("bad", "Reconnecting...");
+          schedulePoll(false);
+        }}
+      }});
+  }}
 
-  function uploadFile(file) {
+  function uploadFile(file) {{
     var row = document.createElement("div");
     row.className = "up-row";
     var head = document.createElement("div");
@@ -480,120 +1387,131 @@ _PAGE_HTML = """<!doctype html>
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.setRequestHeader("X-Couchmix-Filename", encodeURIComponent(file.name || "cartridge.cmx"));
 
-    xhr.upload.onprogress = function(ev) {
-      if (ev.lengthComputable && ev.total > 0) {
+    xhr.upload.onprogress = function(ev) {{
+      if (ev.lengthComputable && ev.total > 0) {{
         var pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
         fill.style.width = pct + "%";
         st.textContent = pct < 100
           ? (pct + "% · " + fmtBytes(ev.loaded) + " / " + fmtBytes(ev.total))
           : "Verifying...";
-      } else {
+      }} else {{
         st.textContent = "Uploading " + fmtBytes(ev.loaded) + "...";
-      }
-    };
+      }}
+    }};
 
-    xhr.onload = function() {
+    xhr.onload = function() {{
       var res = null;
-      try { res = JSON.parse(xhr.responseText); } catch (e) {}
-      if (xhr.status >= 200 && xhr.status < 300 && res && res.ok) {
+      try {{ res = JSON.parse(xhr.responseText); }} catch (e) {{}}
+      if (xhr.status >= 200 && xhr.status < 300 && res && res.ok) {{
         fill.style.width = "100%";
         fill.className = "bar-fill ok";
         st.className = "up-state ok";
         st.textContent = res.status || "Installing...";
-      } else {
+      }} else {{
         fill.style.width = "100%";
         fill.className = "bar-fill bad";
         st.className = "up-state bad";
-        st.textContent = (res && (res.detail || res.error)) || ("Upload failed (" + xhr.status + ")");
-      }
+        var errText = (res && (res.detail || res.error)) || ("Upload failed (" + xhr.status + ")");
+        if (errText.length > 26) head.classList.add("wrap-err");
+        st.textContent = errText;
+      }}
       refreshStatus();
-    };
+    }};
 
-    xhr.onerror = function() {
+    xhr.onerror = function() {{
+      fill.style.width = "100%";
       fill.className = "bar-fill bad";
       st.className = "up-state bad";
+      head.classList.add("wrap-err");
       st.textContent = "Connection lost. Check Wi-Fi.";
       refreshStatus();
-    };
+    }};
 
     xhr.send(file);
-  }
+  }}
 
-  function handleFiles(files) {
+  function handleFiles(files) {{
     if (!files || !files.length) return;
-    for (var i = 0; i < files.length; i++) {
+    for (var i = 0; i < files.length; i++) {{
       uploadFile(files[i]);
-    }
-  }
+    }}
+  }}
 
-  fileInput.addEventListener("change", function() {
-    handleFiles(fileInput.files);
-    fileInput.value = "";
-  });
+  if (fileInput) {{
+    fileInput.addEventListener("change", function() {{
+      handleFiles(fileInput.files);
+      fileInput.value = "";
+    }});
+  }}
 
-  ["dragenter", "dragover"].forEach(function(evName) {
-    dropzone.addEventListener(evName, function(ev) {
+  ["dragover", "drop"].forEach(function(evName) {{
+    window.addEventListener(evName, function(ev) {{
       ev.preventDefault();
-      ev.stopPropagation();
-      dropzone.classList.add("drag");
-    });
-  });
-  ["dragleave", "drop"].forEach(function(evName) {
-    dropzone.addEventListener(evName, function(ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      dropzone.classList.remove("drag");
-    });
-  });
-  dropzone.addEventListener("drop", function(ev) {
-    if (ev.dataTransfer && ev.dataTransfer.files) {
-      handleFiles(ev.dataTransfer.files);
-    }
-  });
+    }});
+  }});
 
-  form.addEventListener("submit", function(ev) {
+  if (dropzone) {{
+    ["dragenter", "dragover"].forEach(function(evName) {{
+      dropzone.addEventListener(evName, function(ev) {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        dropzone.classList.add("drag");
+      }});
+    }});
+    ["dragleave", "drop"].forEach(function(evName) {{
+      dropzone.addEventListener(evName, function(ev) {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        dropzone.classList.remove("drag");
+      }});
+    }});
+    dropzone.addEventListener("drop", function(ev) {{
+      if (ev.dataTransfer && ev.dataTransfer.files) {{
+        handleFiles(ev.dataTransfer.files);
+      }}
+    }});
+  }}
+
+  form.addEventListener("submit", function(ev) {{
     ev.preventDefault();
     var val = (input.value || "").trim();
     if (!val) return;
     btn.disabled = true;
-    msg.className = "msg";
-    msg.textContent = "Sending to Couchmix...";
-    fetch(base + "/submit", {
+    setMsg("busy", "Sending to Couchmix...");
+    fetch(base + "/submit", {{
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: val, kind: document.getElementById("follow-catalog").checked ? "catalog" : "auto" }),
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify({{ url: val }}),
       cache: "no-store"
-    })
-      .then(function(r) { return r.json().catch(function() { return { ok: false, detail: "Unexpected response" }; }); })
-      .then(function(res) {
-        if (res.ok) {
-          msg.className = "msg ok";
-          msg.textContent = res.catalog
+    }})
+      .then(function(r) {{ return r.json().catch(function() {{ return {{ ok: false, detail: "Unexpected response" }}; }}); }})
+      .then(function(res) {{
+        if (res.ok) {{
+          setMsg("ok", res.catalog
             ? (res.duplicate ? "Already following this catalog." : "Catalog sent to Couchmix.")
-            : (res.duplicate ? "Already in your library!" : "Sent to Couchmix!");
+            : (res.duplicate ? "Already in your library." : "Sent to Couchmix."));
           input.value = "";
-          document.getElementById("follow-catalog").checked = false;
-        } else {
-          msg.className = "msg bad";
-          msg.textContent = res.detail || res.error || "Could not add that link.";
-        }
+        }} else {{
+          setMsg("bad", res.detail || res.error || "Could not add that link.");
+        }}
         refreshStatus();
-      })
-      .catch(function() {
-        msg.className = "msg bad";
-        msg.textContent = "Could not reach Couchmix. Check Wi-Fi.";
-      })
-      .finally(function() {
+      }})
+      .catch(function() {{
+        setMsg("bad", "Could not reach Couchmix. Check Wi-Fi.");
+      }})
+      .finally(function() {{
         btn.disabled = false;
-      });
-  });
+      }});
+  }});
 
   refreshStatus();
-})();
+}})();
 </script>
 </body>
 </html>
 """
+
+_PAGE_HTML = render_page_html()
 
 
 class _TrackedThreadingHTTPServer(ThreadingHTTPServer):
@@ -663,6 +1581,8 @@ class LinkDropServer:
         on_upload_preflight=None,
         on_upload_complete=None,
         on_upload_abort=None,
+        scene=None,
+        assets_dir=None,
     ):
         self.bind_host = bind_host
         self.requested_port = int(port)
@@ -678,6 +1598,11 @@ class LinkDropServer:
         self.on_upload_preflight = on_upload_preflight
         self.on_upload_complete = on_upload_complete
         self.on_upload_abort = on_upload_abort
+        self.scene = normalize_scene(scene)
+        self.assets_dir = _discover_launcher_assets_dir(assets_dir)
+        self._asset_map = _build_asset_map(self.assets_dir, self.scene)
+        self._asset_cache = {}
+        self._page_bytes = b""
 
         self._lock = threading.Lock()
         self._active = False
@@ -807,6 +1732,38 @@ class LinkDropServer:
             self._emit_change()
         return changed
 
+    def update_link_by_gid(self, gid, *, new_gid=None, title=None, status=None, tone=None, final=False, emit=True):
+        """Update session entries matching a game/catalog id and optionally broadcast."""
+        if not gid:
+            return False
+        changed = False
+        with self._lock:
+            for item in self._links:
+                if item.get("id") != gid:
+                    continue
+                entry_id = item.get("entry_id")
+                if not final and entry_id in self._final_entries:
+                    continue
+                if new_gid is not None and item.get("id") != new_gid:
+                    item["id"] = new_gid
+                    changed = True
+                if title is not None and item.get("title") != title:
+                    item["title"] = title
+                    changed = True
+                if status is not None and item.get("status") != status:
+                    item["status"] = status
+                    changed = True
+                if tone is not None and item.get("tone") != tone:
+                    item["tone"] = tone
+                    changed = True
+                if final and entry_id is not None:
+                    self._final_entries.add(entry_id)
+            if changed:
+                self._last_activity = time.monotonic()
+        if changed and emit:
+            self._emit_change()
+        return changed
+
     def _make_handler(self):
         owner = self
 
@@ -826,13 +1783,13 @@ class LinkDropServer:
                 self.rfile = io.BufferedReader(_DeadlineRawIO(raw_io, self.connection, deadline, self._auth_state))
                 self.wfile = self.connection.makefile("wb", buffering=0)
 
-            def _send_bytes(self, status, content_type, body):
+            def _send_bytes(self, status, content_type, body, cache_control="no-store"):
                 self.close_connection = True
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", content_type)
                     self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Cache-Control", cache_control)
                     self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Connection", "close")
                     self.end_headers()
@@ -927,7 +1884,18 @@ class LinkDropServer:
                     self._send_forbidden()
                     return
                 if sub == "/":
-                    self._send_bytes(200, "text/html; charset=utf-8", _PAGE_HTML.encode("utf-8"))
+                    with owner._lock:
+                        page = owner._page_bytes
+                    self._send_bytes(200, "text/html; charset=utf-8", page)
+                    return
+                if sub.startswith("/assets/"):
+                    asset_name = sub[len("/assets/"):]
+                    asset = owner._read_asset(asset_name)
+                    if asset is None:
+                        self._send_json(404, {"ok": False, "error": "not_found", "detail": "Not found"})
+                        return
+                    content_type, data = asset
+                    self._send_bytes(200, content_type, data, cache_control="private, max-age=300")
                     return
                 if sub == "/status":
                     st = owner.status()
@@ -936,6 +1904,7 @@ class LinkDropServer:
                         "active": st["active"],
                         "links": st["links"],
                         "uploads_enabled": bool(owner.staging_dir),
+                        "scene": owner.scene,
                     })
                     return
                 self._send_json(404, {"ok": False, "error": "not_found", "detail": "Not found"})
@@ -1295,6 +2264,25 @@ class LinkDropServer:
 
         return Handler
 
+    def _read_asset(self, name):
+        entry = self._asset_map.get(name)
+        if entry is None:
+            return None
+        with self._lock:
+            cached = self._asset_cache.get(name)
+        if cached is not None:
+            return cached
+        path, content_type = entry
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        result = (content_type, data)
+        with self._lock:
+            self._asset_cache[name] = result
+        return result
+
     def start(self):
         with self._lock:
             if self._active:
@@ -1315,6 +2303,13 @@ class LinkDropServer:
             self._token_bytes = token.encode("utf-8")
             self._port = port
             self._url = f"http://{host}:{port}/{token}"
+            self._page_bytes = render_page_html(
+                scene=self.scene,
+                asset_prefix=f"/{token}/assets",
+                has_room_image="room-menu.jpg" in self._asset_map,
+                has_fonts=any(name in self._asset_map for name, _, _ in _FONT_ASSETS),
+                uploads_enabled=bool(self.staging_dir),
+            ).encode("utf-8")
             self._links = []
             self._next_entry_id = 0
             self._final_entries = set()
@@ -1404,6 +2399,7 @@ class LinkDropServer:
             self._token_bytes = None
             self._port = None
             self._url = ""
+            self._page_bytes = b""
             self._stopping = False
         self._emit_change()
         return True

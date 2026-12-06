@@ -54,6 +54,19 @@ class CatalogScreen:
             self.sup.send(cmd="catalogs")
             if msg.get("id") == self.catalog_id:
                 self.request_catalog_page()
+        elif ev == "catalog_promoted":
+            from_id = msg.get("from_id")
+            cid = msg.get("id")
+            summary = msg.get("catalog")
+            if isinstance(from_id, str):
+                self.downloads.pop(from_id, None)
+                self.games = [g for g in self.games if g.get("id") != from_id]
+            if isinstance(summary, dict) and isinstance(cid, str):
+                self.catalogs[cid] = summary
+            if self.screen == "game" and from_id and self.page == from_id and isinstance(cid, str):
+                self.close_game()
+                self.open_catalog(cid)
+            self.sup.send(cmd="catalogs")
         elif ev == "catalog_metadata_changed":
             opening_row = self.catalog_request and not self.catalog_entries
             if opening_row or any(e["manifest"] == msg.get("manifest") for e in self.catalog_entries):

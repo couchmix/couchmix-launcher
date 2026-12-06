@@ -74,7 +74,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import Fail, commit_install_metadata, dev_publisher, urls, validate  # noqa: E402
+from library import Fail, catalog, commit_install_metadata, dev_publisher, urls, validate  # noqa: E402
 from runner import cart_prefix, hardware, manifest as mf  # noqa: E402
 
 MiB = 1 << 20
@@ -90,6 +90,7 @@ EXIT = {
     "installed": 0,
     "up_to_date": 0,
     "checked": 0,
+    "catalog": 0,
     "failed": 1,
     "interrupted": 2,
     "cancelled": 3,
@@ -100,12 +101,13 @@ RETRYABLE = {
     "not_found": False, "access_denied": False, "secure_connection_failed": False,
     "too_many_redirects": False, "not_a_cart": False, "too_large": False,
     "no_space": True, "interrupted": True, "invalid_cart": False,
+    "invalid_catalog": False,
     "addon_needs_game": True, "addon_ambiguous": False, "addon_id_taken": False,
     "addon_wrong_game": False, "identity_changed": False,
 }
 
-DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space", "addon_ambiguous", "addon_id_taken",
-                "addon_wrong_game", "identity_changed"}
+DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "invalid_catalog", "no_space",
+                "addon_ambiguous", "addon_id_taken", "addon_wrong_game", "identity_changed"}
 
 SLOW_RATE = 8 * MiB
 PACE_LOOK = 0.25
@@ -462,6 +464,7 @@ class Fetch:
         self.local_cart = getattr(a, "local_cart", None)
         self.part = self.local_cart or os.path.join(a.downloads, a.id + ".part")
         self.side = os.path.join(a.downloads, a.id + ".json")
+        self.catalog_path = os.path.join(a.downloads, a.id + ".catalog.json")
         self.dest_dir = os.path.join(a.library, a.id)
         self.root = os.path.join(self.dest_dir, "root")
         self.root_part = os.path.join(self.dest_dir, "root.part")
@@ -508,6 +511,7 @@ class Fetch:
         self.parent = None  # an add-on's game, once resolve_parent has picked it
 
         self.updating = bool(getattr(a, "replace", False))
+        self.allow_catalog = bool(getattr(a, "allow_catalog", False)) and not self.updating and not self.local_cart
         self.allow_private = bool(getattr(a, "allow_private", False))
         self.slow = False
         self.slow_seen = None
@@ -815,10 +819,51 @@ class Fetch:
                 def too_large():
                     return Fail("invalid_cart", f"manifest is over {limit >> 10} KiB", reason="manifest_damaged")
 
-                raw = self._read_bounded(resp, limit, expected_total=total, too_large_fn=too_large, initial=initial)
-                remote = self._parse_manifest_bytes(raw, base_url, probe=mode == "probe")
-                if remote is None:
-                    return None
+                can_catalog = self.allow_catalog and mode == "source" and not urls.cart_url_from_manifest(url)
+                if can_catalog:
+                    def too_large_catalog():
+                        return Fail("too_large", "catalog is over 4 MiB")
+
+                    raw = self._read_bounded(
+                        resp,
+                        catalog.CATALOG_MAX,
+                        expected_total=total,
+                        too_large_fn=too_large_catalog,
+                        initial=initial,
+                    )
+                    if len(raw) > limit:
+                        try:
+                            doc = catalog.parse_catalog(raw, self.url)
+                        except Fail:
+                            if b'"couchmix_catalog"' in raw:
+                                raise
+                            raise too_large() from None
+                        write_bytes_atomic(self.catalog_path, raw)
+                        return "catalog", doc, info
+                    try:
+                        obj = mf.loads(raw)
+                    except mf.Refused as r:
+                        raise self._invalid_manifest(r, None) from None
+                    if "couchmix_catalog" in obj:
+                        doc = catalog.parse_catalog(raw, self.url)
+                        write_bytes_atomic(self.catalog_path, raw)
+                        return "catalog", doc, info
+                    try:
+                        remote = mf.parse_remote(
+                            obj,
+                            base_url=base_url,
+                            allow_http=self.url.startswith("http://"),
+                            max_cart_bytes=self.max_bytes,
+                        )
+                    except mf.Refused as r:
+                        if r.reason == "too_large":
+                            raise Fail("too_large", r.detail) from None
+                        raise self._invalid_manifest(r, obj) from None
+                else:
+                    raw = self._read_bounded(resp, limit, expected_total=total, too_large_fn=too_large, initial=initial)
+                    remote = self._parse_manifest_bytes(raw, base_url, probe=mode == "probe")
+                    if remote is None:
+                        return None
         except mf.Refused as r:
             raise Fail("invalid_cart", r.detail, reason=r.reason) from None
         except (OSError, http.client.HTTPException) as e:
@@ -1136,6 +1181,17 @@ class Fetch:
 
         status, remote, info = self.fetch_manifest(cond_headers=cond, cond_for_url=cond_for_url,
                                                    include_cover=not have, keep_cart=not have)
+        if status == "catalog":
+            self.discard()
+            finish(
+                "catalog",
+                url=self.url,
+                name=remote["name"],
+                description=remote["description"],
+                count=len(remote["games"]),
+                snapshot=self.catalog_path,
+            )
+            return None
         if status == "not_modified":
             if cond and info["final_url"] == cond_for_url and info["base_url"] == sc.get("manifest_base_url"):
                 orig_is_http = urllib.parse.urlsplit(self.url).scheme.lower() == "http"
@@ -1291,8 +1347,9 @@ class Fetch:
                 raise Fail("interrupted", "another download of this game is still running; "
                                           "try again in a moment") from None
             for f in os.listdir(self.a.downloads):
-                if f.startswith(self.a.id + ".json.tmp-"):
+                if f.startswith((self.a.id + ".json.tmp-", self.a.id + ".catalog.json.tmp-")):
                     unlink(os.path.join(self.a.downloads, f))
+            unlink(self.catalog_path)
             for f in os.listdir(self.dest_dir):
                 if f.startswith(("installed.json.tmp-", "manifest.json.tmp-", "cover.")):
                     if ".tmp-" in f:
@@ -1912,6 +1969,8 @@ def main():
     p.add_argument("--slow-rate", type=int, default=SLOW_RATE, help="bytes a second")
     p.add_argument("--allow-private", action="store_true",
                    help="allow loopback and private peer addresses (tests only)")
+    p.add_argument("--allow-catalog", action="store_true",
+                   help="detect a Couchmix catalog JSON instead of a game manifest")
     p.add_argument("--replace", action="store_true",
                    help="replace an already-installed cart atomically in place")
     p.add_argument("--check-update", action="store_true",

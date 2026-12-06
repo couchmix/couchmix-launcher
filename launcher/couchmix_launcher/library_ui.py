@@ -49,6 +49,7 @@ ERRORS = {
     "no_space": "Not enough free space. Delete a game to make room.",
     "interrupted": "The download was cut off. Resume picks up where it stopped.",
     "invalid_cart": "This file isn't a cartridge this console can play.",
+    "invalid_catalog": "This address isn't a valid Couchmix catalog.",
     # An add-on, and the game it's for.
     "addon_needs_game": "Install the game this add-on is for first, then choose Retry.",
     "addon_ambiguous": "More than one copy of the game this add-on is for is installed. "

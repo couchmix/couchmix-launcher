@@ -60,6 +60,7 @@ class LinkDropServerTests(unittest.TestCase):
             self.assertIn('inputmode="url"', body)
             self.assertIn('catalog.json', body)
             self.assertIn(".cmx.json", body)
+            self.assertNotIn("follow-catalog", body)
 
         # POST valid link via JSON
         req = urllib.request.Request(
@@ -102,7 +103,7 @@ class LinkDropServerTests(unittest.TestCase):
     def test_auth_token_required_and_opaque_403(self):
         srv = self.make_server()
         srv.start()
-        for path in ("/", "/wrong-token", "/wrong-token/status"):
+        for path in ("/", "/wrong-token", "/wrong-token/status", "/wrong-token/assets/room-menu.jpg"):
             conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=3)
             conn.request("GET", path)
             resp = conn.getresponse()
@@ -110,6 +111,65 @@ class LinkDropServerTests(unittest.TestCase):
             conn.close()
             self.assertEqual(resp.status, 403)
             self.assertNotIn(srv.token, body)
+
+    def test_scene_theme_and_static_assets(self):
+        srv = self.make_server(scene="golden-hour")
+        st = srv.start()
+        with urllib.request.urlopen(st["url"], timeout=3) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn('data-scene="golden-hour"', html)
+        self.assertIn("#F4F4F1", html)
+        self.assertIn("#FFD2A8", html)
+        self.assertIn(f"/{srv.token}/assets/room-menu.jpg", html)
+        self.assertIn(f"/{srv.token}/assets/Figtree-Bold.ttf", html)
+
+        with urllib.request.urlopen(st["url"] + "/status", timeout=3) as resp:
+            status = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(status["scene"], "golden-hour")
+
+        with urllib.request.urlopen(st["url"] + "/assets/room-menu.jpg", timeout=3) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get_content_type(), "image/jpeg")
+            jpg = resp.read()
+        self.assertTrue(jpg.startswith(b"\xff\xd8"))
+
+        with urllib.request.urlopen(st["url"] + "/assets/Figtree-Bold.ttf", timeout=3) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get_content_type(), "font/ttf")
+            self.assertGreater(len(resp.read()), 1024)
+
+        for bad in ("/assets/unknown.png", "/assets/../../etc/passwd", "/assets/room-menu.jpg/extra"):
+            conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=3)
+            conn.request("GET", f"/{srv.token}{bad}")
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 404, bad)
+
+        srv_night = self.make_server(scene="late-night")
+        st_night = srv_night.start()
+        with urllib.request.urlopen(st_night["url"], timeout=3) as resp:
+            night_html = resp.read().decode("utf-8")
+        self.assertIn('data-scene="late-night"', night_html)
+        self.assertIn("#121316", night_html)
+        self.assertIn("#38F2DE", night_html)
+
+        srv_invalid = self.make_server(scene="not-a-scene")
+        self.assertIn(srv_invalid.scene, link_drop.ROOM_SCENES)
+
+        with tempfile.TemporaryDirectory(prefix="couchmix-no-assets-") as empty_dir:
+            srv_no_assets = self.make_server(scene="midday", assets_dir=empty_dir)
+            st_na = srv_no_assets.start()
+            with urllib.request.urlopen(st_na["url"], timeout=3) as resp:
+                na_html = resp.read().decode("utf-8")
+            self.assertNotIn("/assets/room-menu.jpg", na_html)
+            self.assertNotIn("@font-face", na_html)
+            conn = http.client.HTTPConnection("127.0.0.1", srv_no_assets.port, timeout=3)
+            conn.request("GET", f"/{srv_no_assets.token}/assets/room-menu.jpg")
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 404)
 
     def test_accept_repo_shorthand_and_explicit_catalog(self):
         received = []
@@ -128,6 +188,12 @@ class LinkDropServerTests(unittest.TestCase):
         self.assertEqual(received, [("studio/game", None), ("https://studio.example/picks", "catalog")])
         self.assertEqual(srv.status()["links"][-1]["status"], "Following catalog")
         self.assertEqual(srv.status()["links"][-1]["title"], "Favorites")
+
+        # update_link_by_gid updates matching session entries (e.g. when a link promotes to a catalog).
+        self.assertTrue(srv.update_link_by_gid("abc", new_gid="cat1", title="Studio Picks",
+                                               status="Following catalog", tone="ok", final=True))
+        self.assertEqual(srv.status()["links"][-1]["id"], "cat1")
+        self.assertEqual(srv.status()["links"][-1]["title"], "Studio Picks")
 
     def test_payload_size_cap_413(self):
         srv = self.make_server()
