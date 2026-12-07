@@ -33,7 +33,7 @@ def native(path):
         return False
     with path.open("rb") as stream:
         magic = stream.read(4)
-    return magic.startswith(b"#!") or magic == b"\x7fELF"
+    return magic.startswith(b"#!") or magic == b"\x7fELF" or (os.name != "nt" and os.access(path, os.X_OK))
 
 
 def unique(paths, name):
@@ -121,9 +121,6 @@ def resolve(directory):
     elif suffix in (".htm", ".html"):
         kind = "web"
     elif native(target):
-        # Windows hosts cannot represent the console's POSIX mode bits.
-        if os.name != "nt" and not os.access(target, os.X_OK):
-            raise ValueError(f"Make {target.name} executable before launching it.")
         kind = "native"
     else:
         raise ValueError(f"Unsupported launch target: {target.name}")

@@ -92,6 +92,39 @@ class DirectoryGames(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.save / "score").read_text(), "persisted\n")
 
+    def test_unix_permissions_and_native_file_signatures(self):
+        program = self.root / "play"
+        for payload, mode in ((b"printf ready", 0o755), (b"#!/bin/sh\n", 0o644), (b"\x7fELF", 0o644)):
+            with self.subTest(mode=mode, magic=payload[:4]):
+                program.write_bytes(payload)
+                program.chmod(mode)
+                self.assertEqual(manifest.resolve(self.root).kind, "native")
+
+    def test_read_only_script_and_elf_run_at_their_original_paths(self):
+        import importlib.util
+
+        if (not shutil.which("bwrap") or not importlib.util.find_spec("seccomp")
+                or subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"],
+                                  capture_output=True).returncode):
+            self.skipTest("Requires the installed Bubblewrap runtime.")
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        (bindir / "message").write_text("sibling resource\n")
+        program = bindir / "play"
+        (self.root / ".itch.toml").write_text('[[actions]]\nname="play"\npath="bin/play"\nargs=["ready"]\n')
+        for data, expected in (
+                (b'#!/bin/sh\nset -eu\ntest ! -w "$0"\ncat "$(dirname "$0")/message"\n', "sibling resource"),
+                (Path(shutil.which("echo")).read_bytes(), "ready")):
+            with self.subTest(expected=expected):
+                program.write_bytes(data)
+                program.chmod(0o644)
+                env = dict(os.environ, XDG_RUNTIME_DIR=str(self.save), WAYLAND_DISPLAY="", DISPLAY="")
+                result = subprocess.run([sys.executable, runtime.__file__, self.root, self.save, "bwrap"],
+                                        capture_output=True, text=True, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+                self.assertEqual(program.stat().st_mode & 0o777, 0o644)
+
     def test_scope_and_frame_stats(self):
         options = runtime.scope_command(runtime.LOCAL_UNIT, ["love", "/app"])
         self.assertIn("TasksMax=4096", options)

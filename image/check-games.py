@@ -34,8 +34,8 @@ def smoke(host):
         project = work / work.name
         subprocess.run([*command, "new", str(project)], check=True)
 
-        def run(*args):
-            result = subprocess.run([*command, "-C", str(project), *args], capture_output=True,
+        def run(*args, directory=project):
+            result = subprocess.run([*command, "-C", str(directory), *args], capture_output=True,
                                     text=True, timeout=90)
             if result.returncode:
                 raise RuntimeError(f"{args[0]} failed: {result.stderr}")
@@ -43,6 +43,7 @@ def smoke(host):
 
         checked = json.loads(run("check", "--json"))
         gid = checked["game"]
+        test_games = [gid]
         if checked.get("runtime") != "love":
             raise RuntimeError(f"Unexpected starter target: {checked}")
         with closing(cli["Agent"](target)) as agent:
@@ -102,17 +103,28 @@ def smoke(host):
                 print(run("push").strip())
                 if not rpc("game", id=gid)["game"]["pinned"]:
                     raise RuntimeError("Pushed game was not pinned.")
-                print(f"Passed built-in launch, edit and restart, logs, push, Home/Resume, "
+                godot = work / (work.name + "-godot")
+                run("new", str(godot), "--template", "godot")
+                test_games.append(json.loads(run("check", "--json", directory=godot))["game"])
+                (godot / "pilot.gd").write_text(
+                    'extends Node2D\nfunc _ready():\n'
+                    '    var texture = load("res://cover.png")\n'
+                    '    print("Imported cover width: ", texture.get_width())\n', encoding="utf-8")
+                run("run", directory=godot)
+                wait_until(lambda: "Imported cover width: 960" in run("logs", "--no-follow", directory=godot),
+                           "Godot could not import and load the PNG from a fresh source project.")
+                print(f"Passed built-in launch, edit and restart, Godot PNG import, logs, push, Home/Resume, "
                       f"{capture['width']}×{capture['height']} capture, and scope stats {stats['memory_bytes']} bytes.")
             finally:
                 if dev and dev.poll() is None:
                     dev.kill()
                     dev.wait()
-                if rpc("status").get("game") in ("builtin:star-haul", gid):
+                if rpc("status").get("game") in ["builtin:star-haul", *test_games]:
                     rpc("quit")
                     wait_until(lambda: rpc("status")["state"] == "idle", "Test game did not stop.")
-                if agent.sup("game", id=gid).get("ok"):
-                    rpc("remove", id=gid)
+                for game in test_games:
+                    if agent.sup("game", id=game).get("ok"):
+                        rpc("remove", id=game)
                 if pad_used:
                     run("input", "--pad", "1", "disconnect")
 

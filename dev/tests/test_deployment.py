@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 from test_tool import TOOL, cmdev
 
@@ -132,8 +134,32 @@ class DirectoryDeployment(unittest.TestCase):
             self.sync()
         self.assertFalse(self.target.exists())
 
+    def test_native_scripts_without_unix_modes_become_executable_on_the_console(self):
+        source = self.game / "game"
+        source.write_text("#!/bin/sh\nexit 0\n")
+        source.chmod(0o644)
+        (self.game / ".itch.toml").write_text('[[actions]]\nname="play"\npath="game"\n')
+        self.sync()
+        self.assertEqual((self.target / "game").stat().st_mode & 0o777, 0o755)
+        self.assertEqual(source.stat().st_mode & 0o777, 0o644)
+
 
 class Templates(unittest.TestCase):
+    def test_asset_preparation_extends_the_first_window_wait(self):
+        project = mock.Mock(game="dev:pilot", title="Pilot")
+        agent = mock.Mock()
+        agent.sup.side_effect = [
+            {"ok": True, "state": "idle"}, {"ok": True},
+            {"ok": True, "state": "launching", "game": project.game, "preparing": True},
+            {"ok": True, "state": "running", "game": project.game},
+        ]
+        def wait_for_timeout(_predicate, _mark, timeout):
+            time.sleep(timeout)
+        agent.wait.side_effect = wait_for_timeout
+        with mock.patch.object(cmdev, "LAUNCH_WAIT", 0.01):
+            cmdev.play(agent, project)
+        self.assertEqual(agent.wait.call_count, 2)
+
     def test_scaffold_and_check_every_runtime_from_checkout_and_release_zip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

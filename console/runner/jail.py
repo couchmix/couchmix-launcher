@@ -8,7 +8,7 @@ import sys
 from .manifest import resolve
 
 
-def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None, upper=None, work=None):
+def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None, upper=None, work=None, native_fd=None):
     root, save = Path(root).resolve(strict=True), Path(save).resolve(strict=True)
     env = os.environ if environ is None else environ
     target = resolve(root)
@@ -74,6 +74,10 @@ def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None, upper=N
         if key in env:
             variables[key] = env[key]
     if target.kind == "native":
+        if native_fd is not None:
+            # ZIPs can discard Unix mode bits. Give this one file execute permission
+            # at its original path in the read-only game, preserving relative resources.
+            cmd.extend(["--perms", "0555", "--ro-bind-data", str(native_fd), str(path)])
         argv = [str(path)]
     elif target.kind == "love":
         argv = ["love", str(path.parent if path.name == "main.lua" else path)]

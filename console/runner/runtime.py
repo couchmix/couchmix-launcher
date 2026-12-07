@@ -263,7 +263,11 @@ def enter(argv):
         upper = godot.prepare(root, target.path.relative_to(root), cache, version, run_import)
         if len(argv) > 4:
             Path(argv[4]).touch()
-    cmd = jail.command(root, save, bwrap=bwrap, seccomp_fd=fd, upper=upper)
+    native_fd = None
+    if target.kind == "native" and not os.access(target.path, os.X_OK):
+        native_fd = os.open(target.path, os.O_RDONLY)
+        os.set_inheritable(native_fd, True)
+    cmd = jail.command(root, save, bwrap=bwrap, seccomp_fd=fd, upper=upper, native_fd=native_fd)
     os.execvp(cmd[0], cmd)
 
 

@@ -795,9 +795,10 @@ def sync_game(agent, project, pinned, tick=None):
                 digest.update(chunk)
                 if tick:
                     tick()
-        executable = bool(path.stat().st_mode & 0o111)
-        if os.name == "nt":
-            executable = magic.startswith(b"#!") or magic == b"\x7fELF"
+        # A ZIP or a Windows checkout can lose POSIX executable permissions.
+        executable = magic.startswith(b"#!") or magic == b"\x7fELF"
+        if os.name != "nt":
+            executable = executable or bool(path.stat().st_mode & 0o111)
         specs[name] = (digest.hexdigest(), 0o755 if executable else 0o644)
     checked(agent, "status")  # establish the library connection before modifying the directory
     try:
@@ -834,11 +835,22 @@ def play(agent, project, reset=False):
     def ready(event):
         return event.get("game") == project.game and (event.get("state") == "running" or
                                                       event.get("event") in ("terminated", "rejected"))
-    event = agent.wait(ready, mark, LAUNCH_WAIT)
-    if not event or event.get("state") != "running":
+    window_deadline = time.monotonic() + LAUNCH_WAIT
+    while True:
+        event = agent.wait(ready, mark, max(0, min(1.0, window_deadline - time.monotonic())))
+        if event:
+            if event.get("state") != "running":
+                raise Fail(refusal(event))
+            break
         status = checked(agent, "status")
-        if status.get("state") != "running" or status.get("game") != project.game:
-            raise Fail(refusal(event) if event else f"{project.title} didn't open a game window in time")
+        if status.get("game") == project.game:
+            if status.get("state") == "running":
+                break
+            if status.get("state") == "launching" and status.get("preparing"):
+                # A first Godot source import can legitimately outlast the window timeout.
+                window_deadline = time.monotonic() + LAUNCH_WAIT
+        if time.monotonic() >= window_deadline:
+            raise Fail(f"{project.title} didn't open a game window in time")
     say(f"Playing {project.title} on {agent.target}")
 
 
