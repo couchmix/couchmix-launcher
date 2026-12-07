@@ -18,7 +18,7 @@ def mac_developer_tools_available():
 
 def host_git(root):
     # Only use a host installation. Windows which("git") may search the
-    # current directory before PATH when a cart is packed from outside it.
+    # current directory before PATH when a project is synced from outside it.
     executable = "git.exe" if os.name == "nt" else "git"
     project = Path(root).resolve()
     for entry in os.get_exec_path():

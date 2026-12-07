@@ -185,11 +185,10 @@ class FileWatcherTests(unittest.TestCase):
             proj_dir.mkdir()
             (proj_dir / "couchmix-dev.json").write_text(json.dumps({
                 "name": "mygame",
-                "cart": "dist",
                 "build": "true",
                 "watch": ["src/**/*"],
             }))
-            proj = cli.Project(str(proj_dir / "couchmix-dev.json"))
+            proj = cli.Project(str(proj_dir))
             with cli.project_watcher(proj) as w:
                 if sys.platform.startswith("linux"):
                     self.assertEqual(w.backend, "inotify")
@@ -198,11 +197,10 @@ class FileWatcherTests(unittest.TestCase):
             # External watch pattern falls back to poll.
             (proj_dir / "couchmix-dev.json").write_text(json.dumps({
                 "name": "mygame",
-                "cart": "dist",
                 "build": "true",
                 "watch": ["../shared/**/*"],
             }))
-            ext_proj = cli.Project(str(proj_dir / "couchmix-dev.json"))
+            ext_proj = cli.Project(str(proj_dir))
             with cli.project_watcher(ext_proj) as w:
                 self.assertEqual(w.backend, "poll")
 
@@ -236,8 +234,8 @@ class FileWatcherTests(unittest.TestCase):
         def build(**kwargs):
             built.append(files.copy())
             if not files["a.c"]:
-                return False, "a.c:2:4: error: missing name", 0
-            return True, "", 0
+                raise cli.Fail("compile error")
+            return
         project.build.side_effect = build
 
         watcher = mock.Mock()
@@ -254,12 +252,12 @@ class FileWatcherTests(unittest.TestCase):
         with mock.patch.object(cli, "project_watcher", return_value=nullcontext(watcher)), \
                 mock.patch.object(cli, "Agent"), mock.patch.object(cli, "report"), \
                 mock.patch.object(cli, "say"), mock.patch.object(cli.time, "sleep", side_effect=second_save), \
-                mock.patch.object(cli, "cycle", side_effect=[(False, None, False), (True, "digest", False)]) as cycle, \
+                mock.patch.object(cli, "sync_game", return_value=1) as sync, mock.patch.object(cli, "play"), \
                 mock.patch.object(terminal_ui, "Terminal", return_value=nullcontext(mock.Mock(tty=False))), \
                 mock.patch.object(terminal_ui, "LiveLog"), self.assertRaises(KeyboardInterrupt):
             cli.dev_session(mock.Mock(verbose=False), project, mock.Mock(), set())
         self.assertEqual(built, [{"a.c": 0, "b.c": 0}, {"a.c": 1, "b.c": 1}])
-        self.assertEqual([call.kwargs["build"][0] for call in cycle.call_args_list], [False, True])
+        sync.assert_called_once()
 
     def test_zipapp_bundles_watcher(self):
         import importlib.util
