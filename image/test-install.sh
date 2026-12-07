@@ -87,7 +87,7 @@ rpc '{"cmd":"install_status"}' | python3 -c 'import json,sys; assert not json.lo
 guest 'sudo /usr/bin/python3 -' < "$here/check-input.py"
 guest 'set -e
   for service in couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher; do test "$(systemctl --user show -p NRestarts --value "$service.service")" = 0; done
-  for bin in /usr/games/{steam,gamescope} /usr/bin/{love,cog,labwc,Xwayland} /usr/sbin/efibootmgr /usr/local/bin/{godot4,couchmix-hw-check}; do test -x "$bin"; done
+  for bin in /usr/games/{steam,gamescope} /usr/bin/{love,cog,labwc,Xwayland,efibootmgr} /usr/local/bin/{godot4,couchmix-hw-check}; do test -x "$bin"; done
   test -f /usr/share/couchmix/games/star-haul/.itch.toml
   for driver in amdgpu mediatek rtl_nic; do test -d "/usr/lib/firmware/$driver"; done
   /usr/sbin/getcap /usr/local/libexec/couchmix-lsto | grep -F cap_net_raw=ep
