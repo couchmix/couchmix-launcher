@@ -1,0 +1,269 @@
+"""Product cache records generated from scratch. No user or client files are fixtures."""
+import io
+import sqlite3
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import zlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library import steam, steam_binary
+from library.store import Store
+
+
+def u32(value):
+    return struct.pack("<I", value)
+
+
+def tree(obj, keys=None):
+    data = bytearray()
+    for name, value in obj.items():
+        data.append(0 if isinstance(value, dict) else 2 if isinstance(value, int) else 1)
+        if keys is None:
+            data.extend(name.encode() + b"\0")
+        else:
+            if name not in keys:
+                keys.append(name)
+            data.extend(u32(keys.index(name)))
+        if isinstance(value, dict):
+            data.extend(tree(value, keys))
+        elif isinstance(value, int):
+            data.extend(u32(value))
+        else:
+            data.extend(value.encode() + b"\0")
+    data.append(8)
+    return bytes(data)
+
+
+def apps(version, rows):
+    head = u32(version) + u32(1)
+    keys = [] if version != 0x07564428 else None
+    records, index = bytearray(), bytearray()
+    for appid, meta in rows.items():
+        obj = tree({"appinfo": {"common": meta}}, keys)
+        if version == 0x0756442A:
+            entry = bytes(20) + obj
+            index.extend(struct.pack("<4I", appid, len(records), len(entry), 37) + bytes(37))
+        else:
+            entry = bytes(60) + obj
+            records.extend(u32(appid) + u32(len(entry)))
+        records.extend(entry)
+    strings = b"".join(k.encode() + b"\0" for k in (keys or []))
+    if version == 0x0756442A:
+        header = struct.pack("<8I", 0, 256, len(rows), len(index), len(keys), len(strings),
+                             len(records), zlib.crc32(index + strings))
+        return head + header + u32(zlib.crc32(head + header)) + index + strings + records
+    records.extend(u32(0))
+    if keys is None:
+        return head + records
+    return head + struct.pack("<Q", 16 + len(records)) + records + u32(len(keys)) + strings
+
+
+def packages(version, rows):
+    data = bytearray(u32(version) + u32(1))
+    for subid, ids in rows.items():
+        data.extend(u32(subid) + bytes(32 if version == 0x06565528 else 24))
+        data.extend(tree({str(subid): {"packageid": subid, "appids": {str(i): v for i, v in enumerate(ids)}}}))
+    return data + u32(0xffffffff)
+
+
+class SteamLibrary(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.steam = self.root / "Steam"
+        self.data = self.root / "data"
+        self.store = Store(self.data, self.root / "builtin", steam_root=self.steam)
+        self.addCleanup(self.store.db.close)
+        self.scanner = steam.Scanner()
+        self.cache = self.steam / "appcache"
+        self.cache.mkdir(parents=True)
+        self.login = self.steam / "config/loginusers.vdf"
+        self.login.parent.mkdir()
+        self.login.write_text('"users" { "76561197960265770" { "MostRecent" "1" "PersonaName" "Test Player" } }')
+        self.config = self.steam / "userdata/42/config/localconfig.vdf"
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text('''
+            "UserLocalConfigStore" {
+              "Licenses" { "0" {} "77" {} }
+              "Software" { "Valve" { "Steam" { "Apps" {
+                "510" { "Playtime" "15" "LastPlayed" "345" }
+                "511" { "Playtime" "60" "LastPlayed" "123" }
+              } } } }
+            }''')
+        self.appfields = {
+            510: {"name": "Two Pilots", "type": "Game", "category": {"category_39": "1"},
+                  "controller_support": "full", "steam_deck_compatibility": {"category": "3"}, "oslist": "linux"},
+            511: {"name": "Puzzle", "type": "GAME", "steam_deck_compatibility": {"category": 2}},
+            512: {"name": "Audio", "type": "Music"},
+            513: {"name": "Tool", "type": "Tool"},
+            514: {"name": "Only Another User Owns Me", "type": "Game"},
+            515: {"name": "Anonymous License", "type": "Game"},
+            516: {"name": "Proton Experimental", "type": "Game"},
+        }
+        self.pkg = self.cache / "packageinfo.vdf"
+        self.pkg.write_bytes(packages(0x06565528, {0: [515], 77: [510, 511, 512, 513, 516], 88: [514]}))
+        self.appinfo = self.cache / "appinfo.vdf"
+        self.appinfo.write_bytes(apps(0x07564429, self.appfields))
+
+    def scan(self):
+        user, records, history, scope = self.scanner.snapshot(
+            self.steam, steam.scan_inputs(self.steam), self.data / "steam-covers")
+        self.store.sync_steam(records, history, account=user["steamid64"], scope=scope)
+        return user, records
+
+    def test_ownership_metadata_versions_and_history(self):
+        for version in (0x07564428, 0x07564429, 0x0756442A):
+            for pversion in (0x06565527, 0x06565528):
+                with self.subTest(version=version, pversion=pversion):
+                    if version == 0x0756442A:
+                        self.appinfo.unlink(missing_ok=True)
+                        self.appinfo = self.cache / "appinfo/appinfo_00.vdf"
+                        self.appinfo.parent.mkdir(exist_ok=True)
+                    self.appinfo.write_bytes(apps(version, self.appfields))
+                    self.pkg.write_bytes(packages(pversion, {0: [515], 77: [510, 511, 512, 513, 516], 88: [514]}))
+                    user, records = self.scan()
+                    self.assertEqual(user["persona_name"], "Test Player")
+                    self.assertEqual(set(records), {"steam:510", "steam:511"})
+                    first, second = self.store.games()
+                    self.assertEqual((first["state"], first["last_played"], first["playtime_s"]),
+                                     ("not_installed", 345, 900))
+                    self.assertEqual((first["controller_support"], first["deck_rating"], first["players"], first["oslist"]),
+                                     ("full", "verified", 2, "linux"))
+                    self.assertEqual((second["playtime_s"], second["deck_rating"], second["controller_support"]),
+                                     (3600, "playable", "none"))
+
+    def test_user_switch_never_claims_global_packages(self):
+        self.scan()
+        self.login.write_text('"users" { "76561197960265771" { "MostRecent" "1" } }')
+        other = self.steam / "userdata/43/config/localconfig.vdf"
+        other.parent.mkdir(parents=True)
+        other.write_text('"UserLocalConfigStore" {"Licenses" {"88" {}}}')
+        self.assertEqual(set(self.scan()[1]), {"steam:514"})
+        other.write_text('"UserLocalConfigStore" {}')
+        self.assertEqual(self.scan()[1], {})
+        self.assertEqual(self.store.steam_library_scope("76561197960265771"), "installed_only")
+        reopened = Store(self.data, self.root / "builtin")
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.steam_library_scope("76561197960265771"), "installed_only")
+        self.assertEqual(reopened.steam_library_scope("76561197960265770"), "pending")
+
+    def test_snapshot_survives_partial_files(self):
+        self.scan()
+        for file in (self.appinfo, self.pkg, self.config, self.login):
+            original = file.read_bytes()
+            with self.subTest(file=file.name):
+                file.write_bytes(original[:len(original) // 2])
+                with self.assertRaises(ValueError):
+                    self.scan()
+                self.assertEqual({r["id"] for r in self.store.games()}, {"steam:510", "steam:511"})
+                file.write_bytes(original)
+                self.scan()
+
+    def test_malformed_table_index_and_oversize_rejected(self):
+        raw = apps(0x07564429, {510: self.appfields[510]})
+        self.appinfo.write_bytes(raw[:85] + u32(0xfffffff0) + raw[89:])
+        with self.assertRaises(ValueError):
+            dict(steam_binary.apps(self.appinfo, {510}))
+        self.appinfo.write_bytes(u32(0x07564428) + u32(1) + u32(510) + u32(0xffffffff) + bytes(70))
+        with self.assertRaises(ValueError):
+            dict(steam_binary.apps(self.appinfo, {510}))
+
+    def test_history_does_not_double_count_or_replace_newer_local_play(self):
+        self.scan()
+        self.scan()
+        self.store.played("steam:510", seconds=30, started=True)
+        self.config.write_text(self.config.read_text().replace('"15"', '"500"'))
+        self.scan()
+        first = self.store.games()[0]
+        self.assertEqual(first["playtime_s"], 930)
+        self.assertGreater(first["last_played"], 345)
+        profile = self.store.profile_command("add_profile", {"name": "Second"}, False)["id"]
+        self.store.profile_command("set_profile", {"id": profile}, False)
+        self.scan()
+        self.assertEqual(self.store.games()[0]["playtime_s"], 30_000)
+
+    def manifest(self, flags, counters=''):
+        other = self.root / "drive two"
+        apps_dir = other / "steamapps"
+        apps_dir.mkdir(parents=True, exist_ok=True)
+        folders = self.steam / "steamapps/libraryfolders.vdf"
+        folders.parent.mkdir(exist_ok=True)
+        folders.write_text(f'"libraryfolders" {{ "1" {{ "path" "{other}" }} }}')
+        path = apps_dir / "appmanifest_510.acf"
+        path.write_text(f'"AppState" {{ "appid" "510" "installdir" "Pilots" "name" "Pilots" '
+                        f'"StateFlags" "{flags}" "SizeOnDisk" "12345" {counters} }}')
+        return path
+
+    def test_transfers_across_volumes_tools_and_uninstall(self):
+        for flags, state in ((4, "installed"), (6, "installed"), (2, "queued"), (256, "downloading"),
+                             (1024, "downloading"), (1048576, "downloading"), (2097152, "downloading"),
+                             (4194304 | 4, "updating"), (256 | 4, "updating"), (512 | 1024 | 2, "paused"),
+                             (2048 | 4, "uninstalling")):
+            with self.subTest(flags=flags):
+                manifest = self.manifest(flags, '"BytesDownloaded" "27" "BytesToDownload" "100"')
+                self.scan()
+                row = self.store.games()[0]
+                self.assertEqual((row["state"], row["download_bytes"], row["download_total"], row["size"]),
+                                 (state, 27, 100, 12345))
+                self.assertEqual(steam.manifest_state(self.steam, "510")["progress"], .27)
+                self.assertEqual(row["update_needed"], bool(flags & 2))
+                self.assertEqual(steam.background_work(self.steam), state not in ("installed", "paused") or flags == 6)
+        self.manifest(2097152 | 4, '"BytesDownloaded" "0" "BytesToDownload" "0" "BytesStaged" "350" "BytesToStage" "400"')
+        self.assertEqual(self.scan()[1]["steam:510"].progress, .875)
+        manifest.unlink()
+        self.assertIsNone(steam.manifest_state(self.steam, "510"))
+        self.assertEqual(self.scan()[1]["steam:510"].state, "not_installed")
+        self.manifest(4)
+        self.scan()
+        self.store.clear_steam_owned()
+        self.assertEqual([r["id"] for r in self.store.games()], ["steam:510"])
+
+    def test_local_cover_precedes_downloaded_cover_and_discovery_promotes(self):
+        art = self.cache / "librarycache/510/library_600x900.jpg"
+        art.parent.mkdir(parents=True)
+        art.touch()
+        fallback = self.data / "steam-covers/510.jpg"
+        fallback.parent.mkdir()
+        fallback.touch()
+        with patch("urllib.request.urlopen", side_effect=AssertionError):
+            self.assertEqual(self.scan()[1]["steam:510"].cover, str(art))
+        self.assertEqual(self.store.game("steam:291550")["state"], "store")
+        self.appfields[291550] = {"name": "Brawlhalla", "type": "game", "controller_support": "partial"}
+        self.pkg.write_bytes(packages(0x06565528, {77: [291550]}))
+        self.appinfo.write_bytes(apps(0x07564429, self.appfields))
+        self.scan()
+        self.assertEqual(self.store.game("steam:291550")["state"], "not_installed")
+        self.assertTrue(any(row["id"] == "steam:291550" for row in self.store.steam_free()))
+
+    def test_cover_fallback_bounded_download_and_local_first_discovery(self):
+        covers = self.data / "steam-covers"
+        with patch("urllib.request.urlopen", side_effect=[io.BytesIO(b"x" * ((4 << 20) + 2)),
+                                                        io.BytesIO(b"\xff\xd8\xffillustration")]) as fetch:
+            cover = steam.cache_cover("312990", covers)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertTrue(fetch.call_args.args[0].endswith("/header.jpg"))
+            self.assertEqual(cover.read_bytes(), b"\xff\xd8\xffillustration")
+        art = self.cache / "librarycache/312990_header.jpg"
+        art.parent.mkdir()
+        art.touch()
+        self.assertEqual(self.store.game("steam:312990")["cover_file"], str(art))
+
+    def test_v1_database_migrates_in_place(self):
+        old = self.root / "old"
+        meta = old / "meta"
+        meta.mkdir(parents=True)
+        with sqlite3.connect(meta / "library.sqlite3") as db:
+            db.executescript("""
+                CREATE TABLE games(id TEXT PRIMARY KEY, source TEXT, title TEXT, install_dir TEXT,
+                                   cover TEXT, pinned INTEGER, size INTEGER);
+                INSERT INTO games VALUES ('steam:510','steam','Cached','/old',null,1,200);
+                PRAGMA user_version=1;
+            """)
+        migrated = Store(old, self.root / "builtin")
+        self.addCleanup(migrated.db.close)
+        self.assertEqual((migrated.games()[0]["title"], migrated.games()[0]["state"]), ("Cached", "installed"))

@@ -36,6 +36,15 @@ class Record:
     cover: str | None
     pinned: bool
     size: int
+    state: str = "installed"
+    update_needed: bool = False
+    progress: float | None = None
+    download_bytes: int = 0
+    download_total: int = 0
+    players: int | None = None
+    controller_support: str | None = None
+    deck_rating: str | None = None
+    oslist: str | None = None
 
 
 def directory_record(parent, source, slug, title=None, pinned=True):
@@ -48,4 +57,5 @@ def directory_record(parent, source, slug, title=None, pinned=True):
     name = title or re.sub("[._-]+", " ", slug).title()
     if not isinstance(name, str) or not name.strip() or len(name) > 256 or not name.isprintable():
         raise ValueError("Invalid game title.")
-    return Record(f"{source}:{slug}", source, name.strip(), str(root), cover, pinned, tree_size(root))
+    return Record(f"{source}:{slug}", source, name.strip(), str(root), cover, pinned, tree_size(root),
+                  players=4 if source == "builtin" and slug == "star-haul" else None)

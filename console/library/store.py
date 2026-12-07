@@ -1,6 +1,6 @@
 """The console's library metadata, profile selection and per-profile play history."""
 from contextlib import contextmanager
-from dataclasses import astuple
+from dataclasses import astuple, fields
 import fcntl
 import json
 import os
@@ -12,13 +12,20 @@ import time
 
 from runner.saves import has_save, remove_tree, save_entries
 
-from .registry import SLUG, directory_record, parts, tree_size
+from . import steam, steam_free
+from .registry import Record, SLUG, directory_record, parts, tree_size
+
+
+GAME_FIELDS = tuple(field.name for field in fields(Record))
+UPSERT = (f"INSERT OR REPLACE INTO games ({','.join(GAME_FIELDS)}) "
+          f"VALUES ({','.join('?' for _ in GAME_FIELDS)})")
 
 
 class Store:
-    def __init__(self, home, builtins):
+    def __init__(self, home, builtins, *, steam_root=None):
         self.root = Path(home)
         self.builtins = Path(builtins)
+        self.steam_root = steam.install_root() if steam_root is None else Path(steam_root)
         self.dev = self.root / "dev"
         self.meta = self.root / "meta"
         self.saves = self.root / "saves"
@@ -34,6 +41,9 @@ class Store:
                 id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT NOT NULL, install_dir TEXT NOT NULL,
                 cover TEXT, pinned INTEGER NOT NULL, size INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS steam_snapshot (
+                slot INTEGER PRIMARY KEY CHECK(slot=1), account TEXT, scope TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS profiles (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, avatar INTEGER NOT NULL, created REAL NOT NULL
             );
@@ -44,6 +54,16 @@ class Store:
                 PRIMARY KEY (profile, game)
             );
         """)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(games)")}
+        with self.db:
+            for field, declaration in (
+                ("state", "TEXT NOT NULL DEFAULT 'installed'"), ("update_needed", "INTEGER NOT NULL DEFAULT 0"),
+                ("progress", "REAL"), ("download_bytes", "INTEGER NOT NULL DEFAULT 0"),
+                ("download_total", "INTEGER NOT NULL DEFAULT 0"), ("players", "INTEGER"),
+                ("controller_support", "TEXT"), ("deck_rating", "TEXT"), ("oslist", "TEXT")
+            ):
+                if field not in columns:
+                    self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {declaration}")
         if not self.profiles():
             self._init_profiles()
         self.reconcile()
@@ -147,7 +167,7 @@ class Store:
         raise ValueError("Unknown profile command.")
 
     def upsert(self, record):
-        self.db.execute("INSERT OR REPLACE INTO games VALUES (?,?,?,?,?,?,?)", astuple(record))
+        self.db.execute(UPSERT, astuple(record))
 
     def reconcile(self):
         with self.db:
@@ -170,16 +190,59 @@ class Store:
             self.upsert(record)
         return record.id
 
-    def sync_steam(self, records):
+    def sync_steam(self, records, history=None, *, profile=None, account=None, scope="pending"):
         with self.db:
+            self.db.execute("INSERT OR REPLACE INTO steam_snapshot VALUES(1,?,?)", (account, scope))
             self.db.execute("DELETE FROM games WHERE source='steam'")
-            for record in records.values():
-                self.upsert(record)
+            self.db.executemany(UPSERT, (astuple(record) for record in records.values()))
+            if history:
+                profile = self.active if profile is None else profile
+                self.db.executemany("""
+                    INSERT INTO history(profile,game,last_played,playtime_s) VALUES (?,?,?,?)
+                    ON CONFLICT(profile,game) DO UPDATE SET
+                        last_played=COALESCE(excluded.last_played, history.last_played),
+                        playtime_s=MAX(history.playtime_s, excluded.playtime_s)
+                    WHERE history.last_played IS NULL OR history.last_played <= excluded.last_played
+                """, ((profile, gid, played, seconds) for gid, (played, seconds) in history.items()
+                      if gid in records))
+
+    def steam_library_scope(self, account):
+        row = self.db.execute("SELECT scope FROM steam_snapshot WHERE slot=1 AND account=?", (account,)).fetchone()
+        return row["scope"] if row else "pending"
+
+    def forget_other_steam_account(self, account):
+        row = self.db.execute("SELECT account FROM steam_snapshot WHERE slot=1").fetchone()
+        if row and row["account"] != account:
+            self.clear_steam_owned()
+            return True
+        return False
+
+    def clear_steam_owned(self):
+        with self.db:
+            self.db.execute("DELETE FROM steam_snapshot")
+            self.db.execute("DELETE FROM games WHERE source='steam' AND state='not_installed'")
+
+    def steam_free(self):
+        games = steam_free.discovery()
+        for row in games:
+            row["cover_file"] = row["cover"] = steam.local_cover(self.steam_root, row["id"].partition(":")[2], self.root / "steam-covers")
+        return games
+
+    def missing_steam_covers(self):
+        return (r[0] for r in self.db.execute("""
+            SELECT g.id FROM games g LEFT JOIN history h ON h.game=g.id AND h.profile=?
+            WHERE g.source='steam' AND g.cover IS NULL
+            ORDER BY g.state IN ('installed','updating','downloading') DESC,
+                     COALESCE(h.last_played,0) DESC, g.id
+        """, (self.active,)))
 
     def game(self, gid):
         parts(gid)
         row = self.db.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
         if row is None:
+            discovery = next((row for row in self.steam_free() if row["id"] == gid), None)
+            if discovery:
+                return discovery
             raise ValueError("Game is no longer installed.")
         return dict(row)
 
@@ -192,7 +255,9 @@ class Store:
     def summary(self, row, detail=False):
         row = dict(row)
         gid = row["id"]
-        row.update(name=row["title"], cover_file=row["cover"], state="installed", pinned=bool(row["pinned"]),
+        row.update(name=row["title"], cover_file=row["cover"], pinned=bool(row["pinned"]),
+                   update_needed=bool(row["update_needed"]), downloaded_bytes=row["download_bytes"],
+                   total_bytes=row["download_total"],
                    kind="game", profile=self.active, last_played=None, playtime_s=0, play_count=0)
         history = self.db.execute("SELECT last_played,playtime_s,play_count,save_cleared_at FROM history "
                                   "WHERE profile=? AND game=?", (self.active, gid)).fetchone()
@@ -210,8 +275,6 @@ class Store:
                       key=lambda r: (-(r["last_played"] or 0), r["title"].casefold()))
 
     def played(self, gid, seconds=0, started=False):
-        if gid == "steam:client":
-            return
         with self.db:
             self.db.execute("INSERT INTO history(profile,game,last_played,playtime_s,play_count) VALUES (?,?,?,?,?) "
                             "ON CONFLICT(profile,game) DO UPDATE SET "
@@ -298,7 +361,7 @@ class Store:
 
     def storage(self):
         fs = os.statvfs(self.root)
-        size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games").fetchone()
+        size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games WHERE state != 'not_installed'").fetchone()
         saved, runtime_bytes = self._save_sizes(self.saves, library=True)
         return {"free": fs.f_bavail * fs.f_frsize, "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
                 "reserve": 256 << 20, "games_bytes": size, "games": count,

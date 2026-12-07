@@ -1,11 +1,12 @@
 """Discovery from Steam's local KeyValues files and bounded, optional cover downloads."""
+import http.client
 import os
 from pathlib import Path
 import re
 import tempfile
-import urllib.error
 import urllib.request
 
+from . import steam_binary, steam_free
 from .registry import Record
 
 TOKEN = re.compile(r'\s+|//[^\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"]+')
@@ -13,13 +14,27 @@ APPID = re.compile(r"[1-9][0-9]{0,9}")
 TOOLS = {"228980", "250820", "1070560", "1391110", "1628350"}
 
 
-def vdf(path):
+def vdf(path, strict=False):
     try:
-        if path.stat().st_size > 8 << 20:
-            return {}
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        it = iter(token.group() for token in TOKEN.finditer(text)
-                  if not token.group().isspace() and not token.group().startswith("//"))
+        with path.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size > 32 << 20:
+                raise ValueError("Oversized Steam text VDF.")
+            data = stream.read((32 << 20) + 1)
+        if len(data) > 32 << 20:
+            raise ValueError("Oversized Steam text VDF.")
+        text = data.decode("utf-8-sig", errors="replace")
+
+        def tokens():
+            pos = 0
+            while pos < len(text):
+                token = TOKEN.match(text, pos)
+                if not token:
+                    raise ValueError("Invalid Steam text VDF token.")
+                pos = token.end()
+                value = token.group()
+                if not value.isspace() and not value.startswith("//"):
+                    yield value
+        it = tokens()
 
         def string(value):
             if value in ('{', '}'):
@@ -42,8 +57,15 @@ def vdf(path):
             if depth:
                 raise ValueError
             return out
-        return group(0)
-    except (OSError, ValueError, StopIteration):
+        result = group(0)
+        if strict and not result:
+            raise ValueError("Empty Steam text VDF.")
+        return result
+    except (OSError, ValueError, StopIteration) as exc:
+        if strict:
+            if isinstance(exc, OSError):
+                raise
+            raise ValueError(f"Incomplete Steam file {path.name}.") from exc
         return {}
 
 
@@ -58,11 +80,16 @@ def install_root(home=None):
     return home / ".steam/debian-installation"
 
 
-def account(root):
-    users = vdf(root / "config/loginusers.vdf").get("users", {})
-    if not isinstance(users, dict):
+def account(root, strict=False):
+    try:
+        users = vdf(root / "config/loginusers.vdf", strict).get("users")
+    except FileNotFoundError:
         return None
-    rows = [(uid, row) for uid, row in users.items() if uid.isdecimal() and isinstance(row, dict)]
+    if not isinstance(users, dict):
+        if strict:
+            raise ValueError("Incomplete Steam login file.")
+        return None
+    rows = [(uid, row) for uid, row in users.items() if uid.isascii() and uid.isdecimal() and len(uid) <= 20 and isinstance(row, dict)]
     if not rows:
         return None
 
@@ -79,8 +106,14 @@ def account(root):
             "signed_in": row.get("mostrecent") == "1"}
 
 
-def libraries(root):
-    folders = vdf(root / "steamapps/libraryfolders.vdf").get("libraryfolders", {})
+def libraries(root, strict=False):
+    try:
+        data = vdf(root / "steamapps/libraryfolders.vdf", strict)
+        folders = data.get("libraryfolders")
+        if strict and not isinstance(folders, dict):
+            raise ValueError("Incomplete Steam libraries file.")
+    except FileNotFoundError:
+        folders = {}
     paths = {root}
     if isinstance(folders, dict):
         for value in folders.values():
@@ -90,48 +123,224 @@ def libraries(root):
     return sorted(paths)
 
 
+def user_config(root, user):
+    if not user or not user["signed_in"]:
+        return None
+    uid = int(user["steamid64"]) - 76561197960265728
+    if not 0 <= uid <= 0xffffffff:
+        return None
+    return root / "userdata" / str(uid) / "config/localconfig.vdf"
+
+
 def scan_inputs(root):
-    files = [root / "config/loginusers.vdf", root / "steamapps/libraryfolders.vdf"]
-    for library in libraries(root):
+    files = [root / "config/loginusers.vdf", root / "steamapps/libraryfolders.vdf",
+             root / "appcache/packageinfo.vdf", root / "appcache/appinfo.vdf"]
+    files.extend(sorted((root / "appcache/appinfo").glob("appinfo_[0-9a-f][0-9a-f].vdf")))
+    config = user_config(root, account(root, strict=True))
+    if config:
+        files.append(config)
+    for library in libraries(root, strict=True):
         files.extend(sorted((library / "steamapps").glob("appmanifest_*.acf")))
     signatures = []
     for path in files:
         try:
-            s = path.stat()
-        except OSError:
+            stat = path.stat()
+        except FileNotFoundError:
             continue
-        signatures.append((path, s.st_mtime_ns, s.st_size))
+        signatures.append((path, stat.st_mtime_ns, stat.st_size))
     return signatures
 
 
-def installed(inputs, covers):
-    records = {}
-    for path, _, _ in inputs:
-        if path.suffix != ".acf":
-            continue
-        data = vdf(path).get("appstate", {})
-        if not isinstance(data, dict):
-            continue
-        appid, name, folder = (data.get(k) for k in ("appid", "name", "installdir"))
-        if not isinstance(appid, str) or not APPID.fullmatch(appid) or path.stem != f"appmanifest_{appid}":
-            continue
-        if not isinstance(name, str) or not isinstance(folder, str) or not folder or Path(folder).name != folder or folder in (".", ".."):
-            continue
-        if appid in TOOLS or re.match(r"^(proton(?:$|[ -])|steam linux runtime|steamworks common redistributables)", name, re.I):
-            continue
+def number(value):
+    # SQLite INTEGER is signed 64 bit. Treat bad/missing counters as unknown.
+    text = str(value)
+    if len(text) > 19 or not text.isascii() or not text.isdecimal():
+        return 0
+    return min(int(text), (1 << 63) - 1)
+
+
+# Steam's EAppState bits. An app can be both fully installed and updating.
+UPDATE_WORK = (256 | 1024 | 65536 | 131072 | 262144 | 524288 | 1048576 | 2097152 | 4194304)
+
+
+def transfer(fields):
+    flags = number(fields.get("stateflags"))
+    if flags & 2048:
+        state = "uninstalling"
+    elif flags & 512:
+        state = "paused"
+    elif flags & UPDATE_WORK:
+        state = "updating" if flags & 4 else "downloading"
+    elif flags & 4:
+        state = "installed"
+    elif flags & 2:
+        state = "queued"
+    else:
+        state = "not_installed"
+    done, total = number(fields.get("bytesdownloaded")), number(fields.get("bytestodownload"))
+    if not total:
+        done, total = number(fields.get("bytesstaged")), number(fields.get("bytestostage"))
+    return dict(state=state, update_needed=bool(flags & 2),
+                progress=min(1.0, done / total) if total else None,
+                download_bytes=done, download_total=total, size=number(fields.get("sizeondisk")))
+
+
+def _manifest(path):
+    data = vdf(path, strict=True).get("appstate")
+    if (not isinstance(data, dict) or not re.fullmatch(r"[0-9]{1,10}", str(data.get("stateflags", "")))
+            or not APPID.fullmatch(str(data.get("appid", "")))):
+        raise ValueError("Incomplete Steam app manifest.")
+    if path.stem != f"appmanifest_{data['appid']}":
+        raise ValueError("Mismatched Steam app manifest.")
+    return data
+
+
+def manifest_state(root, appid):
+    if not APPID.fullmatch(str(appid)):
+        return None
+    for folder in libraries(root, strict=True):
         try:
-            if not int(data.get("stateflags", 0)) & 4:
+            return transfer(_manifest(folder / "steamapps" / f"appmanifest_{appid}.acf"))
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def background_work(root):
+    try:
+        for library in libraries(root, strict=True):
+            for manifest in (library / "steamapps").glob("appmanifest_*.acf"):
+                status = transfer(_manifest(manifest))
+                if status["state"] in ("downloading", "updating", "queued", "uninstalling"):
+                    return True
+                if status["state"] == "installed" and status["update_needed"]:
+                    return True
+    except (ValueError, OSError):
+        return True  # Steam may be publishing a new manifest.
+    return False
+
+
+def local_cover(root, appid, covers):
+    art = root / "appcache/librarycache"
+    return next((str(path) for path in (art / f"{appid}_library_600x900.jpg",
+                 art / appid / "library_600x900.jpg", art / f"{appid}_header.jpg",
+                 covers / f"{appid}.jpg") if path.is_file()), None)
+
+
+def _tool(appid, name):
+    return appid in TOOLS or re.match(r"^(proton(?:$|[ -])|steam linux runtime|steamworks common redistributables)", name, re.I)
+
+
+def _local_data(config):
+    if not config:
+        return {}, None
+    try:
+        user = vdf(config, strict=True)["userlocalconfigstore"]
+    except FileNotFoundError:
+        return {}, None
+    except KeyError as exc:
+        raise ValueError("Incomplete Steam localconfig.") from exc
+    if not isinstance(user, dict):
+        raise ValueError("Invalid Steam localconfig.")
+    node = user
+    for key in ("software", "valve", "steam", "apps"):
+        node = node.get(key, {}) if isinstance(node, dict) else {}
+    history = {}
+    for appid, fields in node.items() if isinstance(node, dict) else ():
+        if APPID.fullmatch(appid) and isinstance(fields, dict):
+            minutes, played = number(fields.get("playtime")), number(fields.get("lastplayed"))
+            if minutes or played:
+                history["steam:" + appid] = (played or None, min(minutes, 0xffffffff) * 60)
+    # Old clients explicitly list this account's licenses in its localconfig.
+    # packageinfo by itself is global and can contain packages from other users.
+    licenses = user.get("licenses")
+    return history, {number(key) for key in licenses} if isinstance(licenses, dict) else None
+
+
+def _metadata(common):
+    if not isinstance(common, dict) or str(common.get("type", "")).lower() != "game":
+        return None
+    title = common.get("name")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    categories = common.get("category", {})
+    couch = isinstance(categories, dict) and any(number(categories.get(key)) for key in
+                                                ("category_24", "category_37", "category_39"))
+    controller = common.get("controller_support")
+    deck = common.get("steam_deck_compatibility", {})
+    oslist = common.get("oslist")
+    return dict(title=title, players=2 if couch else 1,
+                controller_support=controller if controller in ("full", "partial") else "none",
+                deck_rating={1: "unsupported", 2: "playable", 3: "verified"}.get(
+                    number(deck.get("category")) if isinstance(deck, dict) else 0, "unknown"),
+                oslist=oslist if isinstance(oslist, str) else None)
+
+
+class Scanner:
+    """Keep product metadata hot while Steam updates small transfer counters."""
+    def __init__(self):
+        self.signature = None
+        self.metadata = self.owned = self.history = None
+        self.scope = "pending"
+
+    def snapshot(self, root, inputs, covers):
+        user = account(root, strict=True)
+        manifests = {path: _manifest(path) for path, _, _ in inputs if path.suffix == ".acf"}
+        config = user_config(root, user)
+        products = [item for item in inputs if item[0].name == "packageinfo.vdf"
+                    or item[0].name.startswith("appinfo") or item[0] == config]
+        signature = (config, products, frozenset(data["appid"] for data in manifests.values()))
+        if self.signature != signature:
+            history, licenses = _local_data(config)
+            owned = set()
+            package = root / "appcache/packageinfo.vdf"
+            if package.is_file():
+                owned = steam_binary.granted_apps(package, licenses or set())
+            wanted = owned | {int(data["appid"]) for data in manifests.values()}
+            metadata = {}
+            for path, _, _ in products:
+                if path.name.startswith("appinfo"):
+                    metadata.update((appid, _metadata(common)) for appid, common in steam_binary.apps(path, wanted))
+            self.scope = "pending"
+            if config and licenses is None:
+                self.scope = "installed_only"
+            elif config and any(p.name.startswith("appinfo") for p, _, _ in products) and package.is_file():
+                self.scope = "owned"
+            elif licenses:
+                raise ValueError("Waiting for Steam product cache.")
+            self.signature = signature
+            self.history, self.owned, self.metadata = history, owned, metadata
+        has_products = any(item[0].name.startswith("appinfo") for item in products)
+        records = {}
+        for appid in self.owned:
+            meta = self.metadata.get(appid)
+            if meta and not _tool(str(appid), meta["title"]):
+                gid = f"steam:{appid}"
+                records[gid] = Record(id=gid, source="steam", install_dir="", size=0, pinned=True,
+                                      cover=local_cover(root, str(appid), covers), state="not_installed", **meta)
+        for path, data in manifests.items():
+            appid = data["appid"]
+            gid = "steam:" + appid
+            meta = self.metadata.get(int(appid))
+            # Installed games from older clients may have no product cache yet.
+            if meta is None and (int(appid) in self.metadata or has_products):
                 continue
-            size = max(0, int(data.get("sizeondisk", "0")))
-        except (TypeError, ValueError):
-            continue
-        install = path.parent / "common" / folder
-        if not install.is_dir():
-            continue
-        gid = f"steam:{appid}"
-        cover = covers / f"{appid}.jpg"
-        records[gid] = Record(gid, "steam", name, str(install), str(cover) if cover.is_file() else None, True, size)
-    return records
+            name = (meta or {}).get("title") or data.get("name", "")
+            folder = data.get("installdir")
+            if not isinstance(name, str) or not name or _tool(appid, name):
+                continue
+            if not isinstance(folder, str) or not folder or Path(folder).name != folder or folder in (".", ".."):
+                continue
+            status = transfer(data)
+            if status["state"] == "not_installed":
+                continue
+            install = path.parent / "common" / folder
+            record = Record(id=gid, source="steam", install_dir=str(install), pinned=True,
+                            cover=local_cover(root, appid, covers), **(meta or {"title": name}), **status)
+            records[gid] = record
+        if scan_inputs(root) != inputs:
+            raise ValueError("Steam library changed during discovery.")
+        return user, records, {gid: row for gid, row in self.history.items() if gid in records}, self.scope
 
 
 def cache_cover(appid, folder):
@@ -142,19 +351,23 @@ def cache_cover(appid, folder):
     if target.is_file():
         return target
     for image in ("library_600x900_2x.jpg", "header.jpg"):
-        url = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/{image}"
+        url = steam_free.cover_url(appid, image)
+        tmp = None
         try:
             with urllib.request.urlopen(url, timeout=4) as response:
                 data = response.read((4 << 20) + 1)
             if not data.startswith(b"\xff\xd8\xff") or len(data) > 4 << 20:
                 continue
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+                tmp = Path(stream.name)
                 stream.write(data)
-                tmp = stream.name
             os.replace(tmp, target)
             return target
-        except OSError:
+        except (OSError, http.client.HTTPException):
             continue
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
     return None
 
 
