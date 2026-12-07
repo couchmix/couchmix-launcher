@@ -152,3 +152,50 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                 await s.quit()
             self.assertEqual(s.state, "idle")
             self.assertIn("hello", Path(s.last_log).read_text())
+
+
+class SteamBootstrap(unittest.TestCase):
+    def test_accepts_existing_valve_or_debian_installation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            default = home / ".steam/debian-installation"
+            self.assertEqual(steam.install_root(home), default)
+            valve = home / ".local/share/Steam"
+            valve.mkdir(parents=True)
+            self.assertEqual(steam.install_root(home), valve)
+            default.mkdir(parents=True)
+            (home / ".steam/root").symlink_to(valve)
+            self.assertEqual(steam.install_root(home), valve)
+
+    def test_verified_archive_only_and_repeated_start(self):
+        import hashlib
+        import io
+        import tarfile
+        from runner import steam_client
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Steam"
+            bootstrap = io.BytesIO()
+            with tarfile.open(mode="w:xz", fileobj=bootstrap) as inner:
+                for name in steam_client.REQUIRED:
+                    item = tarfile.TarInfo(name)
+                    item.mode = 0o755
+                    inner.addfile(item)
+            archive = io.BytesIO()
+            with tarfile.open(mode="w:gz", fileobj=archive) as outer:
+                item = tarfile.TarInfo("steam-launcher/bootstraplinux_ubuntu12_32.tar.xz")
+                item.size = len(bootstrap.getvalue())
+                bootstrap.seek(0)
+                outer.addfile(item, bootstrap)
+            installer = Path(tmp) / "steam"
+            installer.write_text('version="1.0"\nsha256="' + '0' * 64 + '"\n')
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(archive.getvalue())):
+                with self.assertRaisesRegex(ValueError, "checksum"):
+                    steam_client.bootstrap(root, installer)
+                self.assertFalse((root / "steam.sh").exists())
+            digest = hashlib.sha256(archive.getvalue()).hexdigest()
+            installer.write_text(f'version="1.0"\nsha256="{digest}"\n')
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(archive.getvalue())) as fetch:
+                steam_client.bootstrap(root, installer)
+                steam_client.bootstrap(root, installer)
+                fetch.assert_called_once()
+            self.assertTrue(os.access(root / "steam.sh", os.X_OK))

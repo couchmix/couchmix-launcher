@@ -158,8 +158,9 @@ class Supervisor:
                 resolve(data["install_dir"])
         if gid.startswith("steam:") and not self.steam_session:
             if not (self.args.steam_root / "ubuntu12_32/steam").is_file():
-                rc, state = await runtime.tool(["nmcli", "-t", "-f", "STATE", "general"])
-                if rc == 0 and not state.strip().startswith("connected"):
+                rc, state = await runtime.tool(["env", "LC_ALL=C", "nmcli", "-t", "-f", "STATE,CONNECTIVITY", "general"])
+                status, _, connectivity = state.strip().partition(":")
+                if rc == 0 and (status != "connected" or connectivity in ("none", "limited", "portal")):
                     return {"ok": False, "error": "steam_offline", "reason": "steam_offline",
                             "detail": "Connect to Wi-Fi to download Steam for the first time."}
         if gid.startswith("dev:"):

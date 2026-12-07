@@ -54,5 +54,14 @@ def bootstrap(root, launcher=LAUNCHER):
 
 
 if __name__ == "__main__":
-    bootstrap(install_root())
+    root = install_root()
+    bootstrap(root)
+    # The Valve layout is also supported on previously provisioned machines.
+    # Point Debian's documented control path to that existing client.
+    if root == Path.home() / ".local/share/Steam":
+        control = Path.home() / ".steam"
+        control.mkdir(exist_ok=True)
+        link = control / "steam"
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(root, target_is_directory=True)
     os.execv(LAUNCHER, [str(LAUNCHER), *sys.argv[1:]])
