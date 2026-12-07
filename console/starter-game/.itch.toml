@@ -1,0 +1,4 @@
+[[actions]]
+name = "play"
+path = "main.lua"
+platform = "linux"
