@@ -105,12 +105,17 @@ class Library(unittest.TestCase):
         watch = SaveWatch(str(save), 1024)
         (logs / "godot.log").write_text("booted\n" * 20)
         (logs / "godot2026-12-06T18.44.22.log").touch()
+        for path in (user / "shader_cache/CanvasShader/a/b.cache", save / "config/pulse/cookie",
+                     save / "data/Custom Project/vulkan/pipelines.forward_plus.radv.cache"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"runtime")
         self.assertEqual(watch.poll(), (False, None))
         self.assertEqual(watch.poll(), (False, None))
         self.assertIsNotNone(SaveWatch(str(save), 64).poll()[1])
         self.assertFalse(self.store.games()[0]["has_save"])
         self.assertFalse(self.store.clear_save(gid)["had_save"])
-        self.assertEqual(self.store.storage()["saves_bytes"], 0)
+        storage = self.store.storage()
+        self.assertEqual((storage["saves_bytes"], storage["caches_bytes"]), (0, 140 + 3 * 7))
         (user / "checkpoint").touch()
         self.assertTrue(self.store.games()[0]["has_save"])
         self.assertTrue(self.store.clear_save(gid)["had_save"])

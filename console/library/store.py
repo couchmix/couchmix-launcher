@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 import time
 
-from runner.saves import remove_tree, save_files
+from runner.saves import has_save, remove_tree, save_entries
 
 from .registry import SLUG, directory_record, parts, tree_size
 
@@ -199,10 +199,10 @@ class Store:
         if history:
             row.update(dict(history))
         path = self.save_dir(gid)
-        row["has_save"] = any(save_files(path))
+        row["has_save"] = has_save(path)
         if detail:
             row.update(save_path=str(path), save={"state": "saved" if row["has_save"] else "none",
-                                                  "bytes": self._save_bytes(path)})
+                                                  "bytes": self._save_sizes(path)[0]})
         return row
 
     def games(self):
@@ -225,7 +225,7 @@ class Store:
             raise ValueError("Manage this game's save files in Steam.")
         path = self.save_dir(gid)
         moved = None
-        if any(save_files(path)):
+        if has_save(path):
             moved = path.with_name(f"{path.name}.cleared-{time.time_ns()}")
             path.rename(moved)
             with self.db:
@@ -283,19 +283,24 @@ class Store:
         return {"id": gid}
 
     @staticmethod
-    def _save_bytes(path, *, library=False):
-        total = 0
-        for file in save_files(path, library=library):
+    def _save_sizes(path, *, library=False):
+        saved = cache = 0
+        for file, runtime in save_entries(path, library=library):
             try:
-                total += os.lstat(file).st_size
+                size = os.lstat(file).st_size
             except FileNotFoundError:
                 continue
-        return total
+            if runtime:
+                cache += size
+            else:
+                saved += size
+        return saved, cache
 
     def storage(self):
         fs = os.statvfs(self.root)
         size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games").fetchone()
+        saved, runtime_bytes = self._save_sizes(self.saves, library=True)
         return {"free": fs.f_bavail * fs.f_frsize, "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
                 "reserve": 256 << 20, "games_bytes": size, "games": count,
-                "saves_bytes": self._save_bytes(self.saves, library=True),
-                "caches_bytes": tree_size(self.caches) + tree_size(self.root / "steam-covers")}
+                "saves_bytes": saved,
+                "caches_bytes": runtime_bytes + tree_size(self.caches) + tree_size(self.root / "steam-covers")}

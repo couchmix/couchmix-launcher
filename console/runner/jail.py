@@ -70,6 +70,7 @@ def command(root, save, *, cache=None, environ=None, bwrap="bwrap", seccomp_fd=N
     cmd.extend(["--ro-bind-try", str(run / "pipewire-0"), "/run/user/game/pipewire-0",
                 "--ro-bind-try", str(run / "pulse/native"), "/run/user/game/pulse/native"])
     variables["PULSE_SERVER"] = "unix:/run/user/game/pulse/native"
+    variables["PULSE_COOKIE"] = "/cache/xdg/pulse-cookie"
     # PID namespaces assign different PIDs inside the jail. Tag audio clients
     # with the trusted session token so Home can also mute their new streams.
     if token := env.get("COUCHMIX_AUDIO_TAG"):

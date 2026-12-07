@@ -27,13 +27,20 @@ import time
 SAVE_FILES_CAP = 10000
 
 
-def godot_log(parts):
-    # Also recognize logs written by older installs and by bundled Godot runtimes.
-    return (len(parts) >= 6 and parts[:3] == ("data", "godot", "app_userdata") and parts[-2] == "logs"
-            and re.fullmatch(r"godot(?:\d{4}-\d\d-\d\dT[\d.-]+)?\.log", parts[-1]) is not None)
+def runtime_file(parts):
+    if parts == ("config", "pulse", "cookie"):
+        return True
+    # Godot projects may choose their own user directory under XDG_DATA_HOME.
+    if len(parts) < 4 or parts[0] != "data":
+        return False
+    name = parts[-1]
+    if parts[-2] == "logs":
+        return re.fullmatch(r"godot(?:\d{4}-\d\d-\d\dT[\d.-]+)?\.log", name) is not None
+    return (name.endswith(".cache") and ("shader_cache" in parts[2:-1]
+            or (parts[-2] == "vulkan" and name.startswith("pipelines."))))
 
 
-def save_files(root, *, library=False):
+def save_entries(root, *, library=False):
     for folder, _, files in os.walk(root):
         relative = os.path.relpath(folder, root)
         parts = () if relative == "." else tuple(relative.split(os.sep))
@@ -41,8 +48,11 @@ def save_files(root, *, library=False):
             # The storage view begins three directories above an individual save.
             parts = parts[3:]
         for name in files:
-            if not godot_log((*parts, name)):
-                yield os.path.join(folder, name)
+            yield os.path.join(folder, name), runtime_file((*parts, name))
+
+
+def has_save(root):
+    return any(not runtime for _, runtime in save_entries(root))
 
 SYNC_HISTORY_LIMIT = 16
 SYNC_EVENT_LIMIT = 128
@@ -196,7 +206,7 @@ def _scan(path, max_files=SAVE_FILES_CAP):
                         total += st.st_size
                         if files + dirs > max_files:
                             return total, files + dirs, None, False
-                        if not godot_log((*rel_parts, name)):
+                        if not runtime_file((*rel_parts, name)):
                             fp.append((child_path, st.st_size,
                                        st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
             finally:
@@ -458,7 +468,7 @@ class SaveWatch:
 
     def poll(self):
         total, files, fp, unreadable = _scan(self.path, self.max_files)
-        self.total = total
+        self.total = sum(entry[1] for entry in fp or ())
         if unreadable:
             return False, "its saves contain an unreadable directory or file"
         if files > self.max_files:
