@@ -95,6 +95,15 @@ class Library(unittest.TestCase):
         (other / "steamapps/appmanifest_400.acf").unlink()
         self.assertNotEqual(inputs, steam.scan_inputs(sr))
 
+    def test_login_uses_most_recent_flag_then_numeric_timestamp(self):
+        login = self.root / "config/loginusers.vdf"
+        login.parent.mkdir()
+        rows = '"1" {"Timestamp" "99"} "2" {"Timestamp" "100"} "3" {"Timestamp" "bad"}'
+        login.write_text('"users" {' + rows + '}')
+        self.assertEqual(steam.account(self.root)["steamid64"], "2")
+        login.write_text('"users" {' + rows + ' "4" {"MostRecent" "1"} }')
+        self.assertEqual(steam.account(self.root)["steamid64"], "4")
+
     def test_steam_processes_match_complete_environment_entry(self):
         for name, value in (("1", b"xSteamAppId=12"), ("2", b"PATH=/usr/bin\0SteamAppId=12\0X=3"),
                             ("3", b"SteamAppId=123")):
@@ -121,7 +130,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         (s.args.steam_root / "ubuntu12_32").mkdir(parents=True)
         (s.args.steam_root / "ubuntu12_32/steam").touch()
         session = Session(AsyncMock(pid=1, returncode=None), None, self.root / "steam.log",
-                          self.root / "steam.stats", "gamescope", True, "tag")
+                          self.root / "steam.stats", "gamescope", True, "tag", nested=True)
         session.log_path.touch()
         with patch("runner.runtime.start", new=AsyncMock(return_value=session)) as start, \
              patch("runner.runtime.audio", new=AsyncMock()) as audio, \
@@ -145,6 +154,72 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
             await s.tick()
             tool.assert_awaited_with(["/usr/games/steam", "steam://rungameid/123"], timeout=8)
             start.assert_awaited_once()
+
+    async def test_paused_big_picture_accepts_a_tile_and_survives_a_rejected_uri(self):
+        from library.registry import Record
+        s = self.sup
+        s.store.sync_steam({"steam:123": Record("steam:123", "steam", "Portal", "", None, True, 0)})
+        session = Session(AsyncMock(pid=1, returncode=None), None, self.root / "steam.log",
+                          self.root / "steam.stats", "steamwebhelper", True, "tag")
+        session.log_path.touch()
+        s.game, s.session, s.steam_session = "steam:client", session, session
+        s.state = "paused"
+        with patch("runner.runtime.start", new_callable=AsyncMock) as start, \
+             patch("runner.runtime.audio", new_callable=AsyncMock), \
+             patch("runner.runtime.close", new_callable=AsyncMock) as close, \
+             patch("runner.runtime.toplevels", new=AsyncMock(return_value={"steamwebhelper"})), \
+             patch("runner.runtime.tool", new_callable=AsyncMock) as tool, \
+             patch("library.steam.game_processes", return_value={12: "123"}):
+            with self.assertRaisesRegex(ValueError, "no longer installed"):
+                await s.command("launch", {"game": "steam:987"})
+            tool.assert_not_awaited()
+            tool.return_value = (1, "")
+            with self.assertRaisesRegex(ValueError, "did not accept"):
+                await s.command("launch", {"game": "steam:123"})
+            self.assertEqual((s.game, s.state, s.session), ("steam:client", "paused", session))
+            tool.reset_mock()
+            tool.return_value = (0, "")
+            await s.command("launch", {"game": "steam:123"})
+            await s.tick()
+            self.assertEqual((s.game, s.state, s.steam_session), ("steam:123", "running", session))
+            tool.assert_awaited_once_with(["/usr/games/steam", "steam://rungameid/123"], timeout=8)
+            start.assert_not_awaited()
+            close.assert_not_awaited()
+            await s.command("close_steam", {})
+            close.assert_awaited_once_with(session, was_frozen=False)
+
+    async def test_direct_steam_tile_tracks_the_window_after_the_game_process_starts(self):
+        from library.registry import Record
+        s = self.sup
+        s.args.focus = "wlrctl"
+        s.store.sync_steam({"steam:123": Record("steam:123", "steam", "Portal", "", None, True, 0)})
+        (s.args.steam_root / "ubuntu12_32").mkdir(parents=True)
+        (s.args.steam_root / "ubuntu12_32/steam").touch()
+        session = Session(AsyncMock(pid=1, returncode=None), None, self.root / "steam.log",
+                          self.root / "steam.stats", "steam", True, "tag", frozenset({"terminal"}))
+        session.log_path.touch()
+        windows = {"couchmix-launcher", "terminal"}
+        with patch("runner.runtime.start", new=AsyncMock(return_value=session)), \
+             patch("runner.runtime.audio", new_callable=AsyncMock), \
+             patch("runner.runtime.toplevels", new=AsyncMock(return_value=windows)), \
+             patch("runner.runtime.window", new=AsyncMock(return_value=True)) as window, \
+             patch("library.steam.game_processes", return_value={12: "123"}):
+            await s.command("launch", {"game": "steam:123"})
+            await s.tick()
+            await s.sample()
+            self.assertEqual(s.state, "launching")
+            windows.add("steamwebhelper")
+            await s.sample()
+            self.assertEqual((s.state, session.window), ("running", "steamwebhelper"))
+            await s.tick()
+            windows.add("portal2_linux")
+            await s.sample()
+            self.assertEqual(session.window, "portal2_linux")
+            window.assert_awaited_with("focus", "portal2_linux")
+            await s.home()
+            windows.add("Steam_App_123")
+            await s.resume()
+            window.assert_awaited_with("focus", "Steam_App_123")
 
     async def test_real_native_game_lifecycle(self):
         import shutil

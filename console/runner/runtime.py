@@ -72,6 +72,8 @@ class Session:
     audio_tag: str
     existing_windows: frozenset = frozenset()
     import_marker: Path | None = None
+    nested: bool = False
+    before_app: frozenset = frozenset()
 
     @property
     def preparing(self):
@@ -108,7 +110,8 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None):
         if target.path.name == "project.godot":
             import_marker = log.with_suffix(".ready")
             command.append(str(import_marker))
-    if shutil.which("gamescope") and os.environ.get("COUCHMIX_NO_GAMESCOPE") != "1":
+    nested = bool(shutil.which("gamescope")) and os.environ.get("COUCHMIX_NO_GAMESCOPE") != "1"
+    if nested:
         width, height = await output_size()
         command = ["gamescope", "-W", str(width), "-H", str(height), "-w", "1920", "-h", "1080",
                    "-f", "--expose-wayland", "--force-grab-cursor", "--stats-path", str(stats),
@@ -121,7 +124,7 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None):
     with log.open("ab") as stream:
         proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=stream,
                                                    stderr=stream, env=env, start_new_session=True)
-    return Session(proc, unit, log, stats, window, is_steam, tag, before, import_marker)
+    return Session(proc, unit, log, stats, window, is_steam, tag, before, import_marker, nested)
 
 
 async def toplevels():
@@ -136,18 +139,45 @@ async def toplevels():
     return frozenset(selectors)
 
 
-async def mapped(session):
+def steam_client_window(selector):
+    return selector.casefold() in ("steam", "steamwebhelper", "title:steam", "title:steam big picture mode")
+
+
+async def activate_steam(session, appid=None):
+    if appid:
+        before = frozenset() if session.nested else await toplevels()
+        rc, _ = await tool(["/usr/games/steam", f"steam://rungameid/{appid}"], timeout=8)
+        if rc:
+            raise ValueError("Steam did not accept the launch request.")
+        session.before_app = before
+    else:
+        session.before_app = frozenset()
+    await audio(session, False)
+
+
+async def mapped(session, appid=None):
     windows = await toplevels()
-    if session.window in windows and session.window not in session.existing_windows:
-        return await window("find", session.window)
-    # Without gamescope the engine chooses the Wayland app ID (including
-    # versioned IDs such as love-11.5). Save the ID of the newly mapped
-    # game window for all later focus and close operations.
     new = windows - session.existing_windows - {"couchmix-launcher"}
-    if len(new) == 1:
-        session.window = next(iter(new))
-        return await window("find", session.window)
-    return False
+    candidates = new
+    if session.steam and not session.nested:
+        clients = {w for w in new if steam_client_window(w)}
+        if appid:
+            exact = {w for w in new if w.casefold() == f"steam_app_{appid}"}
+            game_windows = new - session.before_app - clients
+            candidates = exact or game_windows or clients
+        elif clients:
+            candidates = clients
+        if candidates == clients:
+            candidates = {w for w in clients if w.casefold() == "steamwebhelper"} or clients
+    # A direct Wayland/Xwayland game can choose its own app ID. Prefer a
+    # known selector, then a single newly mapped window, for later focus.
+    selected = session.window if session.window in candidates else None
+    if selected is None and len(candidates) == 1:
+        selected = next(iter(candidates))
+    if selected is None or not await window("find", selected):
+        return False
+    session.window = selected
+    return True
 
 
 async def window(action, app_id):

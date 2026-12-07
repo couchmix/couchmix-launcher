@@ -65,7 +65,16 @@ def account(root):
     rows = [(uid, row) for uid, row in users.items() if uid.isdecimal() and isinstance(row, dict)]
     if not rows:
         return None
-    uid, row = max(rows, key=lambda entry: (entry[1].get("mostrecent") == "1", entry[1].get("timestamp", "")))
+
+    def last_login(entry):
+        row = entry[1]
+        try:
+            timestamp = int(row.get("timestamp", 0))
+        except (TypeError, ValueError):
+            timestamp = 0
+        return row.get("mostrecent") == "1", timestamp
+
+    uid, row = max(rows, key=last_login)
     return {"steamid64": uid, "persona_name": row.get("personaname"), "account_name": row.get("accountname"),
             "signed_in": row.get("mostrecent") == "1"}
 

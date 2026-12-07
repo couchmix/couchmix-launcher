@@ -775,6 +775,16 @@ class Suspend(Base):
         c.on_sup({"event": "state", "state": "running", "game": "e5"})
         self.assertEqual(c.row_items()[1][0], ("game", "e5"))
 
+    def test_play_from_paused_big_picture_sends_the_installed_tile_without_quitting(self):
+        c = self.suspended("steam:client")
+        c.on_sup({"reply_to": "library", "ok": True, "games": [game("steam:123", "Portal", source="steam")]})
+        self.press("right", "confirm")
+        self.assertIsNone(c.confirm)
+        self.assertEqual(c.look(), "clear")
+        c.send_launch()
+        self.assertEqual(self.sup.last("launch"), {"cmd": "launch", "game": "steam:123"})
+        self.assertNotIn("quit", self.sup.cmds())
+
     def test_from_any_screen(self):
         c = self.connect(state="running")
         c.screen = "settings"

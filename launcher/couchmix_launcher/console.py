@@ -592,14 +592,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # us and never raised.
             return "content"
         starting = "launching" if self.starting_shown() else "clear"
-        if self.state == "launching":
+        if self.state == "launching" or self.launch_cmd or self.launch_waiting:
             return starting
         if self.state == "paused":
             # Home, with the game suspended (and while a switch closes it,
             # until the launch).
             return "clear" if self.resume_pending else "content"
-        if self.launch_cmd or self.launch_waiting:
-            return starting
         return "content"
 
     def starting_shown(self):
@@ -1115,7 +1113,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key == self.paused_key():
             return self.resume("tile")
         gid = key[1]
-        if self.paused_key():
+        if self.paused_key() and not (self.game == "steam:client" and gid.startswith("steam:")):
             return self.ask_switch(key, self.name_of(gid))
         self.start_play(gid)
 
@@ -2585,10 +2583,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # launcher that restarted with the pairing screen up over the
             # paused game would leave it closed, and nothing scanning.
             self.game_pad_lost = True
-        if state != "idle":
+        if state in GAME_FRONT or (state == "paused" and old != "paused"):
             self.launch_cmd = None
             self.launch_waiting = False
-        elif event:
+        elif state == "idle" and event:
             self.launch_waiting = False  # it started and ended, or never started
         if state in ("paused", "idle") and old in GAME_FRONT and self.setup and self.setup["step"] == "steam":
             self.setup_show()

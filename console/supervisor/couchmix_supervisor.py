@@ -149,11 +149,16 @@ class Supervisor:
         return True
 
     async def launch(self, gid):
+        warm_switch = False
         if self.game:
             if self.game == gid and self.state == "paused":
                 await self.resume()
                 return {}
-            raise ValueError("Close the current game before launching another.")
+            warm_switch = (self.game == "steam:client" and self.state == "paused" and
+                           self.steam_session is not None and self.steam_session.process.returncode is None and
+                           isinstance(gid, str) and gid.startswith("steam:") and gid != "steam:client")
+            if not warm_switch:
+                raise ValueError("Close the current game before launching another.")
         if gid != "steam:client":
             data = self.store.game(gid)
             if data["source"] != "steam":
@@ -170,12 +175,17 @@ class Supervisor:
                 self.publication_lock, self.directory_fd = self.store.hold_launch(gid)
             except BlockingIOError as exc:
                 raise ValueError("A deployment is in progress.") from exc
+        if warm_switch:
+            # The paused client already owns its scope and controller clones.
+            # Keep it resumable if Steam refuses the URI.
+            await runtime.activate_steam(self.steam_session, gid.split(":")[1])
         self.game = gid
         self.started = time.monotonic()
         self.raise_hold = False
         self.raise_at = None
         self.pad_deadline = self.started + (1.5 if self.input_peers and self.slots else 0)
-        self.nodes = []
+        if not warm_switch:
+            self.nodes = []
         self.paused_during_launch = False
         self.transition("launching")
         return {"game": gid}
@@ -183,12 +193,8 @@ class Supervisor:
     async def spawn(self):
         if self.game.startswith("steam:"):
             if self.steam_session and self.steam_session.process.returncode is None:
+                await runtime.activate_steam(self.steam_session, self.appid())
                 self.session = self.steam_session
-                if self.game != "steam:client":
-                    rc, _ = await runtime.tool(["/usr/games/steam", "steam://rungameid/" + self.game.split(":")[1]], timeout=8)
-                    if rc:
-                        raise ValueError("Steam did not accept the launch request.")
-                await runtime.audio(self.session, False)
             else:
                 self.steam_session = self.session = await runtime.start(self.game, None, None, self.logs, self.args.scope)
         else:
@@ -264,7 +270,7 @@ class Supervisor:
             self.front_since = time.monotonic()
             self.transition("running")
         if self.session.steam and self.args.focus != "none":
-            await runtime.mapped(self.session)
+            await runtime.mapped(self.session, self.appid())
         await self.focus(self.session.window)
 
     def release_publication(self):
@@ -333,6 +339,8 @@ class Supervisor:
                 return
             if appid:
                 ready = appid in processes.values()
+                if ready and self.args.focus != "none":
+                    ready = await runtime.mapped(self.session, appid)
             elif self.args.focus == "none":
                 ready = time.monotonic() - self.started > .4
             else:
@@ -359,6 +367,13 @@ class Supervisor:
         if self.state == "paused" and self.session.steam:
             await runtime.audio(self.session, True, self.appid())
         if self.state == "running":
+            if self.session.steam and not self.session.nested and self.args.focus != "none":
+                appid = self.appid()  # Big Picture may just have started a game.
+                preferred = f"steam_app_{appid}" if appid else "steamwebhelper"
+                previous = self.session.window
+                if (previous.casefold() != preferred and await runtime.mapped(self.session, appid)
+                        and self.session.window != previous and self.raise_at is None):
+                    await self.focus(self.session.window)
             if self.front_since and time.monotonic() - self.front_since >= 30:
                 self.account_time()
             if connected_display(Path("/sys/class/drm")):
