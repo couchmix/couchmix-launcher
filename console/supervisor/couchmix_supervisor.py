@@ -19,6 +19,7 @@ from library import steam
 from library.store import Store
 from runner import diagnostics, hardware, runtime
 from runner.manifest import resolve
+from supervisor import library_protocol
 from supervisor.steam_lifecycle import SteamLifecycle, refusal
 
 INPUT_COMMANDS = {"status", "pads_ready", "set_pads", "home", "resume", "pad_lost"}
@@ -54,7 +55,7 @@ def write(writer, message):
     if writer.transport.get_write_buffer_size() > 2 << 20:
         writer.close()
         return
-    writer.write((json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n").encode())
+    writer.write(library_protocol.encode(message))
 
 
 def slots_from(raw):
@@ -107,6 +108,7 @@ class Supervisor:
         self.raise_at = None
         self.paused_during_launch = False
         self.rescan = asyncio.Event()
+        self.library_generation = 0
         self.steam_account = None
         with suppress(ValueError, OSError):
             self.steam_account = steam.account(args.steam_root, strict=True)
@@ -119,6 +121,25 @@ class Supervisor:
     @property
     def steam_consent(self):
         return self.steam.marker.is_file()
+
+    def account_id(self):
+        account = self.steam_account or {}
+        return account.get("steamid64") if account.get("signed_in") else None
+
+    def observe_account(self, account):
+        before = self.account_id()
+        self.steam_account = account
+        current = self.account_id()
+        cleared = self.store.forget_other_steam_account(current)
+        if before != current or cleared:
+            self.library_generation += 1
+            self.rescan.set()
+            self.broadcast("library_changed")
+
+    def refresh_account(self):
+        # A partial login file is retried without publishing a sign-out.
+        with suppress(OSError, ValueError):
+            self.observe_account(steam.account(self.args.steam_root, strict=True))
 
     def broadcast(self, kind, **fields):
         message = {"event": kind, "t": time.monotonic(), **fields}
@@ -494,10 +515,7 @@ class Supervisor:
                 self.rescan.clear()
                 try:
                     account = await asyncio.to_thread(steam.account, self.args.steam_root, strict=True)
-                    account_id = account["steamid64"] if account and account["signed_in"] else None
-                    if self.store.forget_other_steam_account(account_id):
-                        self.steam_account = account
-                        self.broadcast("library_changed")
+                    self.observe_account(account)
                     inputs = await asyncio.to_thread(steam.scan_inputs, self.args.steam_root)
                     profile = self.store.active
                     if previous != (inputs, profile) or forced:
@@ -506,10 +524,12 @@ class Supervisor:
                         # Link, logout or a profile switch may have occurred during disk I/O.
                         if not self.rescan.is_set() and self.store.active == profile:
                             account_id = account["steamid64"] if account and account["signed_in"] else None
-                            self.store.sync_steam(records, history, profile=profile, account=account_id, scope=scope)
-                            self.steam_account = account
-                            previous = (inputs, profile)
-                            self.broadcast("library_changed")
+                            latest = steam.account(self.args.steam_root, strict=True)
+                            self.observe_account(latest)
+                            if self.account_id() == account_id:
+                                self.store.sync_steam(records, history, profile=profile, account=account_id, scope=scope)
+                                previous = (inputs, profile)
+                                self.broadcast("library_changed")
                 except (OSError, ValueError) as exc:
                     logging.debug("Retrying Steam library scan: %s", exc)
                 if art and art.done():
@@ -547,13 +567,27 @@ class Supervisor:
                 self.input_peers.add(peer)
             return self.status()
         if cmd == "library":
-            return {"games": self.store.games(), "steam_free": self.store.steam_free(), **self.steam.status()}
+            self.refresh_account()
+            generation = self.library_generation
+            profile = self.store.active
+            status = self.steam.status()
+            snapshot = await asyncio.to_thread(self.store.read_library, self.account_id())
+            self.refresh_account()
+            if self.library_generation != generation or profile != snapshot["profile"]:
+                return refusal("snapshot_changed", "The active profile or Steam account changed.")
+            return {**status, **snapshot}
         if cmd == "game":
+            self.refresh_account()
             row = self.store.game(msg.get("id"))
+            if row["source"] == "steam" and row["state"] in ("history_only", "not_installed") and not self.account_id():
+                raise ValueError("This game is unavailable for the current Steam account.")
             return {"game": {**self.store.summary(row, detail=True), "running": self.game == row["id"]}}
         if cmd in PROFILE_COMMANDS:
+            old_profile = self.store.active
             result = self.store.profile_command(cmd, msg, self.game)
             if cmd != "profiles" and result.get("ok") is not False:
+                if old_profile != self.store.active:
+                    self.library_generation += 1
                 self.rescan.set()
                 self.broadcast("profiles", **self.store.profile_command("profiles", {}, self.game))
                 self.broadcast("library_changed")
@@ -634,8 +668,30 @@ class Supervisor:
             raise ValueError(f"Unknown command {cmd!r}.")
         return {}
 
+    async def send_library(self, writer, negotiated):
+        try:
+            snapshot = await self.command("library", {})
+            generation = self.library_generation
+            reply = {"ok": True, **snapshot, "reply_to": "library"}
+            frames = library_protocol.frames(reply, negotiated)
+            while frame := await asyncio.to_thread(next, frames, None):
+                final, payload = frame
+                if final:
+                    self.refresh_account()
+                if generation != self.library_generation:
+                    write(writer, {"ok": False, "reply_to": "library", "reason": "snapshot_changed"})
+                    break
+                writer.write(payload)
+                await asyncio.wait_for(writer.drain(), 5)
+            await asyncio.wait_for(writer.drain(), 5)
+        except (OSError, TimeoutError):
+            writer.close()
+        except (ValueError, OverflowError, sqlite3.Error) as exc:
+            write(writer, {"ok": False, "reply_to": "library", "detail": str(exc)})
+
     async def client(self, reader, writer, restricted=False):
         self.clients.add(writer)
+        snapshot_task = None
         try:
             while line := await reader.readline():
                 cmd = None
@@ -646,6 +702,17 @@ class Supervisor:
                     cmd = msg["cmd"]
                     if restricted and cmd not in INPUT_COMMANDS:
                         raise ValueError("Command unavailable on the controller socket.")
+                    if cmd == "library":
+                        # Legacy peers receive their one-line reply in request order.
+                        # Capable peers can issue Home and other commands on this
+                        # same socket while a large, back-pressured snapshot drains.
+                        if snapshot_task:
+                            await snapshot_task
+                        negotiated = msg.get("chunks") is True
+                        snapshot_task = asyncio.create_task(self.send_library(writer, negotiated))
+                        if not negotiated:
+                            await snapshot_task
+                        continue
                     async with self.lock:
                         result = {"ok": True, **await self.command(cmd, msg, writer)}
                 except (OSError, ValueError, TypeError, OverflowError, sqlite3.Error, RecursionError) as exc:
@@ -655,6 +722,9 @@ class Supervisor:
         except (OSError, ValueError, TimeoutError):
             pass
         finally:
+            if snapshot_task:
+                snapshot_task.cancel()
+                await asyncio.gather(snapshot_task, return_exceptions=True)
             self.clients.discard(writer)
             self.input_peers.discard(writer)
             writer.close()

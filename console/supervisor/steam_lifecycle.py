@@ -31,6 +31,7 @@ class SteamLifecycle:
         self.visible = None
         self.prompt_since = None
         self.queue = deque()
+        self.operation_account = None
         self.dispatched = False
         self.next_poll = self.next_idle_check = self.next_mute = 0
         self.ready = False
@@ -50,8 +51,11 @@ class SteamLifecycle:
 
     def access(self, signed=True):
         if signed:
-            self.sup.steam_account = steam.account(self.root)
-            if not (self.sup.steam_account or {}).get("signed_in"):
+            try:
+                self.sup.observe_account(steam.account(self.root, strict=True))
+            except (OSError, ValueError):
+                return refusal("steam_account_changing", "Steam is updating the account. Try again in a moment.")
+            if not self.sup.account_id():
                 return refusal("steam_auth_required", "Sign in to Steam to continue.")
         if not self.marker.is_file():
             return refusal("steam_consent_required", "Accept the Steam download notice in Settings.")
@@ -144,11 +148,14 @@ class SteamLifecycle:
                 return {"ids": []}
         elif operation == "remove":
             gid = msg["id"]
-            if not steam.APPID.fullmatch(gid[6:]) or self.sup.store.game(gid)["state"] in ("not_installed", "store"):
+            if not steam.APPID.fullmatch(gid[6:]) or self.sup.store.game(gid)["state"] not in (
+                "installed", "queued", "downloading", "updating", "paused"
+            ):
                 raise ValueError("Select an installed Steam game.")
             ids = [gid[6:]]
         await self.ensure()
         self.operation = operation
+        self.operation_account = self.sup.account_id()
         self.queue = deque(ids)
         self.dispatched = False
         self.deadline = time.monotonic() + HANDOFF_SECONDS if self.ready else 0
@@ -175,7 +182,7 @@ class SteamLifecycle:
                 return
             linked = bool((account or {}).get("signed_in"))
             if (op == "link" and linked) or (op == "sign_out" and not linked):
-                self.sup.steam_account = account
+                self.sup.observe_account(account)
                 await self.hide()
                 if linked:
                     self.sup.broadcast("steam_linked", steam_account=account)
@@ -188,6 +195,10 @@ class SteamLifecycle:
         if self.session.process.returncode is not None:
             return
         if op in ("install", "remove"):
+            if self.access() or self.sup.account_id() != self.operation_account:
+                await self.hide()
+                self.sup.broadcast("rejected", reason="steam_auth_required", detail="The Steam account changed.")
+                return
             current = self.queue[0]
             try:
                 manifest = await asyncio.to_thread(steam.manifest_state, self.root, current)

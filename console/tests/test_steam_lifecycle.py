@@ -40,14 +40,16 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.listening = self.enterContext(patch("runner.steam_client.listening", return_value=True))
         self.account_path = self.s.args.steam_root / "config/loginusers.vdf"
 
-    def login(self, recent=1):
+    def login(self, recent=1, steamid="76561197960265741"):
         self.account_path.parent.mkdir(parents=True, exist_ok=True)
-        self.account_path.write_text('"users" {"76561197960265741" {"PersonaName" "Test Player" '
+        self.account_path.write_text(f'"users" {{"{steamid}" {{"PersonaName" "Test Player" '
                                      f'"MostRecent" "{recent}"' + '}}')
 
-    def games(self, states):
+    def games(self, states, history=None):
+        self.s.refresh_account()
         self.s.store.sync_steam({f"steam:{app}": Record(f"steam:{app}", "steam", f"Test {app}", "",
-                                 None, True, 0, state=state) for app, state in states.items()})
+                                 None, True, 0, state=state) for app, state in states.items()}, history,
+                               account=self.s.account_id())
 
     def manifest(self, app, flags):
         folder = self.s.args.steam_root / "steamapps"
@@ -68,8 +70,8 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.s.focus.reset_mock()
 
     async def test_consent_required_for_every_cold_path_and_stored_across_restarts(self):
-        self.games({71: "installed", 72: "not_installed"})
         self.login()
+        self.games({71: "installed", 72: "not_installed"})
         for cmd, msg in (("steam_bootstrap", {}), ("steam_bootstrap", {"consent": 1}),
                          ("steam_link", {}), ("launch", {"id": "steam:71"}),
                          ("install", {"id": "steam:72"}), ("remove", {"id": "steam:71"})):
@@ -128,6 +130,7 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.games({71: "not_installed", 72: "not_installed"})
         self.assertEqual((await self.s.command("install", {"id": "steam:71"}))["reason"], "steam_auth_required")
         self.login()
+        self.games({71: "not_installed", 72: "not_installed"})
         await self.s.command("install", {"ids": ["steam:71", "steam:72", "steam:71"]})
         await self.poll()
         self.uri.assert_awaited_once_with("steam://install/71")
@@ -169,6 +172,7 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.games({71: "installed", 72: "not_installed"})
         self.assertEqual((await self.s.command("launch", {"id": "steam:71"}))["reason"], "steam_auth_required")
         self.login()
+        self.games({71: "installed", 72: "not_installed"})
         self.assertEqual((await self.s.command("launch", {"id": "steam:72"}))["reason"], "not_installed")
         await self.s.command("launch", {"id": "steam:71"})
         await self.s.tick()
@@ -222,6 +226,39 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.close_app.assert_awaited_once_with("71")
         self.shutdown.assert_awaited_once()
         self.assertEqual(self.s.state, "idle")
+
+    async def test_history_is_scoped_and_promotes_without_a_second_identity(self):
+        self.login()
+        self.s.steam.marker.touch()
+        self.games({71: "history_only"}, {"steam:71": (120, 600)})
+        result = await self.s.command("library", {})
+        self.assertEqual(result["games"], [])
+        self.assertEqual([(r["id"], r["playtime_s"]) for r in result["steam_history"]], [("steam:71", 600)])
+        detail = await self.s.command("game", {"id": "steam:71"})
+        self.assertEqual(detail["game"]["state"], "history_only")
+        self.assertFalse((await self.s.command("launch", {"id": "steam:71"}))["ok"])
+        for cmd in ("install", "remove"):
+            with self.assertRaises(ValueError):
+                await self.s.command(cmd, {"id": "steam:71"})
+        self.start.assert_not_called()
+        self.uri.assert_not_called()
+
+        first = result["profile"]
+        second = (await self.s.command("add_profile", {"name": "Test Two"}))["id"]
+        await self.s.command("set_profile", {"id": second})
+        self.assertEqual((await self.s.command("library", {}))["steam_history"], [])
+        await self.s.command("set_profile", {"id": first})
+        self.games({71: "installed"}, {"steam:71": (120, 600)})
+        promoted = await self.s.command("library", {})
+        self.assertEqual([(r["id"], r["playtime_s"]) for r in promoted["games"]], [("steam:71", 600)])
+        self.assertEqual(promoted["steam_history"], [])
+        self.games({71: "history_only"}, {"steam:71": (120, 600)})
+        self.login(steamid="76561197960265742")
+        switched = await self.s.command("library", {})
+        self.assertEqual(switched["steam_history"], [])
+        self.assertEqual(switched["steam_account"]["steamid64"], "76561197960265742")
+        with self.assertRaises(ValueError):
+            await self.s.command("game", {"id": "steam:71"})
 
     async def test_background_work_keeps_client_and_low_memory_game_releases_it(self):
         await self.warm()
