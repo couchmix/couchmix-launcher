@@ -15,7 +15,7 @@ the silence watchdog. They need libSDL2, python3-evdev and a writable
 container with a /dev of its own:
 
     docker run --rm -u root --privileged -v "$PWD":/console -w /console couchmix-sim \\
-      sh -c 'groupadd -f input && python3 input/test_couchmix_input.py'
+      sh -c 'groupadd -f couchmix && python3 input/test_couchmix_input.py'
 
 Every uinput device they make has TAG, unique to the run, in its name, so
 it can't be taken for anyone else's: the Docker VM's /sys/class/input is
@@ -27,6 +27,7 @@ tests see everyone's devices.
 """
 
 import json
+from collections import namedtuple
 import os
 from pathlib import Path
 import shutil
@@ -358,6 +359,24 @@ class ActionsTest(unittest.TestCase):
         run(a, ("button", 1, "home", True, 0.0))
         self.assertEqual(run(a, ("due", 3.0)), [])
 
+    def test_chord_needs_fresh_confirm_on_the_pad_holding_guide(self):
+        a = ci.Actions()
+        def edge(action, down, pad=1):
+            return [e[2] for e in a.button(pad, action, down, 0, chord=True)]
+        self.assertEqual(edge("confirm", True), ["confirm"])
+        self.assertEqual(edge("home", True), [])
+        self.assertEqual(edge("confirm", True), [])  # already down
+        self.assertEqual(edge("confirm", True, 2), ["confirm"])
+        self.assertEqual(edge("home", False), ["home", "home"])
+        edge("confirm", False)
+        self.assertEqual(edge("home", True), [])
+        self.assertEqual(edge("confirm", True), ["quick_menu"])
+        self.assertEqual(edge("confirm", False), ["quick_menu"])
+        self.assertEqual(edge("home", False), [])
+        edge("home", True)
+        a.forget(1)
+        self.assertEqual(edge("home", False), [])
+
     def test_forget(self):
         a = ci.Actions()
         run(a, ("button", 1, "up", True, 0.0), ("button", 2, "up", True, 0.0),
@@ -365,6 +384,82 @@ class ActionsTest(unittest.TestCase):
         a.forget(1)
         self.assertEqual([k[0] for k in a.held], [2])
         self.assertEqual((a.sticks, a.starts), ({}, {}))
+
+
+class RecordingUInput:
+    """Exercise the actual clone translator without requiring /dev/uinput."""
+    fd = None
+
+    def __init__(self):
+        self.events = []
+
+    def write(self, *event):
+        self.events.append(event)
+
+    def close(self):
+        pass
+
+
+class RemapTest(unittest.TestCase):
+    def setUp(self):
+        self.ui = RecordingUInput()
+        self.vp = ci.virtualpad.VirtualPad(0, None, uinput=self.ui)
+        self.codes = {"a": 304, "b": 305, "x": 307, "y": 308, "rb": 311}
+
+    def keys(self, *pairs, **kwargs):
+        self.ui.events.clear()
+        self.vp.forward([(1, code, value) for code, value in pairs], **kwargs)
+        return [(code, value) for typ, code, value in self.ui.events if typ == 1]
+
+    def test_many_to_one_missing_targets_and_live_return_to_defaults(self):
+        self.vp.set_remap({"swap_face_ab": True, "swap_face_xy": True,
+                           "buttons": {"b": "rb", "x": "rb", "y": "ls"}}, self.codes, {})
+        self.assertEqual(self.keys((304, 1), (304, 0)), [(305, 1), (305, 0)])
+        self.assertEqual(self.keys((305, 1), (307, 1), (311, 1)), [(311, 1)])
+        self.assertEqual(self.keys((307, 0), (311, 0)), [])
+        self.assertEqual(self.keys((305, 0)), [(311, 0)])
+        self.assertEqual(self.keys((308, 1)), [(308, 1)])  # missing target
+        self.vp.set_remap({"swap_face_xy": True}, self.codes, {})
+        self.assertIn((1, 308, 0), self.ui.events)  # old destination released
+        self.assertEqual(self.keys((307, 1)), [(308, 1)])
+        self.vp.set_remap({}, self.codes, {})
+        self.assertEqual(self.keys((307, 1)), [(307, 1)])
+
+    def test_guide_never_an_output_and_new_keys_are_suppressed_until_release(self):
+        mode = ci.virtualpad.BTN_MODE
+        self.vp.set_remap({"buttons": {"a": "b", "x": "rb"}}, dict(self.codes, rb=mode), {})
+        self.assertEqual(self.keys((307, 1)), [(307, 1)])  # cannot target Guide
+        self.assertEqual(self.keys((mode, 1), (304, 1), (307, 0), chord=True), [(307, 0)])
+        self.assertEqual(self.keys((mode, 0), (304, 2), (304, 0), chord=True), [])
+        self.assertEqual(self.keys((304, 1)), [(305, 1)])
+        self.vp.zero()
+        self.keys((mode, 1), enabled=False)  # drawer: raw Guide still tracked
+        self.assertEqual(self.keys((304, 1), chord=True), [])
+        self.keys((mode, 0), enabled=False)
+        self.assertEqual(self.keys((304, 0), (304, 1), chord=True), [(305, 1)])
+
+    def test_axis_inversion_uses_native_code_range_and_neutral(self):
+        self.vp.ranges = {2: (-32768, 32767), 5: (0, 255)}
+        self.vp.abs = {2: (0, 0), 5: (128, 0)}
+        self.vp.set_remap({"invert_ly": True, "invert_ry": True}, {}, {"ly": 5, "ry": 2})
+        self.vp.forward([(3, 5, 0), (3, 2, 32767), (3, 5, 128), (3, 2, 0)])
+        self.assertEqual(self.ui.events[:-1], [(3, 5, 255), (3, 2, -32768), (3, 5, 128), (3, 2, 0)])
+
+    def test_switch_version_8000_binding_correction_precedes_user_remap(self):
+        p = ci.Pad(1, None, "switch", "event1", "Pro Controller", 4, True, "nintendo")
+        sdl = object.__new__(ci.SDL)
+        # This database maps SDL south to raw 1, east to raw 0.
+        sdl.lib = types.SimpleNamespace(
+            SDL_GameControllerGetBindForButton=lambda _, i: ci.SDL.Bind(1, {0: 1, 1: 0}.get(i, i), 0),
+            SDL_GameControllerGetBindForAxis=lambda _, i: ci.SDL.Bind(0, 0, 0))
+        ids = {"vendor": "057e", "product": "2009", "version": "8000", "name": "Nintendo Switch Pro Controller"}
+        with patch.object(ci, "read_sys", lambda path: ids[os.path.basename(path)]):
+            p.swap_ab = sdl.switch_ab_reversed(p.gc, p.node)
+        p.raw_buttons, p.raw_axes = sdl.bindings(p)
+        self.vp.raw_buttons = [304, 305, 307, 308, ci.virtualpad.BTN_MODE]
+        service = types.SimpleNamespace(controller_remap={"buttons": {"a": "x"}, "swap_face_ab": True})
+        ci.Service.map_clone(service, p, self.vp)
+        self.assertEqual(self.keys((304, 1), (305, 1)), [(307, 1), (304, 1)])
 
 
 class FakeSensor:
@@ -495,6 +590,9 @@ class FakeSDL:
 
     def remapped(self, gc):
         return 8, True
+
+    def bindings(self, p):
+        return {ci.PAD_BUTTONS[i]: p.position(i) for i in ci.virtualpad.DEV_KEYS}, {}
 
     def button(self, gc, b):
         return b in self.held.get(int(gc[2:]), ())
@@ -704,7 +802,7 @@ class ServiceTest(unittest.TestCase):
         pads = self.ui.events("pads")[-1]["pads"]
         self.assertEqual([(p["key"], p["slot"], p["has_home"], p["silent"]) for p in pads],
                          [("pad-a", 0, True, False), ("pad-b", 1, True, False)])
-        self.assertEqual(set(pads[0]), {"key", "slot", "name", "battery", "has_home", "silent", "layout"})
+        self.assertEqual(set(pads[0]), {"key", "slot", "name", "battery", "has_home", "can_chord", "silent", "layout"})
         self.until(lambda: self.sup.slots.get("1", {}).get("key") == "pad-b")
         self.svc.pad_removed(10)
         self.until(lambda: "0" not in self.sup.slots)
@@ -769,6 +867,106 @@ class ServiceTest(unittest.TestCase):
         self.assertIn((3, 0, 0), events)
         self.until(lambda: self.sup.sent("pad_lost"))
         self.assertEqual(self.sup.sent("pad_lost")[0]["slot"], 3)
+
+    def test_dev_chord_and_live_remap_through_the_socket(self):
+        self.start(state="running")
+        output = RecordingUInput()
+        absinfo = namedtuple("AbsInfo", "value min max fuzz flat resolution")
+        with (patch.object(ci.virtualpad, "UInput", return_value=output),
+              patch.object(ci.virtualpad, "AbsInfo", absinfo)):
+            self.assertTrue(self.ask(cmd="dev_input", op="connect", pad=1)["ok"])
+        clone = self.svc.virtual[0]
+        def report(*buttons):
+            self.assertTrue(self.ask(cmd="dev_input", op="state", pad=1, buttons=list(buttons))["ok"])
+        report("guide", "a")
+        self.until(lambda: self.sup.sent("quick_menu"))
+        self.assertEqual(output.events, [])
+        report()
+        self.assertFalse(self.sup.sent("home"))
+        remap = {"swap_face_ab": True}
+        self.sup.send({"event": "state", "state": "paused", "quick_menu": True, "controller_remap": remap})
+        self.until(lambda: self.svc.quick_menu)
+        report("guide")
+        report()
+        report("guide", "a")
+        report()
+        report("a")  # confirm still navigates, irrespective of the game remap
+        report()
+        self.until(lambda: "confirm" in self.ui.presses())
+        presses = [(m["action"], m.get("sent")) for m in self.ui.events("press")]
+        self.assertEqual(presses, [("quick_menu", "quick_menu"), ("home", None),
+                                   ("quick_menu", None), ("confirm", None)])
+        self.assertFalse(self.sup.sent("resume"))  # launcher arbitrates modals
+        self.assertEqual(output.events, [])
+        self.sup.send({"event": "state", "state": "running", "controller_remap": remap})
+        self.until(lambda: self.svc.state == "running")
+        report("a")
+        self.assertIn((1, ci.virtualpad.DEV_KEYS[1], 1), output.events)
+        self.assertIs(self.svc.virtual[0], clone)
+        self.sup.send({"event": "state", "state": "paused", "quick_menu": True, "controller_remap": remap})
+        self.until(lambda: self.svc.quick_menu)
+        self.assertIn((1, ci.virtualpad.DEV_KEYS[1], 0), output.events)
+        self.ask(cmd="dev_input", op="disconnect", pad=1)
+        self.until(lambda: self.sup.sent("pad_lost"))
+
+    def test_running_short_home_deferred_only_with_a_raw_guide(self):
+        self.start(state="running")
+        capable = ci.Pad(1, None, "one", None, "Pad 1", 8, True)
+        self.svc.pad_added(capable)
+        self.svc.button(capable, "home", True, 0)
+        self.assertFalse(self.sup.sent("home"))
+        self.svc.button(capable, "home", False, 0.1)
+        self.until(lambda: self.svc.state == "paused")
+        self.sup.set_state("running")
+        self.until(lambda: self.svc.state == "running")
+        synth = ci.Pad(2, None, "two", None, "Pad 2", None, True)
+        self.svc.pad_added(synth)
+        self.assertFalse(self.svc.pad_list()[1]["can_chord"])
+        self.svc.button(synth, "home", True, 1)
+        self.until(lambda: self.svc.state == "paused")
+        self.assertFalse(self.sup.sent("quick_menu"))
+
+    def test_synthesized_guide_and_separate_btn_mode_on_the_same_pad(self):
+        self.start(state="running")
+        sdl = self.svc.sdl = FakeSDL()
+        p = ci.Pad(10, None, "dual", None, "Pad", None, True)
+        with patch.object(ci.virtualpad, "mode_button", return_value=8):
+            self.svc.read_bindings(p)
+        self.svc.pad_added(p)
+        self.assertTrue(p.can_chord)
+        # Firmware sends both signals. The raw button takes precedence, even
+        # when SDL queues its synthetic event first.
+        sdl.queue = [(ci.SDL.CBUTTONDOWN, 10, ci.GUIDE, 1),
+                     (ci.SDL.JOYBUTTONDOWN, 10, 8, 1), (ci.SDL.CBUTTONDOWN, 10, 0, 1)]
+        self.svc.pump(time.monotonic())
+        self.until(lambda: self.sup.sent("quick_menu"))
+        self.assertFalse(self.sup.sent("home"))
+        sdl.queue = [(ci.SDL.JOYBUTTONUP, 10, 8, 0), (ci.SDL.CBUTTONUP, 10, ci.GUIDE, 0)]
+        self.svc.pump(time.monotonic())
+        # The pad can also synthesize its original Home without BTN_MODE.
+        sdl.queue = [(ci.SDL.CBUTTONDOWN, 10, ci.GUIDE, 1)]
+        self.svc.pump(time.monotonic())
+        self.until(lambda: self.svc.state == "paused")
+
+    def test_dev_pad_without_uinput_can_navigate_and_release_across_resume(self):
+        self.start()
+        self.assertTrue(self.ask(cmd="dev_input", op="connect", pad=1)["ok"])
+        with patch.object(ci.virtualpad, "dev_pad", side_effect=ci.virtualpad.UInputError("missing /dev/uinput")):
+            self.sup.set_state("running")
+            self.until(lambda: self.svc.state == "running")
+        def report(*buttons):
+            return self.ask(cmd="dev_input", op="state", pad=1, buttons=list(buttons))["ok"]
+        self.assertFalse(report("x"))  # gameplay still requires a working clone
+        self.assertTrue(report("guide", "a"))
+        self.until(lambda: self.sup.sent("quick_menu"))
+        self.assertTrue(report())
+        self.sup.send({"event": "state", "state": "paused", "quick_menu": True})
+        self.until(lambda: self.svc.quick_menu)
+        self.assertTrue(report("b"))
+        self.sup.set_state("running")
+        self.until(lambda: self.svc.state == "running")
+        self.assertTrue(report())
+        self.assertFalse(self.svc.pads[-1].down)
 
     def test_home_goes_to_the_supervisor_and_toggles(self):
         self.start(state="running")
@@ -1439,6 +1637,7 @@ class ServiceTest(unittest.TestCase):
                 clone.r, clone.w = os.pipe()
                 os.set_blocking(clone.r, False)
                 clone.pending, clone.read_on = [], []
+                clone.raw_buttons, clone.raw_axes, clone.home_down = [], [], set()
                 made.append(("made", slot, source))
 
             @property
@@ -1458,6 +1657,12 @@ class ServiceTest(unittest.TestCase):
 
             def zero(clone):
                 pass
+
+            def set_home(clone, button):
+                pass
+
+            def set_remap(clone, remap, buttons, axes):
+                clone.remap = remap
 
             def play(clone, *plays):
                 """A game's upload and play: the clone's fd readable."""
@@ -1864,6 +2069,39 @@ class UinputTest(unittest.TestCase):
                 time.sleep(0.01)
         return got
 
+    def test_raw_chord_is_consumed_before_sdl_and_remaps_keep_the_clone(self):
+        from evdev import InputDevice
+        e = self.e
+        path = os.path.join(self.pads_dir, "event0")
+        self.wait(lambda: os.path.exists(path))
+        dev = InputDevice(path)
+        self.addCleanup(dev.close)
+        self.assertTrue(self.ui.events("pads")[-1]["pads"][0]["can_chord"])
+        for code, value in [(e.BTN_MODE, 1), (e.BTN_A, 1), (e.BTN_MODE, 0), (e.BTN_A, 0)]:
+            self.write(e.EV_KEY, code, value)
+        self.wait(lambda: self.sup.sent("quick_menu"))
+        self.assertEqual(self.virtual_events(dev, 1, timeout=0.1), [])
+        self.assertFalse(self.sup.sent("home"))
+        for state in ("paused", "running"):
+            before = len(self.ui.events("pads"))
+            self.sup.send({"event": "state", "state": state, "quick_menu": state == "paused",
+                           "controller_remap": {"swap_face_ab": True, "invert_ly": True}})
+            self.wait(lambda: len(self.ui.events("pads")) > before)
+        self.write(e.EV_KEY, e.BTN_A, 1)
+        self.write(e.EV_KEY, e.BTN_A, 0)
+        self.write(e.EV_ABS, e.ABS_Y, -32768)
+        self.assertEqual(self.virtual_events(dev, 3), [(e.EV_KEY, e.BTN_B, 1),
+                                                       (e.EV_KEY, e.BTN_B, 0), (e.EV_ABS, e.ABS_Y, 32767)])
+        self.write(e.EV_KEY, e.BTN_A, 1)  # already held when Guide goes down
+        self.assertEqual(self.virtual_events(dev, 1), [(e.EV_KEY, e.BTN_B, 1)])
+        self.write(e.EV_KEY, e.BTN_MODE, 1)
+        self.write(e.EV_KEY, e.BTN_A, 0)  # its release still reaches the game
+        self.assertEqual(self.virtual_events(dev, 1), [(e.EV_KEY, e.BTN_B, 0)])
+        self.assertFalse(self.sup.sent("home"))
+        self.write(e.EV_KEY, e.BTN_MODE, 0)
+        self.wait(lambda: self.sup.state == "paused")
+        self.assertEqual(len(self.sup.sent("quick_menu")), 1)
+
     def test_a_game_gets_a_virtual_pad(self):
         """A game's pad is a uinput copy of the real one in
         its slot, published where its jail looks, fed while the game has
@@ -1885,7 +2123,7 @@ class UinputTest(unittest.TestCase):
         self.addCleanup(dev.close)
         # A clone: the real pad's name and IDs, so the game's SDL maps it as that pad.
         self.assertEqual((dev.name, dev.info.vendor, dev.info.product, dev.phys),
-                         (f"Microsoft X-Box 360 pad {TAG}", 0x045E, 0x028E, "couchmix/pad0"))
+                         (f"Microsoft X-Box 360 pad {TAG}", 0x045E, 0x028E, "couchmix/local/pad0"))
         os.set_blocking(dev.fd, False)
         self.sup.set_state("running")
         time.sleep(0.3)
@@ -1948,7 +2186,7 @@ class UinputTest(unittest.TestCase):
             self.assertEqual(os.makedev(*said["dev"]), os.stat(node).st_rdev)
             dev = InputDevice(node)
             self.addCleanup(dev.close)
-            self.assertEqual((dev.phys, dev.name), (f"couchmix/pad{slot}", names[slot]))
+            self.assertEqual((dev.phys, dev.name), (f"couchmix/local/pad{slot}", names[slot]))
         self.sup.set_state("idle")
         for _ in range(200):
             if not os.listdir(self.pads_dir):
@@ -2186,9 +2424,8 @@ def has_group(name):
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() == 0 and shutil.which("mknod")
-                     and has_group("input"),
-                     "needs Linux, root (for mknod) and an input group, as the console has (in the sim: "
-                     "groupadd -f input first)")
+                     and has_group("couchmix"),
+                     "needs Linux, root (for mknod) and the console's couchmix group")
 class PadNodeTest(unittest.TestCase):
     """pi/udev/couchmix-pad-node, as udev runs it on the console for each
     clone (71-couchmix-pads.rules): its node made as event<slot>, from its
@@ -2209,6 +2446,8 @@ class PadNodeTest(unittest.TestCase):
     def nodes(self):
         out = {}
         for n in sorted(os.listdir(self.dir)) if os.path.isdir(self.dir) else []:
+            if n == "by-kernel":  # the parallel view indexed by the kernel's node name
+                continue
             st = os.lstat(os.path.join(self.dir, n))
             out[n] = (os.major(st.st_rdev), os.minor(st.st_rdev))
         return out
@@ -2218,12 +2457,14 @@ class PadNodeTest(unittest.TestCase):
         self.assertEqual(self.nodes(), {"event2": (13, 81)})
         st = os.lstat(os.path.join(self.dir, "event2"))
         import grp
-        self.assertEqual(grp.getgrgid(st.st_gid).gr_name, "input")
+        self.assertEqual(grp.getgrgid(st.st_gid).gr_name, "couchmix")
+        self.assertTrue(os.path.samefile(os.path.join(self.dir, "event2"), os.path.join(self.dir, "by-kernel/event17")))
         # The slot's next clone, before udev's remove for the last one.
         self.assertEqual(self.run_node("add", "event18", 13, 82, "couchmix/pad2").returncode, 0)
         self.assertEqual(self.run_node("add", "event9", 13, 73, "couchmix/pad0").returncode, 0)
         self.assertEqual(self.nodes(), {"event0": (13, 73), "event2": (13, 82)})
         self.assertEqual(self.run_node("remove", "event17", 13, 81).returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "by-kernel/event17")))
         self.assertEqual(self.nodes(), {"event0": (13, 73), "event2": (13, 82)}, "not the next clone's")
         self.assertEqual(self.run_node("remove", "event18", 13, 82).returncode, 0)
         self.assertEqual(self.nodes(), {"event0": (13, 73)})

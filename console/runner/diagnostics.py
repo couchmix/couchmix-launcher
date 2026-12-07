@@ -1,6 +1,11 @@
 """Read one run's systemd scope and gamescope frame statistics."""
+import asyncio
+from contextlib import ExitStack
+import logging
 import math
+import os
 from pathlib import Path
+import time
 
 
 def scope_path(pid, unit, proc=Path("/proc"), cgroups=Path("/sys/fs/cgroup")):
@@ -31,6 +36,8 @@ def scope_pids(path):
 def frame_stats(stats):
     try:
         with stats.open("rb") as stream:
+            if time.time() - os.fstat(stream.fileno()).st_mtime > 2:
+                return None, None
             stream.seek(0, 2)
             stream.seek(max(0, stream.tell() - 8192))
             for line in reversed(stream.read().splitlines()):
@@ -41,6 +48,52 @@ def frame_stats(stats):
     except (OSError, ValueError):
         pass
     return None, None
+
+
+async def capture_steam_stats(process, fifo, stats):
+    """Keep only the current FPS sample from the persistent Steam compositor."""
+    # Gamescope opens --stats-path once, without O_APPEND. Truncating a file
+    # underneath its writer would leave a progressively larger sparse hole.
+    loop = asyncio.get_running_loop()
+    pending = stats.with_name(stats.name + ".tmp")
+    remainder = b""
+    write_failed = False
+
+    def drain():
+        nonlocal remainder, write_failed
+        try:
+            data = os.read(fd, 65536)
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            loop.remove_reader(fd)
+            logging.warning("Reading Steam frame statistics failed: %s", exc)
+            return
+        lines = (remainder + data).split(b"\n")
+        remainder = lines.pop()
+        for line in reversed(lines):
+            if line.startswith(b"fps="):
+                try:
+                    pending.write_bytes(line + b"\n")
+                    pending.replace(stats)
+                    write_failed = False
+                except OSError as exc:
+                    if not write_failed:
+                        logging.warning("Writing Steam frame statistics failed: %s", exc)
+                    write_failed = True
+                break
+
+    try:
+        with ExitStack() as cleanup:
+            cleanup.callback(fifo.unlink, missing_ok=True)
+            cleanup.callback(pending.unlink, missing_ok=True)
+            fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+            cleanup.callback(os.close, fd)
+            loop.add_reader(fd, drain)
+            cleanup.callback(loop.remove_reader, fd)
+            await process.wait()
+    except OSError as exc:
+        logging.warning("Steam frame statistics unavailable: %s", exc)
 
 
 def stats(pid, unit, stats_file):

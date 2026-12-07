@@ -874,7 +874,7 @@ class Place(Base):
         c.home_view()
         self.advance(PLACE_SAVE_S)
         self.assertEqual(read_place(self.path), {"focus": ("game", "g03"), "index": 3,
-                                                "background": "auto", "show_mouse_keyboard_games": False,
+                                                "background": "auto", "hud_mode": "off", "show_mouse_keyboard_games": False,
                                                 "profile": None, "places": {}})
         self.c = c = self.console()
         self.connect(games=self.many())

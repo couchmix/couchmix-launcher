@@ -22,6 +22,20 @@ After adding a game on your phone, let the signed-in Steam client update its loc
 
 The console advertises `couchmix-h7.local`. Developer mode in Settings lets a paired computer run a game on the TV. See [Making games](docs/DEVELOPING.md), the [CLI](dev/README.md), and the [image builder](image/README.md).
 
+## In-game quick menu
+
+Hold **Home** and press **Confirm** (A on Xbox or Nintendo, × on PlayStation) to open the quick menu. A tap of Home opens the full Home screen when you release it. On controllers without the shortcut, go Home and choose **Options → Quick menu** on the suspended game. On a pad without a Home button, hold Start for two seconds to go Home.
+
+Local games freeze while the drawer is open. Steam games keep playing with their audio muted. For a time-sensitive Steam game, use its own pause screen first. At the top of the drawer, **Back**, the shortcut, or **Return to game** restores play. In **Controller mapping**, Back returns to the drawer and the shortcut returns to the game. Tap **Home** to visit the full Home screen while the game is suspended. **Close game** asks for confirmation.
+
+| Control | How it works |
+| --- | --- |
+| Volume and mute | Use left and right on Volume for 5% steps and an audible preview. Select Mute to toggle sound. |
+| TV refresh rate | Choose another refresh rate at the current resolution. Confirm the new mode within 15 seconds to keep it. |
+| Frame rate limit | Saved per game on supported Gamescope builds. A local game takes the new limit when it resumes. The stock Trixie Gamescope build shows this control as unavailable. |
+| Performance HUD | Choose Off, FPS, or Detailed. The HUD appears when play resumes. Detailed adds frame time, CPU, memory, and available temperature, GPU and power readings. A dash means there is no recent FPS sample. |
+| Controller mapping | Choose a preset, swap face buttons, invert either stick’s Y axis, or change individual bindings. Changes apply to every player in this profile and game, before Steam Input. Home and menu navigation keep their usual bindings. |
+
 ## Development
 
 The [launcher](launcher/) owns the RoomGlass UI. The [console](console/) contains the library, supervisor, input and Bluetooth services. The [system service](system/) manages networking, display, sound, power and installation.

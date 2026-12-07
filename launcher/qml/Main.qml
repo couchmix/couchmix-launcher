@@ -34,6 +34,7 @@ Item {
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
+    readonly property bool interactive: screens || look === "quickmenu"
     readonly property bool modalOpen: picker.visible || dialog.visible || power.visible
     readonly property bool shelfHome: screen === "home" && !profilePage
     readonly property bool browsePage: shelfHome || ["shelves", "search"].includes(root.screen)
@@ -136,19 +137,21 @@ Item {
         shown: root.look === "launching"
     }
 
+    QuickMenu { anchors.fill: parent; visible: root.look === "quickmenu" }
+
     // The TV's modes over Settings, or a game's add-ons over Game info
     // (under a dialog: the Keep question follows a choice, once the picker
     // has closed).
     Picker {
         id: picker
         anchors.fill: parent
-        shown: root.screens
+        shown: root.interactive
     }
 
     Dialog {
         id: dialog
         anchors.fill: parent
-        shown: root.screens && backend.dialog.kind !== undefined
+        shown: root.interactive && backend.dialog.kind !== undefined
     }
 
     // The power menu, and the screen while the console restarts or shuts
@@ -156,13 +159,13 @@ Item {
     Power {
         id: power
         anchors.fill: parent
-        shown: root.screens
+        shown: root.interactive
     }
 
     Toast {
-        leftLimit: bar.visible && bar.buttons && !bar.step ? bar.navRight + 20 * root.u : 0
-        rightLimit: bar.visible && !bar.step ? bar.clockLeft - 20 * root.u : root.width
-        shown: root.screens
+        leftLimit: root.screens && bar.visible && bar.buttons && !bar.step ? bar.navRight + 20 * root.u : 0
+        rightLimit: root.screens && bar.visible && !bar.step ? bar.clockLeft - 20 * root.u : root.width
+        shown: root.interactive
     }
 
     // The screen dimming with nobody using it, then going black before

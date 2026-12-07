@@ -211,6 +211,39 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.shelf_cards()[la.row_index()]["badge"], "")
         self.assertEqual(self.logged("hidden_frame"), [])
 
+    def test_quick_menu_over_game_and_clear_frame_on_return(self):
+        self.start_fake(play_seconds=30)
+        c = self.launcher()
+        self.assertTrue(self.pump(lambda: c.has_library and c.games and c.look() == "content"))
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: c.state == "running" and self.backend.frozen_))
+        self.key(Qt.Key_F4)
+        self.assertTrue(self.pump(lambda: c.quick_menu and not self.backend.frozen_))
+        self.assertTrue(self.item("quickMenuPanel").isVisible())
+        self.assertFalse(self.item("roomFallback").isVisible())
+        self.assertFalse(self.item("steamBackdrop").isVisible())
+        self.assertFalse(self.item("topBar").isVisible())
+        # The left-hand scrim passes the game through and the drawer is readable.
+        # Qt's offscreen software backend returns RGB32 grabs. Change the
+        # underlying window color to measure what the QML scene passes through.
+        from PySide6.QtGui import QColor
+        self.view.setColor(QColor("red"))
+        img = self.draw()
+        y = img.height() // 2
+        left = img.pixelColor(img.width() // 4, y)
+        self.assertGreater(left.red(), 150)
+        self.assertEqual(left.green(), 0)
+        self.assertNotEqual(img.pixelColor(9 * img.width() // 10, y), left)
+        self.view.setColor(QColor(0, 0, 0, 0))
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: c.look() == "content" and c.state == "paused"))
+        self.key(Qt.Key_F4)
+        self.assertTrue(self.pump(lambda: c.quick_menu))
+        self.tap("b")
+        self.assertTrue(self.pump(lambda: c.state == "running" and self.backend.gate.closed))
+        self.pump(timeout=0.2)
+        self.assertEqual(self.logged("hidden_frame"), [])
+
     def test_another_game_over_a_suspended_one(self):
         """A on another game while one is suspended asks to close it first,
         then starts the other."""

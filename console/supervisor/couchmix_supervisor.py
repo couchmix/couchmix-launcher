@@ -16,17 +16,18 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library import steam
-from library.store import Store
+from library.store import Store, validate_fps_limit
 from runner import diagnostics, hardware, runtime
 from runner.manifest import resolve
 from runner.saves import data_usage, data_over
 from supervisor import library_protocol
 from supervisor.steam_lifecycle import SteamLifecycle, refusal
 
-INPUT_COMMANDS = {"status", "pads_ready", "set_pads", "home", "resume", "pad_lost"}
+INPUT_COMMANDS = {"status", "pads_ready", "set_pads", "home", "quick_menu", "resume", "pad_lost"}
 PROFILE_COMMANDS = {"profiles", "set_profile", "add_profile", "edit_profile", "delete_profile"}
 STEAM_SCAN_INTERVAL = 1
 COVER_NOTIFY_INTERVAL = 8
+FPS_LIMIT_ERROR = "The game frame rate limiter is unavailable."
 
 
 def sd_notify(message):
@@ -101,6 +102,8 @@ class Supervisor:
         self.launch_sent = False
         self.frame_watch = None
         self.state = "idle"
+        self.quick_menu = False
+        self.cpu_sample = None
         self.front_since = None
         self.last_log = None
         self.pad_deadline = 0
@@ -162,12 +165,20 @@ class Supervisor:
     def status(self):
         session = self.session
         return {"state": self.state, "game": self.game, "profile": self.store.active,
+                "quick_menu": self.quick_menu, "paused_during_launch": self.paused_during_launch,
+                "fps_limit_supported": bool(session and session.fps_limit_supported),
+                "fps_limit": self.store.fps_limit(self.game) if self.game else 0,
+                "controller_remap": self.store.controller_remap(self.game) if self.game else {},
                 "preparing": bool(session and session.preparing),
                 "slots": self.slots, "later_slots": self.later_slots, **self.steam.status(),
                 "pid": session.pid if session else None, "unit": session.unit if session else None,
                 "log_path": str(session.log_path) if session else self.last_log}
 
     def transition(self, state):
+        if state != "paused":
+            self.quick_menu = False
+        if state != self.state:
+            self.cpu_sample = None
         self.state = state
         self.broadcast("state", **self.status())
 
@@ -269,6 +280,8 @@ class Supervisor:
             if file != self.session.log_path and (not self.steam.session or file != self.steam.session.log_path):
                 file.unlink(missing_ok=True)
                 file.with_suffix(".stats").unlink(missing_ok=True)
+                file.with_suffix(".stats.tmp").unlink(missing_ok=True)
+                file.with_suffix(".stats-pipe").unlink(missing_ok=True)
                 file.with_suffix(".ready").unlink(missing_ok=True)
                 file.with_suffix(".display").unlink(missing_ok=True)
                 file.with_suffix(".bootstrap").unlink(missing_ok=True)
@@ -276,12 +289,17 @@ class Supervisor:
     async def running(self):
         self.release_publication()
         if self.session.steam:
+            self.session.stats_path.write_bytes(b"")
             self.steam.visible = self.steam.prompt_since = None
             self.steam.progress = None
             self.steam.notify()
             await runtime.audio(self.session, False, self.appid())
             if self.session.nested and self.args.focus != "none":
                 self.frame_watch = asyncio.create_task(self.watch_game_focus(self.session, self.appid()))
+        if self.session.fps_limit_supported:
+            await self.apply_fps_limit(self.store.fps_limit(self.game))
+        elif self.session.capped:
+            await self.apply_fps_limit(0)
         self.store.played(self.game, started=True)
         self.front_since = time.monotonic()
         self.broadcast("loaded", game=self.game)
@@ -305,9 +323,17 @@ class Supervisor:
     def appid(self):
         return self.game.split(":")[1] if self.game and self.game.startswith("steam:") else None
 
-    async def home(self):
+    async def home(self, *, quick_menu=False):
+        if quick_menu and (self.state not in ("running", "paused") or self.steam.operation
+                           or self.steam.visible or self.paused_during_launch):
+            raise ValueError("The quick menu is unavailable right now.")
         if self.steam.operation:
             await self.steam.hide()
+            return
+        if self.state == "paused":
+            if self.quick_menu != quick_menu:
+                self.quick_menu = quick_menu
+                self.transition("paused")
             return
         if self.state == "launching":
             if not self.session or not self.session.steam:
@@ -323,6 +349,7 @@ class Supervisor:
         # State change immediately stops couchmix-input from forwarding reports or rumble.
         self.account_time()
         self.front_since = None
+        self.quick_menu = quick_menu
         self.transition("paused")
         await runtime.audio(self.session, True, self.appid())
         if not self.session.steam:
@@ -350,10 +377,24 @@ class Supervisor:
                 raise ValueError("The game window is not ready yet.")
         else:
             await runtime.freeze(self.session, False)
+            if self.session.pending_fps_limit is not None:
+                await self.apply_fps_limit(self.session.pending_fps_limit)
         await runtime.audio(self.session, False, self.appid())
         self.front_since = time.monotonic()
         self.transition("running")
         await self.focus(self.session.window)
+
+    async def apply_fps_limit(self, limit, *, notify=True):
+        self.session.pending_fps_limit = None
+        if not limit and not self.session.capped:
+            return True
+        if await runtime.set_fps_limit(self.session, limit):
+            self.session.capped = bool(limit)
+            return True
+        self.session.fps_limit_supported = False
+        if notify:
+            self.broadcast("rejected", game=self.game, reason="fps_limit_unavailable", detail=FPS_LIMIT_ERROR)
+        return False
 
     def release_publication(self):
         if self.publication_lock:
@@ -387,9 +428,12 @@ class Supervisor:
             self.steam.progress = None
             self.steam.idle_since = time.monotonic()
             if self.session.process.returncode is None:
+                if self.session.capped:
+                    await self.apply_fps_limit(0, notify=False)
                 await runtime.audio(self.session, True)
             self.rescan.set()
         self.game = self.session = self.save_watch = None
+        self.paused_during_launch = False
         self.raise_at = None
         self.offscreen = 0
         if self.later_slots is not None:
@@ -719,10 +763,41 @@ class Supervisor:
         if cmd == "stats":
             if self.session:
                 s = self.session
-                return {**diagnostics.stats(s.pid, s.unit, s.stats_path), "log_path": str(s.log_path)}
-            return {"fps": None, "frametime_ms": None, "memory_bytes": None, "cpu_usec": None, "pids": [], "log_path": self.last_log}
-        if cmd == "home":
-            await self.home()
+                stats = diagnostics.stats(s.pid, s.unit, s.stats_path)
+                now, usage = time.monotonic(), stats["cpu_usec"]
+                cpu_percent = None
+                if usage is not None:
+                    if self.cpu_sample:
+                        before, previous = self.cpu_sample
+                        if now > before and usage >= previous:
+                            cpu_percent = (usage - previous) / ((now - before) * 10000)
+                    self.cpu_sample = now, usage
+                return {**stats, "cpu_percent": cpu_percent, "log_path": str(s.log_path)}
+            return {"fps": None, "frametime_ms": None, "memory_bytes": None, "cpu_usec": None,
+                    "cpu_percent": None, "pids": [], "log_path": self.last_log}
+        if cmd in ("set_fps_limit", "set_controller_remap"):
+            if (not self.session or self.state not in ("running", "paused") or self.paused_during_launch
+                    or msg.get("game", self.game) != self.game):
+                raise ValueError("The game is no longer active.")
+            if cmd == "set_controller_remap":
+                remap = msg.get("remap")
+                self.store.set_controller_remap(self.game, remap)
+                self.transition(self.state)
+                return {"controller_remap": remap}
+            if not self.session.fps_limit_supported:
+                raise ValueError("Frame rate limiting is unavailable in this session.")
+            limit = validate_fps_limit(msg.get("fps_limit"))
+            staged = self.state == "paused" and not self.session.steam
+            if not staged and not await self.apply_fps_limit(limit, notify=False):
+                self.transition(self.state)
+                return refusal("fps_limit_unavailable", FPS_LIMIT_ERROR)
+            self.store.set_fps_limit(self.game, limit)
+            if staged:
+                self.session.pending_fps_limit = limit
+            self.transition(self.state)
+            return {"fps_limit": limit, "applied_on_resume": staged}
+        if cmd in ("home", "quick_menu"):
+            await self.home(quick_menu=cmd == "quick_menu")
         elif cmd == "resume":
             await self.resume()
         elif cmd == "quit":
@@ -756,7 +831,7 @@ class Supervisor:
                 if type(slot) is int and 0 <= slot < 64 and isinstance(dev, list) and len(dev) == 2:
                     self.nodes.append((Path(f"/dev/couchmix-pads/event{slot}"), os.makedev(*dev)))
         elif cmd == "pad_lost":
-            if self.state == "running" or self.steam.visible:
+            if self.state == "running" or self.steam.visible or self.quick_menu:
                 await self.home()
                 self.broadcast("pad_lost", key=msg.get("key"), slot=msg.get("slot"), why=msg.get("why"))
         elif cmd not in ("sync", "sync_log", "reset_failures"):

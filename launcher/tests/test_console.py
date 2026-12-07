@@ -694,7 +694,8 @@ class Launching(Base):
         self.assertEqual(c.look(), "clear")
         self.advance(1.1)
         self.assertEqual(c.look(), "launching")
-        self.assertEqual(c.launch_view(), {"title": "Starting a game...", "cover": {}, "name": "", "note": "", "progress": -1})
+        self.assertEqual(c.launch_view(), {"title": "Starting a game...", "cover": {}, "name": "", "note": "", "progress": -1,
+                                           "quickHint": "Press Home + A in game for the Quick menu."})
         self.connect(state="launching")  # the library comes in
         self.assertEqual(c.launch_view()["title"], "Starting Alpha...")
 
@@ -865,7 +866,7 @@ class Suspend(Base):
         by force if it won't go."""
         c = self.suspended()
         self.press("start")
-        self.assertEqual(c.options_view()["items"], ["Close game", "Game info"])
+        self.assertEqual(c.options_view()["items"], ["Close game", "Game info", "Quick menu · Home + A"])
         self.press("confirm")
         self.assertEqual(self.sup.last("quit")["cmd"], "quit")
         self.assertEqual(self.kinds("close_press")[-1]["game"], "e5")

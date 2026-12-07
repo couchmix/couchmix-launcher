@@ -77,6 +77,10 @@ class Session:
     network_task: asyncio.Task | None = None
     network_pending: bool = False
     network_error: str | None = None
+    fps_limit_supported: bool = False
+    pending_fps_limit: int | None = None
+    capped: bool = False
+    stats_task: asyncio.Task | None = None
 
     @property
     def preparing(self):
@@ -122,6 +126,7 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *
             import_marker = log.with_suffix(".ready")
             command.append(str(import_marker))
     nested = bool(shutil.which("gamescope")) and os.environ.get("COUCHMIX_NO_GAMESCOPE") != "1"
+    stats_fifo = log.with_suffix(".stats-pipe") if is_steam and nested else None
     if nested:
         width, height = await output_size()
         display = log.with_suffix(".display")
@@ -135,7 +140,7 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *
             backend = ["--backend", "sdl"]
             env.update(SDL_VIDEODRIVER="wayland", SDL_VIDEO_WAYLAND_WMCLASS=window, SDL_VIDEO_X11_WMCLASS=window)
         command = ["gamescope", "-W", str(width), "-H", str(height), "-w", "1920", "-h", "1080",
-                   "-f", "--expose-wayland", "--force-grab-cursor", "--stats-path", str(stats),
+                   "-f", "--expose-wayland", "--force-grab-cursor", "--stats-path", str(stats_fifo or stats),
                    "--ready-fd", str(display), *backend, *(["-e"] if is_steam else []), "--", *command]
     unit = (STEAM_UNIT if is_steam else LOCAL_UNIT) if scoped else None
     if unit:
@@ -145,14 +150,24 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *
     try:
         if gate:
             env["COUCHMIX_NETWORK_GATE"] = str(gate.directory)
+        if stats_fifo:
+            os.mkfifo(stats_fifo, 0o600)
         with log.open("ab") as stream:
             proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=stream,
                                                        stderr=stream, env=env, start_new_session=True)
     except BaseException:
         if gate:
             gate.close()
+        if stats_fifo:
+            stats_fifo.unlink(missing_ok=True)
         raise
     session = Session(proc, unit, log, stats, window, is_steam, tag, before, import_marker, nested)
+    if stats_fifo:
+        session.stats_task = asyncio.create_task(diagnostics.capture_steam_stats(proc, stats_fifo, stats))
+    # Stock trixie-backports 3.16.22 accepts the X property but overwrites
+    # its effect on each paint. Only use it on explicitly verified builds.
+    session.fps_limit_supported = bool(nested and shutil.which("xprop") and
+                                       os.environ.get("COUCHMIX_GAMESCOPE_FPS_LIMIT") == "1")
     if gate:
         session.network_pending = True
         session.network_task = asyncio.create_task(watch_network(session, gate))
@@ -226,6 +241,15 @@ def gamescope_display(session):
     except OSError:
         return None
     return fields[0] if fields and re.fullmatch(r":[0-9]+", fields[0]) else None
+
+
+async def set_fps_limit(session, limit):
+    display = gamescope_display(session)
+    if not session.nested or not display:
+        return False
+    rc, _ = await tool(["xprop", "-display", display, "-root", "-format", "GAMESCOPE_FPS_LIMIT", "32c",
+                        "-set", "GAMESCOPE_FPS_LIMIT", str(limit)], timeout=1)
+    return rc == 0
 
 
 async def focused_apps(session):
@@ -369,6 +393,8 @@ async def close(session, *, was_frozen=False, close_window=True):
                 except ProcessLookupError:
                     pass
             await asyncio.wait_for(session.process.wait(), 2)
+    if session.stats_task:
+        await session.stats_task
 
 
 def shader_work(session, proc=Path("/proc")):

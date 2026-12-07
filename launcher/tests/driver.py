@@ -124,7 +124,7 @@ class Driver:
         supervisor itself before the launcher hears of it, so this does too."""
         msg = {"event": "press", "t": time.monotonic(), "action": action, "slot": 0, "key": "test-pad",
                "repeat": repeat, "via": "button"}
-        if action == "home":
+        if action == "home" and not self.la.quick_menu:
             msg["sent"] = {"running": "home", "paused": "resume"}.get(self.la.state)
             if msg["sent"]:
                 self.la.sup.send(cmd=msg["sent"])

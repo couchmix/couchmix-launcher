@@ -44,6 +44,7 @@ class Fake:
         self.clients = []
         self.games = seed(args.seed)
         self.state = "idle"
+        self.quick_menu = False
         self.running = None  # (game ID, deadline)
         self.loaded = False  # said "loaded" for the game launching
         self.launches = []  # game IDs, for tests
@@ -101,13 +102,14 @@ class Fake:
                 out.setdefault("has_data", out["data_bytes"] > 0)
         return out
 
-    def set_state(self, state):
+    def set_state(self, state, quick_menu=False):
         if state != "launching":
             self.raise_hold = False
         self.add_playtime(state)
         self.state = state
+        self.quick_menu = quick_menu
         gid, _ = self.running or (None, 0)
-        self.broadcast({"event": "state", "state": state, "game": gid})
+        self.broadcast({"event": "state", "state": state, "game": gid, "quick_menu": self.quick_menu})
 
     def ticker(self):
         while not self.done.wait(0.1):
@@ -178,7 +180,7 @@ class Fake:
         if cmd == "status":
             r = self.running or (None, 0)
             return {"ok": True, "state": self.state, "game": r[0], "pid": None,
-                    "slots": self.slots, "profile": self.active}
+                    "slots": self.slots, "profile": self.active, "quick_menu": self.quick_menu}
         if cmd in ("profiles", "add_profile", "edit_profile", "set_profile", "delete_profile"):
             return self.profile_cmd(cmd, msg)
         if cmd == "set_pads":
@@ -237,8 +239,11 @@ class Fake:
         if cmd == "refocus":
             self.refocused.append(self.state)
             return {"ok": True, "focused": self.state == "running" and not self.raise_pending}
+        if cmd == "quick_menu" and self.state in ("running", "paused"):
+            self.set_state("paused", quick_menu=True)
+            return {"ok": True}
         if cmd == "home":
-            if self.state != "running":
+            if self.state != "running" and not self.quick_menu:
                 return {"ok": False, "error": f"no running game (state {self.state})"}
             self.set_state("paused")
             return {"ok": True}

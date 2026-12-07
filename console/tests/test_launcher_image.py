@@ -63,7 +63,7 @@ def qml_imports():
                 continue
             path = os.path.join(root, name)
             with open(path) as f:
-                for mod in re.findall(r"^\s*import\s+([A-Z][\w.]*)", f.read(), re.M):
+                for mod in re.findall(r"^\s*import\s+([A-Za-z][\w.]*)", f.read(), re.M):
                     found.setdefault(mod, os.path.relpath(path, REPO))
     return found
 
@@ -96,6 +96,9 @@ class LauncherPackages(unittest.TestCase):
         for mod, path in sorted(imports.items()):
             package = "qml6-module-" + mod.lower().replace(".", "-")
             self.assertIn(package, have, f"{path} imports {mod}; launcher/packages.txt doesn't install {package}")
+
+    def test_hud_wayland_runtime_is_installed(self):
+        self.assertTrue({"layer-shell-qt", "wayland-utils"} <= packages())
 
     def test_console_sim_copies_from_its_build_context(self):
         context = os.path.join(REPO, "console")

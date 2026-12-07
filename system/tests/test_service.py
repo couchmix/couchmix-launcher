@@ -379,6 +379,7 @@ class Basics(Base):
 
     def test_info(self):
         c = self.start()
+        self.assertEqual(set(c.call("telemetry")), {"reply_to", "ok", "temperature_c", "gpu_busy_percent", "power_w"})
         r = c.call("info")
         self.assertTrue(r["ok"])
         self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "model", "os", "kernel", "labwc"})

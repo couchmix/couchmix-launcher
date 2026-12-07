@@ -115,6 +115,7 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                            hardware (startup report with GPU, driver, Vulkan,
                                            memory, UEFI, Secure Boot, GPUs and all warnings).
                                            Each warning has code, severity, summary and action.
+  {"cmd": "telemetry"}                  -> temperature_c, gpu_busy_percent, power_w (null when absent)
   {"cmd": "set_mode", "mode": id | "auto", "output": name}
                                         output defaults to the first; a mode is a
                                         trial, back by itself in 15 s, unless kept
@@ -929,6 +930,8 @@ class Service:
             return {"ok": True, **self.state()}
         if cmd == "info":
             return {"ok": True, "versions": self.versions, "hardware": self.hardware, **info.facts(self.run)}
+        if cmd == "telemetry":
+            return {"ok": True, **info.telemetry()}
         if cmd == "set_mode":
             mode = msg.get("mode")
             err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None)
@@ -1054,7 +1057,11 @@ class Service:
                 return self.drop_client(c)
             for msg in msgs:
                 # Never a Wi-Fi password: only that there was one.
-                self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items() if k != "t"})
+                # The HUD samples sysfs twice per second while playing. It
+                # doesn't change system state or need a persistent log entry.
+                telemetry = msg.get("cmd") == "telemetry"
+                if not telemetry:
+                    self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items() if k != "t"})
                 try:
                     r = self.command(msg)
                 except Exception as e:  # noqa: BLE001
@@ -1067,7 +1074,8 @@ class Service:
                 if c not in self.clients:
                     return
                 self.send(c, r)
-                self.publish()
+                if not telemetry:
+                    self.publish()
 
     # ── the loop ──
     def listen(self):

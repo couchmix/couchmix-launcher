@@ -218,7 +218,7 @@ class DevModeScreen:
         None: over the screens (not over a game in front; it comes when
         they do), and not once it's been answered here."""
         key = self.devpair_key()
-        if key is None or key == self.devpair_answered or self.look() != "content":
+        if key is None or key == self.devpair_answered or self.look() not in ("content", "quickmenu"):
             return None
         return self.dev["pair"]["pending"]
 

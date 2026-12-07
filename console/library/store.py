@@ -22,6 +22,14 @@ GAME_FIELDS = tuple(field.name for field in fields(Record))
 GAME_COLUMNS = ",".join(GAME_FIELDS)
 UPSERT = (f"INSERT OR REPLACE INTO games ({GAME_COLUMNS}) "
           f"VALUES ({','.join('?' for _ in GAME_FIELDS)})")
+REMAP_BUTTONS = frozenset(("a", "b", "x", "y", "lb", "rb", "ls", "rs", "back", "start"))
+REMAP_SWITCHES = frozenset(("swap_face_ab", "swap_face_xy", "invert_ly", "invert_ry"))
+
+
+def validate_fps_limit(limit):
+    if type(limit) is not int or not 0 <= limit <= 1000:
+        raise ValueError("Select a frame rate between 1 and 1000, or 0 for unlimited.")
+    return limit
 
 
 class Store:
@@ -60,10 +68,17 @@ class Store:
             CREATE TABLE IF NOT EXISTS game_settings (
                 game TEXT PRIMARY KEY, internet INTEGER NOT NULL CHECK(internet IN (0,1))
             );
+            CREATE TABLE IF NOT EXISTS controller_remaps (
+                profile TEXT NOT NULL REFERENCES profiles ON DELETE CASCADE, game TEXT NOT NULL,
+                remap_json TEXT NOT NULL, PRIMARY KEY(profile,game)
+            );
         """)
         self._init_history()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            settings = {row["name"] for row in self.db.execute("PRAGMA table_info(game_settings)")}
+            if "fps_limit" not in settings:
+                self.db.execute("ALTER TABLE game_settings ADD COLUMN fps_limit INTEGER NOT NULL DEFAULT 0")
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(games)")}
             for field, declaration in (
                 ("state", "TEXT NOT NULL DEFAULT 'installed'"), ("update_needed", "INTEGER NOT NULL DEFAULT 0"),
@@ -77,7 +92,7 @@ class Store:
             if not self.profiles():
                 self._init_profiles()
         self.reconcile()
-        if self.db.execute("PRAGMA user_version").fetchone()[0] < 2:
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 3:
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -88,7 +103,8 @@ class Store:
                     # The next Steam scan restores any explicit declarations.
                     self.db.execute("UPDATE games SET controller_support=NULL "
                                     "WHERE source='steam' AND controller_support='none'")
-                    self.db.execute("PRAGMA user_version=2")
+                if version < 3:
+                    self.db.execute("PRAGMA user_version=3")
 
     def _init_history(self):
         # Two people using the same Couchmix profile can link different Steam
@@ -234,7 +250,9 @@ class Store:
             for row in self.db.execute("SELECT id, install_dir FROM games WHERE source='dev'").fetchall():
                 if not Path(row["install_dir"]).is_dir():
                     self.db.execute("DELETE FROM games WHERE id=?", (row["id"],))
-            self.db.execute("DELETE FROM game_settings WHERE game NOT IN (SELECT id FROM games)")
+            # A Steam sign-out removes catalogue rows temporarily.
+            for table in ("game_settings", "controller_remaps"):
+                self.db.execute(f"DELETE FROM {table} WHERE game NOT LIKE 'steam:%' AND game NOT IN (SELECT id FROM games)")
         self.downloads.reconcile(row[0] for row in self.db.execute(
             "SELECT id FROM games WHERE source IN ('builtin','dev')"))
 
@@ -387,8 +405,40 @@ class Store:
         if type(enabled) is not bool:
             raise ValueError("enabled must be true or false.")
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO game_settings VALUES(?,?)", (gid, enabled))
+            self.db.execute("INSERT INTO game_settings(game,internet) VALUES(?,?) "
+                            "ON CONFLICT(game) DO UPDATE SET internet=excluded.internet", (gid, enabled))
         return {"id": gid, "internet": enabled}
+
+    def fps_limit(self, gid):
+        row = self.db.execute("SELECT fps_limit FROM game_settings WHERE game=?", (gid,)).fetchone()
+        return row[0] if row else 0
+
+    def set_fps_limit(self, gid, limit):
+        validate_fps_limit(limit)
+        with self.db:
+            self.db.execute("INSERT INTO game_settings(game,internet,fps_limit) VALUES(?,1,?) "
+                            "ON CONFLICT(game) DO UPDATE SET fps_limit=excluded.fps_limit", (gid, limit))
+
+    def controller_remap(self, gid):
+        row = self.db.execute("SELECT remap_json FROM controller_remaps WHERE profile=? AND game=?",
+                              (self.active, gid)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def set_controller_remap(self, gid, remap):
+        if not isinstance(remap, dict) or remap.keys() - (REMAP_SWITCHES | {"buttons"}):
+            raise ValueError("Invalid controller remap.")
+        if any(type(remap[k]) is not bool for k in REMAP_SWITCHES & remap.keys()):
+            raise ValueError("Remap switches must be true or false.")
+        buttons = remap.get("buttons", {})
+        if not isinstance(buttons, dict) or buttons.keys() - REMAP_BUTTONS or any(
+                not isinstance(dst, str) or dst not in REMAP_BUTTONS for dst in buttons.values()):
+            raise ValueError("Select a supported game button.")
+        with self.db:
+            if remap:
+                self.db.execute("INSERT INTO controller_remaps VALUES(?,?,?) ON CONFLICT(profile,game) "
+                                "DO UPDATE SET remap_json=excluded.remap_json", (self.active, gid, json.dumps(remap)))
+            else:
+                self.db.execute("DELETE FROM controller_remaps WHERE profile=? AND game=?", (self.active, gid))
 
     def clear_data(self, gid):
         self.game(gid)
@@ -508,6 +558,7 @@ class Store:
             with self.db:
                 self.db.execute("DELETE FROM games WHERE id=?", (gid,))
                 self.db.execute("DELETE FROM game_settings WHERE game=?", (gid,))
+                self.db.execute("DELETE FROM controller_remaps WHERE game=?", (gid,))
             self.downloads.retire(self.data_dir(gid))
             caches = (self.caches / row["id"] / source / slug for row in self.profiles())
             for old in (trash, *self.dev.glob("." + slug + ".stage-*"), *caches):

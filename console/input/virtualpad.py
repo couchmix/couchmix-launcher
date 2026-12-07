@@ -26,6 +26,7 @@ thread of their own (ForceFeedback), never behind couchmix-input's loop.
 """
 
 import collections
+from contextlib import closing
 import fcntl
 import os
 import select
@@ -33,9 +34,10 @@ import stat
 import threading
 
 try:
-    from evdev import AbsInfo, InputDevice, UInput
+    from evdev import AbsInfo, InputDevice, UInput, UInputError
 except ImportError:  # the Mac's Python
     AbsInfo = InputDevice = UInput = None
+    UInputError = OSError
 
 PHYS = "couchmix/pad"
 LOCAL_PHYS = "couchmix/local/pad"
@@ -43,6 +45,7 @@ PADS_DIR = "/dev/couchmix-pads"
 UI_GET_SYSNAME = (2 << 30) | (64 << 16) | (ord("U") << 8) | 44
 EV_SYN, EV_KEY, EV_ABS, EV_MSC, EV_FF, EV_UINPUT = 0, 1, 3, 4, 0x15, 0x0101
 BTN_JOYSTICK, KEY_MAX = 0x120, 0x2FF
+BTN_MODE = 0x13c
 UI_FF_UPLOAD, UI_FF_ERASE = 1, 2
 FF_RUMBLE = 0x50
 
@@ -57,6 +60,29 @@ def sdl_button_codes(keys):
     joystick driver numbers them so)."""
     keys = sorted(set(keys))
     return [k for k in keys if BTN_JOYSTICK <= k < KEY_MAX] + [k for k in keys if k < BTN_JOYSTICK]
+
+
+def mode_button(node):
+    """The raw joystick button for an advertised BTN_MODE."""
+    if not node or InputDevice is None:
+        return None
+    try:
+        with closing(InputDevice(f"/dev/input/{node}")) as dev:
+            return sdl_button_codes(dev.capabilities().get(EV_KEY, [])).index(BTN_MODE)
+    except (OSError, ValueError):
+        return None
+
+
+def sdl_axis_codes(axes):
+    """SDL numbers evdev axes by code, skipping the digital hats."""
+    hats = set()
+    for first in range(16, 24, 2):
+        pair = [axes[k] for k in (first, first + 1) if k in axes]
+        if (os.getenv("SDL_LINUX_DIGITAL_HATS") == "1"
+                or all((a.min, a.max) == (-1, 1) for a in pair)
+                or all(not (a.fuzz or a.flat or a.resolution) for a in pair)):
+            hats.update((first, first + 1))
+    return sorted(axes.keys() - hats)
 
 
 # Linux gamepad controls in SDL positional order. The d-pad uses ABS_HAT0;
@@ -77,12 +103,16 @@ def dev_pad(slot, pads_dir, phys_prefix=PHYS):
                 version=0x0114, bustype=3, phys=f"{phys_prefix}{slot}", max_effects=0)
     vp = VirtualPad(slot, None, uinput=ui, pads_dir=pads_dir)
     vp.abs = {code: (0, 0) for code, _ in axes}
+    vp.ranges = {code: (info.min, info.max) for code, info in axes}
     return vp
 
 
 def dev_events(old, new, axes, values):
-    events = [(EV_KEY, code, int(i in new)) for i, code in DEV_KEYS.items()
-              if (i in old) != (i in new)]
+    # A full report can press Guide and A together. Feed Guide first, as a
+    # physical pad pressing Guide then A would, including when the UI owns it.
+    events = [(EV_KEY, BTN_MODE, int(5 in new))] if (5 in old) != (5 in new) else []
+    events.extend((EV_KEY, code, int(i in new)) for i, code in DEV_KEYS.items()
+                  if (i in old) != (i in new))
     for code, neg, pos in [(16, 13, 14), (17, 11, 12)]:
         value = int(pos in new) - int(neg in new)
         if value != int(pos in old) - int(neg in old):
@@ -106,11 +136,17 @@ class VirtualPad:
         self.node = None
         self.dev = None
         self.published = None
-        self.held = set()
+        self.held = {}  # virtual output -> physical source codes still holding it
         self.abs = {}  # code -> (value now, resting value)
+        self.ranges = {}
+        self.raw_buttons = []
+        self.raw_axes = []
+        self.keymap = {}
+        self.inverted = set()
         self.effects = {}  # effect id -> (strong, weak, ms)
         self.playing = None  # the effect last played, until it's stopped
-        self.home = set()
+        self.home = {BTN_MODE}
+        self.home_down = set()
         if uinput is None:
             real = InputDevice(f"/dev/input/{source}")
             try:
@@ -119,13 +155,12 @@ class VirtualPad:
             finally:
                 real.close()
             caps.pop(EV_SYN, None)
-            keys = caps.get(EV_KEY, [])
-            if home_button is not None:
-                codes = sdl_button_codes(keys)
-                if 0 <= home_button < len(codes):
-                    self.home.add(codes[home_button])
-            self.home.add(0x13C)  # BTN_MODE, whatever SDL calls it
-            for code, ai in caps.get(EV_ABS, []):
+            self.raw_buttons = sdl_button_codes(caps.get(EV_KEY, []))
+            self.set_home(home_button)
+            axes = dict(caps.get(EV_ABS, []))
+            self.raw_axes = sdl_axis_codes(axes)
+            for code, ai in axes.items():
+                self.ranges[code] = ai.min, ai.max
                 rest = 0 if ai.min < 0 < ai.max else ai.min
                 self.abs[code] = (rest, rest)
             uinput = UInput(caps, name=name, vendor=info.vendor, product=info.product, version=info.version,
@@ -210,7 +245,37 @@ class VirtualPad:
         except OSError:
             return None
 
-    def forward(self, events):
+    def set_home(self, button):
+        home = {BTN_MODE}
+        if button is not None and 0 <= button < len(self.raw_buttons):
+            home.add(self.raw_buttons[button])
+        if home != self.home and self.held:
+            self.zero()  # an already-forwarded button could now be Home
+        self.home = home
+        self.home_down.intersection_update(home)
+
+    def set_remap(self, remap, buttons, axes):
+        """Resolve positional names against this model's physical codes. Apply
+        custom sources first; toggles supply the default for other face keys."""
+        swaps = {}
+        if remap.get("swap_face_ab"):
+            swaps.update(a="b", b="a")
+        if remap.get("swap_face_xy"):
+            swaps.update(x="y", y="x")
+        swaps.update(remap.get("buttons", {}))
+        keymap = {buttons[src]: buttons[dst] for src, dst in swaps.items()
+                  if src != dst and src in buttons and dst in buttons
+                  and buttons[src] not in self.home and buttons[dst] not in self.home}
+        inverted = {axes[a] for a in ("ly", "ry") if a in axes and remap.get("invert_" + a)}
+        for code in axes.values():  # the center of an unsigned stick is not its minimum
+            low, high = self.ranges[code]
+            center = (low + high + 1) // 2
+            self.abs[code] = self.abs[code][0], center
+        if self.keymap != keymap or self.inverted != inverted:
+            self.zero()  # release old destinations before changing a live table
+            self.keymap, self.inverted = keymap, inverted
+
+    def forward(self, events, enabled=True, chord=False):
         """The real pad's events, (type, code, value), as read: keys and
         axes passed on (not Home), reports closed as the real pad closes
         them."""
@@ -218,11 +283,34 @@ class VirtualPad:
         for typ, code, value in events:
             if typ == EV_KEY:
                 if code in self.home:
+                    (self.home_down.add if value else self.home_down.discard)(code)
                     continue
-                (self.held.add if value else self.held.discard)(code)
+                if not enabled:
+                    continue
+                src, code = code, self.keymap.get(code, code)
+                sources = self.held.get(code)
+                if value == 1:
+                    if chord and self.home_down:
+                        continue
+                    if sources:
+                        sources.add(src)
+                        continue
+                    self.held[code] = {src}
+                elif not sources or src not in sources:
+                    continue  # also drops repeats/releases for suppressed keys
+                elif not value:
+                    sources.remove(src)
+                    if sources:
+                        continue
+                    del self.held[code]
+            elif not enabled:
+                continue
             elif typ == EV_ABS:
                 if code not in self.abs:
                     continue
+                if code in self.inverted and value != self.abs[code][1]:
+                    low, high = self.ranges[code]
+                    value = low + high - value
                 self.abs[code] = (value, self.abs[code][1])
             elif typ == EV_SYN:
                 if pending and code == 0:  # SYN_REPORT

@@ -28,7 +28,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         // Keep the cover and progress bar stationary when the slow-start note arrives.
         y: (launching.height - track.y - track.height) / 2
-        width: Math.min(960 * launching.u, Math.max(track.width, title.implicitWidth, note.implicitWidth))
+        width: Math.min(960 * launching.u, Math.max(track.width, title.implicitWidth, note.implicitWidth, hint.implicitWidth))
 
         Tile {
             objectName: "launchCover"
@@ -102,6 +102,18 @@ Item {
             font.family: Theme.sans
             font.weight: Theme.medium
             font.pixelSize: 30 * launching.u
+        }
+
+        Item { width: 1; height: 24 * launching.u }
+        Text {
+            id: hint
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: launching.info.quickHint || ""
+            color: Theme.muted
+            font.family: Theme.sans
+            font.pixelSize: 24 * launching.u
         }
     }
 

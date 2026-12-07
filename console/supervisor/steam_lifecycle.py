@@ -317,6 +317,10 @@ class SteamLifecycle:
         if hidden and now >= self.next_mute:
             self.next_mute = now + 2
             await runtime.audio(self.session, True, self.sup.appid())
+            # Retry a failed reset while the client is idle so a temporary
+            # Xwayland timeout cannot carry a game's cap into the next launch.
+            if not game_active and self.session.capped and await runtime.set_fps_limit(self.session, 0):
+                self.session.capped = False
         if self.operation or game_active or not self.ready:
             self.idle_since = now
         elif now >= self.next_idle_check:

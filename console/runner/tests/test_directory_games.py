@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 import shutil
@@ -5,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from runner import diagnostics, jail, manifest, runtime
@@ -171,9 +173,60 @@ class DirectoryGames(unittest.TestCase):
         self.assertEqual(diagnostics.frame_stats(stats), (None, None))
         stats.write_text("fps=20\nfocus=steam\nfps=50.00\n")
         self.assertEqual(diagnostics.frame_stats(stats), (50, 20))
+        os.utime(stats, (0, 0))
+        self.assertEqual(diagnostics.frame_stats(stats), (None, None))
 
 
 class WindowSelectors(unittest.IsolatedAsyncioTestCase):
+    async def test_fps_limit_only_targets_the_nested_display(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "game.log"
+            session = runtime.Session(None, None, log, log.with_suffix(".stats"), "gamescope", False, "tag", nested=True)
+            with patch("runner.runtime.tool", new=AsyncMock(return_value=(0, ""))) as tool:
+                self.assertFalse(await runtime.set_fps_limit(session, 30))
+                log.with_suffix(".display").write_text(":23 gamescope-2\n")
+                self.assertTrue(await runtime.set_fps_limit(session, 30))
+                tool.assert_awaited_once_with(["xprop", "-display", ":23", "-root", "-format", "GAMESCOPE_FPS_LIMIT",
+                                               "32c", "-set", "GAMESCOPE_FPS_LIMIT", "30"], timeout=1)
+                session.nested = False
+                self.assertFalse(await runtime.set_fps_limit(session, 30))
+
+    async def test_persistent_stats_stream_keeps_only_latest_fps_and_closes_fifo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fifo, stats = Path(tmp) / "pipe", Path(tmp) / "stats"
+            os.mkfifo(fifo)
+            exit_event = asyncio.Event()
+            proc = Mock(wait=exit_event.wait)
+            loop = asyncio.get_running_loop()
+            add_reader = self.enterContext(patch.object(loop, "add_reader", wraps=loop.add_reader))
+            task = asyncio.create_task(diagnostics.capture_steam_stats(proc, fifo, stats))
+            try:
+                await asyncio.sleep(0)
+                drain = add_reader.call_args.args[1]
+                drain()  # Spurious readiness on an empty non-blocking FIFO
+                self.assertFalse(stats.exists())
+                with fifo.open("wb", buffering=0) as stream:
+                    stream.write(b"fps=20.0\nfocus=steam\nfps=50.0\n")
+                    drain()
+                    with stats.open("rb") as previous:
+                        stream.write(b"fps=60\n")
+                        with patch.object(Path, "replace", side_effect=OSError("disk full")), self.assertLogs(level="WARNING"):
+                            drain()
+                        self.assertEqual(stats.read_bytes(), b"fps=50.0\n")
+                        stream.write(b"fps=55\n")
+                        async with asyncio.timeout(2):
+                            while stats.read_bytes() != b"fps=55\n":
+                                await asyncio.sleep(.01)
+                        self.assertEqual(previous.read(), b"fps=50.0\n")
+            finally:
+                exit_event.set()
+                await task
+            self.assertFalse(fifo.exists())
+
+    async def test_missing_stats_fifo_does_not_fail_the_game_task(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertLogs(level="WARNING"):
+            await diagnostics.capture_steam_stats(Mock(), Path(tmp) / "missing", Path(tmp) / "stats")
+
     async def test_steam_readiness_checks_the_focused_inner_xwindow_class(self):
         from unittest.mock import AsyncMock, call, patch
         with tempfile.TemporaryDirectory() as tmp:

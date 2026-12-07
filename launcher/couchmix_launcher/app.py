@@ -147,6 +147,7 @@ def main(argv=None):
     log("launcher_start", size=[view.width(), view.height()], platform=QGuiApplication.platformName(),
         render_loop=os.environ.get("QSG_RENDER_LOOP", "default"), refresh_hz=round(hz, 2),
         startup_s=round(time.monotonic() - STARTED, 3), pid=os.getpid())
+    app.aboutToQuit.connect(backend.close)
     code = app.exec()
     log.close()  # what's queued, before os._exit takes its thread
     # Skip teardown: closing the window waits on the render thread.

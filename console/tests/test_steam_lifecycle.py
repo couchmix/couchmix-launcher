@@ -5,7 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library.registry import Record
@@ -348,6 +348,55 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.close_app.assert_awaited_once_with("71")
         self.shutdown.assert_awaited_once()
         self.assertEqual(self.s.state, "idle")
+
+    async def test_quick_menu_keeps_steam_live_and_releases_cap_when_app_exits(self):
+        self.login()
+        await self.warm()
+        self.games({71: "installed"})
+        self.session.fps_limit_supported = True
+        self.session.stats_path.write_text("fps=120\n")
+        cap = self.enterContext(patch("runner.runtime.set_fps_limit", new=AsyncMock(return_value=True)))
+        freeze = self.enterContext(patch("runner.runtime.freeze", new_callable=AsyncMock))
+        await self.s.launch("steam:71")
+        await self.s.tick()
+        await self.s.sample()
+        await self.s.home()
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            await self.s.command("quick_menu", {})
+        await self.s.resume()
+        self.processes.return_value = {613: "71"}
+        await self.s.sample()
+        self.assertEqual(self.session.stats_path.read_bytes(), b"")
+        await self.s.command("quick_menu", {})
+        self.assertTrue(self.s.quick_menu)
+        self.audio.assert_awaited_with(self.session, True, "71")
+        self.active.return_value = True
+        await self.poll()
+        self.s.focus.assert_awaited_with("couchmix-launcher")
+        change = await self.s.command("set_fps_limit", {"game": "steam:71", "fps_limit": 30})
+        self.assertFalse(change["applied_on_resume"])
+        await self.s.command("resume", {})
+        self.audio.assert_awaited_with(self.session, False, "71")
+        await self.s.command("quick_menu", {})
+        self.processes.return_value = {}
+        await self.s.sample()
+        freeze.assert_not_awaited()
+        self.assertEqual(cap.await_args_list, [call(self.session, 30), call(self.session, 0)])
+        self.assertIs(self.s.steam.session, self.session)
+        self.assertEqual((self.s.state, self.s.quick_menu), ("idle", False))
+
+    async def test_idle_steam_retries_a_failed_cap_reset(self):
+        await self.warm()
+        self.s.game, self.s.session = "steam:71", self.session
+        self.s.state = "running"
+        self.session.fps_limit_supported = self.session.capped = True
+        with patch("runner.runtime.set_fps_limit", new=AsyncMock(side_effect=[False, True])) as cap:
+            await self.s.finish("exited")
+            self.assertTrue(self.session.capped)
+            self.s.steam.next_mute = 0
+            await self.poll()
+            self.assertFalse(self.session.capped)
+            self.assertEqual(cap.await_args_list, [call(self.session, 0), call(self.session, 0)])
 
     async def test_history_is_scoped_and_promotes_without_a_second_identity(self):
         self.login()

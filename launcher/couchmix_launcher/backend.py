@@ -23,6 +23,7 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject
 from PySide6.QtGui import QGuiApplication
 
 from . import osk
+from .hud import HudProcess
 from .navigation import LauncherMenus
 from .steam_ui import steam_id
 from .console import GAME_FRONT, SCREENS
@@ -159,6 +160,7 @@ class Backend(QObject):
     # Developer mode's screen.
     devmodeChanged, devmode = view_property("devmode", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
+    quickMenuChanged, quickMenu = view_property("quickMenu", "QVariantMap")
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
     launchChanged, launch = view_property("launch", "QVariantMap")
@@ -191,6 +193,7 @@ class Backend(QObject):
         "setuptv": LauncherMenus.setuptv_view,
         "devmode": LauncherMenus.devmode_view,
         "sleep": LauncherMenus.sleep_view,
+        "quickMenu": LauncherMenus.quick_view,
         "picker": LauncherMenus.picker_view,
         "dialog": LauncherMenus.dialog_view,
         "launch": LauncherMenus.launch_view,
@@ -280,6 +283,7 @@ class Backend(QObject):
         self.power = None
         self.power_wanted = power
         self.closed = False
+        self.hud = HudProcess(self, args)
         self.push()  # QML reads every view as it loads
 
     # ── plumbing ──
@@ -310,9 +314,10 @@ class Backend(QObject):
 
     def refresh(self):
         """Hand QML what changed, and open or close the gate."""
-        if self.gate is None:
+        if self.gate is None or self.closed:
             return
         c = self.console
+        self.hud.sync()
         look = c.look()
         # A lowered Steam window could otherwise be visible through the frozen
         # launcher frame between focus changes, including when a game exits.
@@ -444,6 +449,7 @@ class Backend(QObject):
     def on_clear_drawn(self, seq):
         if seq == self.look_seq and not self.clear_drawn:
             self.clear_drawn = True
+            self.console.send_prepared_resume(self.console.quick_resume)
             self.refresh()
 
     def nudge_clear(self):
@@ -644,7 +650,7 @@ class Backend(QObject):
             Qt.Key_Return: "confirm", Qt.Key_Enter: "confirm", Qt.Key_Select: "confirm",
             Qt.Key_Escape: "back", Qt.Key_Back: "back", Qt.Key_Backspace: "x", Qt.Key_Delete: "delete",
             Qt.Key_PageUp: "lb", Qt.Key_PageDown: "rb", Qt.Key_F1: "home", Qt.Key_Home: "home",
-            Qt.Key_F2: "y", Qt.Key_F3: "start", Qt.Key_Menu: "start"}
+            Qt.Key_F2: "y", Qt.Key_F3: "start", Qt.Key_F4: "quick_menu", Qt.Key_Menu: "start"}
 
     def key(self, ev):
         """A key on a real keyboard (for development, and the Mac later):
@@ -692,6 +698,7 @@ class Backend(QObject):
     def close(self):
         """Stop talking to everything (tests make several backends)."""
         self.closed = True
+        self.hud.close()
         self.power_wanted = False
         if self.power is not None:
             self.power.close()

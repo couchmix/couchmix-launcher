@@ -139,6 +139,18 @@ class ImageTests(unittest.TestCase):
         result = subprocess.run([REPO / "image/build.sh", "--board", "invalid"], capture_output=True)
         self.assertEqual(result.returncode, 2)
 
+    def test_image_includes_quick_menu_runtime(self):
+        # Inspect the actual mmdebstrap arguments without building a rootfs.
+        args = subprocess.check_output(["bash", "-c",
+            'mmdebstrap() { printf "%s\\n" "$@"; }; source "$0" /unused',
+            REPO / "image/base.sh"], text=True).splitlines()
+        include = next(arg.removeprefix("--include=") for arg in args if arg.startswith("--include="))
+        self.assertTrue({"layer-shell-qt", "qml6-module-org-kde-layershell", "wayland-utils"} <= set(include.split(",")))
+        for entry in ("image/customize.sh", "console/pi/setup.sh"):
+            steps = (REPO / entry).read_text().splitlines()
+            self.assertIn("step_input_group", steps)
+            self.assertIn("step_launcher", steps)
+
     def test_game_network_modules_present_in_each_kernel(self):
         check = runpy.run_path(str(REPO / "image/check-network-modules.py"))["check"]
         modules = "tun nf_tables nf_conntrack nft_ct nf_conncount nft_connlimit".split()

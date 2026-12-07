@@ -10,6 +10,7 @@ import time
 from itertools import chain
 
 from .installation import InstallationScreens
+from .quickmenu import QUICK_PICKERS, QuickMenu, hud_mode
 from .steam_ui import (SteamScreens, TRANSFERRING, controller_ready, progress, requires_mouse_keyboard,
                       steam_id, steam_management_actions, store_qr, transfer_label)
 from . import covers
@@ -22,11 +23,14 @@ from . import timezone
 from .theme import room_theme
 
 GAME_FRONT = ("launching", "running")
-SCREENS = ("content",)  # the looks with something to choose on them
+SCREENS = ("content", "quickmenu")  # the looks with something to choose on them
 STATE_WAIT_S = 1.5  # show the library without a supervisor after this
 # Avoid flashing the launch screen for fast-starting games.
 LAUNCH_SHOW_S = 1.0
 LAUNCH_SLOW_S = 5.0
+# An unexposed window may never swap. Give the drawer time to clear while
+# the game is still below it, then let the player resume even in that case.
+QUICK_RESUME_FALLBACK_S = 0.45
 # No controller connected for this long opens the pairing screen: long
 # enough that a pad reconnecting after a launcher restart or a brief drop
 # doesn't flash it up.
@@ -129,7 +133,7 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # taken back: then on Cancel, and A takes a move left first (Restart and
 # Shut down too). Forget is one: the pad has to be paired again.
 DESTRUCTIVE = ("remove", "clear_save", "clear_data", "forget", "delete_profile", "forget_net", "discard_download",
-               "devmode_off", "install", "steam_sign_out", "steam_install")
+               "devmode_off", "install", "steam_sign_out", "steam_install", "close_game")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
@@ -249,7 +253,8 @@ def mode_of(v):
     name = f"{w} × {h}" if w and h else safe(v.get("label") or v["id"], 80)
     if w and h and hz:
         name += " at " + f"{hz:.2f}".rstrip("0").rstrip(".") + " Hz"
-    return {"id": safe(v["id"], 40), "name": safe(name, 80)}
+    return {"id": safe(v["id"], 40), "name": safe(name, 80), "width": w, "height": h,
+            "hz": hz if hz and hz > 0 else None}
 
 
 def pixels(v):
@@ -288,7 +293,7 @@ def read_place(path):
     background = string(p.get("background"))
     places = p.get("places") if isinstance(p.get("places"), dict) else {}
     return {"focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
-            "background": background if background in ROOM_BACKGROUNDS else "auto",
+            "background": background if background in ROOM_BACKGROUNDS else "auto", "hud_mode": hud_mode(p.get("hud_mode")),
             "show_mouse_keyboard_games": p.get("show_mouse_keyboard_games") is True,
             "profile": string(p.get("profile")),
             "places": {k: {"focus": focus_of(v.get("focus")), "index": slot_of(v.get("index")) or 0}
@@ -308,7 +313,7 @@ def write_place(path, place):
     try:
         with open(tmp, "w") as f:
             json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
-                       "background": place.get("background", "auto"),
+                       "background": place.get("background", "auto"), "hud_mode": hud_mode(place.get("hud_mode")),
                        "show_mouse_keyboard_games": place.get("show_mouse_keyboard_games") is True,
                        "profile": place.get("profile"),
                        "places": places}, f)
@@ -372,7 +377,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, InstallationScreens, SteamScreens):
+class Console(QuickMenu, netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, InstallationScreens, SteamScreens):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -385,6 +390,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.started = clock()
         self.init_installation()
         self.init_steam()
+        self.init_quick_menu()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -412,6 +418,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # frame until we say "cleared" (hold_raise): asked when a launch
         # begins, and True once it agreed.
         self.raise_held = False
+        self.quick_resume = None  # a drawer resume waiting on its clearing frame
         self.resume_pending = False  # Resume chosen: clear until the game is in front
         self.switch = None  # ("game", id) to play once the suspended game has quit
         self.closing = False  # Close game sent: the suspended game is on its way out
@@ -616,7 +623,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.state == "paused":
             # Home, with the game suspended (and while a switch closes it,
             # until the launch).
-            return "clear" if self.resume_pending else "content"
+            if self.resume_pending:
+                return "clear"
+            return "quickmenu" if self.quick_menu else "content"
         return "content"
 
     def starting_shown(self):
@@ -701,6 +710,27 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.steam_send("steam_link_cancel")
             elif not self.steam_handoff and self.screen == "setupsteam" and action == "confirm":
                 self.steam_send("steam_link_cancel")
+            return
+        if self.quick_menu:
+            # In the drawer couchmix-input leaves Home and the chord to us so a
+            # display trial, pairing request or power confirmation gets first say.
+            if self.resume_pending or self.quitting():
+                return
+            if self.prompt or self.devpair_shown():
+                return self.press_dialog(action)
+            if self.power_menu:
+                return self.press_power_menu(action)
+            if self.dialog_key():
+                return self.press_dialog(action)
+            if self.quick_mode_pending:
+                return  # the TV is switching; wait for its trial or refusal
+            if self.picker and action != "home":
+                return self.press_picker(action)
+            return self.press_quick(action)
+        if action == "quick_menu":
+            if (self.state in ("running", "paused") and not self.quitting() and not self.paused_during_launch
+                    and not (self.dialog_key() or self.power_menu or self.steam_handoff or self.steam_pending)):
+                self.send_quick_command("quick_menu")
             return
         if action == "back" and self.look() == "launching":
             return self.cancel_launch(source)
@@ -855,6 +885,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if cmd == "devmode_off":
             return self.devmode_off_answered()
         self.confirm = None
+        if cmd == "close_game":
+            return self.close_suspended("quick_menu")
         if cmd == "delete_profile":
             self.log("delete_profile_press", id=c["id"])
             if self.sup.send(cmd="delete_profile", id=c["id"]):
@@ -893,6 +925,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 return
             if action == "home" and self.screen == "padtest" and self.at_screens():
                 return  # couchmix-input held it back from the supervisor too
+            if action == "quick_menu" or self.quick_menu and action == "home":
+                # The opening chord went straight to the supervisor. Only the
+                # launcher can close the drawer, after its modal input checks.
+                if self.quick_menu and not msg.get("sent"):
+                    self.press(action, f"pad{slot}", string(msg.get("key")))
+                return
             if action == "home":
                 # couchmix-input has already paused or resumed the game.
                 self.log("home_press", source=f"pad{slot}", state=self.state, sent=msg.get("sent"))
@@ -1167,6 +1205,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.opts = None
         # Clear at once: the game is in front again before the next frame.
         self.resume_pending = True
+        if self.quick_menu:
+            token = self.quick_resume = object()
+            self.timer(QUICK_RESUME_FALLBACK_S, lambda: self.send_prepared_resume(token))
+        else:
+            self.send_resume()
+
+    def send_prepared_resume(self, token):
+        if token is not None and self.quick_resume is token:
+            self.quick_resume = None
+            self.send_resume()
+
+    def send_resume(self):
         if not self.sup.send(cmd="resume", t=self.clock()):
             self.resume_pending = False
             self.say(NOT_ANSWERING)
@@ -1226,6 +1276,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key == self.paused_key():
             items.append(("Close game", "close"))
         items.append(("Game info", "info"))
+        if key == self.paused_key() and not (self.paused_during_launch or self.steam_handoff or self.steam_pending):
+            shortcut = self.quick_shortcut()
+            items.append(("Quick menu" + (f" · {shortcut}" if shortcut else ""), "quick_menu"))
         if key != self.paused_key():
             if steam_id(gid):
                 items.extend(steam_management_actions(self.game_rec(gid) or {}))
@@ -1282,6 +1335,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("options_choose", key=list(key), cmd=cmd)
             if cmd == "close":
                 self.close_suspended("options")
+            elif cmd == "quick_menu":
+                self.send_quick_command("quick_menu")
             elif cmd == "info":
                 self.open_game(key[1])
             elif cmd == "steam_install":
@@ -2553,10 +2608,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "pairing" and self.at_screens():
             self.no_pad_armed = False  # it's up already
             return
-        if self.state == "running" and self.game_pad_lost and not self.pad_pause_sent:
-            self.pad_pause_sent = True
-            self.log("no_pad_pause", state=self.state)
-            self.sup.send(cmd="home", t=self.clock())
+        if (self.state == "running" or self.quick_menu) and self.game_pad_lost:
+            if not self.pad_pause_sent:
+                self.pad_pause_sent = True
+                self.log("no_pad_pause", state=self.state)
+                self.sup.send(cmd="home", t=self.clock())
             return
         if self.state == "paused" and not self.game_pad_lost or self.state != "paused" and self.state != "idle":
             return
@@ -2576,6 +2632,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.switch = None
         self.closing = False
         self.profile_sent = self.profile_deleting = None
+        self.resume_pending = self.remap_pending = False
+        self.quick_resume = None
         form = self.pform or (self.pmenu or {}).get("form")
         if form and form.pending is not None:
             form.pending = None
@@ -2593,7 +2651,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         state = msg.get("state") or "idle"
         if not isinstance(state, str):
             return
-        old = self.state
+        old, old_quick = self.state, self.quick_menu
+        self.quick_menu = state == "paused" and msg.get("quick_menu") is True
+        self.quick_snapshot(msg)
         if state == "launching" and old != "launching":
             # A launch begins (ours or anyone's): ask that the
             # game's window stay below ours until we're clear.
@@ -2605,9 +2665,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.state_known = True
         self.steam_snapshot(msg)
         self.game = string(msg.get("game"))
-        if state != "paused" or old != "paused":
+        if state != "paused" or old != "paused" or old_quick != self.quick_menu:
             # A Resume asked for under an earlier pause is no answer to this one.
             self.resume_pending = False
+            self.quick_resume = None
         if state != "paused":
             self.closing = False  # gone (or, from elsewhere, resumed)
         if state in GAME_FRONT:
@@ -2659,8 +2720,21 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.launch_waiting = False
         elif state == "idle" and event:
             self.launch_waiting = False  # it started and ended, or never started
-        if state == "paused" and old != "paused":
+        if self.quick_menu and not old_quick:
+            self.to_home()
+            self.quick_page, self.quick_index = "root", 0
+        elif state == "paused" and not self.quick_menu and (old != "paused" or old_quick):
             self.suspended()
+        elif old_quick and state == "idle":
+            self.to_home()  # the game can exit while the close or remap dialog is up
+        if not self.quick_menu:
+            self.remap_pending = False
+            self.quick_mode_pending = None
+            if old_quick:
+                self.pad_pause_sent = False
+                self.picker = None
+                if self.confirm and self.confirm["cmd"] == "close_game":
+                    self.confirm = None
         if event:
             self.log("state", state=state)
         self.power_wait(old)
@@ -2678,6 +2752,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
+        if rt == "set_controller_remap":
+            self.remap_pending = False
         if ev == "state":
             self.set_state(msg, True)
         elif ev in ("steam_status", "steam_linked"):
@@ -2691,6 +2767,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             who = f"Player {slot + 1}'s controller" if slot_of(slot) is not None else "A controller"
             self.say(f"{who} disconnected. Reconnect it, then resume.")
             self.log("pad_lost_seen", slot=slot, why=msg.get("why"))
+        elif ev == "rejected" and msg.get("reason") == "fps_limit_unavailable":
+            self.say(msg.get("detail") or "The game frame rate limiter is unavailable.")
         elif ev in ("terminated", "rejected"):
             self.on_ended(msg)
         elif ev == "loaded":
@@ -3177,6 +3255,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.devpair_words()  # a computer asking to pair (devmode.py)
         if self.power_ask or self.trial_shown():
             return self.system_dialog()
+        if self.confirm and self.confirm["cmd"] == "close_game":
+            return {"kind": "confirm", "title": safe(f"Close {self.confirm['name']}?", 300),
+                    "body": "Unsaved progress may be lost.", "yes": "Close game", "no": "Cancel"}
         if self.confirm and self.confirm["cmd"] == "install":
             c = self.confirm
             return {"kind": "confirm", "title": f"Erase {c['name']}?", "body": f"All files and operating systems on {c['id']} will be erased.",
@@ -3220,6 +3301,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         pads = [p for p in self.pads if p.get("key") == self.last_pad] or self.numbered() or self.pads
         layout = pads[0].get("layout") if pads else None
         return layout if isinstance(layout, str) else "xbox"
+
+    def pad_button_label(self, button):
+        layout = self.pad_layout()
+        if button in ("ls", "rs") and layout == "nintendo":
+            return "L stick" if button == "ls" else "R stick"
+        if button in ("a", "b", "x", "y"):
+            return FACE_LABELS.get(layout, {}).get(button, button.upper())
+        return PAD_LABELS.get(layout, PAD_LABELS["generic"])[button]
 
     def glyph(self, label, layout=None):
         # Input maps the A and B actions to the printed labels on Nintendo pads.
@@ -3265,7 +3354,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 note = f"Updating · {value:.0%}" if value >= 0 else "Updating…"
         return {"title": safe(f"Starting {name}..." if name else "Starting a game...", 200),
                 "cover": cover_view(gid, art) if name else {}, "name": safe(name or "", 120),
-                "note": note, "progress": value}
+                "note": note, "progress": value, "quickHint": self.quick_hint()}
 
     # ── the screen dimming and going off ──
     def screen_setting(self):
@@ -3370,7 +3459,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if old == "off" or self.dark_sent:
             self.screen_on(None)
         self.dark_sent = False
-        if old == "off" and self.at_screens() and self.look() in SCREENS and len(self.profiles) >= 2:
+        if old == "off" and self.at_screens() and self.look() == "content" and len(self.profiles) >= 2:
             # Back from off, it may be someone else on the sofa.
             self.open_whos("wake")
         self.join_screen_seen()
@@ -3439,6 +3528,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_system_down(self):
         self.sys = {}
         self.sys_info = None
+        self.quick_mode_pending = None
         self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
         self.devpair_answered = None
         self.devpair_since = None
@@ -3454,6 +3544,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_system(self, msg):
         """A message from couchmix-system."""
         ev, rt = msg.get("event"), msg.get("reply_to")
+        if rt == "set_mode" and self.quick_mode_pending:
+            if msg.get("ok"):
+                # An unchanged display snapshot doesn't generate a broadcast.
+                self.quick_mode_pending["replied"] = True
+                self.system.send(cmd="status")
+            else:
+                self.quick_mode_pending = None
+        if rt == "status" and msg.get("ok") and self.quick_mode_pending and "display" in msg:
+            self.sys["display"] = self.clean_display(msg["display"])
+            self.trial_changed()
         if "installer" in msg and isinstance(msg["installer"], dict):
             self.update_installer(msg["installer"])
         if rt == "install_start" and not msg.get("ok"):
@@ -3545,6 +3645,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     # The display mode on trial: Keep, or it goes back by itself.
     def trial_changed(self):
         t = self.sys["display"]["trial"]
+        pending = self.quick_mode_pending
+        if pending:
+            if t and t["mode"]["id"] == pending["mode"]:
+                # The player can start a fresh trial of a mode just reverted.
+                self.trial_id = self.trial_answered = None
+                self.quick_mode_pending = None
+            elif pending["replied"]:
+                self.quick_mode_pending = None
         if not t:
             self.trial_until = self.trial_id = self.trial_answered = None
         elif t["mode"]["id"] not in (self.trial_id, self.trial_answered):
@@ -3835,6 +3943,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind in QUICK_PICKERS:
+            return self.quick_picker_items(kind)
         if kind == "background":
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
@@ -3860,6 +3970,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The id ticked: the mode in use, or Screen off after's setting;
         a pad's list has none."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind in QUICK_PICKERS:
+            return self.quick_picker_chosen(kind)
         if kind == "background":
             return self.background
         if kind == "screen_off":
@@ -3910,7 +4022,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             p, self.picker = self.picker, None
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
-            if p["kind"] == "background":
+            if p["kind"] in QUICK_PICKERS:
+                self.quick_picker_choose(p, chosen)
+            elif p["kind"] == "background":
                 self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
@@ -3934,6 +4048,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def picker_title(self):
         p = self.picker or {}
+        if p.get("kind") in QUICK_PICKERS:
+            if p["kind"] == "mapping":
+                return f"Map {self.pad_button_label(p['src'])} to"
+            return {"refresh": "TV refresh rate", "fps_limit": "Frame rate limit",
+                    "hud_mode": "Performance HUD", "preset": "Controller preset"}[p["kind"]]
         if p.get("kind") == "background":
             return "Room background"
         if p.get("kind") == "screen_off":
@@ -3949,6 +4068,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return "TV mode"
 
     def picker_on_screen(self):
+        if (self.picker or {}).get("kind") in QUICK_PICKERS:
+            return self.quick_menu
         return self.screen in ("settings", "setuptv")
 
 
@@ -4068,7 +4189,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         actions = [R("action", "Pair a controller", act=("pair",), icon="add")]
         if self.pads:
             actions.append(R("action", "Change player order", act=("order",), icon="order"))
-        out.append(G(rows=actions))
+        out.append(G(rows=actions, note=self.quick_hint()))
         pads = []  # (slot or None, row)
         for pad in self.bt_pads:
             address = pad["address"]
@@ -4225,6 +4346,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not p:
             return
         self.background = p["background"]
+        self.hud_mode = p["hud_mode"]
         self.show_mouse_keyboard_games = p["show_mouse_keyboard_games"]
         self.row_key, self.row_idx = p["focus"], p["index"]
         self.places = {k: dict(v) for k, v in p["places"].items() if k != p["profile"]}
@@ -4245,7 +4367,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def place(self):
         """Home positions for each profile, and preferences shared by all profiles."""
         return {"focus": self.row_key, "index": self.row_idx,
-                "background": self.background,
+                "background": self.background, "hud_mode": self.hud_mode,
                 "show_mouse_keyboard_games": self.show_mouse_keyboard_games,
                 "profile": self.profile if self.profile is not None else (self.place_saved or {}).get("profile"),
                 "places": {k: dict(v) for k, v in self.places.items()}}

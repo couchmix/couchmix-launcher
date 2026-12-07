@@ -127,3 +127,37 @@ def temperature_c(path=None, *, sys_class="/sys/class"):
 
 def facts(run=subprocess.run):
     return {"uptime_s": uptime_s(), "temperature_c": temperature_c(), "throttled": None}
+
+
+def telemetry(sysfs="/sys"):
+    """Read the CPU temperature and the first available GPU sensors (power is watts)."""
+    sys_class = Path(sysfs) / "class"
+    busy = power = None
+    for card in sorted(sys_class.glob("drm/card[0-9]*")):
+        if not card.name[4:].isdigit():
+            continue  # DRM connector entries such as card0-HDMI-A-1
+        device = card / "device"
+        if busy is None:
+            try:
+                value = int(first_line(device / "gpu_busy_percent"))
+                if 0 <= value <= 100:
+                    busy = value
+            except (ValueError, TypeError):
+                pass
+        if power is None:
+            for name in device.glob("hwmon/hwmon*/name"):
+                if first_line(name) != "amdgpu":
+                    continue
+                for sensor in ("power1_average", "power1_input"):
+                    try:
+                        value = int(first_line(name.parent / sensor))
+                    except (ValueError, TypeError):
+                        continue
+                    if value >= 0:
+                        power = round(value / 1_000_000, 1)
+                        break
+                if power is not None:
+                    break
+        if busy is not None and power is not None:
+            break
+    return {"temperature_c": temperature_c(sys_class=sys_class), "gpu_busy_percent": busy, "power_w": power}

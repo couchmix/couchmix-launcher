@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -114,6 +115,32 @@ def runner(replies):
 
 
 class About(unittest.TestCase):
+    def test_hud_sensor_units_and_missing_readings(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.assertEqual(info.telemetry(d), dict(temperature_c=None, gpu_busy_percent=None, power_w=None))
+            connector = root / "class/drm/card0-HDMI-A-1/device"
+            connector.mkdir(parents=True)
+            (connector / "gpu_busy_percent").write_text("99")
+            hw = root / "class/drm/card10/device/hwmon/hwmon3"
+            hw.mkdir(parents=True)
+            (hw / "name").write_text("amdgpu\n")
+            (hw / "power1_input").write_text("9400000\n")
+            cpu = root / "class/hwmon/hwmon2"
+            cpu.mkdir(parents=True)
+            (cpu / "name").write_text("k10temp\n")
+            (cpu / "temp1_input").write_text("50500\n")
+            busy = hw.parents[1] / "gpu_busy_percent"
+            busy.write_text("broken")
+            self.assertEqual(info.telemetry(d), dict(temperature_c=50.5, gpu_busy_percent=None, power_w=9.4))
+            (hw / "power1_average").write_text("10300000\n")
+            busy.write_text("47\n")
+            self.assertEqual(info.telemetry(d), dict(temperature_c=50.5, gpu_busy_percent=47, power_w=10.3))
+            (cpu / "name").write_text("coretemp\n")
+            (cpu / "temp2_label").write_text("Package id 0\n")
+            (cpu / "temp2_input").write_text("54000\n")
+            self.assertEqual(info.telemetry(d)["temperature_c"], 54)
+
     def test_revisions(self):
         d = tempfile.mkdtemp(prefix="couchmix-rev-")
         with open(os.path.join(d, "REVISION"), "w") as f:
