@@ -17,6 +17,14 @@ from library import steam, steam_binary
 from library.store import Store
 
 
+# Fixed synthetic success responses containing only the indicated package IDs.
+# Each nonempty 42 fixture also lists the anonymous package (0).
+CACHE_42_77 = bytes.fromhex("495645714d7a4a4c2f20bdfb85b1")
+CACHE_42_77_99 = bytes.fromhex("495645714d7a4a4c2f207154333df194e4d9")
+CACHE_43_88 = bytes.fromhex("5149702a2a6ff4ced1b5")
+CACHE_42_EMPTY = bytes.fromhex("495689defb95")
+
+
 def u32(value):
     return struct.pack("<I", value)
 
@@ -116,7 +124,8 @@ class SteamLibrary(unittest.TestCase):
     def scan(self):
         user, records, history, scope = self.scanner.snapshot(
             self.steam, steam.scan_inputs(self.steam), self.data / "steam-covers")
-        self.store.sync_steam(records, history, account=user["steamid64"], scope=scope)
+        account = user["steamid64"] if user and user["signed_in"] else None
+        self.store.sync_steam(records, history, account=account, scope=scope)
         return user, records
 
     def test_ownership_metadata_versions_and_history(self):
@@ -154,6 +163,93 @@ class SteamLibrary(unittest.TestCase):
         self.addCleanup(reopened.db.close)
         self.assertEqual(reopened.steam_library_scope("76561197960265771"), "installed_only")
         self.assertEqual(reopened.steam_library_scope("76561197960265770"), "pending")
+
+    def test_modern_cache_discovers_unplayed_games_and_refreshes_new_licenses(self):
+        self.config.write_text('"UserLocalConfigStore" {}')
+        self.appfields[517] = {"name": "New Test Game", "type": "Game"}
+        self.appinfo.write_bytes(apps(0x07564429, self.appfields))
+        self.pkg.write_bytes(packages(0x06565528, {0: [515], 77: [510, 511, 512, 513, 516],
+                                                   88: [514], 99: [517]}))
+        cache = self.config.with_name("licensecache")
+        other = self.steam / "userdata/43/config/licensecache"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(CACHE_43_88)
+        cache.write_bytes(CACHE_42_77)
+        inputs = steam.scan_inputs(self.steam)
+        paths = {path for path, _, _ in inputs}
+        self.assertIn(cache, paths)
+        self.assertNotIn(other, paths)
+        before = cache.stat().st_mtime_ns
+        user, records = self.scan()
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "owned")
+        self.assertEqual(set(records), {"steam:510", "steam:511"})
+        self.assertEqual({r["state"] for r in self.store.games()}, {"not_installed"})
+        self.assertTrue(all(r["playtime_s"] == 0 and r["last_played"] is None for r in self.store.games()))
+        self.assertEqual(cache.read_bytes(), CACHE_42_77)
+        self.assertEqual(cache.stat().st_mtime_ns, before)
+
+        cache.write_bytes(CACHE_42_77_99)
+        changed = {path for path, _, _ in set(steam.scan_inputs(self.steam)) - set(inputs)}
+        self.assertEqual(changed, {cache})
+        self.assertEqual(set(self.scan()[1]), {"steam:510", "steam:511", "steam:517"})
+        new = self.store.summary(self.store.game("steam:517"))
+        self.assertEqual((new["state"], new["playtime_s"], new["last_played"]), ("not_installed", 0, None))
+
+    def test_modern_cache_precedes_legacy_even_when_empty(self):
+        self.config.write_text('"UserLocalConfigStore" {"Licenses" {"88" {}}}')
+        cache = self.config.with_name("licensecache")
+        cache.write_bytes(CACHE_42_77)
+        self.assertEqual(set(self.scan()[1]), {"steam:510", "steam:511"})
+        cache.write_bytes(CACHE_42_EMPTY)
+        user, records = self.scan()
+        self.assertEqual(records, {})
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "owned")
+        cache.unlink()
+        self.assertEqual(set(self.scan()[1]), {"steam:514"})
+        self.config.write_text('"UserLocalConfigStore" {}')
+        self.assertEqual(self.scan()[1], {})
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "installed_only")
+
+    def test_switch_and_sign_out_never_read_another_account_cache(self):
+        self.config.with_name("licensecache").write_bytes(CACHE_42_77)
+        other = self.steam / "userdata/43/config/licensecache"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(CACHE_43_88)
+        self.assertEqual(set(self.scan()[1]), {"steam:510", "steam:511"})
+
+        self.login.write_text('"users" {"76561197960265771" {"MostRecent" "1"}}')
+        # Account 43 has a valid license cache but hasn't played a game yet.
+        user, records = self.scan()
+        self.assertEqual(set(records), {"steam:514"})
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "owned")
+        self.manifest(4)
+        self.login.write_text('"users" {}')
+        with patch.object(steam_binary, "licensed_packages", side_effect=AssertionError("signed-out cache read")):
+            self.assertNotIn("licensecache", [p.name for p, _, _ in steam.scan_inputs(self.steam)])
+            self.assertEqual(set(self.scan()[1]), {"steam:510"})
+        self.assertEqual(self.store.game("steam:510")["state"], "installed")
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "pending")
+
+    def test_invalid_modern_cache_keeps_snapshot_until_valid_replacement(self):
+        self.config.write_text('"UserLocalConfigStore" {"Licenses" {"88" {}}}')
+        cache = self.config.with_name("licensecache")
+        cache.write_bytes(CACHE_42_77)
+        user, _ = self.scan()
+        old_state = self.store.games()
+        for invalid in (CACHE_42_77[:-1], b'not a license cache', CACHE_43_88):
+            with self.subTest(size=len(invalid)):
+                cache.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    self.scan()
+                self.assertEqual(self.store.games(), old_state)
+                self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "owned")
+        # A new connection still sees the same committed account snapshot.
+        reopened = Store(self.data, self.root / "builtin", steam_root=self.steam)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.games(), old_state)
+        cache.write_bytes(CACHE_42_EMPTY)
+        self.assertEqual(self.scan()[1], {})
+        self.assertEqual(reopened.games(), [])
 
     def test_snapshot_survives_partial_files(self):
         manifest = self.manifest(4)

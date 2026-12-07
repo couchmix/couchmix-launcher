@@ -123,22 +123,23 @@ def libraries(root, strict=False):
     return sorted(paths)
 
 
-def user_config(root, user):
+def account_files(root, user):
     if not user or not user["signed_in"]:
-        return None
+        return None, None, None
     uid = int(user["steamid64"]) - 76561197960265728
     if not 0 <= uid <= 0xffffffff:
-        return None
-    return root / "userdata" / str(uid) / "config/localconfig.vdf"
+        return None, None, None
+    directory = root / "userdata" / str(uid) / "config"
+    return uid, directory / "localconfig.vdf", directory / "licensecache"
 
 
 def scan_inputs(root):
     files = [root / "config/loginusers.vdf", root / "steamapps/libraryfolders.vdf",
              root / "appcache/packageinfo.vdf", root / "appcache/appinfo.vdf"]
     files.extend(sorted((root / "appcache/appinfo").glob("appinfo_[0-9a-f][0-9a-f].vdf")))
-    config = user_config(root, account(root, strict=True))
+    _, config, license_cache = account_files(root, account(root, strict=True))
     if config:
-        files.append(config)
+        files.extend((config, license_cache))
     for library in libraries(root, strict=True):
         files.extend(sorted((library / "steamapps").glob("appmanifest_*.acf")))
     signatures = []
@@ -147,7 +148,8 @@ def scan_inputs(root):
             stat = path.stat()
         except FileNotFoundError:
             continue
-        signatures.append((path, stat.st_mtime_ns, stat.st_size))
+        # A replacement can preserve both length and modification time.
+        signatures.append((path, (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino), stat.st_size))
     return signatures
 
 
@@ -286,12 +288,16 @@ class Scanner:
     def snapshot(self, root, inputs, covers):
         user = account(root, strict=True)
         manifests = {path: _manifest(path) for path, _, _ in inputs if path.suffix == ".acf"}
-        config = user_config(root, user)
+        account_id, config, license_cache = account_files(root, user)
         products = [item for item in inputs if item[0].name == "packageinfo.vdf"
-                    or item[0].name.startswith("appinfo") or item[0] == config]
+                    or item[0].name.startswith("appinfo") or item[0] in (config, license_cache)]
         signature = (config, products, frozenset(data["appid"] for data in manifests.values()))
         if self.signature != signature:
             history, licenses = _local_data(config)
+            if any(path == license_cache for path, _, _ in products):
+                # This file is authoritative, even for an empty license list.
+                # Let a failed read defer publication until Steam finishes writing.
+                licenses = steam_binary.licensed_packages(license_cache, account_id)
             owned = set()
             package = root / "appcache/packageinfo.vdf"
             if package.is_file():
@@ -302,24 +308,24 @@ class Scanner:
             for path, _, _ in products:
                 if path.name.startswith("appinfo"):
                     metadata.update((appid, _metadata(common)) for appid, common in steam_binary.apps(path, wanted))
-            self.scope = "pending"
+            scope = "pending"
             if config and licenses is None:
-                self.scope = "installed_only"
+                scope = "installed_only"
             elif config and any(p.name.startswith("appinfo") for p, _, _ in products) and package.is_file():
-                self.scope = "owned"
+                scope = "owned"
             elif licenses:
                 raise ValueError("Waiting for Steam product cache.")
-            self.signature = signature
-            self.history, self.owned, self.metadata = history, owned, metadata
+        else:
+            history, owned, metadata, scope = self.history, self.owned, self.metadata, self.scope
         has_products = any(item[0].name.startswith("appinfo") for item in products)
         records = {}
-        for appid, meta in self.metadata.items():
+        for appid, meta in metadata.items():
             if not meta or _tool(str(appid), meta["title"]):
                 continue
             gid = f"steam:{appid}"
-            if appid in self.owned:
+            if appid in owned:
                 state = "not_installed"
-            elif gid in self.history and self.history[gid][1] > 0:
+            elif gid in history and history[gid][1] > 0:
                 state = "history_only"
             else:
                 continue
@@ -328,9 +334,9 @@ class Scanner:
         for path, data in manifests.items():
             appid = data["appid"]
             gid = "steam:" + appid
-            meta = self.metadata.get(int(appid))
+            meta = metadata.get(int(appid))
             # Installed games from older clients may have no product cache yet.
-            if meta is None and (int(appid) in self.metadata or has_products):
+            if meta is None and (int(appid) in metadata or has_products):
                 continue
             name = (meta or {}).get("title") or data.get("name", "")
             folder = data.get("installdir")
@@ -347,7 +353,9 @@ class Scanner:
             records[gid] = record
         if scan_inputs(root) != inputs:
             raise ValueError("Steam library changed during discovery.")
-        return user, records, {gid: row for gid, row in self.history.items() if gid in records}, self.scope
+        self.signature = signature
+        self.history, self.owned, self.metadata, self.scope = history, owned, metadata, scope
+        return user, records, {gid: row for gid, row in history.items() if gid in records}, scope
 
 
 def cache_cover(appid, folder):

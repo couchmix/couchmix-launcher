@@ -1,5 +1,6 @@
-"""Read the product cache written by Steam. All offsets and allocations are bounded."""
+"""Read Steam's product and account caches with bounded offsets and allocations."""
 import os
+import stat
 import struct
 import zlib
 
@@ -7,6 +8,126 @@ MAX_RECORD = 32 << 20
 MAX_STRINGS = 500_000
 MAX_APPS = 1_000_000
 MAX_FILE = 2 << 30
+
+
+def _license_mask(accountid):
+    """Steam's shuffled Park–Miller stream, sampled with RandomInt(32, 126)."""
+    if type(accountid) is not int or not 0 <= accountid <= 0xffffffff:
+        raise ValueError("Invalid Steam account ID.")
+    signed = accountid if accountid < 1 << 31 else accountid - (1 << 32)
+    state = -abs(signed)
+    previous = 0
+    table = [0] * 32
+    modulus = (1 << 31) - 1
+    bucket = 1 + (modulus - 1) // len(table)
+    cutoff = modulus - ((modulus + 1) % 95)
+    while True:
+        if previous == 0:
+            state = max(1, -state)
+            # Python integers can take the product directly without overflow.
+            for index in range(39, -1, -1):
+                state = state * 16807 % modulus
+                if index < len(table):
+                    table[index] = state
+            previous = table[0]
+        state = state * 16807 % modulus
+        index = previous // bucket
+        previous, table[index] = table[index], state
+        if previous <= cutoff:
+            yield 32 + previous % 95
+
+
+class _LicenseWire:
+    """Read package IDs in one pass. Unknown length-delimited fields stay opaque."""
+    def __init__(self, data, accountid):
+        self.data = data
+        self.mask = _license_mask(accountid)
+        self.pos = 0
+
+    def varint(self, end):
+        value = 0
+        for shift in range(0, 70, 7):
+            if self.pos >= end:
+                raise ValueError("Truncated Steam license field.")
+            byte = self.data[self.pos] ^ next(self.mask)
+            self.pos += 1
+            if shift == 63 and byte > 1:
+                break
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+        raise ValueError("Oversized Steam license varint.")
+
+    def tag(self, end):
+        field, wire = divmod(self.varint(end), 8)
+        if not 0 < field < 1 << 29 or wire not in (0, 1, 2, 5):
+            raise ValueError("Invalid Steam license field tag.")
+        return field, wire
+
+    def field_end(self, size, end):
+        if size > end - self.pos:
+            raise ValueError("Truncated Steam license field.")
+        return self.pos + size
+
+    def skip(self, wire, end):
+        if wire == 0:
+            self.varint(end)
+            return
+        size = self.varint(end) if wire == 2 else {1: 8, 5: 4}[wire]
+        self.pos = self.field_end(size, end)
+        for _ in range(size):
+            next(self.mask)
+
+    def package(self, end):
+        # package_id is optional in the wire schema and defaults to package 0.
+        package = 0
+        while self.pos < end:
+            field, wire = self.tag(end)
+            if field == 1:
+                if wire != 0:
+                    raise ValueError("Invalid Steam package ID field.")
+                package = self.varint(end)
+                if package > 0xffffffff:
+                    raise ValueError("Oversized Steam package ID.")
+            else:
+                self.skip(wire, end)
+        return package
+
+
+def licensed_packages(path, accountid):
+    """Read the signed-in account's CMsgClientLicenseList and return its package IDs."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 4:
+            raise ValueError("Missing Steam license list.")
+        data = read(stream, info.st_size, MAX_RECORD)
+        if stream.read(1):
+            raise ValueError("Steam license cache changed while reading.")
+    # Steam appends four opaque bytes after the message. They need no decoding.
+    end = len(data) - 4
+    reader = _LicenseWire(data, accountid)
+    packages = set()
+    entries = 0
+    result = None
+    while reader.pos < end:
+        field, wire = reader.tag(end)
+        if field == 2:
+            if wire != 2 or entries >= MAX_APPS:
+                raise ValueError("Invalid Steam license list entry.")
+            entry_end = reader.field_end(reader.varint(end), end)
+            package = reader.package(entry_end)
+            if package:
+                packages.add(package)
+            entries += 1
+        elif field == 1:
+            if wire != 0:
+                raise ValueError("Invalid Steam license list result.")
+            result = reader.varint(end)
+        else:
+            reader.skip(wire, end)
+    if result not in (None, 1) or (result is None and not entries):
+        raise ValueError("Incomplete Steam license list.")
+    return packages
 
 
 def read(stream, size, limit):
