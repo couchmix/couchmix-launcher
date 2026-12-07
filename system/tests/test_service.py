@@ -416,7 +416,9 @@ class Display(Base):
         self.patch(display, "TRIAL_S", 0.3)
         self.patch(service, "TRIAL_S", 0.3)
         c = self.start()
-        c.call("set_mode", mode="1920x1080@50000")
+        # The initial display snapshot also has no trial in progress.
+        self.assertIsNotNone(c.wait(lambda m: m.get("event") == "system"))
+        self.assertTrue(c.call("set_mode", mode="1920x1080@50000")["ok"])
         back = c.state(lambda m: m["display"]["trial"] is None, timeout=3)
         self.assertEqual(back["display"]["outputs"][0]["mode"]["id"], "1920x1080@60000")
         self.assertEqual([r["why"] for r in self.logged("mode_reverted")], ["timeout"])
