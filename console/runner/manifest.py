@@ -28,12 +28,23 @@ def local_path(root, value):
     return path
 
 
-def native(path):
+def native(path, *, explicit=False):
     if not path.is_file():
         return False
+    if not explicit and re.search(r"\.so(?:\.|$)", path.name, re.IGNORECASE):
+        return False
     with path.open("rb") as stream:
-        magic = stream.read(4)
-    return magic.startswith(b"#!") or magic == b"\x7fELF" or (os.name != "nt" and os.access(path, os.X_OK))
+        header = stream.read(32)
+    if header.startswith(b"#!"):
+        return True
+    if header.startswith(b"\x7fELF") and len(header) == 32 and header[4] in (1, 2) and header[5] in (1, 2):
+        byteorder = "little" if header[5] == 1 else "big"
+        kind = int.from_bytes(header[16:18], byteorder)
+        # PIE executables and shared objects both use ET_DYN. A runnable
+        # image has an entry point, including a statically linked PIE.
+        entry = int.from_bytes(header[24:28 if header[4] == 1 else 32], byteorder)
+        return kind == 2 or (kind == 3 and entry != 0)
+    return explicit and os.name != "nt" and os.access(path, os.X_OK)
 
 
 def unique(paths, name):
@@ -120,7 +131,7 @@ def resolve(directory):
         kind = "love"
     elif suffix in (".htm", ".html"):
         kind = "web"
-    elif native(target):
+    elif native(target, explicit=manifest.exists()):
         kind = "native"
     else:
         raise ValueError(f"Unsupported launch target: {target.name}")

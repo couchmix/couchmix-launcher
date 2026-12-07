@@ -92,13 +92,35 @@ class DirectoryGames(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.save / "score").read_text(), "persisted\n")
 
-    def test_unix_permissions_and_native_file_signatures(self):
-        program = self.root / "play"
-        for payload, mode in ((b"printf ready", 0o755), (b"#!/bin/sh\n", 0o644), (b"\x7fELF", 0o644)):
-            with self.subTest(mode=mode, magic=payload[:4]):
-                program.write_bytes(payload)
-                program.chmod(mode)
-                self.assertEqual(manifest.resolve(self.root).kind, "native")
+    def test_native_detection_with_libraries_and_fat_mode_bits(self):
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        elf = Path(shutil.which("true")).read_bytes()
+        shared = bytearray(elf)
+        shared[16:18] = (3).to_bytes(2, "little" if elf[5] == 1 else "big")
+        shared[24:32] = bytes(8)  # ET_DYN without an entry point
+        for path, data in ((self.root / "UnityPlayer.so", elf), (bindir / "libSDL2.so.0", elf),
+                           (bindir / "plugin", shared), (self.root / "cover.png", b"\x89PNG"),
+                           (self.root / "README.txt", b"play the game"), (bindir / "truncated", b"\x7fELF")):
+            path.write_bytes(data)
+            path.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "No launch target"):
+            manifest.resolve(self.root)
+        game = bindir / "game.x86_64"
+        game.write_bytes(elf)
+        game.chmod(0o644)
+        self.assertEqual(manifest.resolve(self.root).path, game)
+        script = self.root / "play"
+        script.write_text("#!/bin/sh\n")
+        script.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "Multiple Linux executable"):
+            manifest.resolve(self.root)
+        game.unlink()
+        self.assertEqual(manifest.resolve(self.root).path, script)
+        self.action("play")
+        script.write_text("printf ready")
+        script.chmod(0o755)
+        self.assertEqual(manifest.resolve(self.root).kind, "native")
 
     def test_read_only_script_and_elf_run_at_their_original_paths(self):
         import importlib.util
