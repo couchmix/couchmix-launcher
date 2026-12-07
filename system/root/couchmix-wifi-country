@@ -36,7 +36,6 @@ IW = "/usr/sbin/iw"
 RFKILL = "/usr/sbin/rfkill"
 NMCLI = "/usr/bin/nmcli"
 SYSTEMCTL = "/usr/bin/systemctl"
-REGDOM = re.compile(r"\s*cfg80211\.ieee80211_regdom=\S*")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 
 did, failed = [], []

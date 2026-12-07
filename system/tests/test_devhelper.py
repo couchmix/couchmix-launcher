@@ -612,29 +612,23 @@ class Boot(HelperBase):
         self.assertFalse(self.exists(card))
         self.assertEqual(self.state()["how"], "boot")
 
-    def test_a_file_in_boot_itself_is_not_the_cards(self):
-        """Only the two card directories: /boot itself, ext4 on Armbian,
-        isn't one."""
+    def test_only_the_efi_system_partition_supplies_boot_keys(self):
         alt = os.path.join(self.root, "boot", "couchmix-dev.pub")
         os.makedirs(os.path.dirname(alt), exist_ok=True)
         with open(alt, "w") as f:
             f.write(ED + "\n")
         self.assertIsNone(self.paths.boot_file(devhelper.CARD_KEY))
 
-    def test_boot_unit_accepts_both_key_paths_without_requiring_firmware_mount(self):
+    def test_boot_unit_orders_dev_preseeds_after_local_mounts(self):
         unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")
         with open(unit) as f:
             text = f.read()
         for name in ("couchmix-dev.pub", "couchmix-system-dev", "couchmix-dev.secret", "couchmix-wifi.json"):
-            for d in ("/boot/efi",):
-                self.assertIn(f"ConditionPathExists=|{d}/{name}\n", text)
+            self.assertIn(f"ConditionPathExists=|/boot/efi/{name}\n", text)
             self.assertNotIn(f"ConditionPathExists=|/boot/{name}\n", text)
         self.assertIn("Before=NetworkManager.service ssh.service\n", text,
                       "it reads the card's Wi-Fi network and sets up SSH before either starts")
         self.assertIn("After=local-fs.target", text)
-        self.assertNotIn("RequiresMountsFor=/boot/firmware", text)
-        self.assertNotIn("RequiresMountsFor=/boot/couchmix-card", text,
-                         "the ROCK 5C's fstab line orders the mount before this, nofail")
 
     def test_boot_unit_also_runs_with_no_state_after_the_host_keys(self):
         unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")

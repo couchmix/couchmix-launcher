@@ -17,9 +17,8 @@ step_wifi_country_helper() {
   # A console from the image has no Wi-Fi country, and couchmix-system sets
   # the one the access points nearby announce (or the household picks in
   # the setup) through couchmix-wifi-country@XX.service, a narrow root
-  # helper this user may start and nothing more. It never runs on a
-  # console that has a country (an Imager setting: the dev Pi's
-  # cmdline.txt), so there it only waits. Undo: see system/root/install.sh.
+  # helper authorized for this user. A country already set by the
+  # administrator takes precedence. Undo: see system/root/install.sh.
   local install="$CM_HOME/couchmix-system/root/install.sh"
   if [ -f "$install" ]; then
     sudo sh "$install" "$CM_USER"

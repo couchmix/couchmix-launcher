@@ -1,5 +1,5 @@
 # The time zone from the controller (see lib.sh). A polkit rule and nothing
-# else: no zone is set here, and the dev Pi keeps the one it has.
+# else: no zone is set here, and a developer console keeps its existing zone.
 
 step_timezone_polkit() {
   say "the time zone from the controller (polkit)"
