@@ -758,6 +758,12 @@ class MakeAnnouncer(Base):
 
 
 class Power(Base):
+    def wait_for_power_call(self):
+        # "going" reaches clients before pending settings are flushed and logind is called.
+        calls = self.eventually(self.systemctl)
+        self.assertEqual(len(calls), 1)
+        return calls[0]
+
     def test_no_game_dry_run(self):
         self.replies["busctl"] = (0, 's "yes"\n', "")
         c = self.start(dry_run=True)
@@ -779,9 +785,9 @@ class Power(Base):
         going = c.state(lambda m: (m["power"] or {}).get("state") == "going")
         self.assertTrue(going)
         self.assertEqual(self.sup.cmds.count("quit"), 1)
-        calls = self.systemctl()
-        self.assertEqual([a for _, a in calls], [["systemctl", "--no-ask-password", "reboot"]])
-        self.assertGreaterEqual(calls[0][0], self.sup.idle_at, "logind after the game was gone")
+        called_at, command = self.wait_for_power_call()
+        self.assertEqual(command, ["systemctl", "--no-ask-password", "reboot"])
+        self.assertGreaterEqual(called_at, self.sup.idle_at, "logind after the game was gone")
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
         self.assertFalse(c.call("power", action="poweroff")["ok"], "one at a time")
 
@@ -791,7 +797,7 @@ class Power(Base):
         time.sleep(0.2)
         c.call("power", action="poweroff")
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
-        self.assertEqual([a for _, a in self.systemctl()], [["systemctl", "--no-ask-password", "poweroff"]])
+        self.assertEqual(self.wait_for_power_call()[1], ["systemctl", "--no-ask-password", "poweroff"])
         self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
 
     def test_a_quit_that_waits_for_a_load(self):
@@ -805,7 +811,7 @@ class Power(Base):
         c.call("power", action="reboot")
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=5))
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
-        self.assertGreaterEqual(self.systemctl()[0][0], self.sup.idle_at, "logind after the game was gone")
+        self.assertGreaterEqual(self.wait_for_power_call()[0], self.sup.idle_at, "logind after the game was gone")
         self.assertEqual(self.logged("power_quit_wait")[0]["within_s"], 1.2)
         self.assertGreater(self.sup.idle_at - t0, 0.9)
 
@@ -819,7 +825,8 @@ class Power(Base):
         c.call("power", action="poweroff")
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=5))
         self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
-        self.assertTrue(0.9 <= self.systemctl()[0][0] - t0 <= 1.6, self.systemctl()[0][0] - t0)
+        elapsed = self.wait_for_power_call()[0] - t0
+        self.assertTrue(0.9 <= elapsed <= 1.6, elapsed)
         self.assertEqual(self.logged("power_quit_wait")[0]["wait_s"], 1.0)
 
     def test_a_game_is_quit_before_the_supervisors_status_is_back(self):
@@ -833,11 +840,7 @@ class Power(Base):
         gate.set()
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
         self.assertEqual(self.sup.cmds, ["status", "quit"])
-        deadline = time.monotonic() + 1.0
-        while not self.systemctl() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        calls = self.systemctl()
-        self.assertGreaterEqual(calls[0][0], self.sup.idle_at, "logind after the game was gone")
+        self.assertGreaterEqual(self.wait_for_power_call()[0], self.sup.idle_at, "logind after the game was gone")
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
 
     def test_nothing_in_front_before_the_status_is_back(self):
