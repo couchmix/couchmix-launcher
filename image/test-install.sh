@@ -48,6 +48,10 @@ boot() {
     sleep 1
   done
   guest 'set -e; hostname | grep -x couchmix-h7; mokutil --sb-state | grep "SecureBoot enabled"; systemctl is-active couchmix-input; test -S /run/couchmix-input/couchmix-input.sock; test -e ~/couchmix/first-setup'
+  guest 'set -e
+    test "$(systemctl is-enabled couchmix-firstboot.service)" = disabled
+    test "$(loginctl show-user couchmix -p Linger --value)" = yes
+    test "$(systemctl show -p NRestarts --value couchmix-input.service)" = 0'
 }
 rpc() {
   guest 'cd ~/couchmix-system && read -r request && python3 -m couchmix_system --send "$request"' <<<"$1"
@@ -82,6 +86,7 @@ guest 'set -e; findmnt -nro SOURCE / | grep -x /dev/nvme0n1p2; test -f /var/lib/
 rpc '{"cmd":"install_status"}' | python3 -c 'import json,sys; assert not json.load(sys.stdin)["installer"]["available"]'
 guest 'sudo /usr/bin/python3 -' < "$here/check-input.py"
 guest 'set -e
+  for service in couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher; do test "$(systemctl --user show -p NRestarts --value "$service.service")" = 0; done
   for bin in /usr/games/{steam,gamescope} /usr/bin/{love,cog,labwc,Xwayland} /usr/sbin/efibootmgr /usr/local/bin/{godot4,couchmix-hw-check}; do test -x "$bin"; done
   test -f /usr/share/couchmix/games/star-haul/.itch.toml
   for driver in amdgpu mediatek rtl_nic; do test -d "/usr/lib/firmware/$driver"; done
