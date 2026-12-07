@@ -125,6 +125,28 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.shutdown.assert_awaited_once_with(self.session, True)
         self.assertEqual([row["id"] for row in self.s.store.games()], ["steam:71"])
 
+    async def test_live_updater_with_ipc_does_not_start_the_sign_in_handoff(self):
+        await self.s.command("steam_bootstrap", {"consent": True})
+        self.session.log_path.with_suffix(".bootstrap").write_text("starting")
+        await self.s.command("steam_link", {})
+        self.mapped.side_effect = lambda session, *, client_ui=False: not client_ui
+        for focus in ("wlrctl", "none"):
+            with self.subTest(focus=focus):
+                self.s.args.focus = focus
+                await self.poll()
+                self.assertEqual(self.s.status()["steam_bootstrap"], "starting")
+                self.assertIsNone(self.s.status()["steam_handoff"])
+                self.assertEqual(self.s.steam.deadline, 0)
+                self.s.focus.assert_not_awaited()
+        self.mapped.side_effect = None
+        await self.poll()
+        self.assertEqual(self.s.status()["steam_bootstrap"], "ready")
+        self.assertEqual(self.s.status()["steam_handoff"], "link")
+        self.assertGreater(self.s.steam.deadline, 0)
+        self.mapped.assert_awaited_with(self.session, client_ui=True)
+        await self.s.steam.shutdown()
+        self.assertEqual(self.s.status()["steam_bootstrap"], "idle")
+
     async def test_batch_dispatch_and_uninstall_follow_real_manifest_transitions(self):
         await self.warm()
         self.games({71: "not_installed", 72: "not_installed"})

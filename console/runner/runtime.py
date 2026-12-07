@@ -198,7 +198,7 @@ async def focused_apps(session):
         await proc.wait()
 
 
-async def mapped(session, appid=None):
+async def mapped(session, appid=None, *, client_ui=False):
     if session.nested:
         # Gamescope publishes the global focus window after its first completed
         # buffer commit. The outer labwc surface can be mapped much earlier.
@@ -213,17 +213,28 @@ async def mapped(session, appid=None):
             return False
         if appid and values.get("GAMESCOPE_FOCUSED_APP_GFX") != int(appid):
             return False
+        if client_ui:
+            # The client updater can commit a surface and start Steam's IPC
+            # before the sign-in or Big Picture UI exists. Inspect the X window
+            # inside this Gamescope instance, not labwc's outer window.
+            xid = hex(values["GAMESCOPE_FOCUSED_WINDOW"])
+            rc, wm_class = await tool(["xprop", "-display", display, "-id", xid, "-notype", "WM_CLASS"], timeout=1)
+            if rc or '"steamwebhelper"' not in wm_class.casefold():
+                return False
         return await window("find", session.window)
     windows = await toplevels()
     new = windows - session.existing_windows - {"couchmix-launcher"}
     candidates = new
     if session.steam:
         clients = {w for w in new if steam_client_window(w)}
-        if appid:
+        if client_ui:
+            # On labwc the Xwayland instance name is the toplevel app ID.
+            # The updater can be just ": Steam", while both the signed-out
+            # and signed-in Big Picture clients are steamwebhelper windows.
+            candidates = {w for w in clients if w.casefold() == "steamwebhelper"}
+        elif appid:
             candidates = {w for w in windows if w.casefold() == f"steam_app_{appid}"}
         else:
-            candidates = clients
-        if candidates == clients:
             candidates = {w for w in clients if w.casefold() == "steamwebhelper"} or clients
     # A direct Wayland/Xwayland game can choose its own app ID. Prefer a
     # known selector, then a single newly mapped window, for later focus.

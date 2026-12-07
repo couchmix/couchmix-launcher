@@ -174,6 +174,22 @@ class DirectoryGames(unittest.TestCase):
 
 
 class WindowSelectors(unittest.IsolatedAsyncioTestCase):
+    async def test_steam_readiness_checks_the_focused_inner_xwindow_class(self):
+        from unittest.mock import AsyncMock, call, patch
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "steam.log"
+            log.with_suffix(".display").write_text(":17 gamescope-2\n")
+            session = runtime.Session(None, None, log, Path(), "gamescope", True, "tag", nested=True)
+            focus = (0, "GAMESCOPE_FOCUSED_WINDOW = 892\nGAMESCOPE_FOCUSED_APP_GFX = 769\n")
+            with patch("runner.runtime.tool", new_callable=AsyncMock) as tool:
+                tool.side_effect = [focus, (0, 'WM_CLASS:  not found.'), focus, (0, 'WM_CLASS = "steam", "Steam"'),
+                                    focus, (0, 'WM_CLASS = "steamwebhelper", "steam"'), (0, "")]
+                self.assertFalse(await runtime.mapped(session, client_ui=True))
+                self.assertFalse(await runtime.mapped(session, client_ui=True))
+                self.assertTrue(await runtime.mapped(session, client_ui=True))
+                self.assertEqual(tool.await_args_list[1],
+                                 call(["xprop", "-display", ":17", "-id", "0x37c", "-notype", "WM_CLASS"], timeout=1))
+
     async def test_nested_readiness_requires_a_committed_inner_window_on_the_right_display(self):
         from unittest.mock import AsyncMock, patch
         with tempfile.TemporaryDirectory() as tmp:
@@ -196,11 +212,13 @@ class WindowSelectors(unittest.IsolatedAsyncioTestCase):
         session = runtime.Session(None, None, Path(), Path(), "steam", True, "tag",
                                   frozenset({"couchmix-launcher"}))
         with patch("runner.runtime.tool", new_callable=AsyncMock) as tool:
-            tool.side_effect = [(0, ": Steam\ncouchmix-launcher: Couchmix Launcher"), (0, ""),
+            updater = (0, ": Steam\ncouchmix-launcher: Couchmix Launcher")
+            tool.side_effect = [updater, updater, (0, ""),
                                 (0, "steamwebhelper: Steam Big Picture Mode\ncouchmix-launcher: Couchmix Launcher"), (0, "")]
+            self.assertFalse(await runtime.mapped(session, client_ui=True))
             self.assertTrue(await runtime.mapped(session))
             self.assertEqual(session.window, "title:Steam")
-            self.assertTrue(await runtime.mapped(session))
+            self.assertTrue(await runtime.mapped(session, client_ui=True))
             self.assertEqual(session.window, "steamwebhelper")
-            self.assertEqual(tool.await_args_list[1].args[0][-1], "title:Steam")
-            self.assertEqual(tool.await_args_list[3].args[0][-1], "app_id:steamwebhelper")
+            self.assertEqual(tool.await_args_list[2].args[0][-1], "title:Steam")
+            self.assertEqual(tool.await_args_list[4].args[0][-1], "app_id:steamwebhelper")

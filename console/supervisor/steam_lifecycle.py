@@ -23,7 +23,7 @@ class SteamLifecycle:
         self.root = supervisor.args.steam_root
         self.marker = supervisor.args.data / "steam-consent-v1"
         self.session = None
-        self.phase = "ready" if self.marker.is_file() and (self.root / "ubuntu12_32/steam").is_file() else "unavailable"
+        self.phase = "idle" if self.marker.is_file() else "unavailable"
         self.download_progress = None
         self.progress = None
         self.error = None
@@ -87,7 +87,10 @@ class SteamLifecycle:
         return self.status()
 
     async def show(self, purpose):
-        if self.sup.args.focus != "none" and not await runtime.mapped(self.session):
+        if purpose == "link":
+            if not await runtime.mapped(self.session, client_ui=True):
+                return False
+        elif self.sup.args.focus != "none" and not await runtime.mapped(self.session):
             return False
         if not await self.sup.focus(self.session.window):
             return False
@@ -231,6 +234,8 @@ class SteamLifecycle:
             await runtime.shutdown_steam(self.session, self.ready and steam_client.listening())
         self.session = None
         self.ready = False
+        if self.phase != "failed":
+            self.phase = "idle"
         self.notify()
 
     async def poll(self, now):
@@ -248,15 +253,15 @@ class SteamLifecycle:
             if not self.ready or self.session.process.returncode:
                 self.phase = "failed"
                 self.error = "Steam stopped during startup. Check the connection and try again."
+            else:
+                self.phase = "idle"
             self.session = None
             self.ready = False
             self.sup.rescan.set()
             self.notify()
             return
         if not self.ready:
-            if steam_client.listening() and (
-                self.sup.args.focus == "none" or await runtime.mapped(self.session)
-            ):
+            if steam_client.listening() and await runtime.mapped(self.session, client_ui=True):
                 self.ready = True
                 self.phase = "ready"
                 self.idle_since = now
