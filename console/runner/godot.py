@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
@@ -50,6 +51,6 @@ def prepare(root, project, cache, version, run_import):
                 raise ValueError("Godot finished without creating its project cache.")
             upper.rename(generation)
         for old in cache.iterdir():
-            if old != generation and old.is_dir():
+            if old != generation and re.fullmatch("[0-9a-f]{64}", old.name) and old.is_dir():
                 remove_tree(old)
     return generation

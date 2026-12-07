@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import sqlite3
 import time
 
@@ -46,6 +47,26 @@ class Store:
         if not self.profiles():
             self._init_profiles()
         self.reconcile()
+        if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            self._migrate_xdg_caches()
+
+    def _migrate_xdg_caches(self):
+        # Earlier directory games used /save/cache for XDG_CACHE_HOME.
+        # Move only that directory in installed games, leaving cleared save backups intact.
+        games = [parts(row[0]) for row in self.db.execute("SELECT id FROM games WHERE source != 'steam'")]
+        for profile in self.profiles():
+            for source, slug in games:
+                path = Path(profile["id"], source, slug)
+                old = self.saves / path / "cache"
+                if old.is_symlink() or not old.is_dir():
+                    continue
+                dest = self.caches / path / "runtime" / "xdg"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if os.path.lexists(dest):
+                    dest = dest.parent.parent / ("legacy-xdg-" + secrets.token_hex(8))
+                shutil.move(old, dest)
+        with self.db:
+            self.db.execute("PRAGMA user_version=1")
 
     def _init_profiles(self):
         # Keep IDs from earlier releases so profile selection still matches existing saves.

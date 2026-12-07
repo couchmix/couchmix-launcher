@@ -59,10 +59,13 @@ def smoke(host):
             dev = None
             pad_used = False
             try:
+                had_save = rpc("game", id="builtin:star-haul")["game"]["has_save"]
                 rpc("launch", game="builtin:star-haul")
                 wait_until(lambda: running("builtin:star-haul"), "Built-in game did not reach its window.")
                 rpc("quit")
                 wait_until(lambda: rpc("status")["state"] == "idle", "Built-in game did not stop.")
+                if not had_save and rpc("game", id="builtin:star-haul")["game"]["has_save"]:
+                    raise RuntimeError("Starting Star Haul created save data.")
                 with (work / "dev.log").open("w+") as output:
                     dev = subprocess.Popen([*command, "-C", str(project), "dev", "-v"],
                                            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
@@ -71,7 +74,10 @@ def smoke(host):
                         if rpc("game", id=gid)["game"]["pinned"]:
                             raise RuntimeError("Live development pinned the game.")
                         source = project / "main.lua"
-                        source.write_text('io.stdout:setvbuf("no")\nprint("Couchmix edit is live")\n'
+                        source.write_text('io.stdout:setvbuf("no")\n'
+                                          'assert(os.getenv("SDL_GAMECONTROLLER_USE_BUTTON_LABELS") == "0")\n'
+                                          'assert(os.getenv("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS") == "1")\n'
+                                          'print("Couchmix edit is live")\n'
                                           + source.read_text(encoding="utf-8"), encoding="utf-8")
 
                         def reloaded():

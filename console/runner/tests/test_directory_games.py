@@ -47,7 +47,9 @@ class DirectoryGames(unittest.TestCase):
         argv = jail.command(self.root, self.save, environ={})
         self.assertEqual(argv[-4:], ["love", "/app/src", "a b", "-x"])
         for group in (["--dev", "/dev"], ["--dev-bind-try", "/dev/couchmix-pads", "/dev/input"],
-                      ["--tmpfs", "/home"], ["--ro-bind", str(self.root), "/app"]):
+                      ["--tmpfs", "/home"], ["--ro-bind", str(self.root), "/app"],
+                      ["--setenv", "SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0"],
+                      ["--setenv", "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1"]):
             self.assertTrue(any(argv[i:i+len(group)] == group for i in range(len(argv))))
         self.assertNotIn(str(Path.home()), argv)
         self.assertNotIn("/dev/hidraw0", argv)

@@ -103,10 +103,11 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None):
         target = resolve(root)
         window = {"native": target.path.stem, "godot": "Godot", "love": "love", "web": "cog"}[target.kind]
         save.mkdir(parents=True, exist_ok=True)
-        command = [sys.executable, "-I", str(Path(__file__).resolve()), str(root), str(save), bwrap]
+        command = [sys.executable, "-I", str(Path(__file__).resolve()), str(root), str(save), bwrap,
+                   str(cache) if cache is not None else ""]
         if target.path.name == "project.godot":
             import_marker = log.with_suffix(".ready")
-            command.extend([str(cache) if cache else "", str(import_marker)])
+            command.append(str(import_marker))
     if shutil.which("gamescope") and os.environ.get("COUCHMIX_NO_GAMESCOPE") != "1":
         width, height = await output_size()
         command = ["gamescope", "-W", str(width), "-H", str(height), "-w", "1920", "-h", "1080",
@@ -247,12 +248,14 @@ async def close_app(appid):
 def enter(argv):
     root, save = Path(argv[0]).resolve(strict=True), Path(argv[1])
     bwrap = argv[2]
+    cache = Path(argv[3]) if len(argv) > 3 and argv[3] else save.with_name(f".{save.name}.cache")
+    runtime_cache = cache / "runtime"
+    runtime_cache.mkdir(parents=True, exist_ok=True)
     target = jail.resolve(root)
     fd = jail.filter_fd(target.kind == "web")
     upper = None
     if target.path.name == "project.godot":
         from runner import godot
-        cache = Path(argv[3]) if len(argv) > 3 and argv[3] else save.with_name(f".{save.name}.godot-cache")
         version = subprocess.check_output([godot.GODOT, "--version"], timeout=10).strip()
 
         def run_import(upper, work):
@@ -267,7 +270,7 @@ def enter(argv):
     if target.kind == "native" and not os.access(target.path, os.X_OK):
         native_fd = os.open(target.path, os.O_RDONLY)
         os.set_inheritable(native_fd, True)
-    cmd = jail.command(root, save, bwrap=bwrap, seccomp_fd=fd, upper=upper, native_fd=native_fd)
+    cmd = jail.command(root, save, cache=runtime_cache, bwrap=bwrap, seccomp_fd=fd, upper=upper, native_fd=native_fd)
     os.execvp(cmd[0], cmd)
 
 

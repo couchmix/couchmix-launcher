@@ -8,7 +8,7 @@ import sys
 from .manifest import resolve
 
 
-def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None, upper=None, work=None, native_fd=None):
+def command(root, save, *, cache=None, environ=None, bwrap="bwrap", seccomp_fd=None, upper=None, work=None, native_fd=None):
     root, save = Path(root).resolve(strict=True), Path(save).resolve(strict=True)
     env = os.environ if environ is None else environ
     target = resolve(root)
@@ -29,7 +29,11 @@ def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None, upper=N
         cmd.extend(["--bind", str(save), "/save"])
     else:
         cmd.extend(["--tmpfs", "/save"])
-    cmd.extend(["--chdir", "/app"])
+    if work is None and cache is not None:
+        cmd.extend(["--bind", str(cache), "/cache"])
+    else:
+        cmd.extend(["--tmpfs", "/cache"])
+    cmd.extend(["--dir", "/cache/xdg", "--dir", "/cache/mesa", "--chdir", "/app"])
     for name in ("/etc/fonts", "/etc/alternatives", "/etc/ld.so.cache", "/etc/localtime", "/etc/vulkan",
                  "/etc/ssl/certs", "/etc/passwd", "/etc/group", "/etc/os-release", "/etc/machine-id",
                  "/etc/pipewire", "/etc/pulse", "/etc/alsa", "/etc/drirc", "/sys/dev/char",
@@ -45,8 +49,9 @@ def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None, upper=N
     pads = "/dev/couchmix-pads/by-kernel" if target.kind == "web" else "/dev/couchmix-pads"
     cmd.extend(["--dev-bind-try", pads, "/dev/input"])
     variables = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/save", "XDG_DATA_HOME": "/save/data",
-                 "XDG_CONFIG_HOME": "/save/config", "XDG_CACHE_HOME": "/save/cache",
+                 "XDG_CONFIG_HOME": "/save/config", "XDG_CACHE_HOME": "/cache/xdg", "MESA_SHADER_CACHE_DIR": "/cache/mesa",
                  "XDG_RUNTIME_DIR": "/run/user/game", "SDL_JOYSTICK_HIDAPI": "0",
+                 "SDL_GAMECONTROLLER_USE_BUTTON_LABELS": "0", "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS": "1",
                  "SDL_JOYSTICK_DISABLE_UDEV": "1", "LANG": env.get("LANG", "C.UTF-8")}
     # Gamescope supplies its nested Wayland and/or Xwayland endpoints to this
     # process. Bind individual sockets, never the entire session runtime dir.

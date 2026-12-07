@@ -59,6 +59,24 @@ class Library(unittest.TestCase):
         self.assertEqual(reopened.active, pid)
         self.assertEqual([r["id"] for r in reopened.games()], ["builtin:hello"])
 
+    def test_existing_xdg_cache_is_moved_once_and_real_saves_survive(self):
+        gid = "builtin:hello"
+        save = self.store.save_dir(gid)
+        (save / "cache").mkdir(parents=True)
+        (save / "cache/shaders").write_bytes(b"compiled")
+        self.store.db.execute("PRAGMA user_version=0")
+        reopened = Store(self.store.root, self.builtins)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual((reopened.cache_dir(gid) / "runtime/xdg/shaders").read_bytes(), b"compiled")
+        self.assertFalse(reopened.summary(reopened.game(gid), detail=True)["has_save"])
+        self.assertEqual((reopened.storage()["saves_bytes"], reopened.storage()["caches_bytes"]), (0, 8))
+        (save / "cache").mkdir()
+        (save / "cache/score").write_text("42")
+        again = Store(self.store.root, self.builtins)
+        self.addCleanup(again.db.close)
+        self.assertTrue(again.summary(again.game(gid))["has_save"])
+        self.assertEqual((save / "cache/score").read_text(), "42")
+
     def test_multiple_steam_libraries_state_and_login(self):
         sr, other, covers = self.root / "Steam", self.root / "Volume 2", self.root / "covers"
         for library in (sr, other):
@@ -138,7 +156,9 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         root = s.store.dev / "test"
         root.mkdir()
         binary = root / "play"
-        binary.write_text('#!/bin/sh\necho hello\necho saved > "$HOME/score"\nexec sleep 60\n')
+        binary.write_text('#!/bin/sh\nset -eu\necho hello\nmkdir -p "$XDG_CACHE_HOME" "$MESA_SHADER_CACHE_DIR"\n'
+                          'printf font > "$XDG_CACHE_HOME/font"\nprintf gpu > "$MESA_SHADER_CACHE_DIR/shader"\n'
+                          'exec sleep 60\n')
         binary.chmod(0o755)
         with patch.dict(os.environ, {"COUCHMIX_NO_GAMESCOPE": "1"}):
             await s.command("dev_register", {"slug": "test", "title": "Test", "pinned": True})
@@ -148,7 +168,14 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.5)
                 await s.tick()
                 self.assertEqual(s.state, "running", Path(s.last_log).read_text())
-                self.assertEqual((s.store.save_dir("dev:test") / "score").read_text(), "saved\n")
+                game = (await s.command("game", {"id": "dev:test"}))["game"]
+                self.assertFalse(game["has_save"])
+                self.assertEqual(game["save"]["bytes"], 0)
+                storage = await s.command("storage", {})
+                self.assertEqual((storage["caches_bytes"], storage["saves_bytes"]), (7, 0))
+                self.assertEqual((s.store.cache_dir("dev:test") / "runtime/mesa/shader").read_text(), "gpu")
+                for _ in range(2):
+                    self.assertEqual(s.save_watch.poll(), (False, None))
                 await s.command("home", {})
                 self.assertEqual(s.state, "paused")
                 await s.command("resume", {})
