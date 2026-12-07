@@ -1517,9 +1517,31 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: ("closed", 1) in made)
         self.assertEqual(os.listdir(pads_dir), [])
         self.assertEqual([r["kind"] for r in self.logged() if r["kind"] == "pads_ready"], ["pads_ready"])
-        self.sup.send({"event": "state", "state": "launching", "game": "steam:client"})
+        self.sup.send({"event": "state", "state": "launching", "game": "steam:42"})
         self.until(lambda: len(self.sup.sent("pads_ready")) == 2)
         self.assertEqual([v.phys_prefix for v in self.svc.virtual.values()], [ci.virtualpad.PHYS] * 2)
+        self.assertFalse(self.svc.forwards_pad_input())
+        self.sup.send({"event": "state", "state": "launching", "game": "steam:42", "steam_handoff": "launch_prompt"})
+        self.until(lambda: self.svc.state == "steam_handoff")
+        self.assertTrue(self.svc.forwards_pad_input())
+        self.tap(10, "home")
+        self.until(lambda: self.sup.sent("home"))
+
+    def test_steam_confirmation_owns_pads_until_handoff_returns(self):
+        made, _ = self.clones()
+        self.start()
+        self.svc.pad_added(ci.Pad(10, None, "pad-a", "event-a", "Pad a", 8, True))
+        self.sup.send({"event": "state", "state": "idle", "game": None, "steam_handoff": "install"})
+        self.until(lambda: ("published", 0) in made)
+        self.assertEqual(self.svc.virtual[0].phys_prefix, ci.virtualpad.PHYS)
+        self.tap(10, "back")
+        self.tap(10, "home")
+        self.until(lambda: self.sup.sent("home"))
+        self.assertNotIn("back", [msg["action"] for msg in self.ui.events("press")])
+        self.sup.set_state("idle")
+        self.until(lambda: ("closed", 0) in made)
+        self.tap(10, "confirm")
+        self.until(lambda: any(msg["action"] == "confirm" for msg in self.ui.events("press")))
 
     def test_pad_lost_says_the_games_slot(self):
         """A pad that comes during a game takes the next free slot, the

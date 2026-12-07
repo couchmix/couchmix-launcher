@@ -190,8 +190,8 @@ HOTPLUG_PUMPS = (0.05, 0.2, 0.5, 1.0, 2.0)  # after /dev/input changes, for udev
 BACKSTOP_S = 5.0  # pump SDL at least this often, whatever happens
 SUP_RETRY_S = 0.5
 CLIENT_BACKLOG = 1 << 20  # a client this far behind isn't reading: drop it
-GAME_OWNS_INPUT = ("launching", "running")
-GAME_OWNS_SLOTS = ("launching", "running", "paused")
+GAME_OWNS_INPUT = ("launching", "running", "steam_handoff")
+GAME_OWNS_SLOTS = (*GAME_OWNS_INPUT, "paused")
 # SDL_GameControllerButton -> action. GUIDE is missing on purpose: Home
 # comes from the raw joystick button (see Pad.guide). SDL's buttons are
 # positions: A the bottom face button, B the right, X the left, Y the top.
@@ -1041,7 +1041,7 @@ class DevPad(Pad):
 
     def update(self, service, buttons, axes):
         changes = virtualpad.dev_events(self.down, buttons, self.axes, axes)
-        if service.state in GAME_OWNS_INPUT and changes:
+        if service.forwards_pad_input() and changes:
             vp = service.virtual.get(service.game_slot(self.key))
             if vp is None:
                 raise OSError("game pad unavailable: check /dev/uinput access")
@@ -1525,11 +1525,16 @@ class Service:
                 until = now + ms / 1000.0 if ms and (strong or weak) else None
                 self.set_motors(p, strong, weak, now, until=until)
 
+    def forwards_pad_input(self):
+        # Make clones at launch so Steam can enumerate them. The hidden client
+        # must not receive presses intended for the launcher's Cancel button.
+        return self.state in GAME_OWNS_INPUT and not (self.steam_pads and self.state == "launching")
+
     def drain(self, p):
         """Empty our handle on the pad's node: it wakes the loop, over the
         pad's first 30 s its reports are counted, and while a game has the
         pads they go on to its slot's clone."""
-        vp = self.virtual.get(self.game_slot(p.key)) if self.state in GAME_OWNS_INPUT else None
+        vp = self.virtual.get(self.game_slot(p.key)) if self.forwards_pad_input() else None
         try:
             while data := os.read(p.fd, 64 * EVENT.size):
                 if p.checks:
@@ -1775,7 +1780,9 @@ class Service:
         (every press is shown, not acted on), but never kept from a game
         that's playing."""
         t = time.monotonic()
-        sent = {"running": "home", "paused": "resume"}.get(self.state)
+        sent = {"running": "home", "paused": "resume", "steam_handoff": "home"}.get(self.state)
+        if self.state == "launching" and self.steam_pads:
+            sent = "home"
         kept = None
         if sent and self.state != "running":
             kept = "asleep" if self.asleep else "pad_test" if self.testing else None
@@ -1815,6 +1822,8 @@ class Service:
         self.synced = False
         self.sup_tried = time.monotonic()
         if self.state is not None:
+            if self.state == "steam_handoff":
+                self.drop_virtual()
             self.state = None
             self.game_slots = {}
             self.publish_pads()
@@ -1822,10 +1831,11 @@ class Service:
 
     def handle_sup(self, msg):
         ev = msg.get("event")
-        if ev == "state" or msg.get("reply_to") == "status":
-            self.steam_pads = str(msg.get("game") or "").startswith("steam:")
+        state = "steam_handoff" if msg.get("steam_handoff") else msg.get("state")
+        if ev == "state" or (msg.get("reply_to") == "status" and msg.get("ok")):
+            self.steam_pads = state == "steam_handoff" or str(msg.get("game") or "").startswith("steam:")
         if msg.get("reply_to") == "status" and msg.get("ok"):
-            self.state = msg.get("state")
+            self.state = state
             if self.state in GAME_OWNS_INPUT:
                 self.game_took_pads()
             slots = {s: v for s, v in (msg.get("slots") or {}).items() if isinstance(v, dict)}
@@ -1865,7 +1875,7 @@ class Service:
         elif msg.get("reply_to") and not msg.get("ok"):
             self.log("supervisor_refused", cmd=msg.get("reply_to"), error=msg.get("error"))
         elif ev == "state":
-            prev, self.state = self.state, msg.get("state")
+            prev, self.state = self.state, state
             if prev != self.state:
                 self.actions.stop_repeats()
             if self.state in GAME_OWNS_INPUT and prev not in GAME_OWNS_INPUT:
