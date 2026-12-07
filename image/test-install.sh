@@ -117,6 +117,7 @@ guest 'set -e
   test "$(systemctl show couchmix-input -p NeedDaemonReload --value)" = no'
 rpc '{"cmd":"install_status"}' | python3 -c 'import json,sys; assert not json.load(sys.stdin)["installer"]["available"]'
 guest 'sudo /usr/bin/python3 -' < "$here/check-input.py"
+guest '/usr/bin/python3 -' < "$here/check-steam-setup.py"
 guest 'set -e
   for service in couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher; do test "$(systemctl --user show -p NRestarts --value "$service.service")" = 0; done
   for bin in /usr/games/{steam,gamescope} /usr/bin/{love,cog,labwc,Xwayland,efibootmgr} /usr/local/bin/{godot4,couchmix-hw-check}; do test -x "$bin"; done

@@ -48,7 +48,7 @@ done
 for dev in /dev/couchmix-pads/event*; do check "slot ${dev##*/} can rumble" test -w "$dev"; done
 if ((pads == 0)); then echo "No physical gamepad connected; pair one to verify isolation."; fi
 check "Steam bootstrapper" test -x /usr/games/steam
-steam_status="Steam awaits first online launch"
+steam_status="Steam awaits a player-approved download"
 for root in "$HOME"/.steam/{steam,root,debian-installation} "$HOME/.local/share/Steam"; do
   if [[ -x "$root/ubuntu12_32/steam" ]]; then steam_status="Steam client downloaded"; break; fi
 done

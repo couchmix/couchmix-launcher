@@ -15,3 +15,11 @@ ssh -i "${XDG_CONFIG_HOME:-$HOME/.config}/couchmix-dev/id_ed25519" couchmix@couc
 ```
 
 If SSH already uses your paired key, run `ssh couchmix@couchmix-h7.local couchmix-hw-check`. To test an idle development console from a checkout, run `image/check-games.py user@host` with your SSH identity configured for that host. It launches the built-in game, watches a source edit, checks logs and scope stats, and exercises Home and Resume through the input service.
+
+## H7 checks on the TV
+
+- Boot the USB with Secure Boot enabled. Pair a Bluetooth controller, skip Steam and play Star Haul offline. Check HDMI audio, directional input and one action per button press.
+- Connect Wi-Fi and visit Settings → Steam. Accept the download notice. Keep using Couchmix while the client downloads. Use Valve's QR sign-in and check that focus returns to Couchmix. Check recent games, playtime, controller badges and the Library filters against the account.
+- Queue two owned games and start the batch. Confirm each with the pad. Watch the native progress rings after Couchmix returns. Test Home during a confirmation, Uninstall on an installed title, and a store QR on a phone.
+- Start a native Steam game and a Windows game using Proton. Check 1080p60 output on the AMD GPU. Verify the first game frame, Home, Resume and game exit on the TV. Listen for hidden client audio. Exercise a game with a first-run prompt and one with a pending update.
+- Leave a download running on Home. Launch Star Haul alongside Steam and check that the local game receives a single input per press. Sign out through Valve's screen, then check that uninstalled titles from the previous account disappear.
