@@ -36,6 +36,10 @@ def controller_ready(rec):
             or rec.get("deck_rating") == "verified")
 
 
+def requires_mouse_keyboard(rec):
+    return rec.get("controller_support") == "none"
+
+
 class SteamScreens:
     def init_steam(self):
         self.steam_account = {}
@@ -174,7 +178,12 @@ class SteamScreens:
                 available = sum(steam_id(g["id"]) and g.get("state") == "not_installed" for g in self.games)
                 if available:
                     note += f" · {lib.plural(available, 'game')} available to install"
-        return [self.setting_group(status, rows, note)]
+        mouse_keyboard = self.setting_row("choice", "Show games that require a mouse and keyboard",
+                                          "" if self.show_mouse_keyboard_games else "Off",
+                                          ("show_mouse_keyboard_games",), check=self.show_mouse_keyboard_games)
+        return [self.setting_group(status, rows, note),
+                self.setting_group("Library", [mouse_keyboard],
+                                   "Installed games are always available in Library → Installed.")]
 
     def steam_account_action(self, choice):
         if choice == "next":
@@ -227,15 +236,11 @@ class SteamScreens:
             self.ask_steam_install(ids)
 
     def ask_steam_install(self, ids):
-        warnings = [self.name_of(gid) for gid in ids if self.mouse_warning(self.game_rec(gid) or {})]
+        warnings = [self.name_of(gid) for gid in ids if requires_mouse_keyboard(self.game_rec(gid) or {})]
         if warnings:
             self.confirm = {"cmd": "steam_install", "id": ids[0], "ids": ids, "name": ", ".join(warnings)}
         else:
             self.submit_steam_install(ids)
-
-    @staticmethod
-    def mouse_warning(rec):
-        return rec.get("controller_support") == "none" or rec.get("deck_rating") == "unsupported"
 
     def submit_steam_install(self, ids):
         ids = [gid for gid in ids if (self.game_rec(gid) or {}).get("state") == "not_installed"]

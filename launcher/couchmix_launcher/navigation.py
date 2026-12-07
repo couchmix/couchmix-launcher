@@ -26,7 +26,15 @@ class LauncherMenus(Console):
 
     def on_sup(self, msg):
         super().on_sup(msg)
-        if self.screen == "shelves" and not self.games and not self.steam_free and not self.steam_history:
+        self.leave_empty_shelves()
+
+    def close_game(self):
+        super().close_game()
+        self.leave_empty_shelves()
+
+    def leave_empty_shelves(self):
+        if (self.screen == "shelves" and not any(self.visible_in_browse(g) for g in self.games)
+                and len(self.collections()) == 1):
             self.to_home()
 
     def press_bar(self, action):
@@ -56,10 +64,16 @@ class LauncherMenus(Console):
         self.item_index = 0
         self.set_screen("search")
 
+    def free_items(self, owned):
+        for gid, store in self.steam_free.items():
+            local = owned.get(gid)
+            if self.visible_in_browse(local or self.steam_history.get(gid) or store):
+                yield ("game", gid), local or store
+
     def collections(self):
         games = self.game_items()
-        owned = {key[1]: rec for key, rec in games}
-        free = [(("game", gid), owned.get(gid, rec)) for gid, rec in self.steam_free.items()]
+        owned = {g["id"]: g for g in self.games}
+        free = list(self.free_items(owned))
         rows = [(EMPTY_SHELF if self.empty_library() else "Continue Playing", self.row_items())]
         if games:
             rows.append(("Library", games))
@@ -70,7 +84,8 @@ class LauncherMenus(Console):
         if ready:
             rows.append(("Great with a Controller", ready))
         played = [(k, r) for k, r in games if (number(r.get("playtime_s")) or 0) > 0]
-        played.extend((("game", gid), rec) for gid, rec in self.steam_history.items() if gid not in owned)
+        played.extend((("game", gid), rec) for gid, rec in self.steam_history.items()
+                      if gid not in owned and self.visible_in_browse(rec))
         if played:
             played.sort(key=lambda item: item[1]["playtime_s"], reverse=True)
             rows.append(("Most Played", played))
@@ -81,8 +96,8 @@ class LauncherMenus(Console):
     def entries(self, shelf):
         if self.screen == "search":
             games = self.game_items()
-            owned = {k[1] for k, _ in games}
-            games.extend((("game", gid), r) for gid, r in self.steam_free.items() if gid not in owned)
+            owned = {g["id"]: g for g in self.games}
+            games.extend((key, rec) for key, rec in self.free_items(owned) if key[1] not in owned)
             query = self.search_keys.text.casefold()
             return [(key, rec) for key, rec in games if query in lib.display_name(rec).casefold()]
         rows = self.collections()

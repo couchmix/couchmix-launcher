@@ -20,5 +20,5 @@ def discovery():
                           description=description, store_url=f"https://store.steampowered.com/app/{appid}/",
                           cover_url=cover_url(appid, "header.jpg" if appid == "312990" else "library_600x900_2x.jpg"),
                           size=0, pinned=False, install_dir="", download_bytes=0, download_total=0,
-                          deck_rating=None, progress=None, update_needed=False))
+                          deck_rating=None, progress=None, update_needed=False, fully_installed=False))
     return games

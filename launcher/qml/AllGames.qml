@@ -71,6 +71,18 @@ Fader {
         contentBottom: Math.min(all.peekBottom, all.lastTileBottom)
     }
 
+    Text {
+        visible: backend.allGames.keyboardGamesHidden === true
+        x: all.edge
+        y: all.rowTop
+        width: all.width - 2 * all.edge
+        wrapMode: Text.WordWrap
+        text: "Games that require a mouse and keyboard are hidden. Show them in Settings → Steam."
+        color: Theme.muted
+        font.family: Theme.sans
+        font.pixelSize: 30 * all.u
+    }
+
     // Keep the selected game clear above the menu backdrop.
     ModalBackdrop {
         z: 1

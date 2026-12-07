@@ -64,18 +64,26 @@ class Store:
                 ("state", "TEXT NOT NULL DEFAULT 'installed'"), ("update_needed", "INTEGER NOT NULL DEFAULT 0"),
                 ("progress", "REAL"), ("download_bytes", "INTEGER NOT NULL DEFAULT 0"),
                 ("download_total", "INTEGER NOT NULL DEFAULT 0"), ("players", "INTEGER"),
-                ("controller_support", "TEXT"), ("deck_rating", "TEXT"), ("oslist", "TEXT")
+                ("controller_support", "TEXT"), ("deck_rating", "TEXT"), ("oslist", "TEXT"),
+                ("fully_installed", "INTEGER NOT NULL DEFAULT 0")
             ):
                 if field not in columns:
                     self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {declaration}")
             if not self.profiles():
                 self._init_profiles()
         self.reconcile()
-        if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 2:
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
-                if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                version = self.db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 0:
                     self._migrate_xdg_caches()
+                if version < 2:
+                    # Older scanners stored missing controller metadata as "none".
+                    # The next Steam scan restores any explicit declarations.
+                    self.db.execute("UPDATE games SET controller_support=NULL "
+                                    "WHERE source='steam' AND controller_support='none'")
+                    self.db.execute("PRAGMA user_version=2")
 
     def _init_history(self):
         # Two people using the same Couchmix profile can link different Steam
@@ -129,8 +137,6 @@ class Store:
                 if os.path.lexists(dest):
                     dest = dest.parent.parent / ("legacy-xdg-" + secrets.token_hex(8))
                 shutil.move(old, dest)
-        with self.db:
-            self.db.execute("PRAGMA user_version=1")
 
     def _init_profiles(self):
         # Keep IDs from earlier releases so profile selection still matches existing saves.
@@ -345,6 +351,7 @@ class Store:
     def _summary(self, row, profile, *, detail=False, check_save=True):
         row = dict(row)
         row.update(name=row["title"], cover_file=row["cover"], pinned=bool(row["pinned"]),
+                   fully_installed=row["state"] in ("installed", "updating") or bool(row["fully_installed"]),
                    update_needed=bool(row["update_needed"]), downloaded_bytes=row["download_bytes"],
                    total_bytes=row["download_total"], kind="game", profile=profile,
                    last_played=row.get("last_played"), playtime_s=row.get("playtime_s") or 0,

@@ -857,7 +857,8 @@ class Place(Base):
         c.home_view()
         self.advance(PLACE_SAVE_S)
         self.assertEqual(read_place(self.path), {"focus": ("game", "g03"), "index": 3,
-                                                "background": "auto", "profile": None, "places": {}})
+                                                "background": "auto", "show_mouse_keyboard_games": False,
+                                                "profile": None, "places": {}})
         self.c = c = self.console()
         self.connect(games=self.many())
         self.assertEqual(c.row_index(), 3)
@@ -879,6 +880,27 @@ class Place(Base):
         self.press("up", "confirm")
         self.advance(PLACE_SAVE_S)
         self.assertEqual(self.console().background, "auto")
+
+    def test_mouse_keyboard_visibility_toggle_survives_restart(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as f:
+            json.dump({"background": "dawn"}, f)  # launcher state saved before this preference existed
+
+        for expected in (False, True):
+            self.c = c = self.console()
+            self.connect()
+            c.open_settings("steam")
+            self.press("right", "down")
+            row = next(r for g in c.settings_view()["groups"] for r in g["rows"] if r["focused"])
+            self.assertEqual(row["label"], "Show games that require a mouse and keyboard")
+            self.assertEqual(row["check"], expected)
+            self.press("confirm")
+            self.assertEqual(c.show_mouse_keyboard_games, not expected)
+            self.advance(PLACE_SAVE_S)
+
+        restarted = self.console()
+        self.assertFalse(restarted.show_mouse_keyboard_games)
+        self.assertEqual(restarted.background, "dawn")
 
     def test_a_restart_under_a_suspended_game(self):
         """Killed with a game suspended, the launcher comes back to home

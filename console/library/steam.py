@@ -182,7 +182,7 @@ def transfer(fields):
     done, total = number(fields.get("bytesdownloaded")), number(fields.get("bytestodownload"))
     if not total:
         done, total = number(fields.get("bytesstaged")), number(fields.get("bytestostage"))
-    return dict(state=state, update_needed=bool(flags & 2),
+    return dict(state=state, fully_installed=bool(flags & 4), update_needed=bool(flags & 2),
                 progress=min(1.0, done / total) if total else None,
                 download_bytes=done, download_total=total, size=number(fields.get("sizeondisk")))
 
@@ -259,22 +259,39 @@ def _local_data(config):
     return history, {number(key) for key in licenses} if isinstance(licenses, dict) else None
 
 
+def _controller_support(declared, categories, deck_rating):
+    if declared in ("full", "partial"):
+        return declared
+    if number(categories.get("category_28")):
+        return "full"
+    if number(categories.get("category_18")):
+        return "partial"
+    # A supported PlayStation pad, Steam Input or a gamepad preference
+    # contradicts "none" without specifying full or partial support.
+    if declared == "none" and deck_rating != "verified":
+        pad_categories = ("category_55", "category_56", "category_57", "category_58", "category_59", "category_60")
+        if not any(number(categories.get(key)) for key in pad_categories):
+            return "none"
+    return None
+
+
 def _metadata(common):
     if not isinstance(common, dict) or str(common.get("type", "")).lower() != "game":
         return None
     title = common.get("name")
     if not isinstance(title, str) or not title.strip():
         return None
-    categories = common.get("category", {})
-    couch = isinstance(categories, dict) and any(number(categories.get(key)) for key in
-                                                ("category_24", "category_37", "category_39"))
-    controller = common.get("controller_support")
-    deck = common.get("steam_deck_compatibility", {})
+    categories = common.get("category")
+    if not isinstance(categories, dict):
+        categories = {}
+    couch = any(number(categories.get(key)) for key in ("category_24", "category_37", "category_39"))
+    deck = common.get("steam_deck_compatibility")
+    deck_rating = {1: "unsupported", 2: "playable", 3: "verified"}.get(
+        number(deck.get("category")) if isinstance(deck, dict) else 0, "unknown")
     oslist = common.get("oslist")
     return dict(title=title, players=2 if couch else 1,
-                controller_support=controller if controller in ("full", "partial") else "none",
-                deck_rating={1: "unsupported", 2: "playable", 3: "verified"}.get(
-                    number(deck.get("category")) if isinstance(deck, dict) else 0, "unknown"),
+                controller_support=_controller_support(common.get("controller_support"), categories, deck_rating),
+                deck_rating=deck_rating,
                 oslist=oslist if isinstance(oslist, str) else None)
 
 

@@ -147,7 +147,41 @@ class SteamLibrary(unittest.TestCase):
                     self.assertEqual((first["controller_support"], first["deck_rating"], first["players"], first["oslist"]),
                                      ("full", "verified", 2, "linux"))
                     self.assertEqual((second["playtime_s"], second["deck_rating"], second["controller_support"]),
-                                     (3600, "playable", "none"))
+                                     (3600, "playable", None))
+
+    def test_controller_metadata_preserves_unknown_and_explicit_requirements(self):
+        for fields, expected in (
+                ({}, None),
+                ({"controller_support": "unrecognized"}, None),
+                ({"steam_deck_compatibility": {"category": "1"}}, None),
+                ({"controllertagwizard": "1", "category": {"category_75": "1", "category_76": "1"}}, None),
+                ({"controller_support": "none"}, "none"),
+                ({"controller_support": "partial"}, "partial"),
+                ({"category": {"category_28": "1"}}, "full"),
+                ({"controller_support": "none", "category": {"category_18": "1"}}, "partial"),
+                ({"controller_support": "none", "category": {"category_55": "1"}}, None),
+                ({"controller_support": "none", "steam_deck_compatibility": {"category": "3"}}, None)):
+            with self.subTest(fields=fields):
+                self.appfields[511] = {"name": "Puzzle", "type": "Game", **fields}
+                self.appinfo.write_bytes(apps(0x07564429, self.appfields))
+                self.scan()
+                self.assertEqual(self.store.game("steam:511")["controller_support"], expected)
+
+    def test_legacy_unknown_controller_values_are_cleared_once_before_rescan(self):
+        self.scan()
+        with self.store.db:
+            self.store.db.execute("UPDATE games SET controller_support='none' WHERE id='steam:511'")
+            self.store.db.execute("PRAGMA user_version=1")
+        migrated = Store(self.data, self.root / "builtin", steam_root=self.steam)
+        self.addCleanup(migrated.db.close)
+        self.assertIsNone(migrated.game("steam:511")["controller_support"])
+        self.assertEqual(migrated.game("steam:510")["controller_support"], "full")
+        self.appfields[511]["controller_support"] = "none"
+        self.appinfo.write_bytes(apps(0x07564429, self.appfields))
+        self.scan()
+        reopened = Store(self.data, self.root / "builtin", steam_root=self.steam)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.game("steam:511")["controller_support"], "none")
 
     def test_user_switch_never_claims_global_packages(self):
         self.scan()
@@ -409,7 +443,7 @@ class SteamLibrary(unittest.TestCase):
         for flags, state in ((4, "installed"), (6, "installed"), (2, "queued"), (256, "downloading"),
                              (1024, "downloading"), (1048576, "downloading"), (2097152, "downloading"),
                              (4194304 | 4, "updating"), (256 | 4, "updating"), (512 | 1024 | 2, "paused"),
-                             (2048 | 4, "uninstalling")):
+                             (512 | 1024 | 4, "paused"), (2048 | 4, "uninstalling")):
             with self.subTest(flags=flags):
                 manifest = self.manifest(flags, '"BytesDownloaded" "27" "BytesToDownload" "100"')
                 self.scan()
@@ -418,6 +452,8 @@ class SteamLibrary(unittest.TestCase):
                                  (state, 27, 100, 12345))
                 self.assertEqual(steam.manifest_state(self.steam, "510")["progress"], .27)
                 self.assertEqual(row["update_needed"], bool(flags & 2))
+                self.assertIs(row["fully_installed"], bool(flags & 4))
+                self.assertIs(self.store.summary(self.store.game("steam:510"))["fully_installed"], bool(flags & 4))
                 self.assertEqual(steam.background_work(self.steam), state not in ("installed", "paused") or flags == 6)
         self.manifest(2097152 | 4, '"BytesDownloaded" "0" "BytesToDownload" "0" "BytesStaged" "350" "BytesToStage" "400"')
         self.assertEqual(self.scan()[1]["steam:510"].progress, .875)
@@ -473,3 +509,4 @@ class SteamLibrary(unittest.TestCase):
         migrated = Store(old, self.root / "builtin")
         self.addCleanup(migrated.db.close)
         self.assertEqual((migrated.games()[0]["title"], migrated.games()[0]["state"]), ("Cached", "installed"))
+        self.assertIs(migrated.games()[0]["fully_installed"], True)

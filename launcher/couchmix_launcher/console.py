@@ -9,7 +9,8 @@ import tempfile
 import time
 
 from .installation import InstallationScreens
-from .steam_ui import SteamScreens, TRANSFERRING, TRANSFER_LABELS, controller_ready, progress, steam_id, store_qr
+from .steam_ui import (SteamScreens, TRANSFERRING, TRANSFER_LABELS, controller_ready, progress,
+                      requires_mouse_keyboard, steam_id, store_qr)
 from . import covers
 from . import library_ui as lib
 from . import devmode
@@ -262,10 +263,7 @@ def focus_of(focus):
 
 
 def read_place(path):
-    """What launcher-state.json keeps: home's place and the room background,
-    {"focus": (...) or None, "index": n, "background": a room choice,
-    "profile": the profile that place is, "places": {profile: {"focus",
-    "index"}} for the others}, or None."""
+    """Read per-profile Home positions and console-wide launcher preferences."""
     try:
         with open(path) as f:
             p = json.load(f)
@@ -277,6 +275,7 @@ def read_place(path):
     places = p.get("places") if isinstance(p.get("places"), dict) else {}
     return {"focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
             "background": background if background in ROOM_BACKGROUNDS else "auto",
+            "show_mouse_keyboard_games": p.get("show_mouse_keyboard_games") is True,
             "profile": string(p.get("profile")),
             "places": {k: {"focus": focus_of(v.get("focus")), "index": slot_of(v.get("index")) or 0}
                        for k, v in places.items() if string(k) and isinstance(v, dict)}}
@@ -296,6 +295,7 @@ def write_place(path, place):
         with open(tmp, "w") as f:
             json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
                        "background": place.get("background", "auto"),
+                       "show_mouse_keyboard_games": place.get("show_mouse_keyboard_games") is True,
                        "profile": place.get("profile"),
                        "places": places}, f)
         os.replace(tmp, path)
@@ -453,6 +453,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page_idx = 0
         self.page_from = "home"  # where B on Game info goes
         self.background = "auto"
+        self.show_mouse_keyboard_games = False
         self.local_hour = time.localtime().tm_hour
         self.confirm = None  # {"cmd", "id", "name"} while asking
         # The dialog on screen (dialog_key) and its focused button, "yes"
@@ -503,8 +504,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.power_wait_until = None
         self.power_last = None  # (when, via) of the last power press, for its echo
         self.low_storage = False  # said, until there's room again
-        # Home's place and the room background, kept in launcher-state.json
-        # across restarts.
+        # Home's place and console-wide preferences, kept in launcher-state.json.
         self.place_path = place_path
         self.place_saved = None
         self.place_due = False
@@ -984,8 +984,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return f"{name} (player {slot + 1})" if slot_of(slot) is not None else name
 
     # ── home: the row ──
-    def game_items(self):
-        items = [(("game", g["id"]), g) for g in self.games]
+    def visible_in_browse(self, rec):
+        return self.show_mouse_keyboard_games or not requires_mouse_keyboard(rec)
+
+    def game_items(self, *, include_hidden=False):
+        items = [(("game", g["id"]), g) for g in self.games if include_hidden or self.visible_in_browse(g)]
         return sorted(items, key=lambda item: item[0] != self.paused_key())
 
     def empty_library(self):
@@ -996,15 +999,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  if (rec.get("state", "installed") in ("installed", *TRANSFERRING) and rec.get("pinned", True))
                  or key == self.paused_key()]
         if self.paused_key() and all(k != self.paused_key() for k, _ in games):
-            games.insert(0, (self.paused_key(), {"id": self.game, "title": self.name_of(self.game)}))
+            rec = self.game_rec(self.game) or {"id": self.game, "title": self.name_of(self.game)}
+            games.insert(0, (self.paused_key(), rec))
         items = games[:HOME_MAX]
         items.append((("all",), None))
         return sorted(items, key=lambda item: item[0] != self.paused_key())
 
     def all_items(self):
-        games = self.game_items()
+        games = self.game_items(include_hidden=self.library_filter == "Installed")
         if self.library_filter == "Installed":
-            games = [(k, r) for k, r in games if r.get("state", "installed") == "installed"]
+            games = [(k, r) for k, r in games
+                     if r.get("fully_installed") or r.get("state", "installed") in ("installed", "updating")]
         elif self.library_filter == "Controller-ready":
             games = [(k, r) for k, r in games if controller_ready(r)]
         if self.library_sort == "A–Z":
@@ -2882,8 +2887,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def all_view(self):
         active = self.screen == "all"
         bumper = self.glyph("RB")
-        return {"firstItem": self.grid_start(), "count": len(self.all_items()),
-                "focus": self.all_index(), "row": self.all_first_row() if active else self.all_row,
+        items = self.all_items()
+        return {"firstItem": self.grid_start(), "count": len(items),
+                "keyboardGamesHidden": self.library_filter == "All games" and not items and bool(self.games),
+                "focus": self.all_index(items), "row": self.all_first_row() if active else self.all_row,
                 "ring": active and not (self.opts and self.opts["on"] == "all"),
                 "filter": self.library_filter, "sort": self.library_sort,
                 "filterButton": self.glyph("X"), "sortButton": self.glyph("Y"),
@@ -3031,7 +3038,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  ("Save data", lib.save_fact(rec))]
         if steam_id(self.page):
             facts[1:1] = [("Controller", {"full": "Full support", "partial": "Partial support",
-                                          "none": "Mouse and keyboard"}.get(string(rec.get("controller_support")))),
+                                          "none": "Mouse and keyboard"}.get(string(rec.get("controller_support")), "Unknown")),
                           ("Steam Deck", {"verified": "Verified", "playable": "Playable", "unsupported": "Unsupported",
                                           "unknown": "Unrated"}.get(string(rec.get("deck_rating")))),
                           ("Download", lib.fmt_size(rec.get("download_total") or rec.get("total_bytes") or None))]
@@ -3687,7 +3694,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Among a section's settings: up and down move, left and right
         change the volume on its row, A does what the row says."""
         i = self.setting_index(acts)
-        act = acts[i]
+        act = self.pane_key = acts[i]
         if action in ("up", "down"):
             j = max(0, min(len(acts) - 1, i + (1 if action == "down" else -1)))
             if j != i:
@@ -3726,6 +3733,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.open_devmode()  # devmode.py
         elif what == "steam":
             self.steam_account_action(act[1])
+        elif what == "show_mouse_keyboard_games":
+            self.show_mouse_keyboard_games = not self.show_mouse_keyboard_games
+            self.keep_place()
         elif what == "tz":
             self.open_tz()  # the regions, then the cities (timezone.py)
         elif what == "netjoin":
@@ -3919,13 +3929,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return [r["act"] for g in self.setting_groups() for r in g["rows"] if r["act"]]
 
     def setting_index(self, acts):
-        """The focused row among acts: the same setting while it's there,
-        else the same place."""
+        """Keep the player's chosen row across refreshes. A temporarily
+        missing action falls back to its position until the next press."""
         if self.pane_key in acts:
             self.pane_idx = acts.index(self.pane_key)
         else:
             self.pane_idx = max(0, min(self.pane_idx, len(acts) - 1))
-            self.pane_key = acts[self.pane_idx]
         return self.pane_idx
 
     def display_groups(self):
@@ -4126,12 +4135,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(f"Storage is almost full: {lib.fmt_size(free)} free. Delete a game to make room.")
         self.low_storage = free < LOW_STORAGE or (self.low_storage and free < LOW_STORAGE * 1.25)
 
-    # ── home's place and the room background, across restarts (launcher-state.json) ──
+    # ── Home positions and launcher preferences across restarts (launcher-state.json) ──
     def restore_place(self):
         p = read_place(self.place_path) if self.place_path else None
         if not p:
             return
         self.background = p["background"]
+        self.show_mouse_keyboard_games = p["show_mouse_keyboard_games"]
         self.row_key, self.row_idx = p["focus"], p["index"]
         self.places = {k: dict(v) for k, v in p["places"].items() if k != p["profile"]}
         self.place_pending = self.place_saved = p
@@ -4149,17 +4159,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.keep_place()
 
     def place(self):
-        """Home's place for the profile playing (and which it is, once the
-        supervisor has said), the other profiles' places, the room background."""
+        """Home positions for each profile, and preferences shared by all profiles."""
         return {"focus": self.row_key, "index": self.row_idx,
                 "background": self.background,
+                "show_mouse_keyboard_games": self.show_mouse_keyboard_games,
                 "profile": self.profile if self.profile is not None else (self.place_saved or {}).get("profile"),
                 "places": {k: dict(v) for k, v in self.places.items()}}
 
     def keep_place(self):
         """Book a save of the place, if it moved. Called on every refresh
         (home_view), once the restored place has met the library, and when
-        the room background changes."""
+        a launcher preference changes."""
         if self.place_path and not self.place_due and self.place() != self.place_saved:
             self.place_due = True
             self.timer(PLACE_SAVE_S, self.save_place)

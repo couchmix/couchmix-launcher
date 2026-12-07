@@ -191,6 +191,30 @@ class Headless(Driver, unittest.TestCase):
         self.tap("left")
         self.assertTrue(self.pump(lambda: la.sys["sound"]["volume"] == 85 and not la.sys["sound"]["muted"]))
 
+    def test_mouse_keyboard_toggle_is_readable_on_tv(self):
+        self.ready(system=False)
+        self.open_settings()
+        self.to("steam")
+        self.tap("right")
+        self.tap("down")
+        for width, height in ((1920, 1080), (1280, 720)):
+            self.view.resize(width, height)
+            for enabled in (False, True):
+                with self.subTest(width=width, enabled=enabled):
+                    self.on_screen("setPane")
+                    label = next(it for it, _ in self.drawn(self.item("setPane"))
+                                 if it.objectName() == "setRowLabel"
+                                 and it.property("text") == "Show games that require a mouse and keyboard")
+                    self.assertFalse(label.property("truncated"))
+                    siblings = {it.objectName(): it for it in label.parentItem().childItems()}
+                    tick, detail = siblings["setTick"], siblings["setRowDetail"]
+                    self.assertEqual(tick.isVisible(), enabled)
+                    self.assertEqual(detail.isVisible(), not enabled)
+                    if not enabled:
+                        self.assertEqual(detail.property("text"), "Off")
+                    self.assertLessEqual(self.box(label)[2], self.box(tick if enabled else detail)[0])
+                    self.tap("a")
+
     def test_room_changes_theme_immediately_and_survives_restart(self):
         state = os.path.join(self.tmp, "launcher-state.json")
         la = self.ready(state=state, system=False)

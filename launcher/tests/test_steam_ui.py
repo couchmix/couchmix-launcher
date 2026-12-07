@@ -35,18 +35,18 @@ class Steam(NetBase):
         self.library(PAD, MOUSE, OTHER, free=(dict(PAD, state="store"), STORE))
         rows = {r["title"]: [t["name"] for t in r["cards"]] for r in c.home_view()["browse"]["rows"]}
         self.assertEqual(rows["Continue Playing"], ["Rocket Room", "All games"])
-        self.assertEqual(rows["Most Played"], ["Point Away", "Rocket Room"])
+        self.assertEqual(rows["Most Played"], ["Rocket Room"])
         self.assertEqual(rows["Couch Co-op"], ["Rocket Room"])
         self.assertCountEqual(rows["Great with a Controller"], ["Rocket Room", "Planet Race"])
         self.assertEqual(rows["Free on Steam"], ["Rocket Room", "Test Rally"])
-        self.assertEqual(len(c.all_items()), 3)
+        self.assertEqual(len(c.all_items()), 2)
         c.open_all()
         self.press("x")
         self.assertEqual([g["id"] for _, g in c.all_items()], [PAD["id"]])
         self.press("x")
         self.assertCountEqual([g["id"] for _, g in c.all_items()], [PAD["id"], OTHER["id"]])
         c.start_search()
-        self.assertEqual(c.home_view()["browse"]["count"], 4)
+        self.assertEqual(c.home_view()["browse"]["count"], 3)
         c.type_text("rally")
         self.press("down", "confirm")
         self.assertEqual(c.page_view()["name"], "Test Rally")
@@ -55,8 +55,105 @@ class Steam(NetBase):
         self.library(PAD, MOUSE, OTHER, dict(STORE, state="not_installed"))
         self.assertEqual(c.page_actions()[0], ("Install now", "steam_install"))
 
+    def test_mouse_and_keyboard_visibility_includes_discovery_and_play_history(self):
+        c = self.c
+        # The store and history can also mention an owned title, with less complete metadata.
+        self.library(PAD, MOUSE,
+                     free=(dict(STORE, controller_support="none"), dict(MOUSE, state="store", controller_support=None)),
+                     history=(dict(HISTORY, controller_support="none"),
+                              dict(MOUSE, state="history_only", controller_support=None)))
+        rows = dict(c.collections())
+        self.assertNotIn("Free on Steam", rows)
+        self.assertEqual([r["id"] for _, r in rows["Most Played"]], [PAD["id"]])
+        c.start_search()
+        self.assertEqual([r["id"] for _, r in c.entries(0)], [PAD["id"]])
+        c.type_text("Point")
+        self.assertEqual(c.home_view()["browse"]["count"], 0)
+
+        c.open_settings("steam")
+        self.press("right", "down", "down", "confirm")
+        c.start_search()
+        c.type_text("Point")
+        self.assertEqual([r["id"] for _, r in c.entries(0)], [MOUSE["id"]])
+        rows = dict(c.collections())
+        self.assertCountEqual([r["id"] for _, r in rows["Free on Steam"]], [STORE["id"], MOUSE["id"]])
+        self.assertEqual([r["id"] for _, r in rows["Most Played"]], [HISTORY["id"], MOUSE["id"], PAD["id"]])
+        c.open_all()
+        self.assertCountEqual([r["id"] for _, r in c.all_items()], [PAD["id"], MOUSE["id"]])
+        self.press("x", "x")
+        self.assertEqual([r["id"] for _, r in c.all_items()], [PAD["id"]])
+
+    def test_installed_keyboard_game_remains_accessible_and_a_suspended_one_can_resume(self):
+        c = self.c
+        self.library(free=())
+        c.open_all()
+        self.assertFalse(c.all_view()["keyboardGamesHidden"])
+
+        installed = dict(MOUSE, state="installed", players=2, pinned=True)
+        self.library(installed, free=())
+        self.assertNotIn(("game", MOUSE["id"]), [key for _, items in c.collections() for key, _ in items])
+        c.start_search()
+        self.assertEqual(c.home_view()["browse"]["count"], 0)
+        c.open_all()
+        self.assertFalse(c.all_items())
+        self.assertTrue(c.all_view()["keyboardGamesHidden"])
+        self.press("x")
+        self.assertEqual([r["id"] for _, r in c.all_items()], [MOUSE["id"]])
+        self.assertFalse(c.all_view()["keyboardGamesHidden"])
+        self.press("confirm")
+        c.send_launch()
+        self.assertEqual(self.sup.last("launch"), {"cmd": "launch", "game": MOUSE["id"]})
+        c.on_sup({"event": "state", "state": "running", "game": MOUSE["id"]})
+        c.on_sup({"event": "state", "state": "paused", "game": MOUSE["id"]})
+        self.assertEqual(c.row_items()[0][0], ("game", MOUSE["id"]))
+        self.press("confirm")
+        self.assertIsNotNone(self.sup.last("resume"))
+
+    def test_partial_and_unknown_controller_games_can_be_found_and_installed(self):
+        c = self.c
+        partial = dict(OTHER, controller_support="partial", deck_rating="unsupported")
+        unknown = game("steam:206", "Mystery", "not_installed", deck_rating="unsupported")
+        self.library(partial, unknown, free=())
+        for game_id, rating in [(partial["id"], "Partial support"), (unknown["id"], "Unknown")]:
+            with self.subTest(game_id=game_id):
+                c.to_home()
+                self.assertIn(game_id, [r["id"] for _, r in dict(c.collections())["Library"]])
+                c.start_search()
+                self.assertIn(game_id, [r["id"] for _, r in c.entries(0)])
+                c.open_all()
+                self.assertIn(game_id, [r["id"] for _, r in c.all_items()])
+                c.open_game(game_id)
+                self.assertIn({"label": "Controller", "value": rating}, c.page_view()["facts"])
+                self.press("confirm")
+                self.assertIsNone(c.confirm)
+                self.assertEqual(self.sup.last("install"), {"cmd": "install", "id": game_id})
+
+    def test_installed_filter_keeps_keyboard_games_during_updates(self):
+        c = self.c
+        self.library(dict(MOUSE, state="installed"), free=())
+        c.open_all()
+        self.press("x")
+        for update in ({"state": "updating"}, {"state": "paused", "fully_installed": True}):
+            with self.subTest(update=update):
+                first_download = dict(MOUSE, id="steam:210", state="paused", fully_installed=False)
+                self.library(dict(MOUSE, **update), first_download, free=())
+                self.assertEqual([r["id"] for _, r in c.all_items()], [MOUSE["id"]])
+
+    def test_back_from_game_info_when_metadata_hides_the_last_game(self):
+        c = self.c
+        self.library(dict(MOUSE, controller_support=None), free=())
+        self.press("down", "confirm")
+        self.assertEqual((c.page, c.page_from), (MOUSE["id"], "shelves"))
+        self.library(MOUSE, free=())
+        self.press("back")
+        row = c.home_view()["browse"]["rows"][0]
+        self.assertEqual(row["cards"][row["index"]]["name"], "All games")
+        self.press("confirm")
+        self.assertEqual(c.screen, "all")
+
     def test_most_played_keeps_history_out_of_owned_games_and_tracks_verified_changes(self):
         c = self.c
+        c.show_mouse_keyboard_games = True
         self.library(PAD, MOUSE, history=(HISTORY, dict(PAD, state="history_only")))
         played = dict(c.collections())["Most Played"]
         self.assertEqual([r["id"] for _, r in played], [HISTORY["id"], MOUSE["id"], PAD["id"]])
@@ -153,6 +250,7 @@ class Steam(NetBase):
 
     def test_batch_warns_before_install_and_updates_queue_on_confirmation(self):
         c = self.c
+        c.show_mouse_keyboard_games = True
         c.open_game(MOUSE["id"])
         self.press("down", "confirm", "back")
         c.open_game(OTHER["id"])
@@ -184,6 +282,7 @@ class Steam(NetBase):
 
     def test_single_install_shows_warning_and_offers_to_link_when_auth_expires(self):
         c = self.c
+        c.show_mouse_keyboard_games = True
         c.choose(("game", MOUSE["id"]))
         self.press("confirm")
         self.assertIn("Install anyway?", c.dialog_view()["title"])
