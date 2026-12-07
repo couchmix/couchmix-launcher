@@ -8,86 +8,30 @@ udev_reload() {
   fi
 }
 
-# Reject GPU-less boards (e.g. ROCK 5C Lite / RK3582, which boots the same
-# rk3588s-rock-5c.dtb with Mali disabled via OTP fuses) and surface missing
-# GPU drivers/firmware on real hardware. Skipped in containers.
 check_hardware_gpu() {
-  local dt=${CM_DT_ROOT:-/proc/device-tree}
-  local dri=${CM_DRI_DIR:-/dev/dri}
-  if [ -z "${CM_DT_ROOT:-}" ]; then
-    if [ -f /.dockerenv ] || [ -f /run/.containerenv ] \
-        || systemd-detect-virt --container --quiet 2> /dev/null \
-        || [ ! -r "$dt/compatible" ]; then
-      return 0
-    fi
-  fi
-  # Armbian's RK3588 vendor DTB carries both legacy gpu@fb000000 (mali-bifrost)
-  # and gpu-panthor@fb000000; overlays=panthor-gpu disables gpu@fb000000 and
-  # enables gpu-panthor@fb000000. Fail only when GPU nodes exist in DT and
-  # none of them are enabled.
-  local gpu status any_gpu=0 any_enabled=0 bad_node= bad_status=
-  for gpu in "$dt"/gpu@* "$dt"/gpu-panthor@* "$dt"/soc/gpu@* "$dt"/soc/gpu-panthor@*; do
-    [ -d "$gpu" ] || continue
-    any_gpu=1
-    if [ -r "$gpu/status" ]; then
-      status=$(tr -d '\0\r\n ' < "$gpu/status" 2> /dev/null || true)
-      case $status in
-        disabled|fail|fail-*)
-          bad_node=$(basename "$gpu")
-          bad_status=$status
-          ;;
-        *)
-          any_enabled=1
-          ;;
-      esac
-    else
-      any_enabled=1
-    fi
-  done
-  if [ "$any_gpu" = 1 ] && [ "$any_enabled" = 0 ]; then
-    if [ "$need_reboot" = 1 ] && [ "$(board_family)" = armbian-rk3588 ]; then
-      echo "WARNING: GPU node $bad_node is '$bad_status' before reboot; reboot required for overlays=panthor-gpu"
-      return 0
-    fi
-    echo "ERROR: hardware GPU ($bad_node) is '$bad_status' in device tree: GPU-less boards (ROCK 5C Lite / RK3582) are unsupported, or overlays=panthor-gpu is missing" >&2
-    return 1
-  fi
-  if compgen -G "$dri/renderD*" > /dev/null; then
-    echo "hardware GPU render node: $(ls "$dri"/renderD* | tr '\n' ' ')"
-    return 0
-  fi
-  if [ "$need_reboot" = 1 ]; then
-    echo "WARNING: no $dri/renderD* yet; reboot required so the GPU driver and firmware load"
-    return 0
-  fi
-  echo "ERROR: no hardware GPU render node ($dri/renderD*): Couchmix requires hardware GPU acceleration (check armbian-firmware or firmware-misc-nonfree / overlays=panthor-gpu; ROCK 5C Lite RK3582 has no GPU)" >&2
-  return 1
+  compgen -G '/dev/dri/renderD*' >/dev/null || echo "No hardware render node found"
 }
 
 step_input_group() {
-  say "device groups, wireless USB power and GPU check"
-  # The supervisor, couchmix-input, the runner and the launcher read the
-  # pads' event nodes, and the launcher the power button's: root:input
-  # 0660, and uaccess covers only joysticks. video, render, audio and netdev
-  # come pre-populated on Raspberry Pi OS's pi user, so non-Pi bases need
-  # them added explicitly when present.
-  local g
-  for g in input video render audio netdev; do
-    if getent group "$g" > /dev/null && ! id -nG "$CM_USER" | grep -qw "$g"; then
-      sudo usermod -aG "$g" "$CM_USER"
-      need_reboot=1
-    fi
-  done
-  # ROCK 5C's onboard AIC8800D80 Wi-Fi/Bluetooth sits on an internal USB 2.0
-  # bus: keep USB autosuspend off so Bluetooth pads and Wi-Fi never stall.
-  cat <<'RULES' | sudo tee /etc/udev/rules.d/64-couchmix-aic8800-usb.rules > /dev/null
-ACTION=="add|bind", SUBSYSTEM=="usb", ATTR{idVendor}=="a69c", TEST=="power/control", ATTR{power/control}="on"
-ACTION=="add|bind", SUBSYSTEM=="usb", ATTR{idVendor}=="368b", TEST=="power/control", ATTR{power/control}="on"
-RULES
-  udev_reload
-  if live; then
-    check_hardware_gpu
+  say "controller and graphics device permissions"
+  if ! id couchmix-input >/dev/null 2>&1; then
+    sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin couchmix-input
   fi
+  sudo usermod -aG input,"$CM_GROUP" couchmix-input
+  if id -nG "$CM_USER" | grep -qw input; then
+    sudo gpasswd -d "$CM_USER" input
+  fi
+  sudo usermod -aG video,render,audio,netdev "$CM_USER"
+  sudo install -d -m755 /usr/local/lib/couchmix-input
+  sudo install -m644 "$CONSOLE"/input/{couchmix_input,virtualpad}.py /usr/local/lib/couchmix-input/
+  sudo install -m644 "$CONSOLE/pi/systemd/couchmix-input.service" /etc/systemd/system/
+  if live; then sudo systemctl daemon-reload; fi
+  sudo systemctl enable couchmix-input.service
+  # Must precede 73-seat-late.rules, which applies the logind uaccess ACL.
+  sudo install -m644 "$CONSOLE/pi/udev/72-couchmix-hide-real-pads.rules" /etc/udev/rules.d/
+  echo 'd /run/couchmix-control 0750 couchmix couchmix -' | sudo tee /etc/tmpfiles.d/couchmix-control.conf >/dev/null
+  udev_reload
+  if live; then check_hardware_gpu; fi
 }
 
 step_pad_touchpads() {
@@ -103,14 +47,14 @@ step_pad_touchpads() {
 step_virtual_pads() {
   say "a game's pads: couchmix-input's clones, in /dev/couchmix-pads"
   # couchmix-input clones each pad a game plays with through uinput, on
-  # every console, so /dev/uinput is the input group's (a game never sees
-  # it: its jail's /dev has no uinput). Each clone's node is made again in
+  # every console. Steam Input also creates remapped controllers through
+  # /dev/uinput; directory games cannot see it. Each clone's node is made again in
   # /dev/couchmix-pads (couchmix-pad-node), which is a game's /dev/input.
-  echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
+  echo 'KERNEL=="uinput", GROUP="couchmix", MODE="0660", OPTIONS+="static_node=uinput"' \
     | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
   echo uinput | sudo tee /etc/modules-load.d/couchmix-uinput.conf > /dev/null
-  # setgid input: a node made in it is the input group's at once (couchmix-pad-node).
-  echo 'd /dev/couchmix-pads 2755 root input -' | sudo tee /etc/tmpfiles.d/couchmix-pads.conf > /dev/null
+  # The setgid directory makes slot nodes accessible to the session at creation.
+  printf '%s\n' 'd /dev/couchmix-pads 2755 root couchmix -' 'd /dev/couchmix-pads/by-kernel 0755 root couchmix -' | sudo tee /etc/tmpfiles.d/couchmix-pads.conf > /dev/null
   sudo install -D -m 755 "$CONSOLE/pi/udev/couchmix-pad-node" /usr/local/libexec/couchmix-pad-node
   sudo install -m 644 "$CONSOLE/pi/udev/71-couchmix-pads.rules" /etc/udev/rules.d/71-couchmix-pads.rules
   udev_reload
@@ -191,6 +135,11 @@ step_lsto() {
     [ "$(stat -c '%U:%G %a' "$lsto" 2>/dev/null)" = "root:$CM_GROUP 750" ] &&
       sudo python3 -c 'import os, struct, sys; sys.exit(os.getxattr(sys.argv[1], "security.capability") != struct.pack("<5I", 0x02000001, 1 << 13, 0, 0, 0))' "$lsto" 2>/dev/null
   }
+  if ! live; then
+    sudo install -Dm750 -g "$CM_GROUP" /opt/couchmix-lsto "$lsto"
+    sudo setcap cap_net_raw=ep "$lsto"
+    return
+  fi
   local tmp
   tmp=$(mktemp)
   if gcc -O2 -Wall -Wextra -o "$tmp" "$CONSOLE/bt/couchmix_lsto.c"; then

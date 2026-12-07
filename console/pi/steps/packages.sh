@@ -1,97 +1,32 @@
-# Packages (see lib.sh). The launcher's own (PySide6, Qt Quick) are in
-# launcher/packages.txt, which its install-pi.sh installs.
-
-# The couchmix-1 runtime (docs/DEVELOPING.md, "What a cart can count on"):
-# the libraries a cart's program may take for granted, at trixie's
-# versions. Anything else a game needs it ships in its lib/.
-PKGS_RUNTIME=(
-  libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0
-  libsdl3-0 libsdl3-image0 libsdl3-ttf0
-  libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers
-  libgl1 libopengl0 libglu1-mesa
-  # libpipewire-0.3-0t64 stays here even though games only receive pulse/native:
-  # libsdl3-0 and libopenal1 link against it at load time before falling back
-  # to PulseAudio.
-  libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0 libxkbcommon0
-  # What GLFW links on Linux (and engines built on it): X11 even on
-  # Wayland, and OpenGL ES 1 beside 2. Listed for themselves: carts
-  # count on them, whatever else pulls them in.
-  libx11-6 libxext6 libxi6 libgles1
-)
-# What the console runs on. The image has these.
+# Declarative package set shared by the rootfs builder and console setup.
 PKGS_CONSOLE=(
-  ca-certificates rsync iproute2
-  labwc wlrctl wlr-randr wlopm grim
-  python3 python3-evdev python3-dbus-fast fonts-dejavu-core
-  pipewire pipewire-pulse wireplumber pipewire-bin
-  bluez
-  bubblewrap python3-seccomp passt libnftables1
-  # addr2line: the supervisor symbolizes a developer cart's crash for couchmix dev.
-  binutils
-  "${PKGS_RUNTIME[@]}"
+  systemd-sysv systemd-timesyncd systemd-zram-generator dbus-user-session libpam-systemd
+  linux-image-amd64 initramfs-tools grub-efi-amd64 grub-efi-amd64-signed shim-signed grub-common
+  grub-efi-amd64-bin efibootmgr cloud-guest-utils gdisk fdisk dosfstools mtools
+  firmware-amd-graphics firmware-misc-nonfree firmware-realtek firmware-mediatek firmware-iwlwifi
+  amd64-microcode
+  ca-certificates sudo polkitd pkexec rsync openssh-server iproute2
+  bluez network-manager wpasupplicant iw rfkill wireless-regdb avahi-daemon avahi-utils libnss-mdns
+  labwc xwayland wlrctl wlr-randr wlopm grim libinput-tools
+  pipewire pipewire-pulse wireplumber pipewire-bin libspa-0.2-bluetooth
+  python3 python3-evdev python3-dbus-fast python3-seccomp fonts-dejavu-core
+  vulkan-tools mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1-mesa-dri
+  libgl1-mesa-dri:i386 libglx-mesa0:i386 libgl1:i386 libvulkan1:i386
+  libpulse0:i386 libasound2-plugins:i386 steam-installer gamescope
+  libsdl2-2.0-0 libsdl3-0 love wpewebkit-driver cog bubblewrap passt libnftables1 xauth x11-utils
+  alsa-utils e2fsprogs libcap2-bin curl unzip
 )
-PKGS_BUILD=(make gcc libc6-dev)
-# The ROCK 5C needs GPT partitioning tools for first-boot rootfs
-# expansion, and base system services omitted from Armbian's minimal image;
-# Mali-G610 CSF firmware comes from armbian-firmware on Armbian or
-# firmware-misc-nonfree on plain Debian trixie.
-PKGS_ARMBIAN_RK3588=(
-  gdisk cloud-guest-utils dosfstools
-  network-manager avahi-daemon libnss-mdns iw sudo polkitd
-)
-
-# Where image mode lists what PKGS_BUILD brought in, for customize.sh.
-BUILD_ONLY_LIST=/var/lib/couchmix-image/build-only.txt
-
-installed_packages() {
-  dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort
-}
 
 step_packages() {
-  say "packages"
-  local board_pkgs=()
-  if [ "$(board_family)" = armbian-rk3588 ]; then
-    board_pkgs=("${PKGS_ARMBIAN_RK3588[@]}")
-    if [ ! -f /lib/firmware/arm/mali/arch10.8/mali_csffw.bin ] \
-        && [ ! -f /usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin ]; then
-      board_pkgs=(firmware-misc-nonfree "${board_pkgs[@]}")
-    fi
-    if grep -rqs 'trixie-backports' /etc/apt/sources.list /etc/apt/sources.list.d/ 2> /dev/null; then
-      local pref=/etc/apt/preferences.d/50-couchmix-mesa-backports.pref
-      local tmp
-      tmp=$(mktemp)
-      cat > "$tmp" <<'PREF'
-# Prefer newer Mesa (panfrost / panvk for Mali-G610) when trixie-backports is configured.
-Package: libegl-mesa0 libgbm1 libgl1-mesa-dri libglapi-mesa libglx-mesa0 mesa-vulkan-drivers mesa-libgallium
-Pin: release n=trixie-backports
-Pin-Priority: 990
-PREF
-      if ! sudo cmp -s "$tmp" "$pref"; then
-        sudo install -D -o root -g root -m 644 "$tmp" "$pref"
-      fi
-      rm -f "$tmp"
-    fi
+  if ! cmp -s "$CONSOLE/pi/couchmix.list" /etc/apt/sources.list; then
+    sudo install -Dm644 "$CONSOLE/pi/couchmix.list" /etc/apt/sources.list.d/couchmix.list
   fi
-  sudo apt-get "${APT_LOCK[@]}" update -qq
-  if live; then
-    sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
-      ${board_pkgs[@]+"${board_pkgs[@]}"} "${PKGS_BUILD[@]}"
-    return
-  fi
-  apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
-    ${board_pkgs[@]+"${board_pkgs[@]}"}
-  # Anything apt would already take away is the base image's business:
-  # kept as it is, so removing the build's packages takes nothing else.
-  local orphans
-  orphans=$(apt-get -s autoremove | awk '$1 == "Remv" { print $2 }')
-  if [ -n "$orphans" ]; then
-    # shellcheck disable=SC2086
-    apt-mark manual $orphans > /dev/null
-  fi
-  local before
-  before=$(installed_packages)
-  apt-get install -y -qq --no-install-recommends "${PKGS_BUILD[@]}"
-  mkdir -p "$(dirname "$BUILD_ONLY_LIST")"
-  comm -13 <(printf '%s\n' "$before") <(installed_packages) > "$BUILD_ONLY_LIST"
-  echo "$(wc -l < "$BUILD_ONLY_LIST") packages for the build only"
+  sudo dpkg --add-architecture i386
+  sudo apt-get update
+  sudo apt-get install --no-install-recommends -y "${PKGS_CONSOLE[@]}"
+  local tmp
+  tmp=$(mktemp -d)
+  "$CONSOLE/pi/godot.sh" "$HOME/.cache/couchmix" "$tmp/godot4"
+  sudo install -m755 "$tmp/godot4" /usr/local/bin/godot4
+  rm -rf "$tmp"
 }

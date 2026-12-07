@@ -11,30 +11,9 @@ system/root/install.sh, and run only as couchmix-wifi-country@<XX|world>
 unit and nothing more (50-couchmix-wifi-country.rules), so couchmix-system
 (wificountry.py) sets the country with no password and no sudo.
 
-XX does what raspi-config's do_wifi_country (raspi-config 20260730, on
-trixie) does on a running Pi with NetworkManager, no more:
-  - cfg80211.ieee80211_regdom=XX on the boot partition's cmdline.txt,
-    replacing any there, so the kernel has it from the next boot;
-  - iw reg set XX, for this boot;
-  - Wi-Fi unblocked: nmcli radio wifi on (raspi-config's way with
-    NetworkManager running), and rfkill unblock wifi too (its way
-    without), which is harmless when NetworkManager has done it;
-  - every /var/lib/systemd/rfkill/*:wlan set to 0, so systemd-rfkill
-    unblocks it at boot (raspberrypi-sys-mods' rfkill default_state=0
-    blocks every radio until it's told otherwise).
-It leaves out what doesn't apply to a Couchmix console: /etc/default/crda
-(not in trixie) and wpa_cli (only with dhcpcd, not NetworkManager).
-XX must be a country both tzdata's iso3166.tab (raspi-config's check) and
-the regulatory database know.
-
-world is for a console with no country yet: it refuses one with a
-country on its cmdline.txt, or in the kernel's global domain (an Imager
-setting, a netplan regulatory-domain, an earlier XX), and otherwise sets
-the world domain (00, the most restrictive, the kernel's own while none
-is set) and unblocks Wi-Fi, so the access points' beacons can be heard.
-It sets no country and leaves cmdline.txt and the saved rfkill states
-alone (systemd-rfkill may remember the unblock itself, which is fine in
-the world domain).
+XX writes a persistent cfg80211 module option, sets the running kernel regulatory
+domain, and unblocks the wireless radio. The world setting applies to the current
+boot only and is refused when a country is already configured.
 
 Prints what it did as one JSON line (the journal keeps it). Exits 0, 1
 when a step failed (the rest are still done), 2 for an argument it
@@ -50,15 +29,13 @@ import sys
 
 ISO3166 = "/usr/share/zoneinfo/iso3166.tab"
 REGDB = "/lib/firmware/regulatory.db"
-CMDLINE = "/boot/firmware/cmdline.txt"
-ARMBIAN_ENV = "/boot/armbianEnv.txt"
+MODULE_CONFIG = "/etc/modprobe.d/couchmix-country.conf"
 RFKILL_STATE = "/var/lib/systemd/rfkill"
 NM_STATE = "/var/lib/NetworkManager/NetworkManager.state"
 IW = "/usr/sbin/iw"
 RFKILL = "/usr/sbin/rfkill"
 NMCLI = "/usr/bin/nmcli"
 SYSTEMCTL = "/usr/bin/systemctl"
-REGDOM = re.compile(r"\s*cfg80211\.ieee80211_regdom=\S*")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 
 did, failed = [], []
@@ -103,30 +80,13 @@ def known(code):
     return False
 
 
-def last_regdom(text):
-    m = re.findall(r"(?:^|\s)cfg80211\.ieee80211_regdom=(\S*)", text)
-    return m[-1] if m and m[-1] and m[-1] != "00" else None
-
-
 def boot_country():
-    """(where, code) from the active boot config, or (None, None)."""
-    if os.path.exists(CMDLINE):
-        try:
-            with open(CMDLINE, encoding="utf-8") as f:
-                return "cmdline.txt", last_regdom(f.read())
-        except OSError:
-            return "cmdline.txt", None
-    if os.path.exists(ARMBIAN_ENV):
-        try:
-            with open(ARMBIAN_ENV, encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            return "armbianEnv.txt", None
-        code = None
-        for m in re.finditer(r"(?m)^\s*extraargs=(.*)$", text):
-            code = last_regdom(m.group(1))
-        return "armbianEnv.txt", code
-    return None, None
+    try:
+        with open(MODULE_CONFIG, encoding="utf-8") as config:
+            match = re.search(r"(?m)^options cfg80211 ieee80211_regdom=([A-Z]{2})$", config.read())
+        return MODULE_CONFIG, match[1] if match else None
+    except FileNotFoundError:
+        return None, None
 
 
 def kernel_country():
@@ -167,59 +127,6 @@ def write_atomic(path, label, text):
             pass
 
 
-def update_armbian_env(text, code):
-    lines = text.split("\n")
-    found = False
-    for i, line in enumerate(lines):
-        m = re.match(r"^(\s*extraargs=)(.*)$", line)
-        if m:
-            found = True
-            cleaned = REGDOM.sub("", m.group(2)).strip()
-            arg = f"{cleaned} cfg80211.ieee80211_regdom={code}" if cleaned else f"cfg80211.ieee80211_regdom={code}"
-            lines[i] = m.group(1) + arg
-    if found:
-        return "\n".join(lines)
-    entry = f"extraargs=cfg80211.ieee80211_regdom={code}"
-    if not text:
-        return entry + "\n"
-    if text.endswith("\n"):
-        return text + entry + "\n"
-    return text + "\n" + entry
-
-
-def write_cmdline(code):
-    """Persist cfg80211.ieee80211_regdom=XX in /boot/firmware/cmdline.txt (Pi
-    OS) or /boot/armbianEnv.txt (Armbian / ROCK 5C),
-    written beside the file and renamed over it."""
-    if not os.path.exists(CMDLINE) and os.path.exists(ARMBIAN_ENV):
-        try:
-            with open(ARMBIAN_ENV, encoding="utf-8") as f:
-                text = f.read()
-        except OSError as e:
-            failed.append(f"armbianEnv.txt: {e}")
-            return
-        new = update_armbian_env(text, code)
-        if new == text:
-            did.append("armbianEnv.txt: as it was")
-            return
-        write_atomic(ARMBIAN_ENV, "armbianEnv.txt", new)
-        return
-    try:
-        with open(CMDLINE, encoding="utf-8") as f:
-            text = f.read()
-    except OSError as e:
-        failed.append(f"cmdline: {e}")
-        return
-    lines = text.split("\n")
-    cleaned = REGDOM.sub("", lines[0]).rstrip()
-    lines[0] = f"{cleaned} cfg80211.ieee80211_regdom={code}" if cleaned else f"cfg80211.ieee80211_regdom={code}"
-    new = "\n".join(lines)
-    if new == text:
-        did.append("cmdline: as it was")
-        return
-    write_atomic(CMDLINE, "cmdline", new)
-
-
 def unblock():
     step("rfkill unblock wifi", [RFKILL, "unblock", "wifi"])
     rc, _ = run([SYSTEMCTL, "-q", "is-active", "NetworkManager"])
@@ -252,14 +159,14 @@ def main(argv):
     arg = argv[1] if len(argv) == 2 else ""
     if arg == "world":
         boot_where, boot_code = boot_country()
-        for where, code in ((boot_where or "cmdline.txt", boot_code), ("the kernel", kernel_country())):
+        for where, code in ((boot_where or "module configuration", boot_code), ("the kernel", kernel_country())):
             if code and code != "00":
                 print(json.dumps({"ok": False, "arg": arg, "refused": f"a country is set already: {code} ({where})"}))
                 return 3
         step("iw reg set 00", [IW, "reg", "set", "00"])
         unblock()
     elif re.fullmatch(r"[A-Z]{2}", arg) and known(arg):
-        write_cmdline(arg)
+        write_atomic(MODULE_CONFIG, "cfg80211 module option", f"options cfg80211 ieee80211_regdom={arg}\n")
         step(f"iw reg set {arg}", [IW, "reg", "set", arg])
         unblock()
         keep_unblocked()

@@ -14,23 +14,12 @@ Documentation=file:///usr/local/libexec/couchmix-devmode
 # goes on; couchmix-dev.secret, the card's pairing secret; and
 # couchmix-wifi.json, a Wi-Fi network. Each is renamed .used (or .bad), or
 # overwritten and removed, so it runs once.
-ConditionPathExists=|/boot/firmware/couchmix-dev.pub
-ConditionPathExists=|/boot/couchmix-card/couchmix-dev.pub
-ConditionPathExists=|/boot/firmware/couchmix-system-dev
-ConditionPathExists=|/boot/couchmix-card/couchmix-system-dev
-ConditionPathExists=|/boot/firmware/couchmix-dev.secret
-ConditionPathExists=|/boot/couchmix-card/couchmix-dev.secret
-ConditionPathExists=|/boot/firmware/couchmix-wifi.json
-ConditionPathExists=|/boot/couchmix-card/couchmix-wifi.json
+ConditionPathExists=|/boot/efi/couchmix-dev.pub
+ConditionPathExists=|/boot/efi/couchmix-system-dev
+ConditionPathExists=|/boot/efi/couchmix-dev.secret
+ConditionPathExists=|/boot/efi/couchmix-wifi.json
 ConditionPathExists=|!/var/lib/couchmix-devmode/state.json
-# Wait for local filesystems (/boot/firmware, /var; the ROCK 5C
-# image's /boot/couchmix-card, nofail, puts itself before this in its fstab
-# line, image/customize.sh) and the SSH host keys sshd will serve:
-# Raspberry Pi OS makes them on a card's first boot
-# (regenerate_ssh_host_keys, which deletes any there first), and
-# couchmix-firstboot where it doesn't. Before NetworkManager, which reads
-# the card's Wi-Fi network as it starts.
-After=local-fs.target regenerate_ssh_host_keys.service couchmix-firstboot.service
+After=local-fs.target couchmix-firstboot.service
 Before=NetworkManager.service ssh.service
 
 [Service]

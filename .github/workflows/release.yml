@@ -25,6 +25,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  image:
+    uses: ./.github/workflows/images.yml
+
   assemble:
     runs-on: ubuntu-24.04
     env:
@@ -36,6 +39,10 @@ jobs:
           python-version: '3.13'
       - name: Package the CLI and installers
         run: python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY"
+      - name: Smoke-test the CLI bundle
+        run: |
+          python3 dist/couchmix.pyz new /tmp/star-haul
+          python3 dist/couchmix.pyz -C /tmp/star-haul check
       - uses: actions/upload-artifact@v4
         with:
           name: development-kit
@@ -64,8 +71,6 @@ jobs:
             dev/kit_source.py
             dev/tests/install-smoke.py
             dev/tests/windows-standard-user.ps1
-            console/carts/out/hello_sdl3.cmx
-            console/carts/out/hello_sdl3.cmx.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -81,13 +86,13 @@ jobs:
         run: |
           COUCHMIX_ARTIFACT_DIR="$PWD/dist" sh dist/install.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Install the CLI and verify pairing and auditing as a standard Windows user
+      - name: Install the CLI and verify pairing and game validation as a standard Windows user
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./harness/dev/tests/windows-standard-user.ps1 -Kit dist -Arch ${{ matrix.arch }} -Output .
-      - name: Verify the installed CLI and static cart auditing
+      - name: Verify the installed CLI and template validation
         if: runner.os != 'Windows'
-        run: python harness/dev/tests/install-smoke.py --kit dist --arch ${{ matrix.arch }} --receipt install-smoke.json --cart harness/console/carts/out/hello_sdl3.cmx
+        run: python harness/dev/tests/install-smoke.py --kit dist --arch ${{ matrix.arch }} --receipt install-smoke.json
       - uses: actions/upload-artifact@v4
         with:
           name: install-smoke-${{ matrix.os }}
@@ -103,8 +108,8 @@ jobs:
       actions: read
 
   publish:
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher' && needs.windows-embedded.result == 'success' && needs.install-smoke.result == 'success' }}
-    needs: [install-smoke, windows-embedded]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher' && needs.windows-embedded.result == 'success' && needs.install-smoke.result == 'success' && needs.image.result == 'success' }}
+    needs: [image, install-smoke, windows-embedded]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

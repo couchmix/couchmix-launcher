@@ -44,14 +44,14 @@ candidate() {
     printf '%s\n' "${COMPREPLY[@]}"
 }
 candidate --console = 010203040506 ru
-candidate check --boa
-candidate check --board = 2
+candidate new --temp
+candidate new --template = go
 candidate use Play
 candidate use 'Player\'\''s\ L'
 candidate -C dem
 """)
         self.assertEqual([s.rstrip() for s in matches],
-                         ["run", "--board", "2GB", r"Player\'s\ Living\ Room",
+                         ["run", "--template", "godot", r"Player\'s\ Living\ Room",
                           r"Player\'s\ Living\ Room", r"demo\ project/"])
 
     @unittest.skipUnless(shutil.which("zsh"), "requires zsh")
@@ -69,7 +69,7 @@ zpty -r z _ '*__READY__> *'
 for input in \
     $'couchmix-dev ch\t\n' \
     $'couchmix-dev --console 010203040506 ch\t\n' \
-    $'couchmix-dev check --board 2\t\n' \
+    $'couchmix-dev new --template go\t\n' \
     $'couchmix-dev --console=010\t\n' \
     $'couchmix-dev use Play\t\n'
 do
@@ -85,7 +85,7 @@ zpty -d z
         self.assertEqual(lines, [
             "couchmix-dev check",
             "couchmix-dev --console 010203040506 check",
-            "couchmix-dev check --board 2GB",
+            "couchmix-dev new --template godot",
             "couchmix-dev --console=010203040506",
             r"couchmix-dev use Player\'s\ Living\ Room",
         ])

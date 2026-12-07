@@ -29,8 +29,6 @@ jobs:
             dev/kit_source.py
             dev/tests/install-smoke.py
             dev/tests/windows-embedded.ps1
-            console/carts/out/hello_sdl3.cmx
-            console/carts/out/hello_sdl3.cmx.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/download-artifact@v4

@@ -13,28 +13,18 @@ DEV = Path(__file__).resolve().parent
 
 def build(output, version="development", repository=DEFAULT_REPOSITORY):
     repository = repository_name(repository)
-    files = {"__main__.py": DEV / "couchmix-dev",
-             "couchmix_qr.py": DEV.parent / "launcher/couchmix_launcher/qr.py"}
-    for package, modules in (("runner", ("__init__.py", "manifest.py", "pack.py", "cart_prefix.py",
-                                        "hardware.py", "graphics_probe.py")),
-                             ("library", ("__init__.py", "catalog.py", "dev_publisher.py", "urls.py", "validate.py"))):
-        for name in modules:
-            files[f"{package}/{name}"] = DEV.parent / "console" / package / name
-    for name in ("guest_agent.py", "cli_common.py", "distribution.py", "terminal_ui.py", "lan_serve.py",
-                 "watcher.py", "build_tasks.py", "project_files.py"):
+    files = {"__main__.py": DEV / "couchmix-dev"}
+    for name in ("__init__.py", "manifest.py"):
+        files[f"runner/{name}"] = DEV.parent / "console/runner" / name
+    for name in ("guest_agent.py", "cli_common.py", "terminal_ui.py", "watcher.py", "project_files.py"):
         files[name] = DEV / name
-    for source in (DEV / "kit").iterdir():
-        if source.suffix == ".py":
-            files["kit/" + source.name] = source
-    # couchmix new's starter project, with its prebuilt cart (not what
-    # build.py --desktop left in build/ or build leftovers).
-    for source in (DEV / "kit/starter").rglob("*"):
-        if (source.is_file() and not source.is_symlink()
-                and "__pycache__" not in source.parts
-                and source.name not in (".DS_Store", ".game.new")
-                and not source.name.endswith(".pyc")
-                and source.relative_to(DEV / "kit/starter").parts[0] != "build"):
-            files["kit/" + source.relative_to(DEV / "kit").as_posix()] = source
+    for source in (DEV / "kit").glob("*.py"):
+        files["kit/" + source.name] = source
+    for directory, prefix in ((DEV.parent / "console/starter-game", "kit/starter"),
+                              (DEV / "kit/templates", "kit/templates")):
+        for source in directory.rglob("*"):
+            if source.is_file() and "__pycache__" not in source.parts:
+                files[f"{prefix}/{source.relative_to(directory).as_posix()}"] = source
 
     contents = {name: path.read_bytes() for name, path in files.items()}
     contents["kit/version.txt"] = version.encode("ascii")

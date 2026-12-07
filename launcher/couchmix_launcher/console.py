@@ -1,84 +1,4 @@
-"""The launcher's logic, without Qt: what's on screen, what each press does,
-and what goes to the supervisor, couchmix-input and couchmix-bt.
-
-Console handles device state, games and shared controls. LauncherMenus in
-navigation.py adds the Home shelves, header navigation and Search. The Qt
-backend feeds that class socket messages and button presses, then publishes
-its views to QML. Tests can drive the same logic with fake sockets.
-
-Sockets are any objects with send(**msg) -> bool and an `up` attribute.
-timer(seconds, fn) runs fn later; every timer callback checks it still
-applies, so nothing ever needs cancelling.
-
-Screens (while no game is in front, or one is suspended): home, all
-(All games), game (Game info), add, pairing, settings.
-A game with add-ons has an Add-ons button on Game info: a list of them,
-over the page (the picker), and A on one opens its own Game info, which B
-leaves for the list again. An add-on is never a tile, unless it couldn't
-find its game.
-Home starts with Continue Playing: the suspended game first, then the library's games,
-recently played first, and dev carts, up to HOME_MAX, followed by Library.
-Up focuses Home in the header. Right moves through Library, Search, the
-profile avatar and Settings. A on a game plays it (or resumes it, or downloads it,
-or opens Game info when it can't be played); Options (Start on the pad:
-+, Menu, Options) opens a menu beside it. Over the screens: that menu, a
-confirm dialog (Delete, Clear save data, or whether to close the suspended game to
-play another), a BlueZ prompt, or the power menu (the Pi's power button).
-Every dialog has two buttons, the action at the left and Cancel at the
-right, and a focus: left and right move it, A presses the focused one, B
-cancels.
-
-Home during a game suspends it (the supervisor pauses it) and shows home,
-the game's tile first and focused; A on it, or Home again, resumes, and
-its Options menu has Close game. look() says what the window shows:
-"content" (the screens), "launching" (a game that's slow to start: its
-name and a moving bar) or "clear" (nothing, while a game starts or is in
-front).
-
-Pads pair on the pairing screen and nowhere else, as on a
-Switch: while it's up couchmix-bt pairs every pad put in pairing mode, and
-each shows up with its player number. It stays until the player closes it
-(B, or Done). It opens by itself when no controller has been connected for
-NO_PAD_GRACE_S: at start, when the last pad sleeps or is forgotten, and
-over a game whose last pad dropped (the supervisor has paused it; closing
-the screen goes back to home, with the game suspended). Mid-game a pad
-silent for about 5 s counts as gone, without waiting for the kernel to drop
-it.
-
-Settings > Controllers > Change player order is a screen of its own
-(order): A on each pad in turn numbers them, and couchmix-input takes the
-order (set_slots), which reaches games through the supervisor's sticky
-slots from their next start. A on a connected pad's row there offers Test
-(padtest): its buttons, sticks and triggers live, from
-couchmix-input's test_pad stream. Every press is only shown; holding B for
-2 s leaves, and the triggers drive its motors.
-
-With nobody pressing anything over the screens, the screen dims, then goes
-off (sleep, check_sleep). The press that wakes it does
-nothing else. B on the starting screen cancels a slow launch.
-
-Profiles: the supervisor keeps them and the active one, and
-saves, playtime and the library's recent order are the active profile's.
-The top bar's avatar is the active profile's; A on it opens the profile
-pane (pmenu) to edit the active player or change
-profiles. Adding a player opens the name and avatar form (profile). Choosing another profile with a game suspended
-asks to close it first. With two or more profiles, Who's playing (whos)
-comes up at boot and when the screen wakes from off. With one profile it
-never does, and nothing else asks anything.
-
-Wi-Fi and the first-time setup are netsetup.py's, mixed in:
-Settings > Network, the password keyboard (wifipass), the join screen
-(wifijoin), and the setup's own steps (setupwifi, setuptv) around the
-pairing screen and the profile form.
-
-Developer mode is devmode.py's, mixed in too: Settings >
-About's Developer mode row opens its screen (devmode), About's Name,
-Address and Console ID say how a computer finds the console, and a
-computer asking to pair puts its prompt over every screen (the dialog
-kind "devpair"). And
-the time zone is timezone.py's: Settings > Time zone and
-its region and city pickers.
-"""
+"""Controller-driven launcher state shared by the Qt views and socket clients."""
 
 import json
 import math
@@ -87,8 +7,11 @@ import pathlib
 import stat
 import tempfile
 import time
+from itertools import chain
 
-from . import catalogs, linkdrop
+from .installation import InstallationScreens
+from .steam_ui import (SteamScreens, TRANSFERRING, controller_ready, progress, requires_mouse_keyboard,
+                      steam_id, steam_management_actions, store_qr, transfer_label)
 from . import covers
 from . import library_ui as lib
 from . import devmode
@@ -101,9 +24,7 @@ from .theme import room_theme
 GAME_FRONT = ("launching", "running")
 SCREENS = ("content",)  # the looks with something to choose on them
 STATE_WAIT_S = 1.5  # show the library without a supervisor after this
-# A launch shows the starting screen once it has taken LAUNCH_SHOW_S: most
-# carts are in front sooner (0.5-0.9 s on the Pi), a slow one takes 9 s.
-# And from LAUNCH_SLOW_S, a line that some games take a while.
+# Avoid flashing the launch screen for fast-starting games.
 LAUNCH_SHOW_S = 1.0
 LAUNCH_SLOW_S = 5.0
 # No controller connected for this long opens the pairing screen: long
@@ -118,7 +39,7 @@ SILENT_GONE_S = 4.5
 PAIR_RSSI_MIN = -85  # the pairing screen's cutoff: a pad across the street, not across the room
 PAIR_RETRY_S = 5.0  # a session couchmix-bt refused or ended is asked for again this often
 POWER_PAUSE_S = 3.0  # the power button over a game: the pause it asks for has this long to come
-# The Pi's power button reaches the launcher twice: from its evdev node
+# The power button reaches the launcher twice: from its evdev node
 # (power.py) and, 4-7 ms later, from labwc as a key (libinput takes the
 # button for a keyboard). A press by the other way this soon after, with no
 # other press between, is the same press.
@@ -148,14 +69,12 @@ REASONS = {
     "tasks_max": "tried to run more threads than this console allows",
     "crashed": "crashed",
     "quit_timeout": "did not quit in time and was stopped",
-    "malformed": "is not a valid cartridge",
-    "cart_too_large": "is too large",
     "repeated_failures": "keeps failing, so it was blocked",
-    "format_unsupported": "is in a cartridge format this console doesn't play",
+    "format_unsupported": "uses an unsupported game format",
     "runtime_unsupported": "was built for a different version of this console's software",
     "hardware_graphics": "can't run on this console's graphics hardware",
     "hardware_memory": "needs more memory than this console has for games",
-    "bad_exec": "couldn't be started: its cartridge doesn't say how",
+    "bad_exec": "couldn't be started: its launch target is invalid",
     "bad_env": "asks for settings this console doesn't allow",
     "bad_elf": "isn't built for this console",
     "static_binary": "is built in a way this console doesn't run",
@@ -166,14 +85,13 @@ REASONS = {
     "missing_library": "needs software this console doesn't have",
     "jail_failed": "couldn't be started: the console couldn't set up its sandbox",
     "not_installed": "isn't installed",
-    "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
-    "bad_id": "couldn't be started: its cartridge has no valid id",
+    "bad_id": "couldn't be started: its library ID is invalid",
     "bad_addon": "is an add-on, so it's played from inside its game",
 }
 # How a game ended that needs no toast: the player chose it.
-QUIET_ENDS = ("quit", "exited", "cancelled")
+QUIET_ENDS = ("quit", "exited", "cancelled", "background")
 
 PAIR_TITLE = "Connect a controller"
 PAIR_LINE = "Press a button on a paired controller, or hold the pairing button on a new one."
@@ -201,7 +119,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
             ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
-            ("power", "Power")]
+            ("steam", "Steam"), ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
 PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
@@ -211,7 +129,7 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # taken back: then on Cancel, and A takes a move left first (Restart and
 # Shut down too). Forget is one: the pad has to be paired again.
 DESTRUCTIVE = ("remove", "clear_save", "clear_data", "forget", "delete_profile", "forget_net", "discard_download",
-               "devmode_off", "unfollow_catalog")
+               "devmode_off", "install", "steam_sign_out", "steam_install")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
@@ -268,11 +186,6 @@ def battery_text(b):
     return safe(b, 20) if isinstance(b, str) else ""
 
 
-def pretty_cart(name):
-    stem = name[:-4] if name.endswith(".cmx") else name
-    return " ".join(w.capitalize() for w in stem.replace("-", "_").split("_") if w) or name
-
-
 # What comes off the sockets is checked here, where it comes in, so the rest
 # can trust its types: a list that's a number, an id that's a dict or a NaN
 # would otherwise raise in a view, and every refresh after it would too.
@@ -299,21 +212,8 @@ def dicts(v):
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
-def clean_download(d, gid):
-    """A download event, or a record's download, with every field the views
-    read of the type they expect."""
-    err = d.get("error")
-    return {**d, "id": gid, "state": string(d.get("state")), "got": number(d.get("got")),
-            "total": number(d.get("total")), "rate": number(d.get("rate")),
-            "checked": number(d.get("checked")), "to_check": number(d.get("to_check")),
-            "updating": bool(d.get("updating")),
-            "error": err if isinstance(err, dict) else None}
-
-
 def cover_view(key, path=None):
-    """The cart's own cover art, path (an absolute path the supervisor
-    gave: a library game's cover_file, a dev cart's entry in the list's
-    covers), while it's a file; else the procedural cover for key."""
+    """Use the installed cover art when present, or generate a cover from the ID."""
     path = string(path)
     if path and os.path.isabs(path) and os.path.isfile(path):
         return {"image": pathlib.Path(path).as_uri(), "title": "#ffffff", "bg": "#161820"}
@@ -360,15 +260,12 @@ def focus_of(focus):
     """A kept focus as a tile's key, or None: a focus on a tile that's gone
     (Controllers, Settings) is dropped."""
     ok = (isinstance(focus, list) and 1 <= len(focus) <= 2 and all(isinstance(k, str) for k in focus)
-          and focus[0] in ("game", "cart", "all"))
+          and ((focus[0] == "game" and len(focus) == 2) or focus == ["all"]))
     return tuple(focus) if ok else None
 
 
 def read_place(path):
-    """What launcher-state.json keeps: home's place and the room background,
-    {"focus": (...) or None, "index": n, "background": a room choice,
-    "profile": the profile that place is, "places": {profile: {"focus",
-    "index"}} for the others}, or None."""
+    """Read per-profile Home positions and console-wide launcher preferences."""
     try:
         with open(path) as f:
             p = json.load(f)
@@ -380,6 +277,7 @@ def read_place(path):
     places = p.get("places") if isinstance(p.get("places"), dict) else {}
     return {"focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
             "background": background if background in ROOM_BACKGROUNDS else "auto",
+            "show_mouse_keyboard_games": p.get("show_mouse_keyboard_games") is True,
             "profile": string(p.get("profile")),
             "places": {k: {"focus": focus_of(v.get("focus")), "index": slot_of(v.get("index")) or 0}
                        for k, v in places.items() if string(k) and isinstance(v, dict)}}
@@ -399,6 +297,7 @@ def write_place(path, place):
         with open(tmp, "w") as f:
             json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
                        "background": place.get("background", "auto"),
+                       "show_mouse_keyboard_games": place.get("show_mouse_keyboard_games") is True,
                        "profile": place.get("profile"),
                        "places": places}, f)
         os.replace(tmp, path)
@@ -461,8 +360,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, linkdrop.LinkDropScreen,
-              catalogs.CatalogScreen):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, InstallationScreens, SteamScreens):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -473,19 +371,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.timer = timer
         self.clock = clock
         self.started = clock()
-        self.init_linkdrop()
-        self.init_catalogs()
+        self.init_installation()
+        self.init_steam()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
-        self.cart = None
-        self.game = None  # the library game in front, if any
-        self.carts = []
-        self.cart_covers = {}  # dev cart -> its cover art's path (the list's covers)
+        self.game = None
         self.has_library = None  # None until the library first answers
+        self.library_inflight = self.library_dirty = False
+        self.library_parts = None
+        self.library_chunk_index = 0
+        self.library_cover_updates = {}
         self.games = []  # records, recently played first
-        self.downloads = {}  # id -> the latest download event
         self.storage = None
+        self.storage_inflight = self.storage_dirty = False
         self.blocked = set()  # games refused for repeated failures
         # command -> [id, ...] in the order sent, for replies that don't name
         # the game: the supervisor answers one connection's commands in order.
@@ -494,7 +393,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.launch_cmd = None
         self.launch_waiting = False  # sent; until the state changes or it fails
         # What's starting, from the press until its first frame (or until
-        # it doesn't start): {"game", "cart"}, and since when.
+        # it doesn't start): {"game"}, and since when.
         self.starting = None
         self.starting_since = None
         # The supervisor holds the game's window below ours from its first
@@ -502,7 +401,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # begins, and True once it agreed.
         self.raise_held = False
         self.resume_pending = False  # Resume chosen: clear until the game is in front
-        self.switch = None  # ("game", id) or ("cart", name) to play once the suspended game has quit
+        self.switch = None  # ("game", id) to play once the suspended game has quit
         self.closing = False  # Close game sent: the suspended game is on its way out
         # couchmix-input.
         self.pads = []
@@ -554,16 +453,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.opts = None  # the Options menu: {"key", "on": "home"|"all", "idx"}
         self.page = None  # Game info's game
         self.page_rec = None
-        self.page_sel = None  # the focused action, stable when its label changes
+        self.page_sel = None  # action ID, so changing a label preserves focus
         self.page_idx = 0
         self.page_from = "home"  # where B on Game info goes
-        # An add-on's page opened from its game's list: (the game's id, its
-        # record), where B goes back to.
-        self.page_up = None
-        # Add-ons met in the game replies and download events, which the
-        # library doesn't list: {id: {"name", "parent"}}.
-        self.addons_seen = {}
         self.background = "auto"
+        self.show_mouse_keyboard_games = False
         self.local_hour = time.localtime().tm_hour
         self.confirm = None  # {"cmd", "id", "name"} while asking
         # The dialog on screen (dialog_key) and its focused button, "yes"
@@ -578,15 +472,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # pad's Test and Forget, with its "address" and "key"). Over Game
         # info, kind "addons": the game's add-ons.
         self.picker = None
-        self.kb = None  # the on-screen keyboard, on the add screen
-        self.add_draft = None  # what was typed when B left the keyboard
-        self.catalog_draft = None
-        self.typing_catalog = False
-        self.add_restored = False
-        self.add_error = None
-        self.add_pending = None  # when "add" was sent
-        self.add_url = None
-        self.add_opened = None
         # Toasts: one on screen at a time, the rest wait their turn.
         self.toast = None
         self.toast_queue = []
@@ -623,8 +508,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.power_wait_until = None
         self.power_last = None  # (when, via) of the last power press, for its echo
         self.low_storage = False  # said, until there's room again
-        # Home's place and the room background, kept in launcher-state.json
-        # across restarts.
+        # Home's place and console-wide preferences, kept in launcher-state.json.
         self.place_path = place_path
         self.place_saved = None
         self.place_due = False
@@ -695,8 +579,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.picker = None
         if self.screen == "devmode" and name != "devmode":
             self.devmode_left()
-        if self.screen == "add" and name != "add":
-            self.stop_link_drop_server()
         if name != self.screen:
             if self.screen == "wifipass":
                 self.clear_wifipass_peek()
@@ -717,14 +599,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # us and never raised.
             return "content"
         starting = "launching" if self.starting_shown() else "clear"
-        if self.state == "launching":
+        if self.state == "launching" or self.launch_cmd or self.launch_waiting:
             return starting
         if self.state == "paused":
             # Home, with the game suspended (and while a switch closes it,
             # until the launch).
             return "clear" if self.resume_pending else "content"
-        if self.launch_cmd or self.launch_waiting:
-            return starting
         return "content"
 
     def starting_shown(self):
@@ -737,9 +617,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
         Without the hold (not answered yet, or refused), the supervisor
         raises the game with its first frame: then the screen goes at
-        "loaded", the runner having loaded the cart, for a head start on
+        "loaded", the runner having loaded the game, for a head start on
         that frame. It's a race, and on the Pi it was lost often."""
         s = self.starting
+        if s and steam_id(s.get("game")):
+            # The lowered client is still mapped. Keep the launch screen opaque
+            # until the supervisor confirms that the game has a frame.
+            return True
         return (s is not None and (self.raise_held or not s.get("loaded"))
                 and self.clock() - self.starting_since >= LAUNCH_SHOW_S)
 
@@ -748,12 +632,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return self.state in ("idle", "paused")
 
     def paused_key(self):
-        """The suspended game's tile key, ("game", id) or ("cart", name)."""
-        if self.state != "paused":
-            return None
-        if string(self.game):
-            return ("game", self.game)
-        return ("cart", self.cart) if string(self.cart) else None
+        return ("game", self.game) if self.state == "paused" and self.game else None
 
     def quitting(self):
         """The suspended game is closing (Close game, or Yes to closing it
@@ -772,47 +651,26 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.check_setup()
 
     def game_rec(self, gid):
+        if not isinstance(gid, str):
+            return None
         if self.page_rec and self.page_rec.get("id") == gid:
             return self.page_rec
-        return next((g for g in self.games if g.get("id") == gid), None)
+        return self.library_record(gid)
+
+    def library_record(self, gid):
+        owned = next((g for g in self.games if g["id"] == gid), None)
+        return owned or self.steam_history.get(gid) or self.steam_free.get(gid)
 
     def name_of(self, gid):
-        rec = self.game_rec(gid)
-        if rec:
-            return lib.display_name(rec)
-        seen = self.addons_seen.get(gid) or {}
-        return safe(seen["name"], 120) if string(seen.get("name")) else "The game"
+        return lib.display_name(self.game_rec(gid) or {})
 
-    def see_addons(self, rec):
-        """Remember the add-ons a game reply names, or is."""
-        gid = string(rec.get("id"))
-        if gid and lib.is_addon(rec):
-            seen = self.addons_seen.setdefault(gid, {})
-            seen.update({k: rec[k] for k in ("name", "parent") if string(rec.get(k))})
-        for a in lib.addons_of(rec):
-            seen = self.addons_seen.setdefault(a["id"], {})
-            seen["parent"] = gid
-            if string(a.get("name")):
-                seen["name"] = a["name"]
 
     def known(self, gid):
-        """Whether gid is a game in the library list, or an add-on a game's
-        page named: one whose name can be said."""
-        if not string(gid):
-            return False
-        return bool(self.game_rec(gid) or string((self.addons_seen.get(gid) or {}).get("name")))
+        return bool(self.game_rec(gid))
 
-    def other_game(self, gid):
-        """The name of the game (or add-on) that's in the way (the one
-        downloading)."""
-        return self.name_of(gid) if self.known(gid) else "Another game"
 
     def title_of(self, msg):
-        gid = msg.get("game") or msg.get("id")
-        if self.known(gid):
-            return self.name_of(gid)
-        cart = string(msg.get("cart"))
-        return pretty_cart(cart) if cart else "The game"
+        return self.name_of(msg.get("game") or msg.get("id")) if self.known(msg.get("game") or msg.get("id")) else "The game"
 
     def numbered(self):
         """The pads that have a player number, by number."""
@@ -826,6 +684,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.power_last = None  # a power press after this is a press of its own, not an echo
         if self.powering:
             return  # restarting or shutting down: nothing to choose now
+        if (self.steam_handoff or self.steam_pending) and self.steam_handoff != "launch_prompt":
+            if action == "home" or (not self.steam_handoff and action == "back"):
+                self.steam_send("steam_link_cancel")
+            elif not self.steam_handoff and self.screen == "setupsteam" and action == "confirm":
+                self.steam_send("steam_link_cancel")
+            return
         if action == "back" and self.look() == "launching":
             return self.cancel_launch(source)
         if self.cancelling:
@@ -872,7 +736,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "settings":
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
-                   "add": self.press_add, "all": self.press_all, "catalog": self.press_catalog,
+                   "install": self.press_install, "setupsteam": self.press_setupsteam, "all": self.press_all,
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
@@ -943,7 +807,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             what = self.power_ask
             if yes:
                 self.power_ask = None
-                self.log("power_press", action=what, state=self.state, game=self.game or self.cart)
+                self.log("power_press", action=what, state=self.state, game=self.game)
                 if self.send_system("power", action=what):
                     self.start_powering(what)
             else:
@@ -968,6 +832,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         if cmd in ("switch", "profile_switch"):
             return self.start_switch()
+        if cmd == "install":
+            self.confirm = None
+            return self.start_install(c)
+        if cmd.startswith("steam_"):
+            self.confirm = None
+            return self.answer_steam_dialog(c)
         if cmd == "forget_net":
             return self.forget_net_answered(c)
         if cmd == "devmode_off":
@@ -1026,6 +896,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     # is moot and must not reappear stale when it ends.
                     self.confirm = None
                     self.opts = None
+                elif (self.steam_handoff or self.steam_pending) and not msg.get("sent"):
+                    self.steam_send("steam_link_cancel")
                 elif not msg.get("sent") and self.state == "idle":
                     self.go_home(f"pad{slot}")
             elif action:
@@ -1116,40 +988,39 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return f"{name} (player {slot + 1})" if slot_of(slot) is not None else name
 
     # ── home: the row ──
-    def game_items(self):
-        """[(key, record or None)]: the library's games, recently played
-        first, then dev carts (their file names)."""
-        items = []
-        if self.has_library:
-            items += [(("game", g["id"]), g) for g in self.games]
-        items += [(("cart", c), None) for c in self.carts]
-        paused = self.paused_key()
-        if paused:
-            items.sort(key=lambda item: item[0] != paused)
-        return items
+    def visible_in_browse(self, rec):
+        return self.show_mouse_keyboard_games or not requires_mouse_keyboard(rec)
+
+    def game_items(self, *, include_hidden=False):
+        items = [(("game", g["id"]), g) for g in self.games if include_hidden or self.visible_in_browse(g)]
+        return sorted(items, key=lambda item: item[0] != self.paused_key())
 
     def empty_library(self):
-        """Nothing to play yet: no game in the library and no dev cart."""
-        return self.has_library and not self.games and not self.carts
+        return self.has_library and not self.games
 
     def row_items(self):
-        """Home's row: the suspended game first, then up to HOME_MAX games
-        in all, then All games. With nothing to play yet, how to get a
-        game on: Add a game, and developer mode."""
-        if self.empty_library():
-            return [(("add",), None), (("devmode",), None)] + self.catalog_tiles()
-        return self.game_items()[:HOME_MAX] + [(("all",), None)]
+        games = [(key, rec) for key, rec in self.game_items()
+                 if (rec.get("state", "installed") in ("installed", *TRANSFERRING) and rec.get("pinned", True))
+                 or key == self.paused_key()]
+        if self.paused_key() and all(k != self.paused_key() for k, _ in games):
+            rec = self.game_rec(self.game) or {"id": self.game, "title": self.name_of(self.game)}
+            games.insert(0, (self.paused_key(), rec))
+        items = games[:HOME_MAX]
+        items.append((("all",), None))
+        return sorted(items, key=lambda item: item[0] != self.paused_key())
 
     def all_items(self):
-        games = self.game_items()
+        games = self.game_items(include_hidden=self.library_filter == "Installed")
         if self.library_filter == "Installed":
-            games = [(k, r) for k, r in games if not r or
-                     r.get("state") == "installed"]
+            games = [(k, r) for k, r in games
+                     if r.get("fully_installed") or r.get("state", "installed") in ("installed", "updating")]
+        elif self.library_filter == "Controller-ready":
+            games = [(k, r) for k, r in games if controller_ready(r)]
         if self.library_sort == "A–Z":
             games.sort(key=lambda item: (lib.display_name(item[1]) if item[1] else item[0][-1]).casefold())
         elif self.library_sort == "Most played":
             games.sort(key=lambda item: (item[1] or {}).get("playtime_s") or 0, reverse=True)
-        return games + self.catalog_tiles() + ([(("add",), None)] if self.has_library else [])
+        return games
 
     @staticmethod
     def find(items, key, idx):
@@ -1175,15 +1046,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         focused. Not over the system's own questions (a BlueZ prompt, the
         power menu, a display mode on trial), which want an answer."""
         if (self.powering or self.look() not in SCREENS or self.prompt or self.power_menu or self.power_ask
-                or self.trial_shown() or self.devpair_shown() or self.setup):
+                or self.trial_shown() or self.devpair_shown() or self.setup or self.screen == "install"):
             return
         self.log("go_home", source=source, screen=self.screen)
         self.to_home()
 
     def to_home(self):
         """Home, as it is when a game is suspended or Home is pressed: every
-        other screen and menu closed (what was typed into Add a game is
-        kept), the row focused."""
+        other screen and menu closed and the row focused."""
         self.close_screens()
         self.whos = None
         self.set_screen("home")
@@ -1197,8 +1067,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "pairing":
             self.pair_return = "home"
             self.close_pairing("home")
-        elif self.screen == "add":
-            self.close_add()
         elif self.screen == "order":
             self.close_order("home")
         elif self.screen == "padtest":
@@ -1212,7 +1080,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.join_screen_closed()
             self.wifi = None
         self.pform = None
-        self.page = self.page_rec = self.page_up = None
+        self.page = self.page_rec = None
         self.bar = None
         self.browsing_tabs = False
 
@@ -1266,35 +1134,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.browsing_tabs = False
 
     def choose(self, key):
-        """A on a tile, on home or All games."""
-        kind = key[0]
-        if kind == "all":
+        if key[0] == "all":
             return self.open_all()
-        if kind == "add":
-            return self.open_add()
-        if kind == "catalog":
-            return self.open_catalog(key[1])
-        if kind == "devmode":
-            return self.open_devmode(back_to="home")
         if key == self.paused_key():
             return self.resume("tile")
-        if kind == "cart":
-            if self.paused_key():
-                return self.ask_switch(key, pretty_cart(key[1]))
-            self.log("launch_press", cart=key[1])
-            return self.play({"cmd": "launch", "cart": key[1]})
         gid = key[1]
         rec = self.game_rec(gid) or {}
-        st = lib.state_of(rec, self.downloads.get(gid))
-        self.log("tile_press", id=gid, state=st, blocked=gid in self.blocked)
-        if st == "installed" and gid not in self.blocked and not lib.is_addon(rec):
-            if self.paused_key():
-                return self.ask_switch(key, self.name_of(gid))
-            return self.start_play(gid)
-        if st in ("not_installed", "failed"):
-            return self.download(gid)
-        # Game info explains a download in progress or a game that can't start.
-        self.open_game(gid)
+        if steam_id(gid) and rec.get("state", "installed") != "installed":
+            return self.open_game(gid)
+        if self.paused_key():
+            return self.ask_switch(key, self.name_of(gid))
+        self.start_play(gid)
 
     def resume(self, source):
         self.log("resume_press", source=source)
@@ -1313,7 +1163,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Close game: Quit, which saves, and the supervisor stops it by
         force if it doesn't go in time. Until it's gone its tile says
         Closing, and nothing resumes it."""
-        self.log("close_press", source=source, game=self.game or self.cart)
+        self.log("close_press", source=source, game=self.game)
         if self.sup.send(cmd="quit", t=self.clock()):
             self.closing = True
         else:
@@ -1332,7 +1182,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Yes to closing the suspended game for another: Quit (it saves),
         and play the other once the state is idle."""
         c, self.confirm = self.confirm, None
-        self.log("switch_press", quit=self.game or self.cart, play=list(c["play"]))
+        self.log("switch_press", quit=self.game, play=list(c["play"]))
         self.switch = c["play"]
         if not self.sup.send(cmd="quit", t=self.clock()):
             self.switch = None
@@ -1344,73 +1194,35 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.switch = None
         if kind == "profile":
             self.send_profile(key)
-        elif kind == "game":
-            if self.game_rec(key):
-                self.start_play(key)
-        else:
-            self.play({"cmd": "launch", "cart": key})
+        elif self.known(key):
+            self.start_play(key)
 
     def ask_switch(self, play, name):
         """Play another game while one is suspended: the supervisor runs one
         at a time, so ask to close the suspended one first."""
         self.confirm = {"cmd": "switch", "id": play[1], "name": name, "play": play,
-                        "paused": self.title_of({"game": self.game, "cart": self.cart})}
+                        "paused": self.title_of({"game": self.game})}
         self.log("confirm_open", cmd="switch", id=play[1])
 
-    def download(self, gid):
-        self.log("download_press", id=gid, state=(self.game_rec(gid) or {}).get("state"))
-        if self.send_game_cmd("download", gid):
-            self.downloads.pop(gid, None)  # the last attempt's result is stale now
-        else:
-            self.say(NOT_ANSWERING)
-
-    def check_update(self, gid):
-        self.log("check_update_press", id=gid)
-        if not self.send_game_cmd("check_update", gid):
-            self.say(NOT_ANSWERING)
-
-    def update_game(self, gid):
-        self.log("update_press", id=gid)
-        if self.send_game_cmd("update", gid):
-            self.downloads.pop(gid, None)
-        else:
-            self.say(NOT_ANSWERING)
 
     # ── the Options menu ──
     def option_items(self, key):
-        """[(label, command)] for a tile's Options menu: Close game on the
-        suspended game; Game info; Download when it isn't installed
-        (Pause download while it downloads); Delete, which takes the game
-        and its cart and keeps its save. A dev cart has only Close game,
-        when it's suspended. Which apply is library_ui.actions' say.
-
-        The suspended game has only Close game and Game info: the
-        supervisor refuses anything else on the game that's running
-        (store.py), so nothing else is offered until it's closed. While it
-        closes, nothing at all."""
-        if key == self.paused_key():
-            if self.quitting():
-                return []
-            return [("Close game", "close")] + ([("Game info", "info")] if key[0] == "game" else [])
+        if key[0] != "game" or self.quitting():
+            return []
+        gid = key[1]
         items = []
-        if key[0] == "game":
-            gid = key[1]
-            rec = self.game_rec(gid) or {"id": gid}
-            download_actions = {cmd: label for label, cmd in lib.actions(rec, self.downloads.get(gid))}
-            items.append(("Game info", "info"))
-            if "cancel_download" in download_actions:
-                items.append((download_actions["cancel_download"], "cancel_download"))
-            elif "update" in download_actions:
-                items.append((download_actions["update"], "update"))
-            elif "download" in download_actions:
-                items.append((download_actions["download"], "download"))
-            if "discard_download" in download_actions:
-                items.append((download_actions["discard_download"], "discard_download"))
-            items.append(("Delete", "remove"))
+        if key == self.paused_key():
+            items.append(("Close game", "close"))
+        items.append(("Game info", "info"))
+        if key != self.paused_key():
+            if steam_id(gid):
+                items.extend(steam_management_actions(self.game_rec(gid) or {}))
+            elif gid.startswith("dev:"):
+                items.append(("Uninstall", "remove"))
         return items
 
     def open_options(self, key, on):
-        if key[0] not in ("game", "cart") or not self.option_items(key):
+        if key[0] != "game" or not self.option_items(key):
             return
         if on == "home":
             self.row_key = key
@@ -1425,7 +1237,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def drop_stale_options(self):
         """The Options menu goes when there's nothing left to show: its tile
         left the list some other way than its own Remove (another client
-        removed the game, a suspended dev cart ended), or it has nothing to
+        removed the game, a suspended development game ended), or it has nothing to
         offer. Kept, it would be drawn nowhere and still take the presses.
         After every supervisor message and before every press."""
         if self.opts and not self.options_view():
@@ -1460,14 +1272,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.close_suspended("options")
             elif cmd == "info":
                 self.open_game(key[1])
-            elif cmd == "download":
-                self.download(key[1])
-            elif cmd == "update":
-                self.update_game(key[1])
-            elif cmd == "cancel_download":
-                self.log("cancel_press", id=key[1])
-                if not self.send_game_cmd("cancel_download", key[1]):
-                    self.say(NOT_ANSWERING)
+            elif cmd == "steam_install":
+                self.ask_steam_install([key[1]])
             elif cmd in lib.CONFIRM:
                 self.ask_confirm(cmd, key[1])
 
@@ -1487,9 +1293,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.set_screen("home")
 
     def press_all(self, action):
+        if action == "rb" and self.install_queue:
+            return self.ask_steam_install(list(self.install_queue))
         if action in ("x", "y"):
             if action == "x":
-                filters = ("All games", "Installed")
+                filters = ("All games", "Installed", "Controller-ready")
                 self.library_filter = filters[(filters.index(self.library_filter) + 1) % len(filters)]
             else:
                 sorts = ("Recently played", "A–Z", "Most played")
@@ -1539,14 +1347,23 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def refresh_library(self):
         """Ask for everything the library screens show."""
-        self.sup.send(cmd="library")
+        if self.library_inflight:
+            self.library_dirty = True
+            return
+        self.library_inflight = self.sup.send(cmd="library", chunks=True)
         if self.has_library:
             self.refresh_details()
 
     def refresh_details(self):
-        self.sup.send(cmd="storage")
-        if self.page:
+        self.refresh_storage()
+        if self.page and (self.page_rec or {}).get("state") not in ("store", "history_only"):
             self.send_game_cmd("game", self.page)
+
+    def refresh_storage(self):
+        if self.storage_inflight:
+            self.storage_dirty = True
+        else:
+            self.storage_inflight = self.sup.send(cmd="storage")
 
     def send_game_cmd(self, cmd, gid, **args):
         if not self.sup.send(cmd=cmd, id=gid, **args):
@@ -1559,88 +1376,37 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return q.pop(0) if q else None
 
     # ── Game info ──
-    def open_game(self, gid, up=False):
-        """Game info: the facts, why it can't be played, and its buttons
-        (page_actions). B goes back where it was opened from: up, an
-        add-on's from its game's list, to that list."""
-        if up and self.page and self.screen == "game":
-            game = self.page_rec or {"id": self.page}
-            self.page_up = (self.page, game)
-            found = next((a for a in lib.addons_of(game) if a["id"] == gid), {"id": gid})
-            rec = {**found, "kind": "addon", "parent": self.page, "parent_name": lib.display_name(game)}
-        else:
-            self.page_up = None
-            rec = self.game_rec(gid) or {"id": gid}
-            if self.screen in ("home", "all"):
-                self.page_from = self.screen
-            if self.page_from == "all":
-                self.all_key = ("game", gid)
-            elif self.page_from != "catalog":
-                self.row_key = ("game", gid)
-                self.place_pending = None
+    def open_game(self, gid):
+        self.page_from = self.screen
+        self.page_rec = dict(self.game_rec(gid) or {"id": gid})
         self.page = gid
-        self.page_rec = dict(rec)
-        self.page_sel = None
-        self.page_idx = 0
+        self.page_idx, self.page_sel = 0, None
         self.set_screen("game")
-        self.send_game_cmd("game", gid)
-        err = lib.error_of(self.page_rec, self.downloads.get(gid))
-        self.log("game_open", id=gid, state=self.page_rec.get("state"),
-                 error=err.get("kind") if err else None)
+        if self.page_rec.get("state") not in ("store", "history_only"):
+            self.send_game_cmd("game", gid)
 
     def close_game(self):
-        self.confirm = None  # a question about this game has no answer now
-        up, self.page_up = self.page_up, None
-        if up and self.screen == "game":
-            # An add-on's page: back to its game's, the list open on it.
-            left, (gid, rec) = self.page, up
-            self.page, self.page_rec = gid, rec
-            self.page_sel = "addons"
-            self.send_game_cmd("game", gid)
-            self.log("game_open", id=gid, state=rec.get("state"), error=None, back_from=left)
-            self.open_picker("addons", focus=left)
-            return
-        self.page = None
-        self.page_rec = None
+        self.confirm = None
+        self.page = self.page_rec = None
         self.set_screen(self.page_from)
-        if self.page_from == "catalog":
-            self.request_catalog_page()
 
     def page_actions(self):
-        """Game info's buttons, in library_ui.actions' order: first what A
-        on its tile does, when there's something to do (Resume on the suspended game, Play, or Play anyway
-        once the supervisor has blocked it for failing again and again;
-        Download, Retry or Resume download; Pause download); then the
-        Delete and Clear save data.
-
-        The suspended game can resume.
-        Close game is in its Options menu. While it closes, nothing."""
-        gid = self.page
+        if self.paused_key() == ("game", self.page):
+            return [] if self.quitting() else [("Resume", "resume"), ("Close game", "close")]
+        if steam_id(self.page):
+            return self.steam_page_actions(self.page_rec or {})
         rec = self.page_rec or {}
-        more = [("Add-ons", "addons")] if lib.addons_of(rec) and not lib.is_addon(rec) else []
-        if ("game", gid) == self.paused_key():
-            if self.quitting():
-                return []
-            return [("Resume", "resume")] + more
-        if self.addon_locked():
-            return []  # its game is suspended, and has it: refused until it's closed
-        acts = lib.actions(rec, self.downloads.get(gid))
-        if gid in self.blocked:
-            acts = [("Play anyway", "play") if a[1] == "play" else a for a in acts]
-        if not lib.is_addon(rec):
-            if isinstance(rec.get("internet"), bool):
-                more.append(("Block internet" if rec["internet"] else "Allow internet", "set_internet"))
-            if rec.get("has_data") or rec.get("data_bytes"):
-                more.append(("Clear downloaded data", "clear_data"))
-        # Game settings follow the primary action and precede Delete.
-        at = next((i for i, a in enumerate(acts) if a[1] == "remove"), len(acts))
-        return acts[:at] + more + acts[at:]
+        acts = [("Play", "play")]
+        if isinstance(rec.get("internet"), bool):
+            acts.append(("Block internet" if rec["internet"] else "Allow internet", "set_internet"))
+        if rec.get("has_data") or rec.get("data_bytes"):
+            acts.append(("Clear downloaded data", "clear_data"))
+        if lib.has_save(rec):
+            acts.append(("Clear save data", "clear_save"))
+        if self.page.startswith("dev:"):
+            acts.append(("Uninstall", "remove"))
+        return acts
 
-    def addon_locked(self):
-        """Is Game info's add-on in the suspended game? Its files are in
-        that game's sandbox: nothing changes it until the game's closed."""
-        rec = self.page_rec or {}
-        return lib.is_addon(rec) and bool(rec.get("parent")) and ("game", rec["parent"]) == self.paused_key()
 
     def page_index(self, acts=None):
         """The focused button. When it goes away (Clear save data, once
@@ -1670,47 +1436,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.game_action(acts[i][1])
 
     def game_action(self, cmd):
-        gid = self.page
-        if cmd == "resume":
-            self.resume("game_info")
-        elif cmd == "addons":
-            self.open_picker("addons")
-        elif cmd == "play" and self.paused_key():
-            self.ask_switch(("game", gid), self.name_of(gid))
-        elif cmd == "play":
-            self.start_play(gid)
-        elif cmd == "download":
-            self.download(gid)
-        elif cmd == "check_update":
-            self.check_update(gid)
-        elif cmd == "update":
-            self.update_game(gid)
+        if cmd in ("play", "resume"):
+            self.choose(("game", self.page))
+        elif cmd == "close":
+            self.close_suspended("game")
         elif cmd == "set_internet":
-            if not self.send_game_cmd(cmd, gid, enabled=not self.page_rec["internet"]):
-                self.say(NOT_ANSWERING)
-        elif cmd == "cancel_download":
-            self.log("cancel_press", id=gid)
-            if not self.send_game_cmd("cancel_download", gid):
+            if not self.send_game_cmd(cmd, self.page, enabled=not self.page_rec["internet"]):
                 self.say(NOT_ANSWERING)
         elif cmd in lib.CONFIRM:
-            self.ask_confirm(cmd, gid)
+            self.ask_confirm(cmd, self.page)
+        elif cmd.startswith("steam_"):
+            self.steam_game_action(cmd)
 
     def ask_confirm(self, cmd, gid):
-        """Delete, Clear save data or Discard download asks first; Discard
-        download says how much goes (a big game's is gigabytes)."""
         self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
-        if cmd == "remove":
-            # What goes with it (its add-ons), or what it's in (an add-on's
-            # game). A tile's record doesn't say: ask for the whole of it.
-            rec = self.page_rec if self.page == gid and self.page_rec else (self.game_rec(gid) or {"id": gid})
-            self.confirm["rec"] = rec
-            if "addons" not in rec and not lib.is_addon(rec):
-                self.send_game_cmd("game", gid)
-        if cmd == "discard_download":
-            rec = self.page_rec if self.page == gid and self.page_rec else (self.game_rec(gid) or {})
-            self.confirm["size"] = lib.kept_size(rec)
-            self.confirm["updating"] = rec.get("state") == "installed"
-        self.log("confirm_open", cmd=cmd, id=gid)
 
     def start_play(self, gid):
         self.log("play_press", id=gid, anyway=gid in self.blocked)
@@ -1727,7 +1466,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(NOT_ANSWERING)
             return
         self.launch_cmd = cmd
-        self.begin_launch({k: cmd[k] for k in ("game", "cart") if k in cmd})
+        self.begin_launch({"game": cmd["game"]})
         self.log("play", **{k: v for k, v in cmd.items() if k != "cmd"})
         self.check_sleep()
 
@@ -1768,7 +1507,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         where they were at once. Nothing on them takes a press until the
         cancelled game has gone (cancelling)."""
         s = self.starting or {}
-        self.log("launch_cancel", source=source, game=s.get("game"), cart=s.get("cart"), state=self.state,
+        self.log("launch_cancel", source=source, game=s.get("game"), state=self.state,
                  waited_s=round(self.clock() - self.starting_since, 2) if self.starting_since else None)
         if self.launch_cmd:  # not sent yet: nothing to stop
             self.launch_cmd = None
@@ -1787,99 +1526,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.state not in GAME_FRONT:
             self.starting = None
 
-    # ── add a game ──
-    def open_add(self):
-        self.kb = None
-        self.all_key = ("add",)
-        self.set_screen("add")
-        self.start_link_drop_server()
-
-    def open_add_link(self, catalog=False):
-        # A URL can take a couple of hundred presses, so one press of B
-        # mustn't throw it away: what was typed comes back, and Clear
-        # starts over.
-        self.stop_link_drop_server()
-        self.typing_catalog = catalog
-        draft = self.catalog_draft if catalog else self.add_draft
-        self.kb = osk.Keyboard(draft or ("" if catalog else osk.PREFILL))
-        if catalog:
-            self.kb.prefill = ""  # GitHub owner/repo is also a complete input here.
-        self.add_restored = bool(draft)
-        self.add_error = None
-        self.add_opened = self.clock()
-        self.all_key = ("add",)
-        self.set_screen("add")
-        self.log("add_open", draft=bool(draft), catalog=catalog)
-
-    def keep_add_draft(self):
-        if self.kb:
-            draft = self.kb.text if self.kb.text != self.kb.prefill else None
-            if self.typing_catalog:
-                self.catalog_draft = draft
-            else:
-                self.add_draft = draft
-            self.kb = None
-
-    def close_add(self):
-        self.stop_link_drop_server()
-        self.keep_add_draft()
-        self.set_screen("all")
-
-    def leave_add_link(self):
-        self.keep_add_draft()
-        if self.screen == "add":
-            self.start_link_drop_server()
-
-    def press_add(self, action):
-        kb = self.kb
-        if kb is None:
-            if action == "back":
-                self.close_add()
-            elif action in ("up", "down"):
-                btns = self.linkdrop_buttons()
-                step = 1 if action == "down" else -1
-                self.linkdrop_btn = max(0, min(self.linkdrop_btn + step, len(btns) - 1))
-            elif action == "x":
-                if self.sup.up:
-                    self.sup.send(cmd="link_drop_status")
-            elif action == "confirm":
-                btns = self.linkdrop_buttons()
-                idx = max(0, min(self.linkdrop_btn, len(btns) - 1))
-                choice = btns[idx][0]
-                if choice == "restart":
-                    self.start_link_drop_server()
-                else:
-                    self.open_add_link(catalog=choice == "catalog")
-            return
-        if action == "back":
-            self.log("add_cancel", took_s=round(self.clock() - self.add_opened, 2),
-                     kept=kb.text != osk.PREFILL)
-            self.leave_add_link()
-            return
-        if self.add_pending:
-            return
-        before = kb.text
-        moves = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
-        if action in moves:
-            focus = (kb.row, kb.goal)
-            kb.move(*moves[action])
-            if (kb.row, kb.goal) != focus:
-                self.log("focus_moved", screen="add", **{"from": list(focus), "to": [kb.row, kb.goal]})
-        elif action == "confirm":
-            if kb.press() == "submit":
-                return self.submit_add()
-        elif action == "start":
-            return self.submit_add()
-        elif action == "x":
-            kb.backspace()
-        elif action == "delete":
-            kb.delete()
-        elif action == "y":
-            kb.toggle_shift()
-        elif action in ("lb", "rb"):
-            kb.caret(-1 if action == "lb" else 1)
-        if kb.text != before:
-            self.add_error = None
+    # Text entry for setup and profiles.
 
     def type_text(self, text, paste=False):
         """Text from a real keyboard, or the clipboard. Not while a BlueZ
@@ -1913,21 +1560,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             elif peek_before is not None and kb.peek is None:
                 self.wifi_peek_seq += 1
             return
-        if self.add_pending:
-            return
-        n = self.kb.type_text(text, paste=paste)
-        if paste:
-            self.log("paste", chars=n)
-            if not n:
-                self.add_error = "There's nothing to paste."
-        if n:
-            # Typing on a real keyboard: the field takes focus, so Enter adds.
-            self.kb.focus_field()
-            self.add_error = None
 
     def typing(self):
-        """Is a real keyboard typing into Add a game's field, a profile's
-        name, or a Wi-Fi password?"""
+        """Whether a real keyboard can enter a profile name or Wi-Fi password."""
         if self.prompt or self.devpair_shown() or self.look() != "content":
             return False
         return self.text_kb() is not None
@@ -1936,8 +1571,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The keyboard a real keyboard types into here, or None."""
         if self.pmenu and self.pmenu.get("editor") == "name":
             return self.pmenu["form"].kb
-        if self.screen == "add":
-            return self.kb
         if self.screen == "profile" and self.pform and self.pform.area != "avatars":
             return self.pform.kb
         if self.screen == "wifipass" and self.wifi:
@@ -1953,32 +1586,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 if self.screen == "wifipass" and peek_before is not None and kb.peek is None:
                     self.wifi_peek_seq += 1
 
-    def send_add(self, **request):
-        self.add_error = None
-        if self.sup.send(**request):
-            sent = self.add_pending = self.clock()
-            self.timer(ADD_TIMEOUT_S, lambda: self.add_timeout(sent))
-            return True
-        self.add_error = NOT_ANSWERING
-        return False
-
-    def submit_add(self):
-        kb = self.kb
-        if not kb.ready():
-            self.add_error = "Type the catalog address first." if self.typing_catalog else "Type the game's address first."
-            return
-        url = self.add_url = kb.value()
-        self.log("add_submit", url=url, took_s=round(self.clock() - self.add_opened, 2),
-                 inputs=kb.inputs, typed=kb.typed, pasted=kb.pasted)
-        self.send_add(cmd="follow_catalog" if self.typing_catalog else "add", url=url)
-
-    def add_timeout(self, sent):
-        if self.add_pending == sent:
-            self.add_pending = None
-            self.add_error = "The console didn't answer. Try again."
-            if self.catalog_install:
-                self.catalog_install = None
-                self.say(self.add_error)
 
     # ── profiles ──
     def current(self):
@@ -2034,6 +1641,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         menu, Who's playing, a new profile): home, from the start of the
         row unless that profile was somewhere."""
         new = self.profile
+        self.clear_steam_history()
         if old in {p["id"] for p in self.profiles}:
             self.places[old] = {"focus": self.row_key, "index": self.row_idx}
         p = self.places.pop(new, None) or {"focus": None, "index": 0}
@@ -2053,7 +1661,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def check_boot(self):
         """Who's playing, once a boot, when the profiles first come in with
         two or more of them and nothing is in front."""
-        if self.boot_checked or not self.has_profiles or not self.state_known:
+        if self.screen == "install" or self.boot_checked or not self.has_profiles or not self.state_known:
             return
         self.boot_checked = True
         if self.boot_path:
@@ -2101,7 +1709,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         if self.state == "paused":
             self.confirm = {"cmd": "profile_switch", "id": pid, "name": self.profile_name(pid),
-                            "play": ("profile", pid), "paused": self.title_of({"game": self.game, "cart": self.cart})}
+                            "play": ("profile", pid), "paused": self.title_of({"game": self.game})}
             self.log("confirm_open", cmd="profile_switch", id=pid)
             return
         self.send_profile(pid)
@@ -2115,7 +1723,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             err = string(msg.get("error")) or ""
             self.log("command_refused", cmd=rt, error=err, detail=msg.get("detail"))
             if err == "game":
-                text = f"Close {self.title_of({'game': self.game, 'cart': self.cart})} first."
+                text = f"Close {self.title_of({'game': self.game})} first."
             else:
                 text = PROFILE_ERRORS.get(err) or safe(msg.get("detail") or err or "That didn't work.", 200)
             if f and rt in ("add_profile", "edit_profile") and (inline or self.screen == "profile"):
@@ -2402,7 +2010,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         Controllers, or else home (with the game suspended, if one is)."""
         if self.state in GAME_FRONT or self.powering or not self.state_known:
             return False
-        if self.screen == "pairing" and self.at_screens():
+        if self.screen in ("pairing", "install") and self.at_screens():
             return True
         if self.setup:
             self.pair_return = "setup"  # back to the step it came over (the first step is this screen)
@@ -2417,9 +2025,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.opts = None
         self.picker = None
         self.pmenu = None
-        if self.screen == "add":
-            self.close_add()
-        elif self.screen == "order":
+        if self.screen == "order":
             self.close_order("pairing")
         elif self.screen == "padtest":
             self.close_padtest("pairing")
@@ -2432,7 +2038,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif self.screen == "wifijoin":
             self.join_screen_closed()
             self.wifi = None
-        self.page = self.page_rec = self.page_up = None
+        self.page = self.page_rec = None
         self.pair_pads = {}
         self.pair_error = None
         self.no_pad_armed = False
@@ -2485,7 +2091,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def pair_wanted(self):
         """A session runs while the pairing screen is up, and only then:
         scanning disturbs a connected pad."""
-        return (self.screen == "pairing" and self.at_screens() and bool(self.bt.up) and not self.powering)
+        return (self.screen in ("pairing", "install") and self.at_screens() and bool(self.bt.up) and not self.powering)
 
     def sync_pairing(self):
         """Start or stop our session to match the screen."""
@@ -2950,11 +2556,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_sup_up(self):
         self.has_library = None  # it may be a different supervisor now
         self.storage = None
-        self.sup.send(cmd="list")
         self.sup.send(cmd="status")
         self.refresh_library()
-        self.sup.send(cmd="catalogs")
-        self.request_catalog_page()
         self.sup.send(cmd="profiles")
 
     def on_sup_down(self):
@@ -2966,17 +2569,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             form.pending = None
             form.error = "Lost touch with the console. Try again in a moment."
         self.raise_held = False  # a supervisor that comes back holds nothing
-        if self.add_pending:
-            self.add_error = "Lost touch with the console. Try again in a moment."
-        self.add_pending = None
-        # Replies to what was asked won't come now, and a download that was
-        # running may have ended without an event: drop both, or a stale
-        # "downloading" would outrank the record forever.
         self.pending.clear()
-        self.catalog_request = self.catalog_install = None
-        self.catalog_dirty = False
-        self.downloads.clear()
-        self.on_linkdrop_sup_down()
+        self.library_inflight = self.library_dirty = False
+        self.library_parts = None
+        self.library_cover_updates.clear()
+        self.storage_inflight = self.storage_dirty = False
+        self.steam_handoff = self.steam_pending = None
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -2993,8 +2591,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.raise_held = False
         self.state = state
         self.state_known = True
-        self.cart = msg.get("cart")
-        self.game = msg.get("game")
+        self.steam_snapshot(msg)
+        self.game = string(msg.get("game"))
         if state != "paused" or old != "paused":
             # A Resume asked for under an earlier pause is no answer to this one.
             self.resume_pending = False
@@ -3007,9 +2605,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if state == "launching":
             # Ours, or started from elsewhere (a tool, the bench): either
             # way the starting screen names what the supervisor says.
-            mine = self.starting and (self.starting.get("game") or self.starting.get("cart")) in (
-                msg.get("game"), msg.get("cart"))
-            self.begin_launch({"game": msg.get("game"), "cart": msg.get("cart")} if not mine else {})
+            mine = self.starting and self.starting.get("game") == self.game
+            self.begin_launch({} if mine else {"game": self.game})
         elif (state == "running" or (state == "paused" and old != "paused")
               or (state == "idle" and (event or old != "idle"))):
             # Idle from a status reply too, if it wasn't idle before (the
@@ -3029,10 +2626,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.close_order("game")
             elif self.screen == "padtest":
                 self.close_padtest("game")
-            elif self.screen == "add":
-                self.stop_link_drop_server()
-                self.kb = None
-                self.set_screen("home")
             self.picker = None
         if self.cancelling and state != "launching" and (event or state != old):
             # The cancelled launch is gone (or it got its first frame first,
@@ -3049,10 +2642,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # launcher that restarted with the pairing screen up over the
             # paused game would leave it closed, and nothing scanning.
             self.game_pad_lost = True
-        if state != "idle":
+        if state in GAME_FRONT or (state == "paused" and old != "paused"):
             self.launch_cmd = None
             self.launch_waiting = False
-        elif event:
+        elif state == "idle" and event:
             self.launch_waiting = False  # it started and ended, or never started
         if state == "paused" and old != "paused":
             self.suspended()
@@ -3072,11 +2665,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.check_setup()
 
     def on_sup(self, msg):
-        if self.on_linkdrop_sup(msg) or self.on_catalog_sup(msg):
-            return
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
             self.set_state(msg, True)
+        elif ev in ("steam_status", "steam_linked"):
+            self.steam_snapshot(msg)
+            if ev == "steam_linked":
+                self.setup_sel = 0
+                self.refresh_library()
         elif ev == "pad_lost":
             # The supervisor suspends the game; the toast waits for home.
             slot = msg.get("slot")
@@ -3086,47 +2682,56 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif ev in ("terminated", "rejected"):
             self.on_ended(msg)
         elif ev == "loaded":
-            # The runner has loaded the cart; its window maps with its first
+            # The runner has loaded the game; its window maps with its first
             # frame. Unless the supervisor holds it below ours, clear now,
             # while we're still in front (starting_shown).
             if self.starting is not None and self.state == "launching":
                 self.starting["loaded"] = True
-            self.log("loaded_seen", game=msg.get("game"), cart=msg.get("cart"))
-        elif ev == "download":
-            self.on_download(msg)
-        elif ev == "update_check":
-            self.on_update_check(msg)
-        elif ev in ("library_changed", "hardware_changed"):
-            self.refresh_library()
-            self.request_catalog_page()
+            self.log("loaded_seen", game=msg.get("game"))
+        elif ev == "library_chunk":
+            self.buffer_library_chunk(msg)
+            return
+        elif ev == "library_changed":
+            if isinstance(msg.get("covers"), dict):
+                updates = {gid: path for gid, path in msg["covers"].items()
+                           if steam_id(gid) and isinstance(path, str) and os.path.isabs(path)}
+                self.apply_covers(updates)
+                if self.library_inflight:
+                    # A snapshot already in transit may predate these downloads.
+                    self.library_cover_updates.update(updates)
+                if self.screen == "settings" and self.section() == "storage":
+                    self.refresh_storage()
+            else:
+                self.refresh_library()
         elif ev == "profiles" or rt == "profiles":
             self.on_profiles(msg)
         elif rt in ("add_profile", "edit_profile", "set_profile", "delete_profile"):
             self.on_profile_reply(rt, msg)
-        elif ev == "carts_changed":
-            self.sup.send(cmd="list")  # a dev cart pushed from the Mac (couchmix)
         elif ev == "saved":
             self.on_saved(msg)
-        elif rt == "list" and msg.get("ok"):
-            carts = msg.get("carts")
-            self.carts = [c for c in carts if string(c)] if isinstance(carts, list) else []
-            found = msg.get("covers")
-            self.cart_covers = {c: p for c, p in found.items() if string(p)} if isinstance(found, dict) else {}
         elif rt == "status" and msg.get("ok"):
             self.set_state(msg, False)
         elif rt == "library":
             self.on_library(msg)
         elif rt == "game":
             self.on_game(msg)
-        elif rt in ("add", "follow_catalog"):
-            self.on_add(msg)
         elif rt == "storage":
+            self.storage_inflight = False
             if msg.get("ok"):
                 self.storage = msg
                 self.check_storage()
-        elif rt in ("download", "cancel_download", "discard_download", "remove", "clear_save", "clear_data", "set_internet",
-                    "check_update", "update"):
+            if self.storage_dirty:
+                self.storage_dirty = False
+                self.refresh_storage()
+        elif rt in ("clear_save", "remove", "clear_data", "set_internet"):
             self.on_done(msg)
+        elif rt in ("steam_bootstrap", "steam_link", "steam_link_cancel", "steam_sign_out", "steam_refresh", "install"):
+            if msg.get("ok"):
+                self.steam_snapshot(msg)
+                if rt == "steam_refresh":
+                    self.say("Refreshing your Steam library.")
+            elif not self.steam_error_dialog(msg.get("reason") or msg.get("error")):
+                self.say(msg.get("detail") or msg.get("error") or "Steam could not finish that action. Try again.")
         elif rt == "hold_raise":
             self.raise_held = bool(msg.get("ok")) and self.state == "launching"
             if not msg.get("ok"):
@@ -3147,12 +2752,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("command_refused", cmd=rt, error=msg.get("error"))
         elif rt == "launch" and not msg.get("ok"):
             self.launch_failed()
+            if self.steam_error_dialog(msg.get("reason") or msg.get("error")):
+                return
             if msg.get("reason"):
                 # A refusal with a reason was broadcast as "rejected" first,
                 # and that says it better than the bare detail would.
                 self.log("launch_refused", reason=msg.get("reason"), detail=msg.get("detail"))
             else:
-                # A download in the way (the game's, or one of its add-ons').
                 detail = string(msg.get("detail"))
                 self.say(safe(lib.sentence(detail) if detail else msg.get("error") or "That game didn't start.", 200))
         elif rt and not msg.get("ok") and rt not in ("library", "reset_failures", "refocus"):
@@ -3163,7 +2769,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_ended(self, msg):
         reason = string(msg.get("reason"))
-        if reason == "repeated_failures" and string(msg.get("game")):
+        if self.steam_error_dialog(reason):
+            pass  # The dialog offers the next action.
+        elif reason == "repeated_failures" and string(msg.get("game")):
             self.blocked.add(msg["game"])
             self.say(f"{self.title_of(msg)} keeps failing. Choose Play anyway to try again.")
         elif reason not in QUIET_ENDS:
@@ -3175,214 +2783,104 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(text)
         if msg.get("event") == "rejected":
             self.launch_failed()
-        self.sup.send(cmd="list")
         self.refresh_library()
 
-    def on_library(self, msg):
-        if not msg.get("ok"):
+    def buffer_library_chunk(self, msg):
+        index, section, rows = msg.get("index"), msg.get("section"), msg.get("rows")
+        if type(index) is int and index == 0:
+            self.library_parts = {"games": [], "steam_history": [], "steam_free": []}
+            self.library_chunk_index = 0
+        if (self.library_parts is None or type(index) is not int or index != self.library_chunk_index
+                or section not in ("games", "steam_history", "steam_free") or not isinstance(rows, list)):
+            self.library_parts = None
             return
+        self.library_parts[section].extend(rows)
+        self.library_chunk_index += 1
+
+    def on_library(self, msg):
+        parts, self.library_parts = self.library_parts, None
+        retry, self.library_dirty = self.library_dirty, False
+        self.library_inflight = False
+        if msg.get("ok"):
+            if "chunk_count" not in msg:
+                self.apply_library(msg)
+            elif type(msg["chunk_count"]) is int and parts is not None and self.library_chunk_index == msg["chunk_count"]:
+                self.apply_library({**msg, **parts})
+            else:
+                self.log("incomplete_library")
+            if self.library_cover_updates:
+                self.apply_covers(self.library_cover_updates)
+        self.library_cover_updates.clear()
+        if retry or msg.get("reason") == "snapshot_changed":
+            self.refresh_library()
+
+    def apply_covers(self, updates):
+        for rec in chain(self.games, self.steam_history.values(), self.steam_free.values(), (self.page_rec,)):
+            if rec and not rec.get("cover_file") and rec.get("id") in updates:
+                rec["cover"] = rec["cover_file"] = updates[rec["id"]]
+
+    def apply_library(self, msg):
         first = not self.has_library
         self.has_library = True
         if first:
             self.refresh_details()
+        self.steam_snapshot(msg)
         games = msg.get("games")
-        self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
-        for g in self.games:
-            self.sync_download(g)
+        self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id")) and g.get("state") != "history_only"
+                                     and (not g["id"].startswith("steam:") or steam_id(g["id"]))])
+        self.steam_free = {g["id"]: g for g in dicts(msg.get("steam_free")) if steam_id(g.get("id"))}
+        history = dicts(msg.get("steam_history")) if self.steam_account.get("signed_in") is True else ()
+        self.steam_history = {g["id"]: g for g in history if steam_id(g.get("id"))
+                              and g.get("state") == "history_only" and (number(g.get("playtime_s")) or 0) > 0}
+        installable = {g["id"] for g in self.games if g.get("state") == "not_installed"}
+        self.install_queue = [gid for gid in self.install_queue if gid in installable]
+        if self.page and steam_id(self.page):
+            fresh = self.library_record(self.page)
+            if fresh:
+                self.page_rec = fresh
+            else:
+                self.close_game()
         self.place_arrived()
 
-    def sync_download(self, rec):
-        """Square the download events with a record that's just come in.
-        Replies and events arrive in the order the supervisor sent them, so
-        a record that says nothing is downloading is newer than an
-        in-progress event; and a record that carries its download's
-        progress fills in a launcher that started mid-download."""
-        gid = rec.get("id")
-        dl = rec.get("download")
-        cur = self.downloads.get(gid)
-        if isinstance(dl, dict) and dl.get("state") in lib.ACTIVE:
-            if not cur or cur.get("state") not in lib.ACTIVE:
-                self.downloads[gid] = clean_download(dl, gid)
-        elif rec.get("state") not in (None, "downloading") and cur and cur.get("state") in lib.ACTIVE:
-            del self.downloads[gid]
 
     def on_game(self, msg):
-        asked = self.replied("game")
-        if not msg.get("ok"):
-            gone = asked or msg.get("id")
-            if self.page and gone == self.page and self.screen == "game":
-                addon = lib.is_addon(self.page_rec)
-                if self.page_up:
-                    up_gid, up_rec = self.page_up
-                    self.page_up = (up_gid, {**up_rec, "addons": [a for a in lib.addons_of(up_rec) if a["id"] != gone]})
-                self.close_game()
-                self.say("That add-on isn't in the library anymore." if addon
-                         else "That game isn't in the library anymore.")
-            return
+        requested = self.replied("game")
         rec = msg.get("game")
-        if not isinstance(rec, dict):
+        # A detail request sent before a library or account change can finish
+        # after the page has become a store or play-history record.
+        if steam_id(self.page) and (requested != self.page or (self.page_rec or {}).get("state") in ("history_only", "store")):
             return
-        gid = string(rec.get("id"))
-        if not gid:
-            return
-        self.sync_download(rec)
-        self.see_addons(rec)
-        if gid == self.page:
+        if msg.get("ok") and isinstance(rec, dict) and rec.get("id") == self.page:
             self.page_rec = rec
-            if (self.picker or {}).get("kind") == "addons" and not self.addon_items():
-                self.picker = None
-        if self.page_up and self.page_up[0] == gid:
-            self.page_up = (gid, rec)
-        if self.confirm and self.confirm.get("cmd") == "remove" and self.confirm.get("id") == gid:
-            self.confirm["rec"] = rec
-        for i, g in enumerate(self.games):
-            if g.get("id") == gid:
-                self.games[i] = {
-                    **g,
-                    **{k: rec[k] for k in ("state", "name", "has_save", "size",
-                                            "update", "cover_file")
-                                           if k in rec},
-                }
-
-    def on_update_check(self, msg):
-        gid = string(msg.get("id"))
-        if not gid:
-            return
-        upd = msg.get("update") if isinstance(msg.get("update"), dict) else None
-        if self.page == gid and self.page_rec is not None:
-            self.page_rec["update"] = upd
-        elif self.page_rec is not None:
-            for a in lib.addons_of(self.page_rec):
-                if a["id"] == gid:
-                    a["update"] = upd
-        for g in self.games:
-            if g.get("id") == gid:
-                g["update"] = upd
-
-    def on_add(self, msg):
-        pending, self.add_pending = self.add_pending, None
-        if self.on_catalog_add(msg):
-            return
-        if not msg.get("ok"):
-            self.log("add_refused", error=msg.get("error"), reason=msg.get("reason"), detail=msg.get("detail"))
-            self.add_error = lib.add_error(msg)
-            return
-        gid = string(msg.get("id"))
-        self.log("add_reply", id=gid, duplicate=bool(msg.get("duplicate")),
-                 started=msg.get("started"), not_started=msg.get("not_started"),
-                 took_s=round(self.clock() - pending, 3) if pending else None)
-        if self.add_draft and self.add_draft.strip() == self.add_url:
-            self.add_draft = None  # it's in the library now
-        if self.screen != "add" or self.kb is None or not gid:
-            return  # the player left the keyboard meanwhile; the library shows it
-        if pending is None and self.kb and self.kb.value() != self.add_url:
-            # A late answer, after "didn't answer", and the player has typed
-            # on since: don't throw that away to open the page.
-            self.say("The address you added earlier is in your library.")
-            self.sup.send(cmd="library")
-            return
-        self.close_add()
-        self.add_draft = None
-        self.sup.send(cmd="library")
-        self.open_game(gid)
-        if msg.get("duplicate"):
-            self.say("That game is already in your library.")
-        elif msg.get("started") is False:
-            if msg.get("not_started") == "busy" or msg.get("busy"):
-                # One download runs at a time, and another is going.
-                self.say(f"Added. {self.other_game(msg.get('busy'))} is downloading; "
-                         "download this one when it's done.")
-            else:
-                self.say("Added. Choose Download to get it.")
+            self.games = [rec if g["id"] == self.page else g for g in self.games]
+        elif not msg.get("ok") and self.page and self.page == requested and self.page not in self.steam_free:
+            self.close_game()
+            self.say("That game has left the library.")
 
     def on_done(self, msg):
-        """A reply to a command on a game: from its Options menu, its tile
-        or Game info."""
         cmd = msg["reply_to"]
-        gid = self.replied(cmd)
+        gid = self.replied(cmd) or msg.get("id")
         if not msg.get("ok"):
-            self.say(lib.command_error(msg, self.other_game))
-            self.log("command_refused", cmd=cmd, id=gid, error=msg.get("error"), detail=msg.get("detail"))
+            if not self.steam_error_dialog(msg.get("reason") or msg.get("error")):
+                self.say(msg.get("detail") or msg.get("error") or "The console couldn't finish that action.")
             return
-        rec = self.game_rec(gid) if gid else None
-        name = lib.display_name(rec) if rec else self.name_of(gid) if gid in self.addons_seen else "the game"
-        if cmd == "remove":
-            kept = " Its save data is kept." if msg.get("save_kept") else ""
-            gone = [a for a in msg.get("addons_removed") or [] if string(a)] \
-                if isinstance(msg.get("addons_removed"), list) else []
-            self.games = [g for g in self.games if g.get("id") != gid]
-            if self.page_up:
-                # An add-on's page: its game's list loses it.
-                up_gid, up_rec = self.page_up
-                self.page_up = (up_gid, {**up_rec, "addons": [a for a in lib.addons_of(up_rec) if a["id"] != gid]})
+        if cmd == "remove" and not steam_id(gid):
+            name = self.name_of(gid)
+            self.games = [g for g in self.games if g["id"] != gid]
             if self.page == gid:
                 self.close_game()
-            if self.opts and self.opts["key"] == ("game", gid):
-                self.opts = None
-            for a in [gid] + gone:
-                self.addons_seen.pop(a, None)
-            also = f" and its {lib.plural(len(gone), 'add-on')}" if gone else ""
-            self.say(f"Deleted {name}{also}.{kept}")
-        elif cmd == "clear_save":
-            rec = self.game_rec(gid)
-            if rec:
-                rec.update(has_save=False, save={"state": "cleared"})
-            self.say("Save data cleared.")
-        elif cmd == "set_internet" and rec and isinstance(msg.get("internet"), bool):
-            rec["internet"] = msg["internet"]
+            self.say(f"Uninstalled {name}. Your saves are on the console.")
         elif cmd == "clear_data":
+            rec = self.game_rec(gid)
             if rec:
                 rec.update(data_bytes=0, has_data=False)
             self.say("Downloaded data cleared.")
-        elif cmd == "discard_download":
-            was_updating = bool(rec and rec.get("state") == "installed")
-            self.downloads.pop(gid, None)
-            for r in (self.game_rec(gid), self.page_rec if self.page == gid else None):
-                if r:
-                    r["partial"] = None
-                    if isinstance(r.get("update"), dict):
-                        r["update"] = {**r["update"], "partial": None}
-            self.say(f"Discarded the update for {name}." if was_updating else f"Discarded the download of {name}.")
+        elif cmd == "set_internet" and isinstance(msg.get("internet"), bool):
+            rec = self.game_rec(gid)
+            if rec:
+                rec["internet"] = msg["internet"]
         self.refresh_library()
 
-    def on_download(self, msg):
-        gid = string(msg.get("id"))
-        if not gid:
-            return
-        msg = clean_download(msg, gid)
-        st = msg["state"]
-        prev = self.downloads.get(gid)
-        self.downloads[gid] = msg
-        if prev and prev.get("state") == st:
-            return
-        err = msg["error"] or {}
-        parent = string(msg.get("parent"))
-        if parent:
-            # An add-on, which the library doesn't list: its name, for the
-            # toast at the end.
-            seen = self.addons_seen.setdefault(gid, {})
-            if seen.get("parent") != parent and not string(seen.get("name")) and not self.game_rec(gid):
-                self.send_game_cmd("game", gid)
-            seen["parent"] = parent
-        self.log("download_seen", id=gid, state=st, got=msg.get("got"), total=msg.get("total"),
-                 error=err.get("kind"))
-        if st in ("failed", "interrupted") and self.page == gid and self.screen == "game":
-            self.log("error_shown", id=gid, error=err.get("kind") or st)
-        if st in ("installed", "up_to_date", "failed", "cancelled", "interrupted"):
-            self.refresh_library()
-            if not (self.screen == "game" and self.page == gid):
-                name = self.name_of(gid)
-                updating = bool(msg.get("updating"))
-                if st == "up_to_date":
-                    self.say(f"{name} is up to date.")
-                elif st == "installed" and parent and not updating:
-                    self.say(f"Added {name} to {self.name_of(parent)}.")
-                elif st == "installed":
-                    self.say(f"Updated {name}." if updating else f"{name} is ready to play.")
-                elif err.get("kind") == "no_space":
-                    self.say(f"{name} didn't {'update' if updating else 'download'}: there isn't enough free space.")
-                elif st != "cancelled":
-                    self.say(f"{name} didn't {'update' if updating else 'download'}.")
 
     def on_saved(self, msg):
         gid = msg.get("game")
@@ -3393,7 +2891,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # ── what the screens show (read by backend.py after every change) ──
     def tile(self, key, rec):
-        """One tile, for home's shelves or All games. A game's or dev cart's
+        """One tile, for home's shelves or All games. The game's
         has its cover art, or else its generated cover. A badge only when something's off, or for
         the suspended game: {badge (the whole of it, for a screen reader),
         brief (the words drawn on the tile), tone (sky, text, muted, coral:
@@ -3402,35 +2900,26 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         t = {"key": ":".join(key), "kind": key[0], "name": "", "badge": "", "brief": "", "tone": "text",
              "icon": "", "progress": -2.0, "cover": {}}
         if key[0] == "game":
-            dl = self.downloads.get(key[1])
-            st = lib.state_of(rec, dl)
-            t.update(name=safe(lib.display_name(rec), 120), cover=cover_view(key[1], (rec or {}).get("cover_file")))
-            if st == "downloading":
-                status = lib.row_status(dl)
-                frac, _ = lib.progress(dl)
-                t.update(badge=status, tone="sky", icon="busy",
-                         progress=-1.0 if frac is None else float(frac))
-            elif st == "not_installed":
-                # "Not installed" doesn't fit on a tile: what A does.
-                t.update(badge="Not installed", brief="Download", tone="muted", icon="busy")
-            elif st == "failed":
-                t.update(badge="Download failed", brief="Failed", tone="coral", icon="bad")
-            elif st == "unplayable":
-                reason = (rec.get("unplayable") or {}).get("reason")
-                if reason in ("hardware_memory", "hardware_graphics"):
-                    t.update(badge="Can't run", brief="Can't run", tone="coral", icon="bad")
-                else:
-                    t.update(badge="Can't be played", brief="Can't play", tone="coral", icon="bad")
-        elif key[0] == "cart":
-            t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1], self.cart_covers.get(key[1])))
-        elif key[0] == "all":
-            t.update(name="All games")
-        elif key[0] == "devmode":
-            t.update(name="Developer mode")
-        elif key[0] == "catalog":
-            t.update(name=safe(rec.get("name") or rec["url"], 120))
+            rec = rec or {}
+            t.update(name=safe(lib.display_name(rec), 120), cover=cover_view(key[1], rec.get("cover_file")))
+            state = string(rec.get("state"))
+            if steam_id(key[1]):
+                if rec.get("deck_rating") in ("verified", "playable"):
+                    t["readiness"] = "Steam Deck " + rec["deck_rating"].title()
+                elif rec.get("controller_support") in ("full", "partial"):
+                    t["readiness"] = rec["controller_support"].title() + " controller support"
+            if state == "not_installed":
+                queued = key[1] in self.install_queue
+                t.update(badge="Queued for install" if queued else "Not installed", brief="Queued" if queued else "",
+                         icon="busy")
+            elif words := transfer_label(state, rec):
+                t.update(badge=words, brief=words, icon="busy", tone="sky")
+                if state in TRANSFERRING:
+                    t["progress"] = progress(rec.get("progress"))
+            elif state == "installed" and rec.get("update_needed"):
+                t.update(badge="Update available", brief="Update", icon="busy")
         else:
-            t.update(name="Add a game")
+            t.update(name="All games")
         if key == self.paused_key():
             # Closing once Close game (or a switch) has sent its quit, until
             # the game's gone.
@@ -3441,14 +2930,27 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             t.update(badge=words, brief=words, tone="text", icon="pause", progress=-2.0)
         return t
 
+    def grid_start(self):
+        # Keep the previous row and the next peeking row ready during a slide.
+        row = self.all_first_row() if self.screen == "all" else self.all_row
+        return max(0, row - 1) * COLS
+
     def all_tiles(self):
-        return [self.tile(k, rec) for k, rec in self.all_items()]
+        """The window of Library tiles the grid currently needs to draw."""
+        start = self.grid_start()
+        return [self.tile(k, rec) for k, rec in self.all_items()[start:start + 5 * COLS]]
 
     def all_view(self):
         active = self.screen == "all"
-        return {"focus": self.all_index(), "row": self.all_first_row() if active else self.all_row,
+        bumper = self.glyph("RB")
+        items = self.all_items()
+        return {"firstItem": self.grid_start(), "count": len(items),
+                "keyboardGamesHidden": self.library_filter == "All games" and not items and bool(self.games),
+                "focus": self.all_index(items), "row": self.all_first_row() if active else self.all_row,
                 "ring": active and not (self.opts and self.opts["on"] == "all"),
-                "filter": self.library_filter, "sort": self.library_sort}
+                "filter": self.library_filter, "sort": self.library_sort,
+                "filterButton": self.glyph("X"), "sortButton": self.glyph("Y"),
+                "queue": f"{bumper}   {self.queue_label()}" if self.install_queue else ""}
 
     def options_view(self):
         """The Options menu, beside its tile: {on: "home" | "all", index:
@@ -3548,88 +3050,65 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "avatar": {"art": prof.AVATARS[f.avatar]}}
 
     def page_status_view(self):
-        """Game info's state line and progress, apart from the rest of
-        the page: they change with every download event, the rest seldom.
-        icon is the tile's badge's (busy, bad, pause) or ""."""
-        if self.screen != "game" or not self.page:
+        if self.screen != "game":
             return {}
-        if ("game", self.page) == self.paused_key():
-            return {"tone": "accent", "status": "Suspended.", "icon": "pause",
-                    "detail": "", "progress": -2.0}
-        rec, dl = self.page_rec or {"id": self.page}, self.downloads.get(self.page)
-        st = lib.state_of(rec, dl)
-        if self.page in self.blocked and st == "installed":
-            return {"tone": "bad", "status": "It kept failing, so it was blocked. Play anyway tries again.",
-                    "icon": "bad", "detail": "", "progress": -2.0}
-        tone, sentence, detail, frac = lib.status(rec, dl)
-        if self.addon_locked():
-            detail = f"Close {self.name_of(rec['parent'])} to update or delete it."
-        icon = {"busy": "busy", "bad": "bad"}.get(tone, "")
-        return {"tone": tone, "status": safe(sentence, 300), "icon": icon, "detail": safe(detail or "", 300),
-                "progress": -2.0 if frac is None else float(frac)}
+        rec = self.page_rec or {}
+        state = string(rec.get("state"))
+        detail, value = "", -2
+        status = transfer_label(state, rec) or "Ready to play."
+        if self.paused_key() == ("game", self.page):
+            status = "Suspended."
+        elif state in TRANSFERRING:
+            value = progress(rec.get("progress"))
+            if value >= 0:
+                status += f" · {value:.0%}"
+            done = lib.fmt_size(rec.get("download_bytes", rec.get("downloaded_bytes")))
+            total = lib.fmt_size(rec.get("download_total", rec.get("total_bytes")))
+            if done and total:
+                detail = f"{done} of {total}"
+        elif state == "history_only":
+            status = "Steam play history"
+            free = self.steam_free.get(self.page)
+            if free:
+                status += " · Free on Steam"
+            detail = (free or {}).get("description") or "Visit the Steam store on your phone to check availability."
+        elif state == "store":
+            status = "Free on Steam"
+            detail = rec.get("description") or ""
+        elif state == "not_installed":
+            status = "Queued for install" if self.page in self.install_queue else "Not installed"
+        elif state == "installed" and rec.get("update_needed"):
+            status = "Update needed"
+        if steam_id(self.page) and self.steam_pending in ("install", "remove") and not self.steam_handoff:
+            detail = "Opening Steam’s confirmation… Press Home to cancel."
+        return {"tone": "text", "status": status, "progress": value, "detail": detail, "icon": ""}
 
     def page_view(self):
-        """Game info: the name, the cover, the facts the record has (a fact
-        it doesn't have, or that isn't known until the game is downloaded,
-        is left out), the notes, and the buttons."""
         if self.screen != "game" or not self.page:
             return {}
-        rec = self.page_rec or {"id": self.page}
-        dl = self.downloads.get(self.page)
-        missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
-        addon = lib.is_addon(rec)
-        if addon:
-            # Played from inside its game: no playtime, players or save.
-            if not string(rec.get("parent_name")) and self.page_up:
-                rec = {**rec, "parent_name": lib.display_name(self.page_up[1])}
-            facts = [("Creator", rec.get("creator")),
-                     ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl))]
+        rec = self.page_rec or {}
+        source = self.page.partition(":")[0]
+        facts = [("Source", {"builtin": "Built in", "dev": "Developer", "steam": "Steam", "itch": "itch.io"}.get(source)),
+                 ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
+                 ("Size", lib.fmt_size(rec.get("size")) if rec.get("state") != "history_only" else None),
+                 ("Save data", lib.save_fact(rec))]
+        if steam_id(self.page):
+            facts[1:1] = [("Controller", {"full": "Full support", "partial": "Partial support",
+                                          "none": "Mouse and keyboard"}.get(string(rec.get("controller_support")), "Unknown")),
+                          ("Steam Deck", {"verified": "Verified", "playable": "Playable", "unsupported": "Unsupported",
+                                          "unknown": "Unrated"}.get(string(rec.get("deck_rating")))),
+                          ("Download", lib.fmt_size(rec.get("download_total") or rec.get("total_bytes") or None))]
         else:
-            # How long it's been played and when: nothing for a game never
-            # played.
-            facts = [("Creator", rec.get("creator")),
-                     ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
-                     ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
-                     ("Players", lib.players_text(rec))]
             if isinstance(rec.get("internet"), bool):
                 facts.append(("Internet", "Allowed" if rec["internet"] else "Blocked"))
             if rec.get("data_bytes"):
                 facts.append(("Downloads", lib.fmt_size(rec["data_bytes"])))
-            facts.append(("Save data", lib.save_fact(rec)))
-            facts.append(("Add-ons", ", ".join(lib.display_name(a) for a in lib.addons_of(rec))))
-        if lib.is_local(rec):
-            facts.append(("Source", "Uploaded over Wi-Fi"))
-        else:
-            facts.append(("Address", rec.get("url") or rec.get("normalized_url")))
         acts = self.page_actions()
-        page_notes = [safe(n, 300) for n in lib.notes(rec, include_hardware=False)]
-        return {
-            "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec.get("cover_file")),
-            "subtitle": safe(lib.addon_title(rec), 200) if addon else "",
-            "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
-            "notes": page_notes, "hardwareNote": safe(" ".join(lib.hardware_warnings(rec)), 300),
-            "actions": [a[0] for a in acts], "focus": self.page_index(acts),
-        }
+        return {"name": safe(lib.display_name(rec)), "cover": cover_view(self.page, rec.get("cover_file")),
+                "facts": [{"label": k, "value": v} for k, v in facts if v],
+                "storeQr": store_qr(self.page) if steam_id(self.page) else {},
+                "actions": [label for label, _ in acts], "focus": self.page_index(acts)}
 
-    def kb_view(self):
-        kb = self.kb
-        if self.screen != "add":
-            return {}
-        if kb is None:
-            return self.linkdrop_view()
-        k = kb.focused()
-        if self.add_pending:
-            note, tone = "Adding...", "busy"
-        elif self.add_error:
-            note, tone = self.add_error, "bad"
-        elif self.add_restored and not (kb.inputs or kb.typed or kb.pasted):
-            note, tone = "This is what you typed last time. Clear starts over.", "dim"
-        else:
-            note, tone = "", "dim"
-        return {"text": kb.text, "before": kb.before(),
-                "catalog": self.typing_catalog, "shiftMode": kb.shift_mode,
-                "row": -1 if k is None else k.row, "col": 0 if k is None else k.col,
-                "note": note, "tone": tone, "hints": self.kb_hints("Follow catalog" if self.typing_catalog else "Add game")}
 
     @staticmethod
     def player(slot):
@@ -3686,6 +3165,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.devpair_words()  # a computer asking to pair (devmode.py)
         if self.power_ask or self.trial_shown():
             return self.system_dialog()
+        if self.confirm and self.confirm["cmd"] == "install":
+            c = self.confirm
+            return {"kind": "confirm", "title": f"Erase {c['name']}?", "body": f"All files and operating systems on {c['id']} will be erased.",
+                    "yes": "Erase and install", "no": "Cancel"}
+        if self.confirm and self.confirm["cmd"].startswith("steam_"):
+            return self.steam_dialog_words(self.confirm)
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "switch":
             c = self.confirm
             return {"kind": "confirm", "title": safe(f"Close {c['paused']} and start {c['name']}?", 300),
@@ -3709,22 +3194,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget":
             return {"kind": "confirm", "title": safe(f"Forget {self.confirm['name']}?", 300),
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "discard_download" and self.confirm.get("updating"):
-            size = self.confirm.get("size")
-            size_text = lib.DISCARD_SIZE.format(size=size) if size else ""
-            return {"kind": "confirm", "title": safe(f"Discard the update for {self.confirm['name']}?", 300),
-                    "body": f"{size_text}Updating it again starts from the beginning.",
-                    "yes": "Discard", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "remove":
-            c = self.confirm
-            rec = {**(c.get("rec") or {}), "name": c["name"]}
-            game = self.game_rec(string(rec.get("parent")) or "")
-            title, body, yes = lib.remove_words(rec, lib.display_name(game) if game else None)
-            return {"kind": "confirm", "title": safe(title, 300), "body": safe(body, 400), "yes": yes, "no": "Cancel"}
         if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
-            size = self.confirm.get("size")
-            body = body.replace("{size}", lib.DISCARD_SIZE.format(size=size) if size else "")
+            if self.confirm["cmd"] == "remove" and steam_id(self.confirm["id"]):
+                body = "Confirm in Steam to stop any download and remove this game's local files."
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),
                     "body": body, "yes": yes, "no": "Cancel"}
         return {}
@@ -3765,15 +3238,22 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {}
         if not self.starting:
             return {}
-        gid, cart = string(self.starting.get("game")), string(self.starting.get("cart"))
-        # A library game's name is in its record, which a launcher that has
-        # just started may not have yet.
-        name = self.name_of(gid) if gid and self.game_rec(gid) else pretty_cart(cart) if cart and not gid else None
+        gid = self.starting.get("game")
+        name = self.name_of(gid) if self.known(gid) else None
         slow = self.clock() - self.starting_since >= LAUNCH_SLOW_S
-        art = (self.game_rec(gid) or {}).get("cover_file") if gid else self.cart_covers.get(cart)
+        record = self.game_rec(gid) or {}
+        art = record.get("cover_file")
+        note = "Some games take a while to start." if slow else ""
+        value = -1
+        if steam_id(gid):
+            if self.steam_prompt:
+                note = "Steam is asking something…"
+            elif self.steam_progress is not None or record.get("state") in TRANSFERRING:
+                value = progress(self.steam_progress if self.steam_progress is not None else record.get("progress"))
+                note = f"Updating · {value:.0%}" if value >= 0 else "Updating…"
         return {"title": safe(f"Starting {name}..." if name else "Starting a game...", 200),
-                "cover": cover_view(gid or cart, art) if name else {}, "name": safe(name or "", 120),
-                "note": "Some games take a while to start." if slow else ""}
+                "cover": cover_view(gid, art) if name else {}, "name": safe(name or "", 120),
+                "note": note, "progress": value}
 
     # ── the screen dimming and going off ──
     def screen_setting(self):
@@ -3941,6 +3421,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # ── couchmix-system: Settings and the power menu ──
     def on_system_up(self):
+        self.system.send(cmd="install_status")
         self.system.send(cmd="info")
 
     def on_system_down(self):
@@ -3960,6 +3441,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_system(self, msg):
         """A message from couchmix-system."""
         ev, rt = msg.get("event"), msg.get("reply_to")
+        if "installer" in msg and isinstance(msg["installer"], dict):
+            self.update_installer(msg["installer"])
+        if rt == "install_start" and not msg.get("ok"):
+            self.install_error(msg.get("detail") or msg.get("error") or "Installation could not start.")
         if ev == "system":
             power = msg.get("power")
             self.sys = {"display": self.clean_display(msg.get("display")),
@@ -4178,11 +3663,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.power_ask:
             verb = POWER_WORDS[self.power_ask][0]
             game = "The game is saved and closed first. " if self.state == "paused" else ""
-            busy = [g for g, d in self.downloads.items() if d.get("state") in lib.ACTIVE]
-            if len(busy) == 1:  # cut off, it's "interrupted" after the restart
-                game += f"{self.name_of(busy[0])} stops downloading; Resume picks it up later. "
-            elif len(busy) > 1:
-                game += f"{len(busy)} downloads stop; Resume picks them up later. "
             if self.power_ask == "reboot":
                 return {"kind": "confirm", "title": "Restart the console?",
                         "body": game + "It comes back on by itself.", "yes": verb, "no": "Cancel"}
@@ -4219,7 +3699,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.set_screen("settings")
         self.system.send(cmd="info")
         if self.has_library:
-            self.sup.send(cmd="storage")  # what's free is on Storage's row
+            self.refresh_storage()  # what's free is on Storage's row
         if section == "controllers":
             self.bt.send(cmd="list")
 
@@ -4234,7 +3714,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif what == "controllers":
             self.bt.send(cmd="list")
         elif what == "storage" and self.has_library:
-            self.sup.send(cmd="storage")
+            self.refresh_storage()
         elif what == "network":
             self.scan_now()
         elif what == "timezone":
@@ -4277,7 +3757,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Among a section's settings: up and down move, left and right
         change the volume on its row, A does what the row says."""
         i = self.setting_index(acts)
-        act = acts[i]
+        act = self.pane_key = acts[i]
         if action in ("up", "down"):
             j = max(0, min(len(acts) - 1, i + (1 if action == "down" else -1)))
             if j != i:
@@ -4314,6 +3794,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.open_picker("net", ssid=act[1])
         elif what == "devmode":
             self.open_devmode()  # devmode.py
+        elif what == "steam":
+            self.steam_account_action(act[1])
+        elif what == "show_mouse_keyboard_games":
+            self.show_mouse_keyboard_games = not self.show_mouse_keyboard_games
+            self.keep_place()
         elif what == "tz":
             self.open_tz()  # the regions, then the cities (timezone.py)
         elif what == "netjoin":
@@ -4336,8 +3821,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
-        if kind == "addons":
-            return self.addon_items()
         if kind == "background":
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
@@ -4367,7 +3850,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.background
         if kind == "screen_off":
             return self.screen_setting()
-        if kind in ("pad", "net", "addons"):
+        if kind in ("pad", "net"):
             return None
         if kind in ("tzregion", "tzcity"):
             return self.tz_chosen(kind)
@@ -4413,9 +3896,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             p, self.picker = self.picker, None
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
-            if p["kind"] == "addons":
-                self.open_game(chosen, up=True)
-            elif p["kind"] == "background":
+            if p["kind"] == "background":
                 self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
@@ -4439,8 +3920,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def picker_title(self):
         p = self.picker or {}
-        if p.get("kind") == "addons":
-            return safe(f"Add-ons for {self.name_of(self.page)}", 80)
         if p.get("kind") == "background":
             return "Room background"
         if p.get("kind") == "screen_off":
@@ -4456,23 +3935,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return "TV mode"
 
     def picker_on_screen(self):
-        if (self.picker or {}).get("kind") == "addons":
-            return self.screen == "game"
         return self.screen in ("settings", "setuptv")
 
-    def addon_items(self):
-        """Game info's list of its game's add-ons: (id, name, its version,
-        size and state)."""
-        if self.screen != "game" or lib.is_addon(self.page_rec):
-            return []
-        out = []
-        for a in lib.addons_of(self.page_rec):
-            dl = self.downloads.get(a["id"])
-            if dl is None and isinstance(a.get("download"), dict):
-                dl = clean_download(a["download"], a["id"])
-            name, detail = lib.addon_row(a, dl)
-            out.append((a["id"], name, detail))
-        return out
 
     def picker_view(self):
         """{title, rows: [{label, detail, check, focused}], more: "1-7 of
@@ -4520,7 +3984,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def setting_groups(self):
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "network": self.network_groups,
+                "network": self.network_groups, "steam": self.steam_groups,
                 "storage": self.storage_groups, "timezone": self.tz_groups,
                 "about": self.about_groups, "power": self.power_groups}[self.section()]()
 
@@ -4528,13 +3992,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return [r["act"] for g in self.setting_groups() for r in g["rows"] if r["act"]]
 
     def setting_index(self, acts):
-        """The focused row among acts: the same setting while it's there,
-        else the same place."""
+        """Keep the player's chosen row across refreshes. A temporarily
+        missing action falls back to its position until the next press."""
         if self.pane_key in acts:
             self.pane_idx = acts.index(self.pane_key)
         else:
             self.pane_idx = max(0, min(self.pane_idx, len(acts) - 1))
-            self.pane_key = acts[self.pane_idx]
         return self.pane_idx
 
     def display_groups(self):
@@ -4634,16 +4097,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         rows = [R("bar", f"{size(free)} free", f"of {size(total)}" if total else "",
                   level=1 - free / total if total else -1.0, tone="coral" if low else "")]
         rows += [R("info", k, v or "Not known", tone="" if v else "muted") for k, v in (
-            ("Games", size(st.get("carts_bytes"))), ("Saves", size(st.get("saves_bytes"))))]
+            ("Games", size(st.get("games_bytes"))), ("Saves", size(st.get("saves_bytes"))))]
         data = number(st.get("data_bytes"))
         if data:
             rows.append(R("info", "Downloaded game data", size(data)))
-        # Downloads that stopped part way keep what they got, to resume:
-        # with big games that's gigabytes. The game's Discard download
-        # gives it back, and Delete takes it with the game.
-        parts = number(st.get("downloads_bytes"))
-        if parts:
-            rows.append(R("info", "Unfinished downloads", size(parts)))
         # Each game's shader cache, kept between launches
         # so it starts faster: up to 128 MiB a game, gone with the game.
         caches = number(st.get("caches_bytes"))
@@ -4667,7 +4124,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  ("Console", v.get("console"))]
         if model:
             facts.append(("Model", model))
-        facts += [("OS", v.get("os")), ("Kernel", v.get("kernel")),
+        facts += [("Steam account", self.account_name() or "Signed out"), ("OS", v.get("os")), ("Kernel", v.get("kernel")),
                   ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
                   ("Temperature", None if temp is None else f"{temp:.0f} °C")]
         if throttled is not None or not self.sys_info:
@@ -4744,12 +4201,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(f"Storage is almost full: {lib.fmt_size(free)} free. Delete a game to make room.")
         self.low_storage = free < LOW_STORAGE or (self.low_storage and free < LOW_STORAGE * 1.25)
 
-    # ── home's place and the room background, across restarts (launcher-state.json) ──
+    # ── Home positions and launcher preferences across restarts (launcher-state.json) ──
     def restore_place(self):
         p = read_place(self.place_path) if self.place_path else None
         if not p:
             return
         self.background = p["background"]
+        self.show_mouse_keyboard_games = p["show_mouse_keyboard_games"]
         self.row_key, self.row_idx = p["focus"], p["index"]
         self.places = {k: dict(v) for k, v in p["places"].items() if k != p["profile"]}
         self.place_pending = self.place_saved = p
@@ -4767,17 +4225,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.keep_place()
 
     def place(self):
-        """Home's place for the profile playing (and which it is, once the
-        supervisor has said), the other profiles' places, the room background."""
+        """Home positions for each profile, and preferences shared by all profiles."""
         return {"focus": self.row_key, "index": self.row_idx,
                 "background": self.background,
+                "show_mouse_keyboard_games": self.show_mouse_keyboard_games,
                 "profile": self.profile if self.profile is not None else (self.place_saved or {}).get("profile"),
                 "places": {k: dict(v) for k, v in self.places.items()}}
 
     def keep_place(self):
         """Book a save of the place, if it moved. Called on every refresh
         (home_view), once the restored place has met the library, and when
-        the room background changes."""
+        a launcher preference changes."""
         if self.place_path and not self.place_due and self.place() != self.place_saved:
             self.place_due = True
             self.timer(PLACE_SAVE_S, self.save_place)

@@ -4,11 +4,10 @@ import QtQuick
 Item {
     id: browse
     readonly property real u: root.u
-    readonly property bool catalog: root.screen === "catalog"
-    readonly property var info: catalog ? backend.catalog : backend.home.browse || ({})
+    readonly property var info: backend.home.browse || ({})
     readonly property bool search: root.screen === "search"
     readonly property alias surfaceItem: pane
-    readonly property real cardsY: (search ? 400 : catalog ? 344 : 310) * u
+    readonly property real cardsY: (search ? 400 : 310) * u
     readonly property real cardSide: 246 * u
     readonly property real cardGap: 40 * u
     readonly property bool home: root.shelfHome || root.screen === "shelves"
@@ -16,7 +15,7 @@ Item {
     WidePane {
         id: pane
         sharedGlass: true
-        contentBottom: browse.catalog ? catalogDetails.y + catalogDetails.height : browse.home ? browse.height - 80 * u : browse.info.editing && browse.search ? 750 * u : browse.cardsY + 250 * u
+        contentBottom: browse.home ? browse.height - 80 * u : browse.info.editing && browse.search ? 750 * u : browse.cardsY + 250 * u
     }
     component Label: Text {
         textFormat: Text.PlainText
@@ -75,7 +74,7 @@ Item {
                 readonly property var modelData: strip.cards[index] || ({})
                 required property int index
                 readonly property bool selected: strip.current && index === strip.selectedIndex && root.tabFocus === "" && !(browse.search && browse.info.field)
-                readonly property bool jacket: ["game", "cart"].includes(modelData.kind)
+                readonly property bool jacket: modelData.kind === "game"
                 width: browse.cardSide
                 height: width
                 Tile {
@@ -90,6 +89,7 @@ Item {
                     badge: entry.modelData.badge || ""
                     brief: entry.modelData.brief || ""
                     tone: entry.modelData.tone || ""
+                    readiness: entry.modelData.readiness || ""
                     icon: entry.modelData.icon || ""
                     progress: entry.modelData.progress ?? -2
                     name: entry.modelData.name
@@ -105,7 +105,7 @@ Item {
                         y: x
                         width: 55 * browse.u
                         height: width
-                        path: Theme.icons[({all:"all",catalog:"all",add:"add",devmode:"code"})[entry.modelData.kind]] || ""
+                        path: Theme.icons.all
                         color: parent.labelColor
                     }
                     Label {
@@ -126,79 +126,7 @@ Item {
         x: pane.contentInset
         y: browse.cardsY
         cards: browse.info.cards || []
-        current: !browse.catalog || !browse.info.action
-    }
-    Label {
-        visible: browse.catalog && text !== ""
-        x: pane.contentInset
-        y: 271 * browse.u
-        width: pane.width - 2 * pane.padding
-        text: browse.info.description || ""
-        elide: Text.ElideRight
-        font.pixelSize: 28 * browse.u
-        color: Theme.muted
-    }
-    Column {
-        id: catalogDetails
-        visible: browse.catalog
-        x: pane.contentInset
-        y: ((browse.info.cards || []).length ? 637 : 344) * browse.u
-        width: pane.width - 2 * pane.padding
-        spacing: 12 * browse.u
-        Label {
-            objectName: "catalogStatus"
-            visible: text !== ""
-            width: parent.width
-            text: browse.info.status || ""
-            elide: Text.ElideRight
-            font.pixelSize: 28 * browse.u
-            color: browse.info.error ? Theme.coral : Theme.muted
-        }
-        Label {
-            visible: text !== ""
-            width: parent.width
-            text: browse.info.gameDescription || ""
-            elide: Text.ElideRight
-            font.pixelSize: 30 * browse.u
-        }
-        Label {
-            objectName: "catalogNote"
-            visible: text !== ""
-            width: parent.width
-            text: browse.info.note || ""
-            wrapMode: Text.WordWrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
-            font.pixelSize: 26 * browse.u
-            color: Theme.muted
-        }
-        Label {
-            visible: (browse.info.cards || []).length > 0
-            text: (browse.info.position || 0) + " of " + (browse.info.count || 0)
-                  + "    " + (browse.info.adding ? "Adding game…" : (browse.info.confirmHint || ""))
-                  + (browse.info.count > 6 ? "    " + browse.info.pageHint : "")
-            color: Theme.muted
-            font.pixelSize: 24 * browse.u
-        }
-        Row {
-            spacing: 20 * browse.u
-            Repeater {
-                model: browse.catalog ? ["refresh", "unfollow"] : []
-                delegate: Ringed {
-                    required property string modelData
-                    width: 288 * browse.u
-                    height: 66 * browse.u
-                    focused: browse.info.action === modelData && !root.modalOpen
-                    fill: focused ? Theme.focusTint : Theme.glassRow
-                    Label {
-                        anchors.centerIn: parent
-                        text: parent.modelData === "refresh" ? "Refresh catalog" : "Unfollow"
-                        color: parent.labelColor
-                        font.pixelSize: 28 * browse.u
-                    }
-                }
-            }
-        }
+        current: true
     }
     Label {
         visible: browse.search && !browse.info.editing && browse.info.count === 0

@@ -59,7 +59,8 @@ class System:
         self.svc = Service(args, randr=self.randr, audio=self.audio, run=self.run)
         self.svc.start()
         self.path = args.listen
-        threading.Thread(target=self.loop, daemon=True).start()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
 
     @staticmethod
     def run(args, **kw):
@@ -74,8 +75,8 @@ class System:
             self.svc.step(0.02)
 
     def close(self):
-        self.svc.running = False
-        time.sleep(0.05)
+        self.svc.request_stop()
+        self.thread.join()
         self.svc.close()
 
     def logged(self, kind):
@@ -95,8 +96,9 @@ class Headless(Driver, unittest.TestCase):
 
     def start_fake(self, play_seconds=0.6):
         import fake_library_supervisor as fls
-        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds)
+        args = types.SimpleNamespace(socket=self.sock, seed="demo", play_seconds=play_seconds)
         self.fake = fls.Fake(args)
+        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):
@@ -168,7 +170,7 @@ class Headless(Driver, unittest.TestCase):
         # couchmix-system's identity.
         facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][1]["rows"]}
         self.assertEqual(list(facts)[:4], ["Name", "Address", "Console ID", "Launcher"])
-        self.assertEqual((facts["labwc"], facts["Throttled"]), ("0.8.4", "No"))
+        self.assertEqual(facts["labwc"], "0.8.4")
 
     def test_volume_and_mute_through_couchmix_system(self):
         la = self.ready()
@@ -188,6 +190,30 @@ class Headless(Driver, unittest.TestCase):
         self.tap("up")
         self.tap("left")
         self.assertTrue(self.pump(lambda: la.sys["sound"]["volume"] == 85 and not la.sys["sound"]["muted"]))
+
+    def test_mouse_keyboard_toggle_is_readable_on_tv(self):
+        self.ready(system=False)
+        self.open_settings()
+        self.to("steam")
+        self.tap("right")
+        self.tap("down")
+        for width, height in ((1920, 1080), (1280, 720)):
+            self.view.resize(width, height)
+            for enabled in (False, True):
+                with self.subTest(width=width, enabled=enabled):
+                    self.on_screen("setPane")
+                    label = next(it for it, _ in self.drawn(self.item("setPane"))
+                                 if it.objectName() == "setRowLabel"
+                                 and it.property("text") == "Show games that require a mouse and keyboard")
+                    self.assertFalse(label.property("truncated"))
+                    siblings = {it.objectName(): it for it in label.parentItem().childItems()}
+                    tick, detail = siblings["setTick"], siblings["setRowDetail"]
+                    self.assertEqual(tick.isVisible(), enabled)
+                    self.assertEqual(detail.isVisible(), not enabled)
+                    if not enabled:
+                        self.assertEqual(detail.property("text"), "Off")
+                    self.assertLessEqual(self.box(label)[2], self.box(tick if enabled else detail)[0])
+                    self.tap("a")
 
     def test_room_changes_theme_immediately_and_survives_restart(self):
         state = os.path.join(self.tmp, "launcher-state.json")
@@ -265,8 +291,6 @@ class Headless(Driver, unittest.TestCase):
         does), the power menu comes up over home, and Restart has
         couchmix-system quit the game before it would call logind."""
         la = self.ready(play_seconds=30)
-        # The fake's starfield-racer has said it's downloading (from 0.8 s in).
-        self.assertTrue(self.pump(lambda: any(d.get("state") == "downloading" for d in la.downloads.values())))
         self.tap("a")  # Probe starts
         self.assertTrue(self.pump(lambda: la.state == "running"))
         self.backend.wrap(la.power_pressed)()
@@ -276,8 +300,7 @@ class Headless(Driver, unittest.TestCase):
         self.tap("up", 2)
         self.tap("a")  # Restart
         self.assertEqual(self.backend.views["dialog"]["body"],
-                         "The game is saved and closed first. starfield-racer stops downloading; "
-                         "Resume picks it up later. It comes back on by itself.")
+                         "The game is saved and closed first. It comes back on by itself.")
         self.shot("power-restart-confirm-over-game")
         self.tap("left")  # off Cancel
         self.tap("a")
@@ -302,7 +325,7 @@ class Headless(Driver, unittest.TestCase):
     def test_low_storage(self):
         la = self.ready(system=False)
         self.sup_msg({"reply_to": "storage", "ok": True, "free": 700_000_000, "total": 30_000_000_000,
-                      "reserve": 256 << 20, "carts_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
+                      "reserve": 256 << 20, "games_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
         self.assertTrue(self.pump(lambda: (self.backend.views.get("toast") or "").startswith("Storage is almost")))
         self.shot("home-low-storage")
         self.tap("up")
@@ -312,7 +335,7 @@ class Headless(Driver, unittest.TestCase):
         # Settings asked the (fake) supervisor again, and it has room: low again.
         self.pump(timeout=0.2)
         self.sup_msg({"reply_to": "storage", "ok": True, "free": 700_000_000, "total": 30_000_000_000,
-                      "reserve": 256 << 20, "carts_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
+                      "reserve": 256 << 20, "games_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
         self.shot("settings-storage-low")
         self.assertEqual(la.settings_view()["groups"][0]["note"],
                          "Storage is almost full. Delete a game to make room.")

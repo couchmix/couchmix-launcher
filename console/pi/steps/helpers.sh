@@ -3,14 +3,22 @@
 # user can't do. Each is installed by its own script in couchmix-system
 # (~/couchmix-system), as root's own copy outside the user's code.
 
+step_install_tools() {
+  say "USB installer and hardware diagnostics"
+  local system="$CM_HOME/couchmix-system"
+  sudo install -Dm755 "$system/couchmix_system/installer.py" /usr/local/libexec/couchmix-install-disk
+  sudo install -Dm644 "$system/root/io.couchmix.install.policy" /usr/share/polkit-1/actions/io.couchmix.install.policy
+  sudo install -Dm644 "$system/root/50-couchmix-install.rules" /etc/polkit-1/rules.d/50-couchmix-install.rules
+  sudo install -Dm755 "$CONSOLE/pi/couchmix-hw-check" /usr/local/bin/couchmix-hw-check
+}
+
 step_wifi_country_helper() {
   say "the Wi-Fi country's root helper (polkit)"
   # A console from the image has no Wi-Fi country, and couchmix-system sets
   # the one the access points nearby announce (or the household picks in
   # the setup) through couchmix-wifi-country@XX.service, a narrow root
-  # helper this user may start and nothing more. It never runs on a
-  # console that has a country (an Imager setting: the dev Pi's
-  # cmdline.txt), so there it only waits. Undo: see system/root/install.sh.
+  # helper authorized for this user. A country already set by the
+  # administrator takes precedence. Undo: see system/root/install.sh.
   local install="$CM_HOME/couchmix-system/root/install.sh"
   if [ -f "$install" ]; then
     sudo sh "$install" "$CM_USER"

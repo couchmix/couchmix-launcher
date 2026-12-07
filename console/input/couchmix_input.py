@@ -190,8 +190,8 @@ HOTPLUG_PUMPS = (0.05, 0.2, 0.5, 1.0, 2.0)  # after /dev/input changes, for udev
 BACKSTOP_S = 5.0  # pump SDL at least this often, whatever happens
 SUP_RETRY_S = 0.5
 CLIENT_BACKLOG = 1 << 20  # a client this far behind isn't reading: drop it
-GAME_OWNS_INPUT = ("launching", "running")
-GAME_OWNS_SLOTS = ("launching", "running", "paused")
+GAME_OWNS_INPUT = ("launching", "running", "steam_handoff")
+GAME_OWNS_SLOTS = (*GAME_OWNS_INPUT, "paused")
 # SDL_GameControllerButton -> action. GUIDE is missing on purpose: Home
 # comes from the raw joystick button (see Pad.guide). SDL's buttons are
 # positions: A the bottom face button, B the right, X the left, Y the top.
@@ -1041,7 +1041,7 @@ class DevPad(Pad):
 
     def update(self, service, buttons, axes):
         changes = virtualpad.dev_events(self.down, buttons, self.axes, axes)
-        if service.state in GAME_OWNS_INPUT and changes:
+        if service.forwards_pad_input() and changes:
             vp = service.virtual.get(service.game_slot(self.key))
             if vp is None:
                 raise OSError("game pad unavailable: check /dev/uinput access")
@@ -1145,7 +1145,8 @@ class Service:
         self.game_slots = {}  # slot -> {"key", "connected"}: the game's numbering, while a game runs
         self.virtual = {}  # slot -> virtualpad.VirtualPad, while a game runs
         self.ff = None  # virtualpad.ForceFeedback: the clones' uploads answered, from the first clone
-        self.ignored = set()  # SDL instance ids of our own virtual pads
+        self.ignored = set()  # SDL instance ids of output devices
+        self.steam_pads = False
         # A player order set while a game was suspended (the launcher's
         # Change player order): the library's numbering from when that game
         # ends, rather than the game's.
@@ -1197,7 +1198,7 @@ class Service:
             s.bind(path)
         finally:
             os.umask(old_umask)
-        os.chmod(path, 0o600)
+        os.chmod(path, 0o660 if getattr(self.args, "group_socket", False) else 0o600)
         s.listen(8)
         s.setblocking(False)
         self.listener = s
@@ -1338,9 +1339,13 @@ class Service:
             # A game's clone of a pad, which we feed, isn't opened: SDL
             # would upload a rumble effect to it, which only we can answer.
             node = self.sdl.node(index)
-            if node and virtualpad.is_ours(read_sys(f"/sys/class/input/{node}/device/phys")):
-                self.ignored.add(iid)
-                continue
+            if node:
+                device = os.path.realpath(os.path.join(self.args_sys(), "class/input", node, "device"))
+                virtual_input = os.path.join(self.args_sys(), "devices/virtual/input") + "/"
+                if (virtualpad.is_ours(read_sys(os.path.join(device, "phys"))) or
+                        (device.startswith(virtual_input) and read_sys(os.path.join(device, "id/vendor")) == "28de")):
+                    self.ignored.add(iid)
+                    continue
             opened = self.sdl.open(index)
             if not opened:
                 continue
@@ -1427,9 +1432,10 @@ class Service:
         if p is None or not (p.node or isinstance(p, DevPad)):
             return None
         pads_dir = getattr(self.args, "pads_dir", virtualpad.PADS_DIR)
+        prefix = virtualpad.PHYS if self.steam_pads else virtualpad.LOCAL_PHYS
         try:
-            vp = (virtualpad.dev_pad(slot, pads_dir) if isinstance(p, DevPad)
-                  else virtualpad.VirtualPad(slot, p.node, home_button=p.guide, pads_dir=pads_dir))
+            vp = (virtualpad.dev_pad(slot, pads_dir, phys_prefix=prefix) if isinstance(p, DevPad)
+                  else virtualpad.VirtualPad(slot, p.node, home_button=p.guide, pads_dir=pads_dir, phys_prefix=prefix))
         except (OSError, TypeError, AttributeError) as e:  # no /dev/uinput, no access, no evdev
             self.log("virtual_pad", slot=slot, error=str(e))
             return None
@@ -1519,11 +1525,16 @@ class Service:
                 until = now + ms / 1000.0 if ms and (strong or weak) else None
                 self.set_motors(p, strong, weak, now, until=until)
 
+    def forwards_pad_input(self):
+        # Make clones at launch so Steam can enumerate them. The hidden client
+        # must not receive presses intended for the launcher's Cancel button.
+        return self.state in GAME_OWNS_INPUT and not (self.steam_pads and self.state == "launching")
+
     def drain(self, p):
         """Empty our handle on the pad's node: it wakes the loop, over the
         pad's first 30 s its reports are counted, and while a game has the
         pads they go on to its slot's clone."""
-        vp = self.virtual.get(self.game_slot(p.key)) if self.state in GAME_OWNS_INPUT else None
+        vp = self.virtual.get(self.game_slot(p.key)) if self.forwards_pad_input() else None
         try:
             while data := os.read(p.fd, 64 * EVENT.size):
                 if p.checks:
@@ -1769,7 +1780,9 @@ class Service:
         (every press is shown, not acted on), but never kept from a game
         that's playing."""
         t = time.monotonic()
-        sent = {"running": "home", "paused": "resume"}.get(self.state)
+        sent = {"running": "home", "paused": "resume", "steam_handoff": "home"}.get(self.state)
+        if self.state == "launching" and self.steam_pads:
+            sent = "home"
         kept = None
         if sent and self.state != "running":
             kept = "asleep" if self.asleep else "pad_test" if self.testing else None
@@ -1809,6 +1822,8 @@ class Service:
         self.synced = False
         self.sup_tried = time.monotonic()
         if self.state is not None:
+            if self.state == "steam_handoff":
+                self.drop_virtual()
             self.state = None
             self.game_slots = {}
             self.publish_pads()
@@ -1816,8 +1831,11 @@ class Service:
 
     def handle_sup(self, msg):
         ev = msg.get("event")
+        state = "steam_handoff" if msg.get("steam_handoff") else msg.get("state")
+        if ev == "state" or (msg.get("reply_to") == "status" and msg.get("ok")):
+            self.steam_pads = state == "steam_handoff" or str(msg.get("game") or "").startswith("steam:")
         if msg.get("reply_to") == "status" and msg.get("ok"):
-            self.state = msg.get("state")
+            self.state = state
             if self.state in GAME_OWNS_INPUT:
                 self.game_took_pads()
             slots = {s: v for s, v in (msg.get("slots") or {}).items() if isinstance(v, dict)}
@@ -1857,7 +1875,7 @@ class Service:
         elif msg.get("reply_to") and not msg.get("ok"):
             self.log("supervisor_refused", cmd=msg.get("reply_to"), error=msg.get("error"))
         elif ev == "state":
-            prev, self.state = self.state, msg.get("state")
+            prev, self.state = self.state, state
             if prev != self.state:
                 self.actions.stop_repeats()
             if self.state in GAME_OWNS_INPUT and prev not in GAME_OWNS_INPUT:
@@ -2272,6 +2290,7 @@ def runtime_dir(environ=None, uid=None, run_user_dir="/run/user"):
 def parse_args(argv=None, environ=None):
     rt = runtime_dir(environ)
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--group-socket", action="store_true", help="Allow the console group to use this socket")
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))

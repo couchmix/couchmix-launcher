@@ -11,19 +11,6 @@ step_labwc_session() {
   if live && pkill -HUP -x -u "$(id -u)" labwc; then
     echo "labwc reloaded its config"
   fi
-  # Console autologin on tty1, which then execs labwc (replaces Pi-only
-  # raspi-config do_boot_behaviour B2 so Pi 5 and ROCK 5C share the exact setup).
-  # Armbian ships /etc/systemd/system/getty@.service.d/override.conf with
-  # --autologin root for its first-login wizard, which sorts after autologin.conf
-  # and would override tty1 autologin to root.
-  local armbian_override=/etc/systemd/system/getty@.service.d/override.conf
-  if [ -f "$armbian_override" ] && grep -q -- '--autologin root' "$armbian_override" 2>/dev/null; then
-    sudo rm -f "$armbian_override"
-    sudo rmdir /etc/systemd/system/getty@.service.d 2>/dev/null || true
-    if live; then
-      sudo systemctl daemon-reload
-    fi
-  fi
   local autologin=/etc/systemd/system/getty@tty1.service.d/autologin.conf
   local tmp
   tmp=$(mktemp)
@@ -56,7 +43,8 @@ step_user_units() {
   say "systemd user units"
   local units="$CM_HOME/.config/systemd/user"
   mkdir -p "$units" "$CM_HOME/.config/couchmix"
-  cp "$CONSOLE"/pi/systemd/* "$units/"
+  cp "$CONSOLE"/pi/systemd/{couchmix.target,couchmix-bt.service,couchmix-supervisor.service,couchmix-reboot@.service} "$units/"
+  rm -f "$units/couchmix-input.service"
   # couchmix-system (the repo's system/, which pi/deploy.sh copies to
   # ~/couchmix-system): the display mode, HDMI sound, restart and shutdown.
   local system="$CM_HOME/couchmix-system"
@@ -96,10 +84,10 @@ step_user_units() {
 step_launcher() {
   say "launcher (Qt Quick)"
   # The launcher is the repo's launcher/, which deploy.sh copies to
-  # ~/couchmix-launcher. Its install-pi.sh installs PySide6 and its unit.
-  local install="$CM_HOME/couchmix-launcher/install-pi.sh"
+  # ~/couchmix-launcher. Its install-console.sh installs PySide6 and its unit.
+  local install="$CM_HOME/couchmix-launcher/install-console.sh"
   if ! live; then
-    HOME="$CM_HOME" bash "$install" --image
+    HOME="$CM_HOME" bash "$install" --image --units-only
   elif [ -f "$install" ]; then
     bash "$install"
   else

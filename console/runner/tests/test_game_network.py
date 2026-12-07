@@ -1,7 +1,8 @@
 """The game's firewall and its actual transport, on an isolated miniature network."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes.util
+import importlib.util
 import ipaddress
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ from unittest import mock
 
 CONSOLE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CONSOLE))
-from runner import jail, manifest, network
+from runner import game_network, jail, network
 
 
 class Firewall(unittest.TestCase):
@@ -91,27 +92,32 @@ def held_game(root, script, *, online=True):
     game.mkdir(exist_ok=True)
     (game / "play").write_text("#!/usr/bin/python3\n" + textwrap.dedent(script))
     (game / "play").chmod(0o755)
-    man = manifest.Manifest({"couchmix": 1, "id": "test.network", "exec": ["play"]})
-    j = jail.Jail(game, None, man, network=online, data_dir=root / "data", environ={}, dri=[], shim="/dev/null")
-    proc = None
+    save = root / "save"
+    save.mkdir(exist_ok=True)
+    gate = game_network.GameNetwork() if online else None
     try:
-        argv, fds = j.build()
-        proc = subprocess.Popen(["setpriv", "--ambient-caps=-all", *argv], pass_fds=fds, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        j.close()
-        yield j, proc
-    finally:
-        if proc is not None:
+        with ExitStack() as stack:
+            options, fds = game_network.bwrap_options(gate.directory, stack) if gate else ([], [])
+            sec = jail.filter_fd()
+            stack.callback(os.close, sec)
+            argv = jail.command(game, save, data=root / "data", environ={}, seccomp_fd=sec, network_options=options)
+            proc = subprocess.Popen(["setpriv", "--ambient-caps=-all", *argv], pass_fds=[sec, *fds],
+                                    start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            yield gate, proc
+        finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate(timeout=3)
-        j.release()
+    finally:
+        if gate:
+            gate.close()
 
 
 def namespace_tools():
     if (not all(shutil.which(tool) for tool in ("bwrap", "pasta", "ip", "unshare", "mount", "nsenter", "setpriv"))
             or not ctypes.util.find_library("nftables") or not os.path.exists("/dev/net/tun")
-            or not jail.seccomp or not hasattr(os, "setns")):
+            or not importlib.util.find_spec("seccomp") or not hasattr(os, "setns")):
         return False
     probe = subprocess.run(["unshare", "--map-current-user", "--keep-caps", "--mount", "--net",
                             "ip", "link", "add", "testveth0", "type", "veth", "peer", "testveth1"],
@@ -260,7 +266,7 @@ def isolated_cases():
                     """) as (j, p):
                 j.start_network()
                 reaper = j.network_session.process
-                kids = jail.children(reaper.pid)
+                kids = [int(pid) for pid in Path(f"/proc/{reaper.pid}/task/{reaper.pid}/children").read_text().split()]
                 assert len(kids) == 1, kids  # only pasta survives setup
                 with os.fdopen(os.pidfd_open(kids[0]), "rb", buffering=0) as transport:
                     _, err = p.communicate(timeout=15)
@@ -272,7 +278,7 @@ def isolated_cases():
                     j.start_network()
                     reaper = j.network_session.process
                     session_dir = Path(j.network_session.directory.name)
-                    pasta, = jail.children(reaper.pid)
+                    pasta, = [int(pid) for pid in Path(f"/proc/{reaper.pid}/task/{reaper.pid}/children").read_text().split()]
                     with os.fdopen(os.pidfd_open(pasta), "rb", buffering=0) as transport:
                         if ending == "route_change":
                             subprocess.run(["ip", "addr", "add", "18.23.0.1/32", "dev", "lo"], check=True)
@@ -312,7 +318,7 @@ def isolated_cases():
                     import socket
                     assert socket.if_nameindex() == [(1, 'lo')]
                     """, online=False) as (j, p):
-                j.start_network()
+                assert j is None
                 _, err = p.communicate(timeout=3)
                 assert p.returncode == 0, err
         finally:

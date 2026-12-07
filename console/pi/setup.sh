@@ -1,5 +1,5 @@
 #!/bin/bash
-# Set up a Raspberry Pi 5 family board or Radxa ROCK 5C as a Couchmix console. Run on it as the
+# Set up a Debian amd64 living-room console. Run on it as the
 # console user (it uses sudo), from ~/couchmix-console after deploy.sh copied it.
 # Safe to re-run. Prints whether a reboot is needed at the end.
 #
@@ -19,7 +19,6 @@ cd "$HOME"
 
 step_packages
 step_memory_cgroup
-step_console_mode
 step_boot_time
 step_runner
 step_labwc_session
@@ -33,6 +32,7 @@ step_no_audio_capture
 step_game_network
 step_wifi_polkit
 step_timezone_polkit
+step_install_tools
 step_wifi_country_helper
 step_devmode
 step_wifi_powersave

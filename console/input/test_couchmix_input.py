@@ -28,6 +28,7 @@ tests see everyone's devices.
 
 import json
 import os
+from pathlib import Path
 import shutil
 import socket
 import struct
@@ -570,7 +571,7 @@ class FakeSupervisor:
             self.slots = self.later
             self.later = None
         self.state = state
-        self.send({"event": "state", "state": state, "cart": "x.cmx", "game": None})
+        self.send({"event": "state", "state": state, "game": "dev:example"})
 
     def send(self, msg):
         try:
@@ -651,6 +652,23 @@ class ServiceTest(unittest.TestCase):
         if ui:
             self.ui = UI(self.args.listen)
             self.until(lambda: self.ui.events("pads"))
+
+    def test_steam_remap_is_ignored_but_physical_valve_controller_is_opened(self):
+        self.args.sys = self.tmp
+        sysfs = Path(self.tmp)
+        self.svc.sdl = sdl = FakeSDL()
+        for i, bus in enumerate(("virtual/input", "pci0000:00/usb1/input")):
+            device = sysfs / "devices" / bus / f"input{i}"
+            (device / "id").mkdir(parents=True)
+            (device / "id/vendor").write_text("28de\n")
+            event = sysfs / "class/input" / f"event{i}"
+            event.mkdir(parents=True)
+            (event / "device").symlink_to(device)
+            sdl.plug(i, 10 + i, "Valve", vendor=0x28de, node=event.name)
+        with patch.object(sdl, "open", return_value=None) as opened:
+            self.svc.rescan()
+        opened.assert_called_once_with(1)
+        self.assertEqual(self.svc.ignored, {10})
 
     def until(self, pred, timeout=3.0):
         deadline = time.monotonic() + timeout
@@ -1413,7 +1431,8 @@ class ServiceTest(unittest.TestCase):
         self.args.pads_dir = pads_dir
 
         class Clone:
-            def __init__(clone, slot, source, home_button=None, pads_dir=None):
+            def __init__(clone, slot, source, home_button=None, pads_dir=None, phys_prefix=None):
+                clone.phys_prefix = phys_prefix
                 clone.slot, clone.source, clone.pads_dir = slot, source, pads_dir
                 clone.node, clone.published = f"event{40 + slot}", None  # the kernel's
                 clone.dev = (13, 104 + slot)
@@ -1486,6 +1505,7 @@ class ServiceTest(unittest.TestCase):
                          "every node there before pads_ready")
         self.assertEqual(made, [("made", 0, "event-b"), ("published", 0), ("made", 1, "event-a"),
                                 ("published", 1)])
+        self.assertTrue(all(v.phys_prefix == ci.virtualpad.LOCAL_PHYS for v in self.svc.virtual.values()))
         # Once a launch: not as it runs, nor for a restart's launching, which
         # keeps the clones it has.
         for state in ("running", "paused", "launching", "running"):
@@ -1497,6 +1517,31 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: ("closed", 1) in made)
         self.assertEqual(os.listdir(pads_dir), [])
         self.assertEqual([r["kind"] for r in self.logged() if r["kind"] == "pads_ready"], ["pads_ready"])
+        self.sup.send({"event": "state", "state": "launching", "game": "steam:42"})
+        self.until(lambda: len(self.sup.sent("pads_ready")) == 2)
+        self.assertEqual([v.phys_prefix for v in self.svc.virtual.values()], [ci.virtualpad.PHYS] * 2)
+        self.assertFalse(self.svc.forwards_pad_input())
+        self.sup.send({"event": "state", "state": "launching", "game": "steam:42", "steam_handoff": "launch_prompt"})
+        self.until(lambda: self.svc.state == "steam_handoff")
+        self.assertTrue(self.svc.forwards_pad_input())
+        self.tap(10, "home")
+        self.until(lambda: self.sup.sent("home"))
+
+    def test_steam_confirmation_owns_pads_until_handoff_returns(self):
+        made, _ = self.clones()
+        self.start()
+        self.svc.pad_added(ci.Pad(10, None, "pad-a", "event-a", "Pad a", 8, True))
+        self.sup.send({"event": "state", "state": "idle", "game": None, "steam_handoff": "install"})
+        self.until(lambda: ("published", 0) in made)
+        self.assertEqual(self.svc.virtual[0].phys_prefix, ci.virtualpad.PHYS)
+        self.tap(10, "back")
+        self.tap(10, "home")
+        self.until(lambda: self.sup.sent("home"))
+        self.assertNotIn("back", [msg["action"] for msg in self.ui.events("press")])
+        self.sup.set_state("idle")
+        self.until(lambda: ("closed", 0) in made)
+        self.tap(10, "confirm")
+        self.until(lambda: any(msg["action"] == "confirm" for msg in self.ui.events("press")))
 
     def test_pad_lost_says_the_games_slot(self):
         """A pad that comes during a game takes the next free slot, the

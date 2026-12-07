@@ -18,7 +18,7 @@ def mac_developer_tools_available():
 
 def host_git(root):
     # Only use a host installation. Windows which("git") may search the
-    # current directory before PATH when a cart is packed from outside it.
+    # current directory before PATH when a project is synced from outside it.
     executable = "git.exe" if os.name == "nt" else "git"
     project = Path(root).resolve()
     for entry in os.get_exec_path():
@@ -52,13 +52,15 @@ def visible_files(root, snapshot):
     git = host_git(root)
     if git:
         # Even on stdin Git interprets a leading colon as pathspec syntax.
-        data = b"\0".join(b"./" + os.fsencode(key) for key in snapshot) + b"\0"
+        data = b".\0" + b"\0".join(b"./" + os.fsencode(key) for key in snapshot) + b"\0"
         result = subprocess.run([git, "-c", "core.fsmonitor=false", "-C", root, "check-ignore", "-z", "--stdin"],
                                 input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=project_git_env(root))
-        if result.returncode in (0, 1):
-            excluded = {os.fsdecode(key[2:]) for key in result.stdout.split(b"\0") if key}
+        matches = result.stdout.split(b"\0")
+        if result.returncode in (0, 1) and b"." not in matches:
+            excluded = {os.fsdecode(key[2:]) for key in matches if key}
             return {k: v for k, v in snapshot.items() if k not in excluded}
-    # A freshly scaffolded directory need not have a Git repository or binary.
+    # A fresh game may live below a parent repository's ignored directory.
+    # In that case, as for a project outside Git, only its own ignore files apply.
     import fnmatch
     import glob
     import re

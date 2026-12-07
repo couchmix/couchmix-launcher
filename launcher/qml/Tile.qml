@@ -1,5 +1,5 @@
 // One tile: a game's cover (its own art, or a generated one) with its name
-// at the bottom, or the plain Add a game tile with its icon.
+// at the bottom, or the library shortcut.
 // Square, its corners rounded at 8% of its side. A badge only when
 // something's off (downloading, not installed, can't be played) or for
 // the suspended game. A ring around the download arrow shows progress.
@@ -20,13 +20,14 @@ Item {
     property string badge
     property string brief
     property string tone
+    property string readiness
     property string icon
     property real progress: -2
     property var cover: ({})
     property real detailOpacity: 1
     property bool ring: false
     readonly property real u: root.u
-    readonly property bool art: kind === "game" || kind === "cart"
+    readonly property bool art: kind === "game"
     readonly property real s: size / u  // the side in 1080p pixels
     readonly property real t: target / u
     readonly property real radius: size * 0.08
@@ -71,7 +72,7 @@ Item {
         height: width
         scale: tile.k
         transformOrigin: Item.TopLeft
-        path: tile.kind === "add" ? Theme.icons.add : tile.kind === "catalog" ? Theme.icons.all : ""
+        path: tile.kind === "all" ? Theme.icons.all : ""
         color: Theme.text
         stroke: 1.6
     }
@@ -98,6 +99,28 @@ Item {
         font.letterSpacing: -0.01 * px
     }
 
+    Rectangle {
+        visible: tile.readiness !== ""
+        opacity: tile.detailOpacity
+        objectName: "tileController"
+        anchors.right: parent.right
+        anchors.rightMargin: badge.inset
+        y: badge.inset
+        width: height
+        height: badge.height
+        radius: height / 2
+        color: Theme.ground
+        Accessible.role: Accessible.StaticText
+        Accessible.name: tile.readiness
+        Icon {
+            anchors.centerIn: parent
+            width: 30 * tile.u
+            height: width
+            path: Theme.icons.pad
+            color: Theme.text
+        }
+    }
+
     // The badge: on the ground's colour, at the top left.
     Rectangle {
         id: badge
@@ -113,7 +136,8 @@ Item {
         y: inset
         height: 52 * tile.u
         // 14 px, the icon, 10 px, the words, 20 px.
-        width: bare ? height : Math.min(tile.size - 2 * inset, badgeText.implicitWidth + 70 * tile.u)
+        width: bare ? height : Math.min(tile.size - 2 * inset - (tile.readiness ? height + 4 * tile.u : 0),
+                                        badgeText.implicitWidth + 70 * tile.u)
         radius: height / 2
         color: downloading ? Theme.focusText : Theme.ground
         Accessible.role: downloading ? Accessible.ProgressBar : Accessible.StaticText

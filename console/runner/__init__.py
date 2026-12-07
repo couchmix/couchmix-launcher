@@ -1,1 +1,1 @@
-"""Pack cartridges, run their programs in a sandbox, and monitor games and saves."""
+"""Sandboxed directory games and Steam sessions."""

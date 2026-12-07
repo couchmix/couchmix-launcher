@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Couchmix Game</title>
+<style>
+body { background: #0c0e26; color: #feecc9; font: 24px system-ui; overflow: hidden }
+#pilot { width: 48px; height: 48px; background: coral; border-radius: 50%; position: absolute; top: 0; left: 0 }
+</style>
+<p>Move the pilot with the left stick or arrow keys.</p><div id="pilot"></div>
+<script>
+const keys = new Set();
+onkeydown = event => keys.add(event.key);
+onkeyup = event => keys.delete(event.key);
+let x = innerWidth / 2, y = innerHeight / 2, last = 0;
+function frame(now) {
+  const pad = Array.from(navigator.getGamepads?.() || []).find(Boolean);
+  const axis = index => Math.abs(pad?.axes[index] || 0) > 0.15 ? pad.axes[index] : 0;
+  const speed = Math.min((now - last) / 1000, 0.1) * 360;
+  x += (axis(0) + keys.has("ArrowRight") - keys.has("ArrowLeft")) * speed;
+  y += (axis(1) + keys.has("ArrowDown") - keys.has("ArrowUp")) * speed;
+  x = Math.max(0, Math.min(innerWidth - 48, x));
+  y = Math.max(0, Math.min(innerHeight - 48, y));
+  document.getElementById("pilot").style.transform = `translate(${x}px, ${y}px)`;
+  last = now;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</html>

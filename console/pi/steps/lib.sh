@@ -40,48 +40,14 @@ esac
 CM_GROUP=$(id -gn "$CM_USER")
 CONSOLE="$CM_HOME/couchmix-console"
 CM="$CM_HOME/couchmix"
-CMDLINE=${CMDLINE:-/boot/firmware/cmdline.txt}
-ARMBIAN_ENV=${ARMBIAN_ENV:-/boot/armbianEnv.txt}
 need_reboot=0
-
 say() { printf '\n== %s\n' "$*"; }
-# The image identifies the board in /etc/couchmix-release. For a console
-# installed from stock OS media, use the board names in its device tree.
-board() {
-  if [ -n "${CM_BOARD:-}" ]; then
-    printf '%s\n' "$CM_BOARD"
-  elif [ -f /etc/couchmix-release ]; then
-    sed -n 's/^BOARD=//p' /etc/couchmix-release | head -n 1
-  else
-    local compatible dt=${CM_DT_COMPATIBLE:-/proc/device-tree/compatible}
-    if [ -r "$dt" ]; then
-      while IFS= read -r -d '' compatible || [ -n "$compatible" ]; do
-        case $compatible in
-          raspberrypi,5-model-b|raspberrypi,500|raspberrypi,500-plus|raspberrypi,5-compute-module*)
-            echo pi5; return ;;
-          radxa,rock-5c) echo rock5c; return ;;
-        esac
-      done < "$dt"
-    fi
-    echo "Cannot identify a supported board (Raspberry Pi 5 family or Radxa ROCK 5C)." >&2
-    return 1
-  fi
-}
-
-board_family() {
-  local target
-  target=$(board) || return 1
-  case $target in
-    pi5) echo rpi ;;
-    rock5c) echo armbian-rk3588 ;;
-    *) echo "Unsupported Couchmix board: $target" >&2; return 1 ;;
-  esac
-}
+board() { [ "$(uname -m)" = x86_64 ] && echo x86_64; }
+board_family() { board >/dev/null && echo debian-amd64; }
 # True on a running console; false while building the image.
 live() { [ "$CM_MODE" = device ]; }
 # True on a running console made from the image (image/customize.sh writes
-# /etc/couchmix-release; the dev Pi, set up from Raspberry Pi OS by
-# setup.sh, has none). setup.sh runs there only in developer mode, and
+# /etc/couchmix-release; a development system installed from stock Debian has none). setup.sh runs there only in developer mode, and
 # leaves developer mode's own to it, so turning it off still takes them
 # away: the mark that keeps it on, the reboot fallback's dry run.
 image_console() { live && [ -f /etc/couchmix-release ]; }

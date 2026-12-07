@@ -24,6 +24,7 @@ from PySide6.QtGui import QGuiApplication
 
 from . import osk
 from .navigation import LauncherMenus
+from .steam_ui import steam_id
 from .console import GAME_FRONT, SCREENS
 from .power import PowerButton
 from .sockets import LineSocket, SUPERVISOR_LINE_MAX
@@ -59,7 +60,7 @@ class Tiles(QAbstractListModel):
     grid keeps its delegates and cover images across filter, sort and
     play-state changes. Reset the model when most of the library changes."""
 
-    ROLES = ("kind", "name", "badge", "brief", "tone", "icon", "progress", "cover")
+    ROLES = ("kind", "name", "badge", "brief", "tone", "icon", "readiness", "progress", "cover")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -126,12 +127,13 @@ class Backend(QObject):
     LOOPS = ("progress", "pairing", "joining", "devmode", "focusPulse")
 
     firstFrame = Signal()
-    cleared = Signal()  # a frame with nothing on it was swapped (render thread)
+    launchPrepared = Signal()  # dispatch after the launcher's pre-launch frame was swapped
     clearDrawn = Signal(int)  # the same, with the look_seq it was drawn under
     launchDrawn = Signal()  # the starting screen is out (render thread)
     sleepDrawn = Signal(int)  # the veil's last frame for that sleep_seq is out (render thread)
 
     lookChanged = Signal()
+    steamBackdropChanged = Signal()
     frozenChanged = Signal()
     themeChanged, theme = view_property("theme", "QVariantMap")
     screenChanged, screen = view_property("screen", str)
@@ -144,8 +146,8 @@ class Backend(QObject):
     pformChanged, pform = view_property("pform", "QVariantMap")
     pageChanged, page = view_property("page", "QVariantMap")
     pageStatusChanged, pageStatus = view_property("pageStatus", "QVariantMap")
-    catalogChanged, catalog = view_property("catalog", "QVariantMap")
-    kbChanged, kb = view_property("kb", "QVariantMap")
+    installChanged, install = view_property("install", "QVariantMap")
+    setupsteamChanged, setupsteam = view_property("setupsteam", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     orderChanged, order = view_property("order", "QVariantMap")
     padtestChanged, padtest = view_property("padtest", "QVariantMap")
@@ -178,8 +180,8 @@ class Backend(QObject):
         "pform": LauncherMenus.pform_view,
         "page": LauncherMenus.page_view,
         "pageStatus": LauncherMenus.page_status_view,
-        "kb": LauncherMenus.kb_view,
-        "catalog": LauncherMenus.catalog_view,
+        "setupsteam": LauncherMenus.setupsteam_view,
+        "install": LauncherMenus.install_view,
         "pairing": LauncherMenus.pairing_view,
         "order": LauncherMenus.order_view,
         "padtest": LauncherMenus.padtest_view,
@@ -208,6 +210,7 @@ class Backend(QObject):
         self.frames = None
         self.views = {}
         self.look_ = "clear"
+        self.steam_backdrop = False
         self.look_seq = 0  # one more every time the look changes
         self.look_since = time.monotonic()  # when it last did
         self.clear_drawn = False  # a clear frame is out since the look became clear
@@ -224,7 +227,7 @@ class Backend(QObject):
         self.launch_timer = QTimer(self)
         self.launch_timer.setSingleShot(True)
         self.launch_timer.timeout.connect(lambda: self.send_launch("timer"))
-        self.cleared.connect(lambda: self.send_launch("frame"), Qt.QueuedConnection)
+        self.launchPrepared.connect(lambda: self.send_launch("frame"), Qt.QueuedConnection)
         self.clearDrawn.connect(self.on_clear_drawn, Qt.QueuedConnection)
         self.launchDrawn.connect(self.refresh, Qt.QueuedConnection)
         self.freeze_timer = QTimer(self)
@@ -256,7 +259,7 @@ class Backend(QObject):
         self.toast_timer.timeout.connect(self.toast_done)
         self.toast_gap = False
         self.toast_timed = None  # the toast the timer runs for
-        self.sup = LineSocket(args.socket, self.wrap(self.on_sup), self.wrap(self.on_sup_up),
+        self.sup = LineSocket(args.socket, self.wrap(self.on_sup, buffered_event="library_chunk"), self.wrap(self.on_sup_up),
                               self.wrap(lambda: self.console.on_sup_down()), parent=self, line_max=SUPERVISOR_LINE_MAX)
         self.inp = LineSocket(args.input_socket, self.wrap(lambda m: self.console.on_input(m)),
                               self.wrap(lambda: self.console.on_input_up()),
@@ -280,7 +283,7 @@ class Backend(QObject):
         self.push()  # QML reads every view as it loads
 
     # ── plumbing ──
-    def wrap(self, fn):
+    def wrap(self, fn, *, buffered_event=None):
         """fn, then refresh. A bug that raises on some message is logged and
         goes no further: the screen still follows everything after it."""
         def run(*a):
@@ -288,7 +291,8 @@ class Backend(QObject):
                 fn(*a)
             except Exception as e:  # noqa: BLE001
                 self.error("handler", e)
-            self.refresh()
+            if buffered_event is None or a[0].get("event") != buffered_event:
+                self.refresh()
         return run
 
     def error(self, where, e):
@@ -310,6 +314,12 @@ class Backend(QObject):
             return
         c = self.console
         look = c.look()
+        # A lowered Steam window could otherwise be visible through the frozen
+        # launcher frame between focus changes, including when a game exits.
+        cover_steam = bool(c.steam_session or steam_id(c.game) or steam_id((c.starting or {}).get("game")))
+        if cover_steam != self.steam_backdrop:
+            self.steam_backdrop = cover_steam
+            self.steamBackdropChanged.emit()
         if look != self.look_:
             self.look_seq += 1
             self.look_since = time.monotonic()
@@ -491,6 +501,7 @@ class Backend(QObject):
 
     # ── properties and slots for QML ──
     look = Property(str, lambda self: self.look_, notify=lookChanged)
+    steamBackdrop = Property(bool, lambda self: self.steam_backdrop, notify=steamBackdropChanged)
     frozen = Property(bool, lambda self: self.frozen_, notify=frozenChanged)
     allTiles = Property(QObject, lambda self: self.all_, constant=True)
 
@@ -500,11 +511,6 @@ class Backend(QObject):
                  "label": k.label, "upper": k.caption(True), "action": k.action or "",
                  "icon": k.icon or "", "kind": k.kind}
                 for k in osk.layout_keys(layout)]
-
-    def _kb_layout(self):
-        return self._serialize_layout(osk.LAYOUT)
-
-    kbLayout = Property("QVariantList", _kb_layout, constant=True)
 
     def _name_layout(self):
         return self._serialize_layout(osk.NAMES)
@@ -644,15 +650,15 @@ class Backend(QObject):
         """A key on a real keyboard (for development, and the Mac later):
         arrows, Enter, Escape, Backspace (X), Page Up/Down (LB/RB), F1 or
         Home (Home), F2 (Y), F3 or the Menu key (Start: Options), the power
-        key (the power menu). On Add a game, typing and Ctrl+V go
+        key (the power menu). In text fields, typing and Ctrl+V go
         into the field and Home/End move the caret. Held keys repeat only
         where a pad's would: a held Enter would choose again on the next
         screen, e.g. Remove in the confirm its first press opened."""
         c = self.console
         k, mods = ev.key(), ev.modifiers()
         if k in (Qt.Key_PowerOff, Qt.Key_PowerDown):
-            # A keyboard's power key: the power menu, as the Pi's button
-            # opens it. power.py watches that one itself, and on the Pi its
+            # A keyboard's power key: the power menu, as the ACPI button
+            # opens it. power.py watches that one itself, and its
             # press comes here too (labwc takes the button for a keyboard):
             # the console drops that echo.
             if not ev.isAutoRepeat():

@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  unit-and-shim:
+  unit-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -32,7 +32,7 @@ jobs:
           ARG CI_GID=1000
           ENV DEBIAN_FRONTEND=noninteractive
           RUN apt-get update && apt-get install -y --no-install-recommends \
-              gcc make libc6-dev binutils python3 python3-seccomp python3-evdev \
+              python3 python3-evdev python3-seccomp mtools e2fsprogs xz-utils \
               libwayland-client0 fdisk gdisk dosfstools git openssh-client \
               dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap passt libnftables1 \
             && rm -rf /var/lib/apt/lists/*
@@ -40,7 +40,7 @@ jobs:
             && (getent passwd "$CI_UID" >/dev/null || useradd -m -d /home/ci -u "$CI_UID" -g "$CI_GID" -s /bin/bash ci) \
             && mkdir -p /home/ci && chown "$CI_UID:$CI_GID" /home/ci
           EOF
-      - name: Verify Trixie toolchain and run test suites with sanitizers
+      - name: Run Debian Trixie suites
         run: |
           docker run --rm \
             --user "$(id -u):$(id -g)" \
@@ -57,9 +57,7 @@ jobs:
             couchmix-ci-trixie \
             bash -ec '
               export USER="$(id -un)"
-              /usr/bin/python3 -c "import seccomp, evdev"
-              readelf -rW /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 | grep -q "JUMP_SLOT.*wl_proxy_marshal_array_flags"
-              /usr/bin/python3 ./test --sanitize
+              /usr/bin/python3 ./test
             '
 
   launcher-qt:

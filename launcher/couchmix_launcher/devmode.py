@@ -125,7 +125,7 @@ def clean_devmode(d, safe):
 
 def clean_identity(d, safe):
     """couchmix-system's identity: the console ID (12 hex digits), its
-    name on the network (avahi's, say couchmix.local) and its addresses,
+    name on the network (avahi's, say couchmix-h7.local) and its addresses,
     IPv4 first. Anything else is dropped rather than drawn."""
     if not isinstance(d, dict):
         return {}

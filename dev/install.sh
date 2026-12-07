@@ -45,7 +45,7 @@ couchmix_find_python() (
         fi
     fi
     probe='import os, platform, ssl, sys, zipfile
-assert sys.version_info >= (3, 9)
+assert sys.version_info >= (3, 11)
 if sys.platform == "darwin":
     assert platform.machine() == "arm64"
 base = getattr(sys, "_base_executable", "") or sys.executable
@@ -106,7 +106,7 @@ couchmix_standalone_python() {
             py_target='aarch64-unknown-linux-gnu'
             py_sha='13df21530cd9a7b6eb08dc9ee3d8a20ddfc68bf4ab8b06c209d026d59a893291';;
         *)
-            echo "Couchmix needs Python 3.9 or newer (no standalone runtime for $os_name $native_arch)." >&2
+            echo "Couchmix needs Python 3.11 or newer (no standalone runtime for $os_name $native_arch)." >&2
             return 1;;
     esac
     runtime_dir="$data/python-${py_ver}-${py_target}"
@@ -126,7 +126,7 @@ couchmix_standalone_python() {
         return 1
     fi
     if ! "$stage/py-extract/python/bin/python3" -I -c 'import ssl, zipfile' >/dev/null 2>&1; then
-        echo 'Standalone Python could not run on this host (glibc is required on Linux). Install Python 3.9+ with your system package manager and re-run install.sh.' >&2
+        echo 'Standalone Python could not run on this host (glibc is required on Linux). Install Python 3.11+ with your system package manager and re-run install.sh.' >&2
         return 1
     fi
     printf '%s' "$py_sha" > "$stage/py-extract/python/.couchmix-archive-sha256" || return 1
@@ -304,9 +304,9 @@ install_couchmix() {
     printf '    %scd my-game%s\n\n' "$c_cyan" "$c_reset"
     printf '  %sRun it on your Couchmix TV%s\n' "$c_dim" "$c_reset"
     printf '    %scouchmix dev%s\n\n' "$c_cyan" "$c_reset"
-    printf '  %sFirst time? Set up the TV: flash a card, then couchmix prepare-card%s\n' "$c_dim" "$c_reset"
-    printf '    %shttps://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#first-run-on-a-tv%s\n\n' "$c_cyan" "$c_reset"
-    printf '  %sSee project commands (new, init, dev, pack, publish)%s\n' "$c_dim" "$c_reset"
+    printf '  %sFirst time? Set up the TV: flash a USB drive, then couchmix prepare-usb%s\n' "$c_dim" "$c_reset"
+    printf '    %shttps://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#install-and-pair%s\n\n' "$c_cyan" "$c_reset"
+    printf '  %sSee project commands (new, init, dev, check, push)%s\n' "$c_dim" "$c_reset"
     printf '    %scouchmix --help%s\n\n' "$c_cyan" "$c_reset"
 }
 install_couchmix

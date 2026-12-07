@@ -599,12 +599,9 @@ class Boot(HelperBase):
             self.helper().boot()
         self.assertTrue(self.exists(self.boot_key + ".used"), "never again at every boot")
 
-    def test_boot_key_on_the_rock5c_images_card_partition(self):
-        """The ROCK 5C image's own FAT partition (image/card-part.sh),
-        mounted at /boot/couchmix-card: Armbian's /boot is ext4, which a
-        computer can't write."""
-        self.assertEqual(Paths("/").boot_dirs, ("/boot/firmware", "/boot/couchmix-card"))
-        card = os.path.join(self.root, "boot", "couchmix-card", "couchmix-dev.pub")
+    def test_boot_key_on_the_efi_system_partition(self):
+        self.assertEqual(Paths("/").boot_dirs, ("/boot/efi",))
+        card = os.path.join(self.root, "boot", "efi", "couchmix-dev.pub")
         os.makedirs(os.path.dirname(card), exist_ok=True)
         with open(card, "w") as f:
             f.write(ED + "\n")
@@ -615,29 +612,23 @@ class Boot(HelperBase):
         self.assertFalse(self.exists(card))
         self.assertEqual(self.state()["how"], "boot")
 
-    def test_a_file_in_boot_itself_is_not_the_cards(self):
-        """Only the two card directories: /boot itself, ext4 on Armbian,
-        isn't one."""
+    def test_only_the_efi_system_partition_supplies_boot_keys(self):
         alt = os.path.join(self.root, "boot", "couchmix-dev.pub")
         os.makedirs(os.path.dirname(alt), exist_ok=True)
         with open(alt, "w") as f:
             f.write(ED + "\n")
         self.assertIsNone(self.paths.boot_file(devhelper.CARD_KEY))
 
-    def test_boot_unit_accepts_both_key_paths_without_requiring_firmware_mount(self):
+    def test_boot_unit_orders_dev_preseeds_after_local_mounts(self):
         unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")
         with open(unit) as f:
             text = f.read()
         for name in ("couchmix-dev.pub", "couchmix-system-dev", "couchmix-dev.secret", "couchmix-wifi.json"):
-            for d in ("/boot/firmware", "/boot/couchmix-card"):
-                self.assertIn(f"ConditionPathExists=|{d}/{name}\n", text)
+            self.assertIn(f"ConditionPathExists=|/boot/efi/{name}\n", text)
             self.assertNotIn(f"ConditionPathExists=|/boot/{name}\n", text)
         self.assertIn("Before=NetworkManager.service ssh.service\n", text,
                       "it reads the card's Wi-Fi network and sets up SSH before either starts")
         self.assertIn("After=local-fs.target", text)
-        self.assertNotIn("RequiresMountsFor=/boot/firmware", text)
-        self.assertNotIn("RequiresMountsFor=/boot/couchmix-card", text,
-                         "the ROCK 5C's fstab line orders the mount before this, nofail")
 
     def test_boot_unit_also_runs_with_no_state_after_the_host_keys(self):
         unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")
@@ -648,7 +639,7 @@ class Boot(HelperBase):
         self.assertEqual(Paths("/").state, "/var/lib/couchmix-devmode/state.json")
         after = [ln for ln in text.splitlines() if ln.startswith("After=")]
         self.assertEqual(len(after), 1)
-        for u in ("regenerate_ssh_host_keys.service", "couchmix-firstboot.service"):
+        for u in ("couchmix-firstboot.service",):
             self.assertIn(u, after[0].split("=", 1)[1].split(), "sshd's host keys made first")
 
 
@@ -735,7 +726,7 @@ class DefaultOn(HelperBase):
 
 
 class CardBase(HelperBase):
-    def card(self, name, data=b"", where=("boot", "firmware")):
+    def card(self, name, data=b"", where=("boot", "efi")):
         """A file on the card's boot partition, and a second name for it
         (a hard link, outside the boot directory) that sees what's written
         over it after it's removed."""
@@ -752,7 +743,7 @@ class CardBase(HelperBase):
         with open(peek, "rb") as f:
             return f.read() == bytes(n)
 
-    def boot_files(self, where=("boot", "firmware")):
+    def boot_files(self, where=("boot", "efi")):
         d = os.path.join(self.root, *where)
         return sorted(os.listdir(d)) if os.path.isdir(d) else []
 
@@ -773,11 +764,11 @@ class SystemAccess(CardBase):
         st = self.helper().status()
         self.assertEqual((st["system"], st["system_how"]), (True, "card"))
 
-    def test_on_the_rock5c_card_partition_too(self):
-        self.card("couchmix-system-dev", where=("boot", "couchmix-card"))
+    def test_system_access_marker_on_the_efi_system_partition(self):
+        self.card("couchmix-system-dev", where=("boot", "efi"))
         self.assertEqual(self.helper().boot(), "on")
         self.assertTrue(self.state()["system"])
-        self.assertEqual(self.boot_files(("boot", "couchmix-card")), ["couchmix-system-dev.used"])
+        self.assertEqual(self.boot_files(("boot", "efi")), ["couchmix-system-dev.used"])
 
     def test_with_a_key(self):
         self.card("couchmix-dev.pub", (ED + "\n").encode())
@@ -881,7 +872,7 @@ class CardSecret(CardBase):
                     " " + SECRET):
             with self.subTest(bad=bad[:10]):
                 for f in self.boot_files():
-                    os.remove(os.path.join(self.root, "boot", "firmware", f))
+                    os.remove(os.path.join(self.root, "boot", "efi", f))
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(os.path.join(self.root, "peek-couchmix-dev.secret"))
                 with contextlib.suppress(FileNotFoundError):
@@ -891,7 +882,7 @@ class CardSecret(CardBase):
                     self.helper().boot()
                 self.assertIn("couchmix-dev.secret", str(e.exception))
                 self.assertEqual(self.boot_files(), ["couchmix-dev.secret.bad"])
-                with open(os.path.join(self.root, "boot", "firmware", "couchmix-dev.secret.bad")) as f:
+                with open(os.path.join(self.root, "boot", "efi", "couchmix-dev.secret.bad")) as f:
                     note = f.read()
                 self.assertNotIn(SECRET, note)
                 self.assertNotIn(SECRET.upper(), note)
@@ -899,13 +890,13 @@ class CardSecret(CardBase):
                 self.assertTrue(self.state()["on"], "the default went on all the same")
 
     def test_bad_pub_symlink_still_wipes_secret(self):
-        os.makedirs(os.path.join(self.root, "boot", "firmware"), exist_ok=True)
-        os.symlink("/etc/passwd", os.path.join(self.root, "boot", "firmware", "couchmix-dev.pub"))
+        os.makedirs(os.path.join(self.root, "boot", "efi"), exist_ok=True)
+        os.symlink("/etc/passwd", os.path.join(self.root, "boot", "efi", "couchmix-dev.pub"))
         _, peek = self.card("couchmix-dev.secret", SECRET.encode())
         with self.assertRaises(Failed) as e:
             self.helper().boot()
         self.assertIn("couchmix-dev.pub", str(e.exception))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "boot", "firmware", "couchmix-dev.secret")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "boot", "efi", "couchmix-dev.secret")))
         self.assertTrue(self.zeroed(peek, 64))
 
     def test_written_as_the_user_without_following_a_link(self):
@@ -983,7 +974,7 @@ def gkeyfile(text):
 class CardWifi(CardBase):
     """couchmix-wifi.json: a NetworkManager keyfile, the card's copy wiped."""
 
-    def put(self, net, where=("boot", "firmware")):
+    def put(self, net, where=("boot", "efi")):
         data = json.dumps(net).encode() if not isinstance(net, bytes) else net
         return self.card("couchmix-wifi.json", data, where)
 
@@ -1044,12 +1035,12 @@ class CardWifi(CardBase):
                                  net["ssid"].encode())
                 self.assertTrue(check(kf), kf)
 
-    def test_on_the_rock5c_card_partition_too_and_whatever_developer_mode_is(self):
+    def test_wifi_on_the_efi_system_partition_with_developer_mode_off(self):
         self.helper().save({"on": False, "extras": {"state": "none"}})
-        self.put(WIFI, where=("boot", "couchmix-card"))
+        self.put(WIFI, where=("boot", "efi"))
         self.assertEqual(self.helper().boot(), "left as it is")
         self.assertEqual(len(self.conns()), 1)
-        self.assertEqual(self.boot_files(("boot", "couchmix-card")), [])
+        self.assertEqual(self.boot_files(("boot", "efi")), [])
 
     def test_the_same_network_again_replaces_it(self):
         self.put(WIFI)
@@ -1083,7 +1074,7 @@ class CardWifi(CardBase):
         for data, why in bad.items():
             with self.subTest(why=why, data=data[:40]):
                 for f in self.boot_files():
-                    os.remove(os.path.join(self.root, "boot", "firmware", f))
+                    os.remove(os.path.join(self.root, "boot", "efi", f))
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(os.path.join(self.root, "peek-couchmix-wifi.json"))
                 with contextlib.suppress(FileNotFoundError):
@@ -1095,7 +1086,7 @@ class CardWifi(CardBase):
                 self.assertEqual(self.conns(), [])
                 self.assertEqual(self.boot_files(), ["couchmix-wifi.json.bad"])
                 self.assertTrue(self.zeroed(peek, len(data)))
-                with open(os.path.join(self.root, "boot", "firmware", "couchmix-wifi.json.bad")) as f:
+                with open(os.path.join(self.root, "boot", "efi", "couchmix-wifi.json.bad")) as f:
                     note = f.read()
                 self.assertIn(why, note)
                 for pw in ("short12", "pässwörd1", "tab\there1", "correct horse"):

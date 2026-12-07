@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
 """Volume and mute against what PipeWire hears.
 
-Run on the Pi with the console up. The probe cart plays a 440 Hz sine at
-amplitude 0.2; pw-record records the default sink's monitor for a few
-seconds at each setting, set through couchmix-system's socket, and prints
-each one's RMS.
-Ends at volume 80, not muted.
+Play a 440 Hz sine through PipeWire and record the default sink's monitor
+at each volume setting. Each step reports its measured RMS. The check
+restores the original volume and mute state.
 
-  python3 check_sound.py [--seconds 3] [--steps 80,40,mute] [--source probe|tone]
-
---source tone plays the same sine from a WAV with pw-play instead of the
-probe cart, to tell the sink's volume apart from the runner's audio.
+  python3 check_sound.py --seconds 3 --steps 80,40,mute
 
 A sink's monitor is taken before its volume and mute by default
 (monitor.channel-volumes is false), so a recording of it hears neither.
@@ -28,7 +23,6 @@ import math
 import os
 import socket
 import subprocess
-import sys
 import time
 import wave
 
@@ -66,15 +60,6 @@ def set_volume(path, level):
 def set_muted(path, muted):
     if call(path, {"cmd": "status"})["sound"]["muted"] != muted:
         call(path, {"cmd": "mute"})
-
-
-def wait_state(path, state, timeout=20):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if call(path, {"cmd": "status"}).get("state") == state:
-            return True
-        time.sleep(0.2)
-    return False
 
 
 def level(path, skip_s=0.3):
@@ -133,24 +118,14 @@ def main():
     p.add_argument("--seconds", type=float, default=3.0)
     p.add_argument("--out", default=os.path.expanduser("~/couchmix/results/hardware-checks"))
     p.add_argument("--steps", default="80,40,mute")
-    p.add_argument("--source", choices=["probe", "tone"], default="probe")
-    p.add_argument("--sup", default=os.path.join(RT, "couchmix.sock"))
     p.add_argument("--system", default=os.path.join(RT, "couchmix-system.sock"))
     args = p.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
-    player = None
-    if args.source == "tone":
-        wav = os.path.join(args.out, "tone-440.wav")
-        tone_wav(wav)
-        player = subprocess.Popen(["pw-play", "--volume", "1.0", wav])
-    else:
-        if call(args.sup, {"cmd": "status"}).get("state") != "idle":
-            call(args.sup, {"cmd": "quit"})
-            wait_state(args.sup, "idle")
-        r = call(args.sup, {"cmd": "launch", "cart": "probe.cmx"})
-        if not wait_state(args.sup, "running"):
-            sys.exit(f"probe didn't start: {r}")
+    initial = call(args.system, {"cmd": "status"})["sound"]
+    wav = os.path.join(args.out, "tone-440.wav")
+    tone_wav(wav, seconds=math.ceil((args.seconds + 1) * len(args.steps.split(","))) + 5)
+    player = subprocess.Popen(["pw-play", "--volume", "1.0", wav])
     time.sleep(1.0)
     out = {}
     sink = monitor_follows_volume(True)
@@ -160,9 +135,10 @@ def main():
             if step == "mute":
                 set_muted(args.system, True)
             else:
+                set_muted(args.system, False)
                 set_volume(args.system, int(step))
             time.sleep(0.5)
-            wav = os.path.join(args.out, f"sound-{args.source}-{step}.wav")
+            wav = os.path.join(args.out, f"sound-tone-{step}.wav")
             record(wav, args.seconds)
             rms, peak, secs = level(wav)
             out[step] = {"rms": round(rms, 1), "peak": peak, "seconds": round(secs, 2),
@@ -172,24 +148,20 @@ def main():
             print(step, json.dumps(out[step]), flush=True)
     finally:
         try:
-            set_volume(args.system, 80)
+            set_volume(args.system, initial["volume"])
+            set_muted(args.system, initial["muted"])
         finally:
             monitor_follows_volume(False)
-            if player:
-                player.terminate()
-                player.wait()
-            else:
-                call(args.sup, {"cmd": "quit"})
-                wait_state(args.sup, "idle")
+            player.terminate()
+            player.wait()
     loud = [s for s in out if s != "mute" and out[s]["rms"] < 1]
     if loud:
-        print(f"SILENT at {', '.join(loud)}: nothing reached the sink"
-              + (" (the probe's audio: compare --source tone)" if args.source == "probe" else ""))
+        print(f"SILENT at {', '.join(loud)}: nothing reached the sink")
     if out.get("80", {}).get("rms") and out.get("40", {}).get("rms"):
         ratio = out["80"]["rms"] / out["40"]["rms"]
         print("80 vs 40: %.2fx, %.1f dB (cubic volume: 8x, 18.1 dB)" % (ratio, 20 * math.log10(ratio)))
     print("after:", wpctl_volume())
-    with open(os.path.join(args.out, f"sound-{args.source}.json"), "w") as f:
+    with open(os.path.join(args.out, "sound-tone.json"), "w") as f:
         json.dump(out, f, indent=2)
 
 

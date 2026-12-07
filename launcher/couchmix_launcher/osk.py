@@ -10,8 +10,7 @@ Clear and cursor arrows in the middle, and a two-row primary submit button
 at the bottom-right. Straight vertical columns keep D-pad Up/Down
 predictable, and the 1–0 number row stays visible at the top.
 
-Focus is a row and a goal column. Row FIELD is above the grid: on URL and
-name keyboards it is the text field itself (left/right move the caret, A
+Focus is a row and a goal column. Row FIELD is above the grid: on name keyboards it is the text field itself (left/right move the caret, A
 submits); on PASSWORD, columns 10–11 on FIELD focus the Show/Hide eye
 toggle beside the text field (also reachable by pressing Right past the
 end of the password). Both directions wrap.
@@ -20,9 +19,6 @@ Shift cycles through one-shot Shift (auto-releases after one character),
 Caps Lock (stays on until toggled off), and off. Controller shortcuts
 (the launcher's): A presses the focused key, Y cycles Shift, X deletes,
 LB/RB move the caret, Start submits, B cancels.
-
-LAYOUT is for a cartridge's URL: prefilled with "https://", all URL
-characters, and GitHub release shortcut keys.
 
 NAMES is for a profile's name: letters, digits, common punctuation, Space,
 no prefill, at most NAME_MAX characters, and one-shot auto-capitalization
@@ -34,10 +30,7 @@ characters (including Space), at most PASSWORD_MAX characters, hidden as
 dots with a brief last-character peek until Show.
 """
 
-import re
 
-PREFILL = "https://"
-MAX_LEN = 2048
 COLS = 12
 RAIL_COL = 10
 FIELD = -1
@@ -52,7 +45,6 @@ CARET_LEFT = "caret_left"
 CARET_RIGHT = "caret_right"
 
 SHIFT_OFF, SHIFT_ONCE, SHIFT_LOCK = "off", "once", "lock"
-SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 class Key:
@@ -114,21 +106,6 @@ def layout_keys(layout):
     return out
 
 
-# ── Add a game URL keyboard (6 rows: 10-col core + 2-col right rail) ──
-_URL_BS = Key("Delete", 2, DELETE, rowspan=2, icon="backspace")
-_URL_DONE = Key("Add game", 2, DONE, rowspan=2)
-LAYOUT = [
-    _chars("1234567890") + [_URL_BS],
-    _chars("qwertyuiop") + [_URL_BS],
-    _chars("asdfghjkl/") + [Key("Clear", 2, CLEAR)],
-    [Key("Shift", 1, SHIFT, icon="shift")] + _chars("zxcvbnm.-")
-    + [Key("Left", 1, CARET_LEFT, icon="caretLeft"), Key("Right", 1, CARET_RIGHT, icon="caretRight")],
-    _chars(":_~?=&%#+@") + [_URL_DONE],
-    [Key("github.com/", 2, kind="shortcut"), Key("/releases/download/", 3, kind="shortcut"),
-     Key("/raw/", 2, kind="shortcut"), Key(".cmx", 1, kind="shortcut"), Key(".com", 1, kind="shortcut"),
-     Key(".io", 1, kind="shortcut"), _URL_DONE],
-]
-
 # ── Profile name keyboard (5 rows: 10-col core + 2-col right rail) ──
 NAME_MAX = 16
 _NAME_DONE = Key("Done", 2, DONE, rowspan=2)
@@ -163,36 +140,28 @@ PASSWORD_SYMBOLS = [
     [Key("abc", 2, SYMBOLS)] + _chars("`~") + [Key("Space", 6, SPACE), _SYM_DONE],
 ]
 
-for _layout in (LAYOUT, NAMES, PASSWORD, PASSWORD_SYMBOLS):
+for _layout in (NAMES, PASSWORD, PASSWORD_SYMBOLS):
     _place(_layout)
 
 
-def key_at(row, col, layout=LAYOUT):
+def key_at(row, col, layout=NAMES):
     for k in layout[row]:
         if k.col <= col < k.col + k.span:
             return k
     return layout[row][-1]
 
 
-def clean(s, spaces=False):
-    """What a real keyboard or a paste may put in a URL: no whitespace or
-    control characters (a URL wrapped over two lines pastes whole). In a
-    name, whitespace is one space."""
-    if spaces:
-        return "".join(" " if ch.isspace() else ch for ch in s if ch.isprintable() or ch.isspace())
-    return "".join(ch for ch in s if not ch.isspace() and ch.isprintable())
+def clean(text):
+    return "".join(" " if ch.isspace() else ch for ch in text if ch.isprintable() or ch.isspace())
 
 
 class Keyboard:
-    def __init__(self, text=PREFILL, names=False, password=False):
-        # names: a profile's name (NAMES); password: a Wi-Fi password
-        # (PASSWORD + PASSWORD_SYMBOLS), hidden until shown; else a URL (LAYOUT).
+    def __init__(self, text="", names=False, password=False):
         self.names = names
         self.password = password
-        self.base_layout = NAMES if names else PASSWORD if password else LAYOUT
+        self.base_layout = PASSWORD if password else NAMES
         self.symbols = False  # PASSWORD_SYMBOLS layer active (password only)
-        self.prefill = "" if names or password else PREFILL
-        self.max_len = NAME_MAX if names else PASSWORD_MAX if password else MAX_LEN
+        self.max_len = PASSWORD_MAX if password else NAME_MAX
         self.hidden = password  # a password shows as dots until Show
         self.peek = None  # index of one briefly revealed char while hidden
         self.field_show = False  # True when FIELD focus is on the Show/Hide eye button
@@ -345,8 +314,8 @@ class Keyboard:
 
     def clear(self):
         self.hide_peek()
-        self.text = self.prefill
-        self.cursor = len(self.prefill)
+        self.text = ""
+        self.cursor = 0
         self._auto_cap()
 
     def hide_peek(self):
@@ -356,12 +325,7 @@ class Keyboard:
         return changed
 
     def insert(self, s):
-        """Type s at the caret. A shortcut that starts with the "/" or "."
-        the text already ends with doesn't double it; a single key always
-        types."""
         before = self.text[:self.cursor]
-        if len(s) > 1 and before and s[0] in "/." and before.endswith(s[0]):
-            s = s[1:]
         single = len(s) == 1
         s = s[:self.max_len - len(self.text)]
         self.hide_peek()
@@ -373,12 +337,11 @@ class Keyboard:
                 self.peek = pos
             if self.shift_mode == SHIFT_ONCE:
                 self.shift_mode = SHIFT_OFF
-        self._drop_prefill()
         self._auto_cap()
 
     def type_text(self, s, paste=False):
         """Text from a real keyboard (TEXTINPUT) or the clipboard."""
-        s = clean(s[:4 * self.max_len], spaces=self.names or self.password)  # a clipboard can hold megabytes
+        s = clean(s[:4 * self.max_len])  # a clipboard can hold megabytes
         if self.password:
             s = "".join(c for c in s if " " <= c <= "~")  # a WPA passphrase is printable ASCII
         if not s:
@@ -400,19 +363,8 @@ class Keyboard:
                 self.peek = pos
             if self.shift_mode == SHIFT_ONCE:
                 self.shift_mode = SHIFT_OFF
-        self._drop_prefill()
         self._auto_cap()
         return len(s)
-
-    def _drop_prefill(self):
-        """Typing or pasting a whole URL over the prefill would leave
-        "https://https://...". Drop the prefill once another scheme follows
-        it, whether it arrived at once or a key at a time."""
-        if self.names or self.password:
-            return
-        if self.text.lower().startswith(PREFILL) and SCHEME.match(self.text, len(PREFILL)):
-            self.text = self.text[len(PREFILL):]
-            self.cursor = max(0, self.cursor - len(PREFILL))
 
     def _auto_cap(self):
         """A name's words start with a capital: one-shot Shift comes on at
@@ -446,14 +398,5 @@ class Keyboard:
 
     def after(self):
         return self.shown()[self.cursor:]
-
-    def ready(self):
-        """Something to submit: more than a bare scheme."""
-        v = self.value()
-        if self.names or self.password:
-            return bool(v)
-        m = SCHEME.match(v)
-        return bool(v[m.end():] if m else v)
-
 
 MOVES = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}

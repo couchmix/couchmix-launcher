@@ -13,18 +13,19 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from runner import jail, manifest, network
+from runner import game_network, network
 from runner.tests.test_game_network import held_game, namespace_tools
 
 
 class NetworkStartup(unittest.TestCase):
     def test_release_during_bwrap_info(self):
-        j = jail.Jail(".", None, manifest.Manifest({"couchmix": 1, "id": "test.info", "exec": ["play"]}))
+        j = game_network.GameNetwork()
+        self.addCleanup(j.close)
         reading, unblock = threading.Event(), threading.Event()
 
         def slow_info(timeout):
             reading.set()
-            unblock.wait(timeout)
+            unblock.wait(5)
             return os.getpid()
 
         with mock.patch.object(j, "read_info", side_effect=slow_info), ThreadPoolExecutor(2) as workers:
