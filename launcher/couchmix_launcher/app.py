@@ -1,4 +1,4 @@
-"""Couchmix Launcher: home, All games, Game info, Add a game, Settings and
+"""Couchmix Launcher: home, All games, Game info, Settings and
 pairing, in Qt Quick (QML) with Python for the sockets.
 
   python3 -m couchmix_launcher [--results DIR] [--windowed --size 1280x720]

@@ -1475,8 +1475,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.state not in GAME_FRONT:
             self.starting = None
 
-    # ── add a game ──
-
+    # Text entry for setup and profiles.
 
     def type_text(self, text, paste=False):
         """Text from a real keyboard, or the clipboard. Not while a BlueZ
@@ -1510,9 +1509,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             elif peek_before is not None and kb.peek is None:
                 self.wifi_peek_seq += 1
             return
+
     def typing(self):
-        """Is a real keyboard typing into Add a game's field, a profile's
-        name, or a Wi-Fi password?"""
+        """Whether a real keyboard can enter a profile name or Wi-Fi password."""
         if self.prompt or self.devpair_shown() or self.look() != "content":
             return False
         return self.text_kb() is not None

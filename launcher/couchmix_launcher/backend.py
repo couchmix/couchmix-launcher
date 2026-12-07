@@ -639,15 +639,15 @@ class Backend(QObject):
         """A key on a real keyboard (for development, and the Mac later):
         arrows, Enter, Escape, Backspace (X), Page Up/Down (LB/RB), F1 or
         Home (Home), F2 (Y), F3 or the Menu key (Start: Options), the power
-        key (the power menu). On Add a game, typing and Ctrl+V go
+        key (the power menu). In text fields, typing and Ctrl+V go
         into the field and Home/End move the caret. Held keys repeat only
         where a pad's would: a held Enter would choose again on the next
         screen, e.g. Remove in the confirm its first press opened."""
         c = self.console
         k, mods = ev.key(), ev.modifiers()
         if k in (Qt.Key_PowerOff, Qt.Key_PowerDown):
-            # A keyboard's power key: the power menu, as the Pi's button
-            # opens it. power.py watches that one itself, and on the Pi its
+            # A keyboard's power key: the power menu, as the ACPI button
+            # opens it. power.py watches that one itself, and its
             # press comes here too (labwc takes the button for a keyboard):
             # the console drops that echo.
             if not ev.isAutoRepeat():
