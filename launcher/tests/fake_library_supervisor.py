@@ -62,7 +62,9 @@ class Fake:
         self.profiles = [{"id": "default", "name": "Player 1", "avatar": secrets.randbelow(32)}]
         self.active = "default"
         self.profile_seq = 0
-        threading.Thread(target=self.ticker, daemon=True).start()
+        self.server_thread = None
+        self.ticker_thread = threading.Thread(target=self.ticker, daemon=True)
+        self.ticker_thread.start()
 
     # ── client I/O ──
     def broadcast(self, msg):
@@ -334,6 +336,9 @@ class Fake:
         return out
 
     def serve(self):
+        self.server_thread = threading.current_thread()
+        if self.done.is_set():
+            return
         path = self.args.socket
         if os.path.exists(path):
             os.remove(path)
@@ -384,6 +389,10 @@ class Fake:
             conn.close()
         srv.close()
         sel.close()
+        os.unlink(path)
 
     def close(self):
         self.done.set()
+        if self.server_thread is not None:
+            self.server_thread.join()
+        self.ticker_thread.join()
