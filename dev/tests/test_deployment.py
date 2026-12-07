@@ -134,6 +134,16 @@ class DirectoryDeployment(unittest.TestCase):
             self.sync()
         self.assertFalse(self.target.exists())
 
+    def test_new_project_inside_ignored_parent_keeps_its_own_file_rules(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        (self.root / ".gitignore").write_text("star-haul/\n")
+        (self.game / ".gitignore").write_text(".venv/\n*.bak\n")
+        (self.game / ".venv").mkdir()
+        (self.game / ".venv/python").symlink_to(sys.executable)
+        (self.game / "scratch.bak").touch()
+        self.sync()
+        self.assertEqual({p.name for p in self.target.iterdir()}, {".gitignore", "main.lua"})
+
     def test_native_scripts_without_unix_modes_become_executable_on_the_console(self):
         source = self.game / "game"
         source.write_text("#!/bin/sh\nexit 0\n")

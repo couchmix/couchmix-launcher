@@ -708,6 +708,7 @@ class Project:
     def source_files(self):
         """Flatten internal links while refusing cycles and paths outside this project."""
         candidates = {}
+        invalid = {}
         def walk(directory, ancestors):
             for child in directory.iterdir():
                 if child.name in (".git", "__pycache__", ".DS_Store", ".godot"):
@@ -716,20 +717,30 @@ class Project:
                 if rel == PROJECT_FILE or rel.startswith("build/screenshots/"):
                     continue
                 if child.is_symlink():
-                    resolved = child.resolve(strict=True)
-                    if not resolved.is_relative_to(self.root) or resolved in ancestors:
-                        raise Fail(f"Link escapes the project or forms a cycle: {rel}")
+                    try:
+                        resolved = child.resolve(strict=True)
+                    except (OSError, RuntimeError):
+                        resolved = None
+                    if resolved is None or not resolved.is_relative_to(self.root) or resolved in ancestors:
+                        candidates[rel] = child
+                        invalid[rel] = f"Link escapes the project, is broken or forms a cycle: {rel}"
+                        continue
                 if child.is_dir():
                     walk(child, ancestors | {child.resolve()})
                 elif child.is_file():
                     candidates[rel] = child
                 else:
-                    raise Fail(f"Unsupported project file: {rel}")
+                    candidates[rel] = child
+                    invalid[rel] = f"Unsupported project file: {rel}"
         walk(self.root, {self.root})
         if self.watch_filter is None:
             from terminal_ui import WatchFilter
             self.watch_filter = WatchFilter(self.root)
-        return self.watch_filter.apply(candidates)
+        selected = self.watch_filter.apply(candidates)
+        for name, error in invalid.items():
+            if name in selected:
+                raise Fail(error)
+        return selected
 
     def scan(self, skip=()):
         if self.watch == ["**/*"]:
