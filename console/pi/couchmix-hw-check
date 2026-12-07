@@ -23,11 +23,11 @@ check "Bluetooth adapter" bluetoothctl show
 echo "Paired Bluetooth devices"; bluetoothctl devices Paired
 check "input service" systemctl is-active couchmix-input
 check "Steam Input can create virtual controllers" test -w /dev/uinput
-check "compressed swap is active" bash -c 'swapon --show=NAME --noheadings | grep -Fx /dev/zram0'
+check "compressed swap is active" grep -E '^/dev/zram0[[:space:]]' /proc/swaps
 check "PipeWire outputs" wpctl status
 shopt -s nullglob
 pads=0
-for dev in /dev/input/event*; do
+for dev in /dev/input/event* /dev/input/js*; do
   if udevadm info -q property "$dev" | grep -qx ID_INPUT_JOYSTICK=1; then
     phys=$(cat "/sys/class/input/${dev##*/}/device/phys" 2>/dev/null)
     if [[ $phys == couchmix/pad* ]]; then
@@ -37,7 +37,7 @@ for dev in /dev/input/event*; do
     elif udevadm info -q property "$dev" | grep -qx COUCHMIX_STEAM_VIRTUAL=1; then
       check "Steam game can open remapped controller $dev" test -w "$dev"
     else
-      pads=$((pads+1))
+      [[ ${dev##*/} == event* ]] && pads=$((pads+1))
       check "physical pad $dev is isolated" test ! -r "$dev"
     fi
   fi

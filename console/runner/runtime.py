@@ -122,7 +122,7 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *
             # distinguish this window from the still-running Steam compositor.
             window = "gamescope-local"
             backend = ["--backend", "sdl"]
-            env.update(SDL_VIDEODRIVER="wayland", SDL_VIDEO_WAYLAND_WMCLASS=window)
+            env.update(SDL_VIDEODRIVER="wayland", SDL_VIDEO_WAYLAND_WMCLASS=window, SDL_VIDEO_X11_WMCLASS=window)
         command = ["gamescope", "-W", str(width), "-H", str(height), "-w", "1920", "-h", "1080",
                    "-f", "--expose-wayland", "--force-grab-cursor", "--stats-path", str(stats),
                    "--ready-fd", str(display), *backend, *(["-e"] if is_steam else []), "--", *command]

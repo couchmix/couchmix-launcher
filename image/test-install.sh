@@ -49,7 +49,7 @@ boot() {
   done
   guest 'set -e; hostname | grep -x couchmix-h7; mokutil --sb-state | grep "SecureBoot enabled"; systemctl is-active couchmix-input; test -S /run/couchmix-input/couchmix-input.sock; test -e ~/couchmix/first-setup'
   guest 'set -e
-    swapon --show=NAME --noheadings | grep -Fx /dev/zram0
+    grep -E "^/dev/zram0[[:space:]]" /proc/swaps
     grep -Eq "console=ttyS0,115200n8 console=tty0( |$)" /proc/cmdline
     test "$(systemctl is-enabled couchmix-firstboot.service)" = disabled
     test "$(loginctl show-user couchmix -p Linger --value)" = yes

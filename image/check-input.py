@@ -29,6 +29,12 @@ with UInput(caps, name="Couchmix QA controller", phys="qa/usb0") as physical, \
         ("couchmix", Path(local.device.path), False), ("couchmix", by_slot.parent / "event8", True),
         ("couchmix", Path("/dev/uinput"), True),
     ]
+    for node, session_access in ((real, False), (Path(local.device.path), False), (event, True)):
+        joysticks = list((Path("/sys/class/input") / node.name / "device").glob("js*"))
+        assert joysticks, node
+        for js in joysticks:
+            access.extend([("couchmix", real.parent / js.name, session_access),
+                           ("couchmix-input", real.parent / js.name, True)])
     # The QEMU USB keyboard also exercises the raw-HID path used by Steam Input.
     hidraw = list(Path("/dev").glob("hidraw*"))
     assert hidraw, "No physical USB HID device in the guest"
@@ -36,17 +42,19 @@ with UInput(caps, name="Couchmix QA controller", phys="qa/usb0") as physical, \
         access.extend([("couchmix", path, False), ("couchmix-input", path, True)])
     for user, path, expected in access:
         ok = subprocess.run(["runuser", "-u", user, "--", "test", "-r", path]).returncode == 0
-        assert ok == expected, (user, path, ok)
+        assert ok == expected, (user, path, ok, path.stat(), subprocess.check_output(["id", user], text=True),
+                                subprocess.check_output(["udevadm", "info", "-q", "property", path], text=True))
     assert by_slot.stat().st_rdev == by_kernel.stat().st_rdev == event.stat().st_rdev
     # Run the remapper with the real session's credentials. Its input is a
     # Couchmix clone; the game opens its Valve virtual output via /dev/input.
     remapper = """
 import subprocess, sys
+from contextlib import closing
 from pathlib import Path
 from evdev import AbsInfo, InputDevice, UInput, ecodes as e
 caps = {e.EV_KEY: [e.BTN_SOUTH, e.BTN_EAST], e.EV_ABS: [(e.ABS_X, AbsInfo(0, -1, 1, 0, 0, 0)),
                                                          (e.ABS_Y, AbsInfo(0, -1, 1, 0, 0, 0))]}
-with InputDevice(sys.argv[1]) as source, UInput(caps, name="Microsoft X-Box 360 pad 0",
+with closing(InputDevice(sys.argv[1])) as source, UInput(caps, name="Microsoft X-Box 360 pad 0",
         vendor=0x28de, product=0x11ff, phys="") as output:
     subprocess.run(["udevadm", "settle"], check=True)
     node = output.device.path
@@ -96,7 +104,9 @@ function love.update()
     end
 end
 """)
-        with subprocess.Popen([*player, "env", "SDL_VIDEODRIVER=dummy", "SDL_JOYSTICK_HIDAPI=0",
+        # Steam enables this SDL hint for the games that consume its virtual output.
+        with subprocess.Popen([*player, "env", "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1",
+                               "SDL_VIDEODRIVER=dummy", "SDL_JOYSTICK_HIDAPI=0",
                                "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1", "love", folder],
                               stdout=subprocess.PIPE, text=True) as game:
             started = game.stdout.readline().strip()

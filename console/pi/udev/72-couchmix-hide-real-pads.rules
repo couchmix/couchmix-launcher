@@ -1,11 +1,13 @@
 # Between 70-uaccess and 73-seat-late: a physical controller is owned solely
 # by couchmix-input. Include js and hidraw access paths used by Steam Input.
+# An unassigned seat also keeps logind from granting a session ACL when
+# a controller is connected at the same time as an active-seat change.
 ACTION=="remove", GOTO="couchmix_pad_end"
-SUBSYSTEM=="input", ATTRS{phys}=="couchmix/local/pad*", TAG-="uaccess", OWNER:="couchmix-input", GROUP:="input", MODE:="0660", GOTO="couchmix_pad_end"
+SUBSYSTEM=="input", ATTRS{phys}=="couchmix/local/pad*", ENV{ID_SEAT}="seat-couchmix-input", TAG-="uaccess", OWNER:="couchmix-input", GROUP:="input", MODE:="0660", GOTO="couchmix_pad_end"
 SUBSYSTEM=="input", ATTRS{phys}=="couchmix/pad*", OWNER:="couchmix-input", GROUP:="couchmix", MODE:="0660", GOTO="couchmix_pad_end"
 SUBSYSTEM=="input", DEVPATH=="/devices/virtual/input/*", ATTRS{id/vendor}=="28de", ENV{COUCHMIX_STEAM_VIRTUAL}="1", GROUP:="couchmix", MODE:="0660", GOTO="couchmix_pad_end"
-SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", TAG-="uaccess", GROUP:="input", MODE:="0660"
-SUBSYSTEM=="hidraw", TAG-="uaccess", GROUP:="input", MODE:="0660"
+SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", ENV{ID_SEAT}="seat-couchmix-input", TAG-="uaccess", GROUP:="input", MODE:="0660"
+SUBSYSTEM=="hidraw", ENV{ID_SEAT}="seat-couchmix-input", TAG-="uaccess", GROUP:="input", MODE:="0660"
 KERNEL=="uinput", TAG-="uaccess", GROUP:="couchmix", MODE:="0660"
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="Power Button", GROUP:="couchmix", MODE:="0640"
 LABEL="couchmix_pad_end"
