@@ -222,23 +222,101 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
              patch("runner.runtime.audio", new_callable=AsyncMock), \
              patch("runner.runtime.toplevels", new=AsyncMock(return_value=windows)), \
              patch("runner.runtime.window", new=AsyncMock(return_value=True)) as window, \
-             patch("library.steam.game_processes", return_value={12: "123"}):
+             patch("library.steam.game_processes", return_value={}) as processes:
             await s.command("launch", {"game": "steam:123"})
             await s.tick()
             await s.sample()
             self.assertEqual(s.state, "launching")
             windows.add("steamwebhelper")
             await s.sample()
-            self.assertEqual((s.state, session.window), ("running", "steamwebhelper"))
+            self.assertEqual(s.state, "launching")
+            s.started -= 4
+            await s.sample()
+            self.assertEqual((s.state, s.game, session.window), ("running", "steam:client", "steamwebhelper"))
+            self.assertEqual(s.store.games()[0]["play_count"], 0)
+            s.started -= 240
+            await s.sample()
+            self.assertEqual(s.game, "steam:client")
             await s.tick()
+            window.assert_awaited_with("focus", "steamwebhelper")
+            processes.return_value = {12: "123"}
+            await s.sample()
+            self.assertEqual(s.game, "steam:client")
             windows.add("portal2_linux")
             await s.sample()
+            await s.tick()
+            self.assertEqual(s.game, "steam:123")
+            self.assertFalse(s.from_big_picture)
             self.assertEqual(session.window, "portal2_linux")
             window.assert_awaited_with("focus", "portal2_linux")
             await s.home()
             windows.add("Steam_App_123")
             await s.resume()
             window.assert_awaited_with("focus", "Steam_App_123")
+
+    async def test_game_opened_inside_big_picture_returns_to_its_client(self):
+        from library.registry import Record
+        s = self.sup
+        s.store.sync_steam({"steam:123": Record("steam:123", "steam", "Portal", "", None, True, 0)})
+        session = Session(AsyncMock(pid=1, returncode=None), None, self.root / "steam.log",
+                          self.root / "steam.stats", "gamescope", True, "tag")
+        session.log_path.touch()
+        s.session = s.steam_session = session
+        s.game, s.state = "steam:client", "running"
+        s.args.focus = "wlrctl"
+        with patch("library.steam.game_processes", return_value={12: "123"}) as processes, \
+             patch("runner.runtime.audio", new_callable=AsyncMock), patch.object(s, "focus", new_callable=AsyncMock) as focus, \
+             patch("runner.runtime.mapped", new=AsyncMock(return_value=True)), \
+             patch("runner.runtime.tool", new=AsyncMock(return_value=(0, ""))) as tool:
+            for paused in (False, True):
+                processes.return_value = {12: "123"}
+                await s.sample()
+                self.assertEqual(s.game, "steam:123")
+                if paused:
+                    await s.home()
+                processes.return_value = {}
+                s.app_seen -= 3
+                focus.reset_mock()
+                tool.reset_mock()
+                await s.sample()
+                self.assertEqual((s.game, s.state), ("steam:client", "paused" if paused else "running"))
+                self.assertIs(s.session, session)
+                if paused:
+                    focus.assert_not_awaited()
+                    tool.assert_not_awaited()
+                else:
+                    focus.assert_awaited_once_with("gamescope")
+                    tool.assert_awaited_once_with(["/usr/games/steam", "steam://open/bigpicture"], timeout=8)
+            self.assertEqual(s.store.games()[0]["play_count"], 2)
+
+    async def test_local_game_leaves_steam_running_and_close_steam_only_stops_steam(self):
+        s = self.sup
+        client = Session(AsyncMock(pid=1, returncode=None), None, self.root / "steam.log",
+                         self.root / "steam.stats", "gamescope", True, "steam")
+        s.game, s.state = "steam:client", "paused"
+        s.session = s.steam_session = client
+        root = s.store.dev / "local"
+        root.mkdir()
+        (root / "main.lua").touch()
+        s.store.register("local", "Local", True)
+        s.store.save_dir("dev:local").mkdir(parents=True)
+        local = Session(AsyncMock(pid=2, returncode=None), None, self.root / "local.log",
+                        self.root / "local.stats", "gamescope-local", False, "local")
+        local.log_path.touch()
+        with patch("runner.runtime.start", new=AsyncMock(return_value=local)) as start, \
+             patch("runner.runtime.close", new_callable=AsyncMock) as close, \
+             patch("runner.runtime.audio", new_callable=AsyncMock) as audio:
+            await s.launch("dev:local")
+            await s.tick()
+            self.assertTrue(start.await_args.kwargs["alongside_steam"])
+            self.assertIs(s.steam_session, client)
+            audio.assert_awaited_with(client, True)
+            close.assert_not_awaited()
+            await s.command("close_steam", {})
+            close.assert_awaited_once_with(client, close_window=False)
+            self.assertIsNone(s.steam_session)
+            self.assertIs(s.session, local)
+            await s.quit()
 
     async def test_real_native_game_lifecycle(self):
         import shutil

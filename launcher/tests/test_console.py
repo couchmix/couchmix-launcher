@@ -785,6 +785,16 @@ class Suspend(Base):
         self.assertEqual(self.sup.last("launch"), {"cmd": "launch", "game": "steam:123"})
         self.assertNotIn("quit", self.sup.cmds())
 
+    def test_local_tile_leaves_paused_big_picture_available(self):
+        c = self.suspended("steam:client")
+        c.choose(("game", "dev:a1"))
+        self.assertIsNone(c.confirm)
+        c.send_launch()
+        self.assertEqual(self.sup.last("launch"), {"cmd": "launch", "game": "dev:a1"})
+        self.assertNotIn("quit", self.sup.cmds())
+        c.on_sup({"event": "terminated", "game": "steam:client", "reason": "background"})
+        self.assertFalse(c.toasts_said)
+
     def test_from_any_screen(self):
         c = self.connect(state="running")
         c.screen = "settings"

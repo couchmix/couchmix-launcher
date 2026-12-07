@@ -174,6 +174,23 @@ class DirectoryGames(unittest.TestCase):
 
 
 class WindowSelectors(unittest.IsolatedAsyncioTestCase):
+    async def test_nested_readiness_requires_a_committed_inner_window_on_the_right_display(self):
+        from unittest.mock import AsyncMock, patch
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "game.log"
+            session = runtime.Session(None, None, log, Path(), "gamescope", True, "tag", nested=True)
+            with patch("runner.runtime.tool", new_callable=AsyncMock) as tool:
+                self.assertFalse(await runtime.mapped(session))
+                log.with_suffix(".display").write_text(":17 gamescope-2\n")
+                tool.return_value = (0, "GAMESCOPE_FOCUSED_WINDOW = \n")
+                self.assertFalse(await runtime.mapped(session))
+                self.assertIn(":17", tool.await_args.args[0])
+                tool.return_value = (0, "GAMESCOPE_FOCUSED_WINDOW = 892\nGAMESCOPE_FOCUSED_APP_GFX = 769\n")
+                self.assertFalse(await runtime.mapped(session, "123"))
+                self.assertTrue(await runtime.mapped(session))
+                tool.return_value = (0, "GAMESCOPE_FOCUSED_WINDOW = 0x25\nGAMESCOPE_FOCUSED_APP_GFX = 123\n")
+                self.assertTrue(await runtime.mapped(session, "123"))
+
     async def test_bootstrap_window_can_be_replaced_by_the_big_picture_window(self):
         from unittest.mock import AsyncMock, patch
         session = runtime.Session(None, None, Path(), Path(), "steam", True, "tag",

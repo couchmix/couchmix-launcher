@@ -91,6 +91,9 @@ class Supervisor:
         self.game = None
         self.session = None
         self.steam_session = None
+        self.pending_steam_tile = None
+        self.from_big_picture = False
+        self.last_background_mute = 0
         self.state = "idle"
         self.front_since = None
         self.last_log = None
@@ -149,15 +152,15 @@ class Supervisor:
         return True
 
     async def launch(self, gid):
-        warm_switch = False
+        paused_client = self.game == "steam:client" and self.state == "paused"
+        if paused_client and self.session.process.returncode is not None:
+            await self.finish("exited")
+            paused_client = False
         if self.game:
             if self.game == gid and self.state == "paused":
                 await self.resume()
                 return {}
-            warm_switch = (self.game == "steam:client" and self.state == "paused" and
-                           self.steam_session is not None and self.steam_session.process.returncode is None and
-                           isinstance(gid, str) and gid.startswith("steam:") and gid != "steam:client")
-            if not warm_switch:
+            if not paused_client:
                 raise ValueError("Close the current game before launching another.")
         if gid != "steam:client":
             data = self.store.game(gid)
@@ -170,15 +173,22 @@ class Supervisor:
                 if rc == 0 and (status != "connected" or connectivity in ("none", "limited", "portal")):
                     return {"ok": False, "error": "steam_offline", "reason": "steam_offline",
                             "detail": "Connect to Wi-Fi to download Steam for the first time."}
+        publication = directory = None
         if gid.startswith("dev:"):
             try:
-                self.publication_lock, self.directory_fd = self.store.hold_launch(gid)
+                publication, directory = self.store.hold_launch(gid)
             except BlockingIOError as exc:
                 raise ValueError("A deployment is in progress.") from exc
+        warm_switch = paused_client and gid.startswith("steam:")
         if warm_switch:
             # The paused client already owns its scope and controller clones.
             # Keep it resumable if Steam refuses the URI.
             await runtime.activate_steam(self.steam_session, gid.split(":")[1])
+        elif paused_client:
+            await self.finish("background")
+        self.publication_lock, self.directory_fd = publication, directory
+        self.from_big_picture = False
+        self.pending_steam_tile = None
         self.game = gid
         self.started = time.monotonic()
         self.raise_hold = False
@@ -198,14 +208,11 @@ class Supervisor:
             else:
                 self.steam_session = self.session = await runtime.start(self.game, None, None, self.logs, self.args.scope)
         else:
-            if self.steam_session:
-                await runtime.close(self.steam_session)
-                self.steam_session = None
-                self.rescan.set()
             root = self.store.game(self.game)["install_dir"]
             save = self.store.save_dir(self.game)
             self.session = await runtime.start(self.game, root, save, self.logs, self.args.scope,
-                                               self.args.bwrap, self.store.cache_dir(self.game))
+                                               self.args.bwrap, self.store.cache_dir(self.game),
+                                               alongside_steam=self.steam_session is not None)
             from runner.saves import SaveWatch
             self.save_watch = await asyncio.to_thread(SaveWatch, str(save), 1 << 30)
         self.last_log = str(self.session.log_path)
@@ -217,10 +224,11 @@ class Supervisor:
         # The active log is excluded even if a long-lived Steam session is older.
         files = sorted(self.logs.glob("*.log"))
         for file in files[:-40]:
-            if file != self.session.log_path:
+            if file != self.session.log_path and (not self.steam_session or file != self.steam_session.log_path):
                 file.unlink(missing_ok=True)
                 file.with_suffix(".stats").unlink(missing_ok=True)
                 file.with_suffix(".ready").unlink(missing_ok=True)
+                file.with_suffix(".display").unlink(missing_ok=True)
 
     async def running(self):
         self.release_publication()
@@ -278,7 +286,7 @@ class Supervisor:
             self.publication_lock.close()
             self.publication_lock = None
 
-    async def finish(self, reason, detail=None):
+    async def finish(self, reason, detail=None, *, return_to_steam=False):
         self.release_publication()
         if self.directory_fd is not None:
             os.close(self.directory_fd)
@@ -286,6 +294,21 @@ class Supervisor:
         self.account_time()
         self.front_since = None
         self.broadcast("terminated", game=self.game, reason=reason, detail=detail, log_path=self.last_log)
+        self.pending_steam_tile = None
+        self.from_big_picture = False
+        if return_to_steam and self.session.process.returncode is None:
+            self.game = "steam:client"
+            self.session.before_app = frozenset()
+            self.rescan.set()
+            if self.state == "running":
+                self.front_since = time.monotonic()
+                if self.args.focus != "none":
+                    await runtime.tool(["/usr/games/steam", "steam://open/bigpicture"], timeout=8)
+                    if await runtime.mapped(self.session):
+                        await self.focus(self.session.window)
+            self.transition(self.state)
+            self.broadcast("library_changed")
+            return
         if self.session and self.session.steam:
             if self.session.process.returncode is not None:
                 self.steam_session = None
@@ -303,17 +326,22 @@ class Supervisor:
 
     async def quit(self, entire=False):
         if entire and self.steam_session and self.session != self.steam_session:
-            await runtime.close(self.steam_session)
+            # Target the background scope. Its old direct window selector may
+            # have been reused by the foreground game.
+            await runtime.close(self.steam_session, close_window=False)
             self.steam_session = None
             self.rescan.set()
+            self.transition(self.state)
             return
         if not self.game:
             return
         if self.session:
             if self.appid() and not entire:
                 await runtime.close_app(self.appid())
-            else:
+            elif entire or not self.session.steam:
                 await runtime.close(self.session, was_frozen=self.state == "paused" and not self.session.steam)
+        # Explicit Couchmix Quit (including a CLI switch) relinquishes the
+        # foreground. Only Close Steam terminates the persistent client.
         await self.finish("quit")
 
     async def sample(self):
@@ -347,6 +375,12 @@ class Supervisor:
                 ready = await runtime.mapped(self.session)
             if ready:
                 await self.running()
+            elif (appid and self.args.focus != "none" and time.monotonic() - self.started >= 3
+                  and await runtime.mapped(self.session)):
+                # Steam may need sign-in, a cloud decision or a long update.
+                # Hand it the screen and pads. Track the tile if the game starts later.
+                self.pending_steam_tile, self.game = self.game, "steam:client"
+                await self.running()
             elif time.monotonic() - self.started > (180 if self.session.steam else self.args.launch_deadline):
                 await self.quit()
                 self.broadcast("rejected", reason="launch_failed", detail="Timed out waiting for the game window.")
@@ -355,14 +389,19 @@ class Supervisor:
             # Big Picture can launch a game without going through a Couchmix tile.
             ids = {r["id"] for r in self.store.db.execute("SELECT id FROM games WHERE source='steam'")}
             game = next((f"steam:{app}" for app in processes.values() if f"steam:{app}" in ids), None)
-            if game:
+            if game and (self.args.focus == "none" or await runtime.mapped(self.session, game.split(":")[1])):
+                self.from_big_picture = game != self.pending_steam_tile
+                self.pending_steam_tile = None
                 self.game = game
                 self.app_seen = time.monotonic()
                 self.store.played(game, started=True)
                 self.front_since = time.monotonic() if self.state == "running" else None
                 self.transition(self.state)
+                self.broadcast("library_changed")
+                if self.state == "running":
+                    self.raise_at = time.monotonic()
         elif appid and time.monotonic() - self.app_seen > 2:
-            await self.finish("exited")
+            await self.finish("exited", return_to_steam=self.from_big_picture)
             return
         if self.state == "paused" and self.session.steam:
             await runtime.audio(self.session, True, self.appid())
@@ -393,10 +432,15 @@ class Supervisor:
                 self.broadcast("saved", game=self.game, bytes=self.save_watch.total)
 
     async def tick(self):
-        if not self.game:
-            if self.steam_session and self.steam_session.process.returncode is not None:
+        if self.steam_session and self.session is not self.steam_session:
+            if self.steam_session.process.returncode is not None:
                 self.steam_session = None
                 self.rescan.set()
+                self.transition(self.state)
+            elif time.monotonic() - self.last_background_mute >= 2:
+                await runtime.audio(self.steam_session, True)
+                self.last_background_mute = time.monotonic()
+        if not self.game:
             return
         if not self.session:
             if time.monotonic() >= self.pad_deadline or (self.nodes and self.pads_present()):
@@ -594,6 +638,8 @@ class Supervisor:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
                 async with self.lock:
+                    if self.game and self.session is not self.steam_session:
+                        await self.quit()
                     if self.game or self.steam_session:
                         await self.quit(entire=True)
                 for peer in self.clients:

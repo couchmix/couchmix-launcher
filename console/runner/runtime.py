@@ -84,7 +84,7 @@ class Session:
         return self.process.pid
 
 
-async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None):
+async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *, alongside_steam=False):
     is_steam = gid.startswith("steam:")
     stamp = str(time.time_ns())
     logs.mkdir(parents=True, exist_ok=True)
@@ -113,10 +113,19 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None):
     nested = bool(shutil.which("gamescope")) and os.environ.get("COUCHMIX_NO_GAMESCOPE") != "1"
     if nested:
         width, height = await output_size()
+        display = log.with_suffix(".display")
+        display.touch(mode=0o600)
+        backend = []
+        window = "gamescope"
+        if alongside_steam:
+            # The native Wayland backend hardcodes its app_id. SDL lets labwc
+            # distinguish this window from the still-running Steam compositor.
+            window = "gamescope-local"
+            backend = ["--backend", "sdl"]
+            env.update(SDL_VIDEODRIVER="wayland", SDL_VIDEO_WAYLAND_WMCLASS=window)
         command = ["gamescope", "-W", str(width), "-H", str(height), "-w", "1920", "-h", "1080",
                    "-f", "--expose-wayland", "--force-grab-cursor", "--stats-path", str(stats),
-                   *(["-e"] if is_steam else []), "--", *command]
-        window = "gamescope"
+                   "--ready-fd", str(display), *backend, *(["-e"] if is_steam else []), "--", *command]
     unit = (STEAM_UNIT if is_steam else LOCAL_UNIT) if scoped else None
     if unit:
         command = scope_command(unit, command)
@@ -144,27 +153,43 @@ def steam_client_window(selector):
 
 
 async def activate_steam(session, appid=None):
-    if appid:
-        before = frozenset() if session.nested else await toplevels()
-        rc, _ = await tool(["/usr/games/steam", f"steam://rungameid/{appid}"], timeout=8)
-        if rc:
-            raise ValueError("Steam did not accept the launch request.")
-        session.before_app = before
-    else:
-        session.before_app = frozenset()
+    before = await toplevels() if appid and not session.nested else frozenset()
+    url = f"steam://rungameid/{appid}" if appid else "steam://open/bigpicture"
+    rc, _ = await tool(["/usr/games/steam", url], timeout=8)
+    if rc:
+        raise ValueError("Steam did not accept the launch request.")
+    session.before_app = before
     await audio(session, False)
 
 
 async def mapped(session, appid=None):
+    if session.nested:
+        # Gamescope publishes the global focus window after its first completed
+        # buffer commit. The outer labwc surface can be mapped much earlier.
+        try:
+            fields = session.log_path.with_suffix(".display").read_text().split()
+        except FileNotFoundError:
+            return False
+        if not fields or not re.fullmatch(r":[0-9]+", fields[0]):
+            return False
+        rc, props = await tool(["xprop", "-display", fields[0], "-root", "-notype",
+                                "GAMESCOPE_FOCUSED_WINDOW", "GAMESCOPE_FOCUSED_APP_GFX"], timeout=1)
+        values = {name: int(value, 0) for name, value in
+                  re.findall(r"^(GAMESCOPE_FOCUSED_\w+) = (0x[0-9a-fA-F]+|[0-9]+)$", props, re.M)}
+        if rc or not values.get("GAMESCOPE_FOCUSED_WINDOW"):
+            return False
+        if appid and values.get("GAMESCOPE_FOCUSED_APP_GFX") != int(appid):
+            return False
+        return await window("find", session.window)
     windows = await toplevels()
     new = windows - session.existing_windows - {"couchmix-launcher"}
     candidates = new
-    if session.steam and not session.nested:
+    if session.steam:
         clients = {w for w in new if steam_client_window(w)}
         if appid:
             exact = {w for w in new if w.casefold() == f"steam_app_{appid}"}
             game_windows = new - session.before_app - clients
-            candidates = exact or game_windows or clients
+            candidates = exact or game_windows
         elif clients:
             candidates = clients
         if candidates == clients:
@@ -218,14 +243,15 @@ async def freeze(session, paused):
         os.killpg(session.pid, signal.SIGSTOP if paused else signal.SIGCONT)
 
 
-async def close(session, *, was_frozen=False):
+async def close(session, *, was_frozen=False, close_window=True):
     if was_frozen:
         try:
             await freeze(session, False)
         except (ValueError, ProcessLookupError):
             pass
     if session.process.returncode is None:
-        await window("close", session.window)
+        if close_window:
+            await window("close", session.window)
         try:
             await asyncio.wait_for(session.process.wait(), .5)
         except TimeoutError:

@@ -87,7 +87,7 @@ REASONS = {
     "bad_addon": "is an add-on, so it's played from inside its game",
 }
 # How a game ended that needs no toast: the player chose it.
-QUIET_ENDS = ("quit", "exited", "cancelled")
+QUIET_ENDS = ("quit", "exited", "cancelled", "background")
 
 PAIR_TITLE = "Connect a controller"
 PAIR_LINE = "Press a button on a paired controller, or hold the pairing button on a new one."
@@ -1113,7 +1113,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key == self.paused_key():
             return self.resume("tile")
         gid = key[1]
-        if self.paused_key() and not (self.game == "steam:client" and gid.startswith("steam:")):
+        if self.paused_key() and self.game != "steam:client":
             return self.ask_switch(key, self.name_of(gid))
         self.start_play(gid)
 
