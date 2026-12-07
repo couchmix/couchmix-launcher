@@ -1,6 +1,6 @@
 # Declarative package set shared by the rootfs builder and console setup.
 PKGS_CONSOLE=(
-  systemd-sysv systemd-timesyncd dbus-user-session libpam-systemd
+  systemd-sysv systemd-timesyncd systemd-zram-generator dbus-user-session libpam-systemd
   linux-image-amd64 initramfs-tools grub-efi-amd64 grub-efi-amd64-signed shim-signed grub-common
   grub-efi-amd64-bin efibootmgr cloud-guest-utils gdisk fdisk dosfstools mtools
   firmware-amd-graphics firmware-misc-nonfree firmware-realtek firmware-mediatek firmware-iwlwifi

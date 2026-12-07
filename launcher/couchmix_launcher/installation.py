@@ -61,7 +61,7 @@ class InstallationScreens:
         phase = self.installer.get("phase")
         message = self.installer.get("message")
         if phase == "done":
-            message = "Unplug the USB drive and press A to restart."
+            message = message or "Unplug the USB drive and press A to restart."
         elif phase == "ready":
             message = "Try from USB keeps your changes on the USB drive. Installing starts with a fresh console."
         buttons = self.install_buttons()

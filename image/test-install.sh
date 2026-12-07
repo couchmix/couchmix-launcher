@@ -49,6 +49,8 @@ boot() {
   done
   guest 'set -e; hostname | grep -x couchmix-h7; mokutil --sb-state | grep "SecureBoot enabled"; systemctl is-active couchmix-input; test -S /run/couchmix-input/couchmix-input.sock; test -e ~/couchmix/first-setup'
   guest 'set -e
+    swapon --show=NAME --noheadings | grep -Fx /dev/zram0
+    grep -Eq "console=ttyS0,115200n8 console=tty0( |$)" /proc/cmdline
     test "$(systemctl is-enabled couchmix-firstboot.service)" = disabled
     test "$(loginctl show-user couchmix -p Linger --value)" = yes
     test "$(systemctl show -p NRestarts --value couchmix-input.service)" = 0'
@@ -67,6 +69,9 @@ unit_records() {
 }
 usb_units=$(unit_records)
 guest 'touch ~/couchmix/try-only && sudo touch /var/lib/systemd/couchmix-try-only'
+if [[ ${COUCHMIX_TEST_NO_NVRAM:-0} == 1 ]]; then
+  guest 'sudo mount -o remount,ro /sys/firmware/efi/efivars'
+fi
 request=$(rpc '{"cmd":"install_status"}' | python3 -c '
 import json, sys
 i = json.load(sys.stdin)["installer"]
@@ -82,12 +87,21 @@ for check in {1..300}; do
   sleep 2
 done
 [[ $phase == done ]] || { echo "Installer did not finish" >&2; exit 1; }
+if [[ ${COUCHMIX_TEST_NO_NVRAM:-0} == 1 ]]; then
+  python3 -c 'import json,sys; assert "UEFI boot menu" in json.load(sys.stdin)["installer"]["message"]' <<<"$reply"
+fi
 guest 'sudo poweroff' || true
 wait "$guest_pid"
 guest_pid=
 mv known_hosts usb_known_hosts
 boot nvme
-guest 'set -e; findmnt -nro SOURCE / | grep -x /dev/nvme0n1p2; test -f /var/lib/couchmix/installed-to-disk; test ! -e ~/couchmix/try-only; systemctl --user is-active couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher; sudo efibootmgr | grep -F Couchmix'
+guest 'set -e; findmnt -nro SOURCE / | grep -x /dev/nvme0n1p2; test -f /var/lib/couchmix/installed-to-disk; test ! -e ~/couchmix/try-only; systemctl --user is-active couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher'
+if [[ ${COUCHMIX_TEST_NO_NVRAM:-0} == 1 ]]; then
+  guest '! sudo efibootmgr | grep -F Couchmix'
+  echo "NVMe booted through the signed fallback after firmware refused the boot entry"
+else
+  guest 'sudo efibootmgr | grep -F Couchmix'
+fi
 [[ $(guest 'cat /etc/machine-id') != "$usb_identity" ]]
 [[ $(guest 'cat /etc/ssh/ssh_host_ed25519_key.pub') != "$usb_key" ]]
 [[ $(unit_records) == "$usb_units" ]]

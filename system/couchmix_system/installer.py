@@ -77,7 +77,7 @@ def write_boot_config(root, esp, root_uuid, esp_uuid):
     (boot / "grub/grub.cfg").write_text(
         "set default=0\nset timeout=1\nmenuentry 'Couchmix' {\n"
         f" search --no-floppy --fs-uuid --set=root {root_uuid}\n"
-        f" linux /boot/{kernel.name} root=UUID={root_uuid} ro quiet cgroup_enable=memory console=tty0 console=ttyS0,115200n8\n"
+        f" linux /boot/{kernel.name} root=UUID={root_uuid} ro quiet cgroup_enable=memory console=ttyS0,115200n8 console=tty0\n"
         f" initrd /boot/{initrd}\n}}\n")
 
 
@@ -163,10 +163,18 @@ def install(target, identity):
                 marker = root / MARKER.relative_to("/")
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.touch()
-                run("efibootmgr", "--create", "--disk", target, "--part", "1",
-                    "--label", "Couchmix", "--loader", r"\EFI\debian\shimx64.efi")
+                for name in ("BOOTX64.EFI", "grubx64.efi", "grub.cfg"):
+                    if not (esp / "EFI/BOOT" / name).stat().st_size:
+                        raise RuntimeError(f"Empty UEFI fallback boot file: {name}")
+                try:
+                    run("efibootmgr", "--create", "--disk", target, "--part", "1",
+                        "--label", "Couchmix", "--loader", r"\EFI\debian\shimx64.efi")
+                    boot_note = ""
+                except (OSError, subprocess.CalledProcessError) as exc:
+                    print(f"Firmware boot entry unavailable, using the signed fallback loader: {exc}", file=sys.stderr)
+                    boot_note = " If prompted, select the internal drive in the UEFI boot menu."
                 run("sync", "-f", str(root))
-        report(100, "Installed! Unplug the USB drive and press A to restart.")
+        report(100, "Installed! Unplug the USB drive and press A to restart." + boot_note)
 
 
 class Installer:

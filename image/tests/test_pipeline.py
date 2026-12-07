@@ -27,6 +27,7 @@ class ImageTests(unittest.TestCase):
                 self.assertIn(rid, (esp / "EFI" / vendor / "grub.cfg").read_text())
             config = (root / "boot/grub/grub.cfg").read_text()
             self.assertIn("root=UUID=" + rid, config)
+            self.assertRegex(config, r"console=ttyS0,115200n8 console=tty0\n")
             self.assertIn("initrd /boot/initrd.img-test", config)
 
     def test_package_configuration_and_platform(self):
@@ -34,7 +35,7 @@ class ImageTests(unittest.TestCase):
         raw = subprocess.check_output(["bash", "-c",
             '. "$1"; printf "%s\\n" "${PKGS_CONSOLE[@]}"', "test", str(steps / "packages.sh")], text=True)
         self.assertTrue({"steam-installer", "shim-signed", "grub-efi-amd64-signed", "linux-image-amd64",
-                         "mesa-vulkan-drivers:i386", "gamescope", "cog", "love"}.issubset(raw.splitlines()))
+                         "mesa-vulkan-drivers:i386", "gamescope", "cog", "love", "systemd-zram-generator"}.issubset(raw.splitlines()))
         self.assertNotIn("steam-devices", raw.splitlines())
         godot = (REPO / "console/pi/godot.sh").read_text()
         self.assertRegex(godot, r"(?m)^sha512=[a-f0-9]{128}$")
