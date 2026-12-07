@@ -24,7 +24,7 @@ import wave
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from couchmix_system.sound import Sound, Wpctl  # noqa: E402
 
-HDMI0 = "alsa_output.platform-107c701400.hdmi.hdmi-stereo"
+HDMI0 = "alsa_output.pci-0000_07_00.1.hdmi-stereo"
 
 
 class Settings:
@@ -56,7 +56,7 @@ def drain(p, seconds):
 def first():
     w = Wpctl()
     sinks, default = w.state()
-    expect("sinks", sorted(s.card for s in sinks), ["vc4-hdmi-0", "vc4-hdmi-1"])
+    expect("sinks", sorted(s.name for s in sinks), [HDMI0, HDMI0 + "-extra1"])
     expect("default before", default != HDMI0, True)
     s = Sound(w, Settings(80), lambda *a, **k: None)
     expect("sync changed something", s.sync("HDMI-A-1"), True)
@@ -104,9 +104,9 @@ def tone(path):
                                (int(8000 * math.sin(i / 10)) for i in range(4800))))
 
 
-def sink_id(card):
+def sink_id(name):
     objs = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True).stdout)
-    print(next(o["id"] for o in objs if ((o.get("info") or {}).get("props") or {}).get("alsa.card_name") == card))
+    print(next(o["id"] for o in objs if ((o.get("info") or {}).get("props") or {}).get("node.name") == name))
 
 
 if __name__ == "__main__":

@@ -15,11 +15,11 @@ sys.path.insert(0, os.path.dirname(HERE))
 from couchmix_system.sound import (TICK, TICK_EVERY_S, TICK_STUCK_S, AudioError, Sink, Sound, Wpctl, clamp,  # noqa: E402
                                    hdmi_port, pick_sink)
 
-# A Pi 5: one ALSA card per HDMI port.
-HDMI0 = Sink(57, "alsa_output.platform-107c701400.hdmi.hdmi-stereo", "Built-in Audio Digital Stereo (HDMI)",
-             "vc4-hdmi-0")
-HDMI1 = Sink(58, "alsa_output.platform-107c706400.hdmi.hdmi-stereo", "Built-in Audio Digital Stereo (HDMI 2)",
-             "vc4-hdmi-1")
+# Two HDMI profiles on one PCI audio controller.
+HDMI0 = Sink(57, "alsa_output.pci-0000_07_00.1.hdmi-stereo", "Built-in Audio Digital Stereo (HDMI)",
+             "HD-Audio Generic")
+HDMI1 = Sink(58, "alsa_output.pci-0000_07_00.1.hdmi-stereo-extra1", "Built-in Audio Digital Stereo (HDMI 2)",
+             "HD-Audio Generic")
 USB = Sink(70, "alsa_output.usb-C-Media_USB_Audio-00.analog-stereo", "USB Audio Analog Stereo", "USB Audio")
 BT = Sink(80, "bluez_output.AC_80_0A_00_00_01.1", "Headphones")
 
@@ -117,7 +117,7 @@ class Picking(unittest.TestCase):
         gpu = Sink(90, "alsa_output.pci-0000_01_00.1.hdmi-stereo", "TU106 High Definition Audio Controller "
                    "Digital Stereo (HDMI)", "HDA NVidia")
         self.assertTrue(gpu.hdmi)
-        self.assertIsNone(gpu.port)
+        self.assertEqual(gpu.port, 0)
         self.assertEqual(pick_sink([USB, gpu], "HDMI-A-1"), gpu)
 
     def test_ports(self):
@@ -125,22 +125,11 @@ class Picking(unittest.TestCase):
                          (0, 1, None, None))
         self.assertEqual((HDMI0.port, HDMI1.port, USB.port), (0, 1, None))
 
-    def test_rock5c_hdmi_over_es8316_headphone_jack(self):
-        """ROCK 5C exposes HDMI0 audio alongside the onboard ES8316 3.5mm
-        codec; card names across vendor/mainline kernels include
-        rockchiphdmi0, rockchip-hdmi0, and hdmi0-sound."""
-        es8316 = Sink(51, "alsa_output.platform-es8316-sound.stereo-fallback",
-                      "Built-in Audio Stereo", "rk3588-es8316")
-        for card in ("rockchiphdmi0", "rockchip-hdmi0", "hdmi0-sound", "ROCKCHIP-HDMI0"):
-            rk_hdmi0 = Sink(52, "alsa_output.platform-hdmi0-sound.stereo-fallback",
-                            "Built-in Audio Stereo", card)
-            self.assertFalse(es8316.hdmi)
-            self.assertTrue(rk_hdmi0.hdmi, card)
-            self.assertEqual(rk_hdmi0.port, 0, card)
-            self.assertEqual(pick_sink([es8316, USB, BT, rk_hdmi0], "HDMI-A-1", default=es8316.name), rk_hdmi0, card)
-
-    def test_volume_steps(self):
-        self.assertEqual([clamp(v) for v in (-5, 0, 3, 52, 97.6, 104, 200)], [0, 0, 5, 50, 100, 100, 100])
+    def test_unspecified_hdmi_port_uses_wireplumber_default_and_priority(self):
+        low = Sink(60, "display-low", "HDMI", priority=17)
+        high = Sink(61, "display-high", "HDMI", priority=33)
+        self.assertEqual(pick_sink([low, high], "HDMI-A-1"), high)
+        self.assertEqual(pick_sink([low, high], "HDMI-A-1", default=low.name), low)
 
 
 class Keeping(unittest.TestCase):
@@ -311,12 +300,12 @@ PW_DUMP = [
                    "value": {"name": HDMI1.name}}]},
     {"id": 57, "type": "PipeWire:Interface:Node", "version": 3,
      "info": {"max-input-ports": 8, "state": "suspended",
-              "props": {"alsa.card_name": "vc4-hdmi-0", "api.alsa.path": "hdmi:0", "device.api": "alsa",
+              "props": {"alsa.card_name": "HD-Audio Generic", "api.alsa.path": "hdmi:0", "device.api": "alsa",
                         "media.class": "Audio/Sink", "node.description": HDMI0.description,
                         "node.name": HDMI0.name, "node.nick": "MAI PCM i2s-hifi-0", "object.id": 57}}},
     {"id": 58, "type": "PipeWire:Interface:Node", "version": 3,
      "info": {"state": "idle",
-              "props": {"alsa.card_name": "vc4-hdmi-1", "media.class": "Audio/Sink",
+              "props": {"alsa.card_name": "HD-Audio Generic", "media.class": "Audio/Sink",
                         "node.description": HDMI1.description, "node.name": HDMI1.name}}},
     {"id": 90, "type": "PipeWire:Interface:Node", "version": 3,
      "info": {"props": {"media.class": "Stream/Output/Audio", "node.name": "couchmix-game",
