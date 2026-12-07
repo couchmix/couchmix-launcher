@@ -11,5 +11,6 @@ export DEBIAN_FRONTEND=noninteractive
 mmdebstrap --mode=root --variant=minbase --architectures=amd64,i386 \
     --include="$(IFS=,; echo "${all[*]}")" --aptopt='APT::Install-Recommends "false"' \
     --aptopt='APT::Sandbox::User "root"' --skip=output/mknod \
-    --essential-hook='printf "steam steam/license note \nsteam steam/question select I AGREE\n" | chroot "$1" debconf-set-selections' \
+    --dpkgopt='path-exclude=/usr/share/icons/hicolor/*/apps/steam.png' \
+    --dpkgopt='path-exclude=/usr/share/pixmaps/steam.png' \
     trixie "$root" "${sources[@]}"

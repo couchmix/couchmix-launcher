@@ -22,7 +22,6 @@ step_packages() {
     sudo install -Dm644 "$CONSOLE/pi/couchmix.list" /etc/apt/sources.list.d/couchmix.list
   fi
   sudo dpkg --add-architecture i386
-  printf 'steam steam/license note \nsteam steam/question select I AGREE\n' | sudo debconf-set-selections
   sudo apt-get update
   sudo apt-get install --no-install-recommends -y "${PKGS_CONSOLE[@]}"
   local tmp

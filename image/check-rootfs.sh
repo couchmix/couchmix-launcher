@@ -20,3 +20,13 @@ e2fsck -fn "$work/root"
 for f in /usr/local/libexec/couchmix-install-disk /usr/local/bin/godot4 /usr/games/steam /usr/games/gamescope /boot/grub/grub.cfg /usr/share/couchmix/games/star-haul/.itch.toml; do
   debugfs -R "stat $f" "$work/root" 2>/dev/null | grep 'Type: regular' >/dev/null || { echo "Missing $f" >&2; exit 1; }
 done
+debugfs -R 'cat /usr/games/steam' "$work/root" 2>/dev/null > "$work/steam"
+grep -Fxq '#!/bin/sh' "$work/steam"
+grep -Eq '^url="https://repo\.steampowered\.com/' "$work/steam"
+for path in /home/couchmix/{.steam,.local/share/Steam,couchmix/steam-consent-v1} /root/.steam \
+            /usr/lib/steam /usr/share/pixmaps/steam.png /usr/share/icons/hicolor/256x256/apps/steam.png; do
+  if debugfs -R "stat $path" "$work/root" 2>/dev/null | grep 'Inode:' >/dev/null; then
+    echo "Unexpected Steam client content or consent in the rootfs: $path" >&2
+    exit 1
+  fi
+done

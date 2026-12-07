@@ -44,6 +44,12 @@ chroot "$root" /opt/customize.sh "$name" "$rev"
 umount "$root/proc"
 umount -l "$root/dev"
 rm -rf "$root/opt/customize.sh" "$root/opt/firstboot" "$root/opt/couchmix-lsto"
+# Audit the assembled tree before creating either the disk or its factory backup.
+unexpected=$(find "$root" \( -iname steamclient.so -o -iname steamwebhelper -o -iname steam.sh \
+    -o -iname 'steam-runtime*.tar.*' -o -iname 'bootstrap*.tar.xz' -o -iname ubuntu12_32 \
+    -o -iname steam.png -o -iname SteamLogo.svg -o -iname loginusers.vdf -o -iname localconfig.vdf \
+    -o -iname packageinfo.vdf -o -iname 'appinfo*.vdf' -o -iname 'appmanifest_*.acf' \) -print -quit)
+[[ -z $unexpected ]] || { echo "Unexpected Steam client or account file in the image: $unexpected" >&2; exit 1; }
 esp="$work/esp"
 for d in BOOT debian; do
   install -d "$esp/EFI/$d"
