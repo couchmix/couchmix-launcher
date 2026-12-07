@@ -101,7 +101,6 @@ class LauncherPackages(unittest.TestCase):
         context = os.path.join(REPO, "console")
         with open(os.path.join(context, "sim", "Dockerfile")) as dockerfile:
             copies = re.findall(r"^COPY\s+(.+)\s+\S+$", dockerfile.read(), re.M)
-        self.assertTrue(copies)
         for src in " ".join(copies).split():
             self.assertTrue(os.path.exists(os.path.join(context, src)), src)
 

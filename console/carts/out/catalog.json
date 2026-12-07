@@ -1,8 +1,0 @@
-{
-  "couchmix_catalog": 1,
-  "name": "Couchmix demos",
-  "games": [
-    { "manifest": "hello_sdl3.cmx.json" },
-    { "manifest": "hello_gl.cmx.json" }
-  ]
-}

@@ -8,38 +8,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from runner import graphics_probe as gpu, hardware, jail, manifest
-
-
-class Evaluation(unittest.TestCase):
-    profile = {"graphics": {"gles": "3.10", "gl": "4.5"}, "memory_max_mb": 1024, "tier": "standard"}
-
-    def test_numeric_versions_and_alternatives(self):
-        for requirement in ({"gles": "3.2", "vulkan": "1.3"}, {"gl": "04.05"}, {"webgpu": "1.0", "gl": "3.1"}):
-            result = hardware.evaluate({"graphics": requirement}, self.profile)
-            self.assertEqual(result, {"status": "ok", "reason": None, "detail": None, "warnings": []})
-        for requirement in ({"gles": "3.11", "vulkan": "1.2"}, {"webgpu": "1.0"}, {"gles": "5" * 5000 + ".0"}):
-            self.assertEqual(hardware.evaluate({"graphics": requirement}, self.profile)["reason"], "hardware_graphics")
-
-    def test_unknown_after_probe_error_differs_from_known_gpu_absence(self):
-        req = {"graphics": {"gles": "2.0"}}
-        self.assertEqual(hardware.evaluate(req, {**self.profile, "graphics": {}})["reason"], "hardware_graphics")
-        self.assertEqual(hardware.evaluate(req, {**self.profile, "graphics": None})["status"], "ok")
-        result = hardware.evaluate({**req, "memory_mb": 1025}, {**self.profile, "graphics": None})
-        self.assertEqual(result["reason"], "hardware_memory")
-        self.assertIn("1,024 MiB", result["detail"])
-
-    def test_memory_and_tier(self):
-        self.assertEqual(hardware.evaluate({"memory_mb": 1024}, self.profile)["status"], "ok")
-        for minimum in ({"memory_total_mb": 511}, {"memory_max_mb": 0}):
-            self.assertEqual(hardware.evaluate(None, {**self.profile, **minimum})["reason"], "hardware_memory")
-        for requirement, console_tier, expected in ((None, "light", "warn"), ({}, "light", "ok"),
-                                                    (None, "standard", "ok"), (None, "high", "ok"),
-                                                    ({"tier": "high"}, "standard", "warn"),
-                                                    ({"tier": "standard"}, "standard", "ok")):
-            result = hardware.evaluate(requirement, {**self.profile, "tier": console_tier})
-            self.assertEqual(result["status"], expected)
-            self.assertEqual(bool(result["warnings"]), expected == "warn")
+from runner import graphics_probe as gpu, hardware
 
 
 class GraphicsProbe(unittest.TestCase):
@@ -140,28 +109,10 @@ class GraphicsProbe(unittest.TestCase):
             sim = hardware.probe(True, 3000)
         self.assertEqual(sim["graphics"], {"gles": "3.2", "vulkan": "1.4"})
         self.assertTrue(sim["software_gpu"])
-        self.assertEqual((sim["preferred_graphics"], sim["tier"]), ("gles", "standard"))
+        self.assertEqual(sim["preferred_graphics"], "gles")
 
-    def test_low_and_high_performance_signals(self):
-        apis = {"gles": "3.2", "vulkan": "1.2"}
-        tier = hardware.performance_tier
-        self.assertEqual(tier(apis, 8192, {0xd03, 0xd05}, 8, "Mali-G610"), "light")
-        self.assertEqual(tier(apis, 1000, {0xd0b}, 8, "Mali-G610"), "light")
-        self.assertEqual(tier(apis, 3000, {0xd0b}, 4, "V3D 7.1.7"), "standard")
-        self.assertEqual(tier(apis, 3000, {0xd0b}, 8, "other Vulkan GPU"), "high")
-        self.assertEqual(tier(apis, 3000, set(), 4, "Mali-G610"), "high")
-
-    def test_software_overrides_and_icd_mask(self):
+    def test_software_overrides(self):
         for env in ({"WLR_RENDERER": "pixman"}, {"WLR_BACKENDS": "headless"}, {"LIBGL_ALWAYS_SOFTWARE": "1"},
                     {"COUCHMIX_ALLOW_SOFTWARE_GPU": "1"}):
             self.assertTrue(hardware.software_gpu_allowed(env))
         self.assertFalse(hardware.software_gpu_allowed({}))
-        path = "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"
-        game = manifest.Manifest({"id": "example.game", "couchmix": 1, "exec": ["game"],
-                                  "env": {"VK_DRIVER_FILES": path}})
-        with mock.patch.object(jail.glob, "glob", return_value=[path]):
-            def masked(allow):
-                argv = jail.Jail("/cart", None, game, allow_software_gpu=allow).argv(3, 4, 5, 6)
-                return any(argv[i:i + 3] == ["--ro-bind", "/dev/null", path] for i in range(len(argv)))
-            self.assertTrue(masked(False))
-            self.assertFalse(masked(True))

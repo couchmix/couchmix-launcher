@@ -1,0 +1,154 @@
+import asyncio
+import fcntl
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from library import steam
+from library.store import Store
+from supervisor.couchmix_supervisor import Supervisor, arg_parser
+from runner.runtime import Session
+
+
+class Library(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.builtins = self.root / "builtins"
+        (self.builtins / "hello").mkdir(parents=True)
+        self.store = Store(self.root / "data", self.builtins)
+        self.addCleanup(self.store.db.close)
+
+    def test_source_separation_profiles_history_and_removal(self):
+        (self.store.dev / "hello").mkdir()
+        gid = self.store.register("hello", "Developer Hello", True)
+        self.assertEqual({r["source"] for r in self.store.games()}, {"builtin", "dev"})
+        self.assertNotEqual(self.store.save_dir(gid), self.store.save_dir("builtin:hello"))
+        save = self.store.save_dir(gid)
+        save.mkdir(parents=True)
+        (save / "score").write_text("1")
+        self.store.played(gid, 5.5, started=True)
+        self.assertEqual(self.store.games()[0]["id"], gid)
+        self.assertEqual(self.store.games()[0]["playtime_s"], 5.5)
+        pid = self.store.profile_command("add_profile", {"name": "Sam"}, False)["id"]
+        self.assertFalse(self.store.profile_command("set_profile", {"id": pid}, True)["ok"])
+        self.store.profile_command("set_profile", {"id": pid}, False)
+        self.assertFalse(self.store.save_dir(gid).exists())
+        self.assertTrue(all(not row["play_count"] for row in self.store.games()))
+        self.assertGreaterEqual(self.store.storage()["saves_bytes"], 1)
+        with (self.store.locks / "hello.lock").open("w") as fp:
+            fcntl.flock(fp, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "deployment"):
+                self.store.remove(gid)
+        self.store.remove(gid)
+        self.assertTrue((save / "score").is_file())
+        self.assertFalse((self.store.dev / "hello").exists())
+        reopened = Store(self.store.root, self.builtins)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.active, pid)
+        self.assertEqual([r["id"] for r in reopened.games()], ["builtin:hello"])
+
+    def test_multiple_steam_libraries_state_and_login(self):
+        sr, other, covers = self.root / "Steam", self.root / "Volume 2", self.root / "covers"
+        for library in (sr, other):
+            (library / "steamapps/common/Portal").mkdir(parents=True)
+        (sr / "steamapps/libraryfolders.vdf").write_text(f'"LibraryFolders" {{ "1" {{ "path" "{other}" }} }}')
+        (sr / "config").mkdir()
+        (sr / "config/loginusers.vdf").write_text('"users" { "123" { "AccountName" "x" "PersonaName" "Y" "MostRecent" "1" } }')
+        acf = '"AppState" {{ "appid" "{id}" "name" "{name}" "StateFlags" "{flags}" "SizeOnDisk" "250" "installdir" "Portal" }}'
+        for game, name, flags in (("400", "Portal", 4), ("111", "Proton Experimental", 4), ("222", "Down", 2)):
+            (other / f"steamapps/appmanifest_{game}.acf").write_text(acf.format(id=game, name=name, flags=flags))
+        inputs = steam.scan_inputs(sr)
+        records = steam.installed(inputs, covers)
+        self.assertEqual(list(records), ["steam:400"])
+        self.assertEqual(records["steam:400"].size, 250)
+        self.assertEqual(steam.account(sr)["persona_name"], "Y")
+        (other / "steamapps/appmanifest_400.acf").unlink()
+        self.assertNotEqual(inputs, steam.scan_inputs(sr))
+
+    def test_steam_processes_match_complete_environment_entry(self):
+        for name, value in (("1", b"xSteamAppId=12"), ("2", b"PATH=/usr/bin\0SteamAppId=12\0X=3"),
+                            ("3", b"SteamAppId=123")):
+            (self.root / name).mkdir()
+            (self.root / name / "environ").write_bytes(value)
+        self.assertEqual(steam.game_processes("12", self.root), {2: "12"})
+        self.assertEqual(steam.game_processes(proc=self.root, pids=[2, 9]), {2: "12"})
+
+
+class Lifecycle(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.sup = Supervisor(arg_parser().parse_args(["--data", str(self.root / "data"),
+            "--builtins", str(self.root / "builtins"), "--steam-root", str(self.root / "Steam"),
+            "--focus", "none", "--no-scope"]))
+        self.addCleanup(self.sup.store.db.close)
+
+    async def test_steam_direct_tile_reuses_session_and_home_does_not_freeze(self):
+        from library.registry import Record
+        s = self.sup
+        s.store.sync_steam({"steam:123": Record("steam:123", "steam", "A", "", None, True, 0)})
+        (s.args.steam_root / "ubuntu12_32").mkdir(parents=True)
+        (s.args.steam_root / "ubuntu12_32/steam").touch()
+        session = Session(AsyncMock(pid=1, returncode=None), None, self.root / "steam.log",
+                          self.root / "steam.stats", "gamescope", True, "tag")
+        session.log_path.touch()
+        with patch("runner.runtime.start", new=AsyncMock(return_value=session)) as start, \
+             patch("runner.runtime.audio", new=AsyncMock()) as audio, \
+             patch("runner.runtime.freeze", new=AsyncMock()) as freeze, \
+             patch("runner.runtime.tool", new=AsyncMock(return_value=(0, ""))) as tool, \
+             patch("runner.runtime.close_app", new=AsyncMock()) as close_app, \
+             patch("library.steam.game_processes", return_value={12: "123"}):
+            await s.command("launch", {"game": "steam:123"})
+            await s.tick()
+            await s.sample()
+            self.assertEqual(s.state, "running")
+            await s.home()
+            self.assertEqual(s.state, "paused")
+            freeze.assert_not_called()
+            audio.assert_awaited_with(session, True, "123")
+            await s.resume()
+            await s.quit()
+            self.assertIs(s.steam_session, session)
+            close_app.assert_awaited_with("123")
+            await s.command("launch", {"game": "steam:123"})
+            await s.tick()
+            tool.assert_awaited_with(["/usr/games/steam", "steam://rungameid/123"], timeout=8)
+            start.assert_awaited_once()
+
+    async def test_real_native_game_lifecycle(self):
+        import shutil
+        import subprocess
+        if not shutil.which("bwrap") or subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/",
+                "--", "/bin/true"], capture_output=True).returncode:
+            self.skipTest("Bubblewrap namespaces unavailable.")
+        s = self.sup
+        root = s.store.dev / "test"
+        root.mkdir()
+        binary = root / "play"
+        binary.write_text('#!/bin/sh\necho hello\necho saved > "$HOME/score"\nexec sleep 60\n')
+        binary.chmod(0o755)
+        with patch.dict(os.environ, {"COUCHMIX_NO_GAMESCOPE": "1"}):
+            await s.command("dev_register", {"slug": "test", "title": "Test", "pinned": True})
+            await s.command("launch", {"id": "dev:test"})
+            await s.tick()
+            try:
+                await asyncio.sleep(.5)
+                await s.tick()
+                self.assertEqual(s.state, "running", Path(s.last_log).read_text())
+                self.assertEqual((s.store.save_dir("dev:test") / "score").read_text(), "saved\n")
+                await s.command("home", {})
+                self.assertEqual(s.state, "paused")
+                await s.command("resume", {})
+                self.assertEqual(s.state, "running")
+                self.assertIsNone((await s.command("stats", {}))["fps"])
+            finally:
+                await s.quit()
+            self.assertEqual(s.state, "idle")
+            self.assertIn("hello", Path(s.last_log).read_text())

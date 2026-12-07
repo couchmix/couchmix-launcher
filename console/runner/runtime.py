@@ -1,0 +1,232 @@
+"""Start and control a graphical session. Steam owns a single persistent scope."""
+import asyncio
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from runner import diagnostics, hardware, jail
+from library import steam
+
+LOCAL_UNIT = "couchmix-local-game.scope"
+STEAM_UNIT = "couchmix-steam.scope"
+
+
+async def tool(argv, timeout=3):
+    try:
+        proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return 127, ""
+    try:
+        data, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except (TimeoutError, asyncio.CancelledError):
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await proc.wait()
+        if asyncio.current_task().cancelling():
+            raise
+        return 124, ""
+    return proc.returncode, data.decode(errors="replace")
+
+
+def scope_command(unit, command):
+    return ["systemd-run", "--user", "--scope", "--collect", "--quiet", f"--unit={unit}",
+            "-p", "TasksMax=" + ("infinity" if unit == STEAM_UNIT else "4096"),
+            "-p", f"MemoryMax={hardware.auto_memory_max(hardware.memtotal_bytes())}",
+            "-p", "TimeoutStopSec=4s", "--", *command]
+
+
+async def output_size():
+    rc, text = await tool(["wlr-randr", "--json"], timeout=1)
+    if not rc:
+        try:
+            for output in json.loads(text):
+                if output.get("enabled"):
+                    for mode in output["modes"]:
+                        if mode.get("current"):
+                            return int(mode["width"]), int(mode["height"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return 1920, 1080
+
+
+@dataclass
+class Session:
+    process: asyncio.subprocess.Process
+    unit: str | None
+    log_path: Path
+    stats_path: Path
+    window: str
+    steam: bool
+    audio_tag: str
+    existing_windows: frozenset = frozenset()
+
+    @property
+    def pid(self):
+        return self.process.pid
+
+
+async def start(gid, root, save, logs, scoped=True, bwrap="bwrap"):
+    is_steam = gid.startswith("steam:")
+    stamp = str(time.time_ns())
+    logs.mkdir(parents=True, exist_ok=True)
+    log = logs / (stamp + "-" + gid.replace(":", "-") + ".log")
+    stats = log.with_suffix(".stats")
+    stats.touch()
+    env = os.environ.copy()
+    tag = "couchmix.game." + stamp
+    env.update(COUCHMIX_AUDIO_TAG=tag, PULSE_PROP=f"application.id={tag}", PIPEWIRE_PROPS=f'{{ application.id = "{tag}" }}')
+    if is_steam:
+        window = "steam"
+        command = [sys.executable, "-I", str(Path(__file__).with_name("steam_client.py")), "-gamepadui", "-tenfoot"]
+        if gid != "steam:client":
+            command.append("steam://rungameid/" + gid.split(":")[1])
+    else:
+        from runner.manifest import resolve
+        target = resolve(root)
+        window = {"native": target.path.stem, "godot": "Godot", "love": "love", "web": "cog"}[target.kind]
+        save.mkdir(parents=True, exist_ok=True)
+        command = [sys.executable, "-I", str(Path(__file__).resolve()), str(root), str(save), bwrap]
+    if shutil.which("gamescope") and os.environ.get("COUCHMIX_NO_GAMESCOPE") != "1":
+        width, height = await output_size()
+        command = ["gamescope", "-W", str(width), "-H", str(height), "-w", "1920", "-h", "1080",
+                   "-f", "--expose-wayland", "--force-grab-cursor", "--stats-path", str(stats),
+                   *(["-e"] if is_steam else []), "--", *command]
+        window = "gamescope"
+    unit = (STEAM_UNIT if is_steam else LOCAL_UNIT) if scoped else None
+    if unit:
+        command = scope_command(unit, command)
+    before = await toplevels()
+    with log.open("ab") as stream:
+        proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=stream,
+                                                   stderr=stream, env=env, start_new_session=True)
+    return Session(proc, unit, log, stats, window, is_steam, tag, before)
+
+
+async def toplevels():
+    rc, output = await tool(["wlrctl", "toplevel", "list"], timeout=1)
+    return frozenset(line.partition(": ")[0] for line in output.splitlines() if ": " in line) if rc == 0 else frozenset()
+
+
+async def mapped(session):
+    windows = await toplevels()
+    if session.window in windows:
+        return await window("find", session.window)
+    # Without gamescope the engine chooses the Wayland app ID (including
+    # versioned IDs such as love-11.5). Save the ID of the newly mapped
+    # game window for all later focus and close operations.
+    new = windows - session.existing_windows - {"couchmix-launcher"}
+    if len(new) == 1:
+        session.window = next(iter(new))
+        return await window("find", session.window)
+    return False
+
+
+async def window(action, app_id):
+    rc, _ = await tool(["wlrctl", "toplevel", action, f"app_id:{app_id}"], timeout=1)
+    return rc == 0
+
+
+async def audio(session, mute, appid=None):
+    rc, output = await tool(["pw-dump"], timeout=1.5)
+    if rc:
+        return
+    try:
+        nodes = json.loads(output)
+    except ValueError:
+        return
+    pids = set(diagnostics.scope_pids(diagnostics.scope_path(session.pid, session.unit)))
+    if appid and session.steam:
+        pids.update(steam.game_processes(appid))
+    ids = []
+    for node in nodes:
+        props = (node.get("info") or {}).get("props", {})
+        if not str(props.get("media.class", "")).startswith("Stream/Output/Audio"):
+            continue
+        pid = str(props.get("application.process.id", ""))
+        if props.get("application.id") == session.audio_tag or (pid.isdecimal() and int(pid) in pids):
+            if type(node.get("id")) is int:
+                ids.append(str(node["id"]))
+    await asyncio.gather(*(tool(["wpctl", "set-mute", i, "1" if mute else "0"]) for i in ids))
+
+
+async def freeze(session, paused):
+    if session.unit:
+        rc, _ = await tool(["systemctl", "--user", "freeze" if paused else "thaw", session.unit])
+        if rc:
+            raise ValueError("Could not suspend the game." if paused else "Could not resume the game.")
+    else:
+        os.killpg(session.pid, signal.SIGSTOP if paused else signal.SIGCONT)
+
+
+async def close(session, *, was_frozen=False):
+    if was_frozen:
+        try:
+            await freeze(session, False)
+        except (ValueError, ProcessLookupError):
+            pass
+    if session.process.returncode is None:
+        await window("close", session.window)
+        try:
+            await asyncio.wait_for(session.process.wait(), .5)
+        except TimeoutError:
+            if session.unit:
+                await tool(["systemctl", "--user", "stop", session.unit], timeout=6)
+            else:
+                try:
+                    os.killpg(session.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+    if session.process.returncode is None:
+        try:
+            await asyncio.wait_for(session.process.wait(), 3)
+        except TimeoutError:
+            if session.unit:
+                await tool(["systemctl", "--user", "kill", "--signal=KILL", session.unit])
+            else:
+                try:
+                    os.killpg(session.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            await asyncio.wait_for(session.process.wait(), 2)
+
+
+async def close_app(appid):
+    # PID descriptors pin process identity if a launcher exits while we scan.
+    for sig, wait in ((signal.SIGTERM, 2), (signal.SIGKILL, 1)):
+        pids = steam.game_processes(appid)
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                fd = os.pidfd_open(pid)
+                try:
+                    if pid in steam.game_processes(appid, pids=[pid]):
+                        signal.pidfd_send_signal(fd, sig)
+                finally:
+                    os.close(fd)
+            except ProcessLookupError:
+                pass
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            if not steam.game_processes(appid):
+                return
+            await asyncio.sleep(.15)
+    if steam.game_processes(appid):
+        raise ValueError("Steam is still closing the game.")
+
+
+if __name__ == "__main__":
+    web = jail.resolve(sys.argv[1]).kind == "web"
+    cmd = jail.command(sys.argv[1], sys.argv[2], bwrap=sys.argv[3], seccomp_fd=jail.filter_fd(web))
+    os.execvp(cmd[0], cmd)

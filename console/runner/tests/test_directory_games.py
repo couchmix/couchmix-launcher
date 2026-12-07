@@ -1,0 +1,102 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from runner import diagnostics, jail, manifest, runtime
+
+
+class DirectoryGames(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "root"
+        self.root.mkdir()
+        self.save = Path(tmp.name) / "save"
+        self.save.mkdir()
+
+    def action(self, path):
+        (self.root / ".itch.toml").write_text(f'[[actions]]\nname="play"\npath="{path}"\n')
+
+    def test_paths_platform_and_args(self):
+        (self.root / "src").mkdir()
+        (self.root / "src/main.lua").touch()
+        (self.root / ".itch.toml").write_text("""
+            [[prereqs]]
+            name = "vcredist"
+            [[actions]]
+            name = "play"
+            path = "windows.exe"
+            platform = "windows"
+            [[actions]]
+            name = "editor"
+            path = "editor"
+            [[actions]]
+            name = "play"
+            path = "src/main.lua"
+            sandbox = true
+            scope = "profile:me"
+            args = ["a b", "-x"]
+        """)
+        target = manifest.resolve(self.root)
+        self.assertEqual((target.kind, target.args), ("love", ("a b", "-x")))
+        argv = jail.command(self.root, self.save, environ={})
+        self.assertEqual(argv[-4:], ["love", "/app/src", "a b", "-x"])
+        for group in (["--dev", "/dev"], ["--dev-bind-try", "/dev/couchmix-pads", "/dev/input"],
+                      ["--tmpfs", "/home"], ["--ro-bind", str(self.root), "/app"]):
+            self.assertTrue(any(argv[i:i+len(group)] == group for i in range(len(argv))))
+        self.assertNotIn(str(Path.home()), argv)
+        self.assertNotIn("/dev/hidraw0", argv)
+
+    def test_invalid_paths_and_missing_linux_action(self):
+        (self.root / "outside").symlink_to(self.save)
+        for path in ("https://example.org", "../file", "/bin/true", "outside/x"):
+            self.action(path)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                manifest.resolve(self.root)
+        (self.root / ".itch.toml").write_text('[[actions]]\nname="play"\nplatform="osx"\npath="game.app"')
+        (self.root / "main.lua").touch()
+        with self.assertRaisesRegex(ValueError, "No Linux"):
+            manifest.resolve(self.root)
+
+    def test_detection_dispatch_and_windows_refusal(self):
+        for path, kind in (("project.godot", "godot"), ("level.pck", "godot"), ("main.lua", "love"),
+                           ("puzzle.love", "love"), ("index.html", "web")):
+            with self.subTest(path=path):
+                (self.root / path).touch()
+                self.assertEqual(manifest.resolve(self.root).kind, kind)
+                self.assertIn("--", jail.command(self.root, self.save, environ={}))
+                (self.root / path).unlink()
+        (self.root / "game.exe").touch()
+        with self.assertRaisesRegex(ValueError, "Steam"):
+            manifest.resolve(self.root)
+        self.action("game.exe")
+        with self.assertRaisesRegex(ValueError, "Steam"):
+            manifest.resolve(self.root)
+
+    def test_real_bwrap_game(self):
+        if not shutil.which("bwrap") or subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "--",
+                "/bin/true"], capture_output=True).returncode:
+            self.skipTest("Bubblewrap namespaces unavailable.")
+        program = self.root / "game"
+        program.write_text("#!/bin/sh\nset -e\ntest ! -e /dev/uinput\ntest ! -e /run/user/game/bus\n"
+                           "test ! -e /home/private\ntest -z \"$(ls -A /home)\"\n"
+                           "test ! -e /etc/shadow\ntest ! -w /app/game\n"
+                           "echo persisted > \"$HOME/score\"\n")
+        program.chmod(0o755)
+        result = subprocess.run(jail.command(self.root, self.save, environ={}), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.save / "score").read_text(), "persisted\n")
+
+    def test_scope_and_frame_stats(self):
+        options = runtime.scope_command(runtime.LOCAL_UNIT, ["love", "/app"])
+        self.assertIn("TasksMax=4096", options)
+        self.assertIn("TasksMax=infinity", runtime.scope_command(runtime.STEAM_UNIT, ["steam"]))
+        stats = self.save / "stats"
+        self.assertEqual(diagnostics.frame_stats(stats), (None, None))
+        stats.write_text("fps=20\nfocus=steam\nfps=50.00\n")
+        self.assertEqual(diagnostics.frame_stats(stats), (50, 20))

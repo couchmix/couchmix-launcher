@@ -22,7 +22,7 @@ import stat
 import threading
 import time
 
-from runner.manifest import SAVE_FILES_CAP
+SAVE_FILES_CAP = 10000
 
 SYNC_HISTORY_LIMIT = 16
 SYNC_EVENT_LIMIT = 128
