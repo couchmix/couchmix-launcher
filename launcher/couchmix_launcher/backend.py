@@ -259,7 +259,7 @@ class Backend(QObject):
         self.toast_timer.timeout.connect(self.toast_done)
         self.toast_gap = False
         self.toast_timed = None  # the toast the timer runs for
-        self.sup = LineSocket(args.socket, self.wrap(self.on_sup), self.wrap(self.on_sup_up),
+        self.sup = LineSocket(args.socket, self.wrap(self.on_sup, buffered_event="library_chunk"), self.wrap(self.on_sup_up),
                               self.wrap(lambda: self.console.on_sup_down()), parent=self, line_max=SUPERVISOR_LINE_MAX)
         self.inp = LineSocket(args.input_socket, self.wrap(lambda m: self.console.on_input(m)),
                               self.wrap(lambda: self.console.on_input_up()),
@@ -283,7 +283,7 @@ class Backend(QObject):
         self.push()  # QML reads every view as it loads
 
     # ── plumbing ──
-    def wrap(self, fn):
+    def wrap(self, fn, *, buffered_event=None):
         """fn, then refresh. A bug that raises on some message is logged and
         goes no further: the screen still follows everything after it."""
         def run(*a):
@@ -291,7 +291,8 @@ class Backend(QObject):
                 fn(*a)
             except Exception as e:  # noqa: BLE001
                 self.error("handler", e)
-            self.refresh()
+            if buffered_event is None or a[0].get("event") != buffered_event:
+                self.refresh()
         return run
 
     def error(self, where, e):

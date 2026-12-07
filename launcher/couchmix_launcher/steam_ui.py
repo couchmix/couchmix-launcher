@@ -50,12 +50,34 @@ class SteamScreens:
         self.steam_pending = None
         self.steam_error = ""
         self.steam_free = {}
+        self.steam_history = {}
         self.install_queue = []
 
     def account_name(self):
         if self.steam_account.get("signed_in") is False:
             return None
         return self.steam_account.get("persona_name") or self.steam_account.get("account_name")
+
+    def clear_steam_history(self, *, account_changed=False):
+        self.steam_history.clear()
+        retained = []
+        for game in self.games:
+            if steam_id(game["id"]):
+                if account_changed and game.get("state") == "not_installed":
+                    continue
+                game = dict(game, playtime_s=0, last_played=None, play_count=0)
+            retained.append(game)
+        self.games = lib.sort_games(retained)
+        if "game" in self.pending:
+            self.pending["game"] = [None if steam_id(gid) else gid for gid in self.pending["game"]]
+        if steam_id(self.page):
+            fresh = self.library_record(self.page)
+            if fresh:
+                self.page_rec = fresh
+            else:
+                self.close_game()
+        if self.confirm and steam_id(self.confirm.get("id")):
+            self.confirm = None
 
     def steam_snapshot(self, msg):
         previous_pending = self.steam_pending
@@ -64,10 +86,11 @@ class SteamScreens:
             self.steam_account = msg["steam_account"] or {}
             if not isinstance(self.steam_account, dict):
                 self.steam_account = {}
-            if (self.steam_account.get("steamid64") != previous.get("steamid64")
-                    or self.steam_account.get("account_name") != previous.get("account_name")
-                    or not self.account_name()):
+            if previous and (self.steam_account.get("steamid64") != previous.get("steamid64")
+                             or self.steam_account.get("signed_in") != previous.get("signed_in")
+                             or self.steam_account.get("account_name") != previous.get("account_name")):
                 self.install_queue.clear()
+                self.clear_steam_history(account_changed=True)
         for name in ("steam_session", "steam_consent", "steam_bootstrap", "steam_handoff", "steam_pending", "steam_error",
                      "steam_progress", "steam_download_progress", "steam_prompt", "steam_library_scope"):
             if name in msg:
@@ -96,7 +119,9 @@ class SteamScreens:
             ready = sum(steam_id(g["id"]) and g.get("state") == "installed" for g in self.games)
             line = f"Signed in as {account} · {lib.plural(ready, 'game')} ready"
             if self.steam_library_scope == "installed_only":
-                line += ". Steam has shared only installed games with Couchmix on this console."
+                line += ". Couchmix can verify only installed games in your Steam library."
+                if self.steam_history:
+                    line += " Your Steam play history appears in Most Played."
             return line, [("refresh", "Refresh library"), ("sign_out", "Sign out")]
         if self.steam_bootstrap in ("starting", "downloading"):
             if self.steam_bootstrap == "starting":
@@ -167,6 +192,8 @@ class SteamScreens:
 
     def steam_page_actions(self, rec):
         state = rec.get("state")
+        if state in ("history_only", "store"):
+            return []
         actions = []
         if state == "installed":
             actions = [("Update & Play" if rec.get("update_needed") else "Play", "play"), ("Uninstall", "remove")]
@@ -181,7 +208,7 @@ class SteamScreens:
         return actions
 
     def steam_game_action(self, cmd):
-        if cmd == "steam_queue":
+        if cmd == "steam_queue" and (self.page_rec or {}).get("state") == "not_installed":
             if len(self.install_queue) >= 256:
                 self.say("Install the queued games before adding more.")
             elif self.page not in self.install_queue:

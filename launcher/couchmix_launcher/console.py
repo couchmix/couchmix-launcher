@@ -376,6 +376,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.state_known = False  # nothing on screen until it says what's in front
         self.game = None
         self.has_library = None  # None until the library first answers
+        self.library_inflight = self.library_dirty = False
+        self.library_parts = None
+        self.library_chunk_index = 0
         self.games = []  # records, recently played first
         self.storage = None
         self.blocked = set()  # games refused for repeated failures
@@ -648,7 +651,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return None
         if self.page_rec and self.page_rec.get("id") == gid:
             return self.page_rec
-        return next((g for g in self.games if g.get("id") == gid), self.steam_free.get(gid))
+        return self.library_record(gid)
+
+    def library_record(self, gid):
+        owned = next((g for g in self.games if g["id"] == gid), None)
+        return owned or self.steam_history.get(gid) or self.steam_free.get(gid)
 
     def name_of(self, gid):
         return lib.display_name(self.game_rec(gid) or {})
@@ -1327,13 +1334,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def refresh_library(self):
         """Ask for everything the library screens show."""
-        self.sup.send(cmd="library")
+        if self.library_inflight:
+            self.library_dirty = True
+            return
+        self.library_inflight = self.sup.send(cmd="library", chunks=True)
         if self.has_library:
             self.refresh_details()
 
     def refresh_details(self):
         self.sup.send(cmd="storage")
-        if self.page and (self.page_rec or {}).get("state") != "store":
+        if self.page and (self.page_rec or {}).get("state") not in ("store", "history_only"):
             self.send_game_cmd("game", self.page)
 
     def send_game_cmd(self, cmd, gid, **args):
@@ -1353,7 +1363,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page = gid
         self.page_idx, self.page_sel = 0, None
         self.set_screen("game")
-        if self.page_rec.get("state") != "store":
+        if self.page_rec.get("state") not in ("store", "history_only"):
             self.send_game_cmd("game", gid)
 
     def close_game(self):
@@ -1604,6 +1614,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         menu, Who's playing, a new profile): home, from the start of the
         row unless that profile was somewhere."""
         new = self.profile
+        self.clear_steam_history()
         if old in {p["id"] for p in self.profiles}:
             self.places[old] = {"focus": self.row_key, "index": self.row_idx}
         p = self.places.pop(new, None) or {"focus": None, "index": 0}
@@ -2532,6 +2543,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             form.error = "Lost touch with the console. Try again in a moment."
         self.raise_held = False  # a supervisor that comes back holds nothing
         self.pending.clear()
+        self.library_inflight = self.library_dirty = False
+        self.library_parts = None
         self.steam_handoff = self.steam_pending = None
         self.launch_failed()
 
@@ -2646,6 +2659,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if self.starting is not None and self.state == "launching":
                 self.starting["loaded"] = True
             self.log("loaded_seen", game=msg.get("game"))
+        elif ev == "library_chunk":
+            self.buffer_library_chunk(msg)
+            return
         elif ev == "library_changed":
             self.refresh_library()
         elif ev == "profiles" or rt == "profiles":
@@ -2724,22 +2740,49 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.launch_failed()
         self.refresh_library()
 
-    def on_library(self, msg):
-        if not msg.get("ok"):
+    def buffer_library_chunk(self, msg):
+        index, section, rows = msg.get("index"), msg.get("section"), msg.get("rows")
+        if type(index) is int and index == 0:
+            self.library_parts = {"games": [], "steam_history": [], "steam_free": []}
+            self.library_chunk_index = 0
+        if (self.library_parts is None or type(index) is not int or index != self.library_chunk_index
+                or section not in ("games", "steam_history", "steam_free") or not isinstance(rows, list)):
+            self.library_parts = None
             return
+        self.library_parts[section].extend(rows)
+        self.library_chunk_index += 1
+
+    def on_library(self, msg):
+        parts, self.library_parts = self.library_parts, None
+        retry, self.library_dirty = self.library_dirty, False
+        self.library_inflight = False
+        if msg.get("ok"):
+            if "chunk_count" not in msg:
+                self.apply_library(msg)
+            elif type(msg["chunk_count"]) is int and parts is not None and self.library_chunk_index == msg["chunk_count"]:
+                self.apply_library({**msg, **parts})
+            else:
+                self.log("incomplete_library")
+        if retry or msg.get("reason") == "snapshot_changed":
+            self.refresh_library()
+
+    def apply_library(self, msg):
         first = not self.has_library
         self.has_library = True
         if first:
             self.refresh_details()
-        games = msg.get("games")
-        self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))
-                                     and (not g["id"].startswith("steam:") or steam_id(g["id"]))])
         self.steam_snapshot(msg)
+        games = msg.get("games")
+        self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id")) and g.get("state") != "history_only"
+                                     and (not g["id"].startswith("steam:") or steam_id(g["id"]))])
         self.steam_free = {g["id"]: g for g in dicts(msg.get("steam_free")) if steam_id(g.get("id"))}
+        history = dicts(msg.get("steam_history")) if self.steam_account.get("signed_in") is True else ()
+        self.steam_history = {g["id"]: g for g in history if steam_id(g.get("id"))
+                              and g.get("state") == "history_only" and (number(g.get("playtime_s")) or 0) > 0}
         installable = {g["id"] for g in self.games if g.get("state") == "not_installed"}
         self.install_queue = [gid for gid in self.install_queue if gid in installable]
         if self.page and steam_id(self.page):
-            fresh = next((g for g in self.games if g["id"] == self.page), self.steam_free.get(self.page))
+            fresh = self.library_record(self.page)
             if fresh:
                 self.page_rec = fresh
             else:
@@ -2750,6 +2793,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_game(self, msg):
         requested = self.replied("game")
         rec = msg.get("game")
+        # A detail request sent before a library or account change can finish
+        # after the page has become a store or play-history record.
+        if steam_id(self.page) and (requested != self.page or (self.page_rec or {}).get("state") in ("history_only", "store")):
+            return
         if msg.get("ok") and isinstance(rec, dict) and rec.get("id") == self.page:
             self.page_rec = rec
             self.games = [rec if g["id"] == self.page else g for g in self.games]
@@ -2956,6 +3003,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             total = lib.fmt_size(rec.get("download_total", rec.get("total_bytes")))
             if done and total:
                 detail = f"{done} of {total}"
+        elif state == "history_only":
+            status = "Steam play history"
+            free = self.steam_free.get(self.page)
+            if free:
+                status += " · Free on Steam"
+            detail = (free or {}).get("description") or "Visit the Steam store on your phone to check availability."
         elif state == "store":
             status = "Free on Steam"
             detail = rec.get("description") or ""
@@ -2974,7 +3027,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         source = self.page.partition(":")[0]
         facts = [("Source", {"builtin": "Built in", "dev": "Developer", "steam": "Steam", "itch": "itch.io"}.get(source)),
                  ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
-                 ("Size", lib.fmt_size(rec.get("size"))), ("Save data", lib.save_fact(rec))]
+                 ("Size", lib.fmt_size(rec.get("size")) if rec.get("state") != "history_only" else None),
+                 ("Save data", lib.save_fact(rec))]
         if steam_id(self.page):
             facts[1:1] = [("Controller", {"full": "Full support", "partial": "Partial support",
                                           "none": "Mouse and keyboard"}.get(string(rec.get("controller_support")))),

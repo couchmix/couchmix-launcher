@@ -14,12 +14,13 @@ PAD = game("steam:101", "Rocket Room", controller_support="full", players=2, pla
 MOUSE = game("steam:102", "Point Away", "not_installed", controller_support="none", deck_rating="unsupported",
              playtime_s=1200, last_played=NOW - 1)
 OTHER = game("steam:103", "Planet Race", "not_installed", deck_rating="verified")
+HISTORY = game("steam:105", "Coastline", "history_only", playtime_s=5400, last_played=NOW - 2, controller_support="full")
 STORE = game("steam:104", "Test Rally", "store", description="Race together on the couch.")
 
 
 class Steam(NetBase):
-    def library(self, *games, free=(STORE,)):
-        self.c.on_sup({"reply_to": "library", "ok": True, "games": list(games),
+    def library(self, *games, free=(STORE,), history=()):
+        self.c.on_sup({"reply_to": "library", "ok": True, "games": list(games), "steam_history": list(history),
                        "steam_free": list(free), "steam_account": PERSONA})
 
     def setUp(self):
@@ -53,6 +54,102 @@ class Steam(NetBase):
         self.assertIsNone(self.sup.last("game"))
         self.library(PAD, MOUSE, OTHER, dict(STORE, state="not_installed"))
         self.assertEqual(c.page_actions()[0], ("Install now", "steam_install"))
+
+    def test_most_played_keeps_history_out_of_owned_games_and_tracks_verified_changes(self):
+        c = self.c
+        self.library(PAD, MOUSE, history=(HISTORY, dict(PAD, state="history_only")))
+        played = dict(c.collections())["Most Played"]
+        self.assertEqual([r["id"] for _, r in played], [HISTORY["id"], MOUSE["id"], PAD["id"]])
+        self.assertEqual(played[-1][1]["state"], "installed")
+        for name, items in c.collections():
+            if name != "Most Played":
+                self.assertNotIn(("game", HISTORY["id"]), [k for k, _ in items])
+        c.open_all()
+        for _ in range(3):
+            self.assertNotIn(HISTORY["id"], [r["id"] for _, r in c.all_items()])
+            self.press("x")
+        c.open_game(MOUSE["id"])
+        c.steam_game_action("steam_queue")
+        self.press("back")
+        c.open_game(HISTORY["id"])
+        self.assertEqual(c.page_status_view()["status"], "Steam play history")
+        self.assertEqual(c.page_view()["storeQr"], store_qr(HISTORY["id"]))
+        self.assertIn({"label": "Played", "value": "1 h 30 min"}, c.page_view()["facts"])
+        self.assertFalse(c.page_actions())
+        c.steam_game_action("steam_queue")
+        self.assertEqual(c.install_queue, [MOUSE["id"]])
+        # Ownership can change while the player is reading the page.
+        self.library(dict(HISTORY, state="not_installed"), history=(HISTORY,))
+        self.assertIn(("Install now", "steam_install"), c.page_actions())
+        self.library(dict(HISTORY, state="installed"), history=(HISTORY,))
+        self.assertEqual(c.page_actions()[0], ("Play", "play"))
+        self.library(history=(HISTORY,))
+        # An older detail reply cannot turn a historical entry into a playable one.
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(HISTORY, state="installed")})
+        self.assertFalse(c.page_actions())
+        self.assertFalse(c.all_items())
+        self.assertEqual(dict(c.collections())["Most Played"][0][0], ("game", HISTORY["id"]))
+
+    def test_switching_accounts_and_signout_clear_history_immediately(self):
+        c = self.c
+        self.library(PAD, MOUSE, history=(HISTORY,))
+        c.open_game(PAD["id"])
+        self.press("back")
+        c.open_game(HISTORY["id"])
+        c.on_sup({"event": "steam_status", "steam_account": {**PERSONA, "steamid64": "76561197960265771"}})
+        self.assertIsNone(c.page)
+        self.assertNotIn("Most Played", dict(c.collections()))
+        self.assertEqual([r["id"] for _, r in c.all_items()], [PAD["id"]])
+        c.open_game(PAD["id"])
+        c.on_sup({"reply_to": "game", "ok": True, "game": PAD})  # former account's detail request
+        self.assertEqual(c.page_rec["playtime_s"], 0)
+        self.press("back")
+        self.library(free=(dict(HISTORY, state="store", playtime_s=0),), history=(HISTORY,))
+        c.open_game(HISTORY["id"])
+        c.on_sup({"event": "steam_status", "steam_account": None})
+        self.assertEqual(c.page_rec["state"], "store")
+        self.assertFalse(c.steam_history)
+        c.on_sup({"reply_to": "library", "ok": True, "games": [], "steam_account": None, "steam_history": [HISTORY]})
+        self.assertFalse(c.steam_history)
+        self.assertNotIn("Most Played", dict(c.collections()))
+
+    def test_chunked_snapshots_publish_atomically_and_retry_after_a_switch(self):
+        c = self.c
+        c.refresh_library()
+        self.assertEqual(self.sup.last("library"), {"cmd": "library", "chunks": True})
+        requests = self.sup.cmds().count("library")
+        c.on_sup({"event": "library_chunk", "index": 0, "section": "games", "rows": [OTHER]})
+        c.on_sup({"event": "library_changed"})
+        c.on_sup({"event": "library_chunk", "index": 1, "section": "steam_history", "rows": [HISTORY]})
+        self.assertEqual(len(c.games), 3)
+        self.assertFalse(c.steam_history)
+        self.assertEqual(self.sup.cmds().count("library"), requests)
+        c.on_sup({"reply_to": "library", "ok": True, "chunk_count": 2, "steam_account": PERSONA})
+        self.assertEqual([g["id"] for g in c.games], [OTHER["id"]])
+        self.assertIn(HISTORY["id"], c.steam_history)
+        self.assertEqual(self.sup.cmds().count("library"), requests + 1)
+        c.on_sup({"event": "library_chunk", "index": 0, "section": "games", "rows": [MOUSE]})
+        c.on_sup({"reply_to": "library", "ok": False, "reason": "snapshot_changed"})
+        self.assertEqual(self.sup.cmds().count("library"), requests + 2)
+        self.assertEqual(c.games[0]["id"], OTHER["id"])
+        self.assertIsNone(c.library_parts)
+
+    def test_disconnected_and_malformed_chunks_keep_the_previous_library(self):
+        c = self.c
+        original = list(c.games)
+        c.refresh_library()
+        c.on_sup({"event": "library_chunk", "index": 0, "section": "games", "rows": [HISTORY]})
+        c.on_sup_down()
+        self.assertFalse(c.library_inflight)
+        self.assertIsNone(c.library_parts)
+        c.on_sup({"event": "library_chunk", "index": 1, "section": "steam_history", "rows": [HISTORY]})
+        c.on_sup({"reply_to": "library", "ok": True, "chunk_count": 2})
+        self.assertEqual(c.games, original)
+        self.assertEqual(c.steam_history, {})
+        c.on_sup_up()
+        self.library(PAD, history=(HISTORY,))
+        self.assertEqual([g["id"] for g in c.games], [PAD["id"]])
+        self.assertIn(HISTORY["id"], c.steam_history)
 
     def test_batch_warns_before_install_and_updates_queue_on_confirmation(self):
         c = self.c
@@ -117,8 +214,10 @@ class Steam(NetBase):
 
     def test_partial_library_and_bootstrap_byte_progress_are_visible(self):
         c = self.c
+        self.library(PAD, history=(HISTORY,))
         c.open_settings("steam")
         c.on_sup({"event": "steam_status", "steam_library_scope": "installed_only"})
+        self.assertIn("Most Played", c.settings_view()["groups"][0]["note"])
         self.assertIn("only installed games", c.settings_view()["groups"][0]["note"])
         c.on_sup({"event": "steam_status", "steam_account": None, "steam_bootstrap": "downloading",
                   "steam_download_progress": 0.25})

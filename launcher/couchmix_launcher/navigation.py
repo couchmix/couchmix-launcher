@@ -4,7 +4,6 @@ from .console import Console, number
 from .steam_ui import controller_ready
 
 TABS = ("home", "library", "search", "avatar", "gear")
-SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Great with a Controller", "Most Played", "Free on Steam")
 # Home with nothing to play yet: one shelf, of how to get a game on.
 EMPTY_SHELF = "Get started"
 
@@ -27,7 +26,7 @@ class LauncherMenus(Console):
 
     def on_sup(self, msg):
         super().on_sup(msg)
-        if self.screen == "shelves" and not self.games and not self.steam_free:
+        if self.screen == "shelves" and not self.games and not self.steam_free and not self.steam_history:
             self.to_home()
 
     def press_bar(self, action):
@@ -61,15 +60,20 @@ class LauncherMenus(Console):
         games = self.game_items()
         owned = {key[1]: rec for key, rec in games}
         free = [(("game", gid), owned.get(gid, rec)) for gid, rec in self.steam_free.items()]
-        if not games:
-            rows = [(EMPTY_SHELF if self.empty_library() else SHELVES[0], self.row_items())]
-        else:
-            coop = [(k, r) for k, r in games if (number(r.get("players")) or 0) > 1]
-            ready = [(k, r) for k, r in games if controller_ready(r)]
-            played = [(k, r) for k, r in games if (number(r.get("playtime_s")) or 0) > 0]
+        rows = [(EMPTY_SHELF if self.empty_library() else "Continue Playing", self.row_items())]
+        if games:
+            rows.append(("Library", games))
+        coop = [(k, r) for k, r in games if (number(r.get("players")) or 0) > 1]
+        if coop:
+            rows.append(("Couch Co-op", coop))
+        ready = [(k, r) for k, r in games if controller_ready(r)]
+        if ready:
+            rows.append(("Great with a Controller", ready))
+        played = [(k, r) for k, r in games if (number(r.get("playtime_s")) or 0) > 0]
+        played.extend((("game", gid), rec) for gid, rec in self.steam_history.items() if gid not in owned)
+        if played:
             played.sort(key=lambda item: item[1]["playtime_s"], reverse=True)
-            rows = list(zip(SHELVES, (self.row_items(), games, coop, ready, played)))
-            rows = [(name, items) for name, items in rows if items]
+            rows.append(("Most Played", played))
         if free:
             rows.append(("Free on Steam", free))
         return rows
