@@ -212,6 +212,19 @@ class Steam(NetBase):
         self.press("left", "confirm")
         self.assertEqual(self.sup.last("steam_sign_out"), {"cmd": "steam_sign_out"})
 
+    def test_settings_reports_owned_titles_separately_from_history_and_pending_data(self):
+        c = self.c
+        self.library(PAD, OTHER, history=(HISTORY,))
+        c.open_settings("steam")
+        self.assertIn("Waiting for Steam", c.settings_view()["groups"][0]["note"])
+        c.on_sup({"event": "steam_status", "steam_library_scope": "owned"})
+        self.assertEqual(c.settings_view()["groups"][0]["note"], "1 game ready · 1 game available to install")
+        c.on_sup({"event": "steam_status", "steam_library_scope": "installed_only"})
+        note = c.settings_view()["groups"][0]["note"]
+        self.assertIn("only installed games", note)
+        self.assertIn("account’s licenses", note)
+        self.assertNotIn("available to install", note)
+
     def test_partial_library_and_bootstrap_byte_progress_are_visible(self):
         c = self.c
         self.library(PAD, history=(HISTORY,))

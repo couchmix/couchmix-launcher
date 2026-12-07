@@ -119,7 +119,7 @@ class SteamScreens:
             ready = sum(steam_id(g["id"]) and g.get("state") == "installed" for g in self.games)
             line = f"Signed in as {account} · {lib.plural(ready, 'game')} ready"
             if self.steam_library_scope == "installed_only":
-                line += ". Couchmix can verify only installed games in your Steam library."
+                line += ". Library shows only installed games until Steam supplies your account’s licenses."
                 if self.steam_history:
                     line += " Your Steam play history appears in Most Played."
             return line, [("refresh", "Refresh library"), ("sign_out", "Sign out")]
@@ -167,6 +167,13 @@ class SteamScreens:
         rows = [self.setting_row("action", label, act=("steam", key)) for key, label in choices]
         status = f"Signed in as {self.account_name()}" if self.account_name() else "Not signed in"
         note = line.removeprefix(status + " · ") if line != status else ""
+        if self.account_name() and self.steam_consent and not (self.steam_pending or self.steam_handoff):
+            if self.steam_library_scope == "pending":
+                note += ". Waiting for Steam’s library data."
+            elif self.steam_library_scope == "owned":
+                available = sum(steam_id(g["id"]) and g.get("state") == "not_installed" for g in self.games)
+                if available:
+                    note += f" · {lib.plural(available, 'game')} available to install"
         return [self.setting_group(status, rows, note)]
 
     def steam_account_action(self, choice):
