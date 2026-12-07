@@ -61,7 +61,7 @@ def parse_args(argv=None):
     rt = runtime_dir()
     p = argparse.ArgumentParser(prog="couchmix_launcher", description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
-    p.add_argument("--input-socket", default=os.path.join(rt, "couchmix-input.sock"))
+    p.add_argument("--input-socket", default="/run/couchmix-input/couchmix-input.sock")
     p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
     p.add_argument("--system-socket", default=os.path.join(rt, "couchmix-system.sock"))
     p.add_argument("--state", default=os.path.expanduser("~/couchmix/launcher-state.json"),

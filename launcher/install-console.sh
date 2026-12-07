@@ -1,13 +1,13 @@
 #!/bin/bash
-# Install the launcher on the Pi: its runtime from apt and its systemd user
-# unit, couchmix-launcher.service. Run on the Pi as the console user, with launcher/ in ~/couchmix-launcher
+# Install the launcher on the console: its runtime from apt and its systemd user
+# unit, couchmix-launcher.service. Run on the console as the console user, with launcher/ in ~/couchmix-launcher
 # (console/pi/setup.sh runs it; so does deploy.sh):
 #
-#   bash ~/couchmix-launcher/install-pi.sh [--units-only] [--image]
+#   bash ~/couchmix-launcher/install-console.sh [--units-only] [--image]
 #
 # --units-only skips the packages. The launcher is restarted if the console
 # session (couchmix.target) is up. --image is for
-# building the SD card image (console/pi/steps/session.sh): as root in its
+# building the USB image (console/pi/steps/session.sh): as root in its
 # chroot, with HOME the console user's, so no sudo, and no user manager to
 # reload or restart.
 
@@ -26,7 +26,7 @@ for arg in "$@"; do
   case "$arg" in
     --units-only) PACKAGES=0 ;;
     --image) IMAGE=1 ;;
-    *) echo "unknown option $arg (usage: install-pi.sh [--units-only] [--image])" >&2; exit 2 ;;
+    *) echo "unknown option $arg (usage: install-console.sh [--units-only] [--image])" >&2; exit 2 ;;
   esac
 done
 SUDO=sudo

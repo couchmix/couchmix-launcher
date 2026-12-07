@@ -161,8 +161,8 @@ class WhosPlaying(ProfileBase):
 
     def test_over_a_suspended_game_another_asks_first(self):
         c = self.join(TWO, state="running")
-        c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "dev:a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         c.on_system(screen())
         self.idle(901)
         self.pad("confirm")  # wakes it, and does nothing else
@@ -186,11 +186,11 @@ class WhosPlaying(ProfileBase):
 
     def test_the_same_one_over_a_suspended_game_is_home_with_it(self):
         c = self.join(TWO, state="running")
-        c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "dev:a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         c.open_whos("wake")
         self.press("confirm")
-        self.assertEqual((c.screen, c.row_items()[c.row_index()][0]), ("home", ("game", "a1")))
+        self.assertEqual((c.screen, c.row_items()[c.row_index()][0]), ("home", ("game", "dev:a1")))
 
     def test_the_pairing_screen_first_then_who(self):
         c = self.connect()
@@ -232,8 +232,8 @@ class Menu(ProfileBase):
     def test_another_with_a_game_suspended_asks_first(self):
         c = self.join(TWO, state="running")
         self.press("confirm")
-        c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "dev:a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         self.press(*TO_AVATAR, "confirm", "right", "right", "confirm")
         self.assertEqual(c.dialog_view()["title"], "Close Alpha and switch to Sam?")
         self.press("confirm")
@@ -462,8 +462,8 @@ class Delete(ProfileBase):
     def test_not_while_its_game_is_suspended(self):
         c = self.join(TWO, state="running")
         self.press("confirm")
-        c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "dev:a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         self.press(*TO_AVATAR, "confirm", "up", "right")
         self.assertFalse(c.pmenu_view()["deletable"])
 
@@ -483,37 +483,37 @@ class Place(ProfileBase):
         self.join(TWO)
         self.press("confirm")  # Who's playing: Player 1
         self.press("right", "right")
-        self.assertEqual(c.row_items()[c.row_index()][0], ("game", "b2"))
+        self.assertEqual(c.row_items()[c.row_index()][0], ("game", "dev:b2"))
         self.press(*TO_AVATAR, "confirm", "right", "right", "confirm")
         self.switch_to(TWO, "p1")
         self.assertEqual(c.row_index(), 0, "Sam's own place: the start")
         self.press("right")
         self.press(*TO_AVATAR, "confirm", "right", "left", "confirm")
         self.switch_to(TWO, "default")
-        self.assertEqual(c.row_items()[c.row_index()][0], ("game", "b2"), "Player 1's, back")
+        self.assertEqual(c.row_items()[c.row_index()][0], ("game", "dev:b2"), "Player 1's, back")
         self.advance(1)
         with open(path) as f:
             kept = json.load(f)
-        self.assertEqual((kept["profile"], kept["focus"]), ("default", ["game", "b2"]))
-        self.assertEqual(kept["places"], {"p1": {"focus": ["game", "c3"], "index": 1}})
+        self.assertEqual((kept["profile"], kept["focus"]), ("default", ["game", "dev:b2"]))
+        self.assertEqual(kept["places"], {"p1": {"focus": ["game", "dev:c3"], "index": 1}})
         # A restart, with Sam chosen meanwhile from elsewhere (the bench).
         self.c = c = self.console(place=path)
         self.join(TWO, active="p1")
-        self.assertEqual(c.row_items()[c.row_index()][0], ("game", "c3"))
+        self.assertEqual(c.row_items()[c.row_index()][0], ("game", "dev:c3"))
         self.press("confirm") if c.screen == "whos" else None
 
     def test_a_place_with_no_profile_is_the_active_ones(self):
         path = os.path.join(self.tmp, "launcher-state.json")
         with open(path, "w") as f:
-            json.dump({"focus": ["game", "c3"], "index": 1}, f)
+            json.dump({"focus": ["game", "dev:c3"], "index": 1}, f)
         self.c = c = self.console(place=path)
         self.join()
-        self.assertEqual((c.row_items()[c.row_index()][0], c.background), (("game", "c3"), "auto"))
+        self.assertEqual((c.row_items()[c.row_index()][0], c.background), (("game", "dev:c3"), "auto"))
 
     def test_a_deleted_profiles_place_goes(self):
         c = self.join(TWO)
         self.press("confirm")
-        c.places["p1"] = {"focus": ("game", "c3"), "index": 1}
+        c.places["p1"] = {"focus": ("game", "dev:c3"), "index": 1}
         c.on_sup(profiles_msg(ONE, reply=False))
         self.assertEqual(c.places, {})
 

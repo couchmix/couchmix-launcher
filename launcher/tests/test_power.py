@@ -80,7 +80,7 @@ class PowerScanTest(unittest.TestCase):
         return pb
 
     def test_opens_only_the_button(self):
-        button = self.add("event0", "pwr_button", [KEY_POWER])
+        button = self.add("event0", "Power Button", [KEY_POWER])
         self.add("event1", "vc4-hdmi-0", [1, 2])
         self.add("event2", "Microsoft X-Box 360 pad", [304, 305])
         pb = self.watch()
@@ -94,14 +94,14 @@ class PowerScanTest(unittest.TestCase):
         self.assertEqual(self.closed, [])
 
     def test_a_namesake_without_the_key_is_let_go(self):
-        fake = self.add("event0", "pwr_button", [1])
+        fake = self.add("event0", "Power Button", [1])
         pb = self.watch()
         self.assertEqual(self.opened, [fake])
         self.assertEqual(self.closed, [fake])
         self.assertEqual(pb.devs, {})
 
     def test_a_node_gone_before_its_name_is_read(self):
-        self.devices["/dev/input/event7"] = ("pwr_button", [KEY_POWER])  # no sysfs entry
+        self.devices["/dev/input/event7"] = ("Power Button", [KEY_POWER])  # no sysfs entry
         pb = self.watch()
         self.assertEqual(self.opened, [])
         self.assertEqual(pb.devs, {})
@@ -109,7 +109,7 @@ class PowerScanTest(unittest.TestCase):
     def test_rock5c_rk805_pwrkey_is_watched(self):
         self.add("event0", "rk3588-es8316 Headphones", [2])
         self.add("event1", "Microsoft X-Box 360 pad", [KEY_POWER, 304])
-        button = self.add("event2", "rk805 pwrkey", [KEY_POWER])
+        button = self.add("event2", "Power Button", [KEY_POWER])
         pb = self.watch()
         self.assertEqual(self.opened, [button])
         self.assertEqual(list(pb.devs), [button])
@@ -197,7 +197,7 @@ class PowerLifecycleTest(unittest.TestCase):
         class FakeInputDev:
             def __init__(self, path):
                 self.path = path
-                self.name = "pwr_button"
+                self.name = "Power Button"
                 self.fd = 42
 
             def capabilities(self):

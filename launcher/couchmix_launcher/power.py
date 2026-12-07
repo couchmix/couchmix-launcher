@@ -1,21 +1,9 @@
-"""The Pi's power button opens the power menu while the launcher runs
-(Restart, Shut down, Cancel).
+"""Handle the console power button while the launcher owns the session.
 
-logind powers off on a press unless someone holds a handle-power-key
-inhibitor. The launcher holds one through systemd-inhibit, whose child
-(cat) lives as long as its stdin pipe: if the launcher dies, the pipe
-closes, the inhibitor goes, and the button shuts down again. A long press is
-a hardware power-off in the Pi's power chip and never reaches us.
-
-The button's evdev node is watched with a socket notifier and /dev/input
-with inotify (QFileSystemWatcher), so nothing polls: the launcher stays
-asleep until something happens. Without python3-evdev it does nothing.
-
-A scan finds the button by the names in sysfs and opens only that node.
-Closing an evdev node waits out an RCU grace period, 10-25 ms each on the
-Pi 5, and this runs on the GUI thread: opening and closing every input
-device three times after each pad came or went held the GUI thread for
-100-200 ms a scan, long enough to delay the Home menu by half a second.
+Hold a logind inhibitor and open the ACPI power-button evdev node.
+Watch the input directory for hotplug events and use a Qt socket notifier
+to receive key presses without polling. Closing the launcher releases the
+inhibitor so the system can handle the button normally.
 """
 
 import os
@@ -30,7 +18,7 @@ except ImportError:  # the logic tests run without Qt
 
     QFileSystemWatcher = QSocketNotifier = QTimer = None
 
-POWER_BUTTONS = ("pwr_button", "rk805 pwrkey")  # Pi 5, ROCK 5C
+POWER_BUTTONS = ("Power Button",)
 INPUT_DIR = "/dev/input"
 SYS_INPUT = "/sys/class/input"
 # After /dev/input changes: a new node's permissions come a moment later

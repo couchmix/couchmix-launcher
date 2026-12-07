@@ -14,10 +14,10 @@
   </focus>
   <windowRules>
     <windowRule identifier="couchmix-*" serverDecoration="no" skipWindowSwitcher="yes" />
-    <!-- A game's window maps below the launcher's: the launcher may still be
-         showing the starting screen, and clears it before the supervisor
-         raises the game (its hold_raise). -->
-    <windowRule identifier="couchmix-game">
+    <windowRule identifier="couchmix-launcher" serverDecoration="no">
+      <action name="SetDecorations" decorations="none" />
+    </windowRule>
+    <windowRule identifier="gamescope*" serverDecoration="no" skipWindowSwitcher="yes">
       <action name="Lower" />
     </windowRule>
   </windowRules>

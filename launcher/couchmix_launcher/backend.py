@@ -144,8 +144,8 @@ class Backend(QObject):
     pformChanged, pform = view_property("pform", "QVariantMap")
     pageChanged, page = view_property("page", "QVariantMap")
     pageStatusChanged, pageStatus = view_property("pageStatus", "QVariantMap")
-    catalogChanged, catalog = view_property("catalog", "QVariantMap")
-    kbChanged, kb = view_property("kb", "QVariantMap")
+    installChanged, install = view_property("install", "QVariantMap")
+    setupsteamChanged, setupsteam = view_property("setupsteam", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     orderChanged, order = view_property("order", "QVariantMap")
     padtestChanged, padtest = view_property("padtest", "QVariantMap")
@@ -178,8 +178,8 @@ class Backend(QObject):
         "pform": LauncherMenus.pform_view,
         "page": LauncherMenus.page_view,
         "pageStatus": LauncherMenus.page_status_view,
-        "kb": LauncherMenus.kb_view,
-        "catalog": LauncherMenus.catalog_view,
+        "setupsteam": LauncherMenus.setupsteam_view,
+        "install": LauncherMenus.install_view,
         "pairing": LauncherMenus.pairing_view,
         "order": LauncherMenus.order_view,
         "padtest": LauncherMenus.padtest_view,
@@ -500,11 +500,6 @@ class Backend(QObject):
                  "label": k.label, "upper": k.caption(True), "action": k.action or "",
                  "icon": k.icon or "", "kind": k.kind}
                 for k in osk.layout_keys(layout)]
-
-    def _kb_layout(self):
-        return self._serialize_layout(osk.LAYOUT)
-
-    kbLayout = Property("QVariantList", _kb_layout, constant=True)
 
     def _name_layout(self):
         return self._serialize_layout(osk.NAMES)

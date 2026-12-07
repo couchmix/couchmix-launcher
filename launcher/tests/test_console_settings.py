@@ -247,7 +247,7 @@ class SettingsScreen(SystemBase):
         self.to("storage")
         self.assertEqual(c.settings_view()["groups"][0]["note"], "The console hasn't said yet.")
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
-                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288})
+                  "reserve": 256 << 20, "games_bytes": 1_300_000_000, "saves_bytes": 12_288})
         self.assertEqual(self.rows(), {"41.2 GB free": "of 63.0 GB", "Games": "1.3 GB", "Saves": "12 KB",
                                        "Kept free": "268.4 MB, for saves and logs"})
         g = c.settings_view()["groups"][0]
@@ -255,13 +255,9 @@ class SettingsScreen(SystemBase):
         self.assertEqual((g["note"], g["rows"][0]["tone"]), ("", ""))
         # Downloads that stopped part way, kept to resume: with big games,
         # gigabytes, so they're shown when there are any.
-        c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
-                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288,
-                  "downloads_bytes": 9_800_000_000})
-        self.assertEqual(list(self.rows().items())[3], ("Unfinished downloads", "9.8 GB"))
         # The games' shader caches, when there are any.
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
-                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288,
+                  "reserve": 256 << 20, "games_bytes": 1_300_000_000, "saves_bytes": 12_288,
                   "caches_bytes": 21_000_000})
         self.assertEqual(list(self.rows().items())[3], ("Game caches", "21.0 MB"))
 
@@ -529,7 +525,7 @@ class PowerMenu(SystemBase):
         self.advance(0.005)
         c.power_pressed("key")
         self.assertEqual(self.sup.cmds().count("home"), 1)
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         self.assertTrue(c.power_menu)
         self.assertEqual(len(self.kinds("power_menu")), 1)
 
@@ -538,7 +534,7 @@ class PowerMenu(SystemBase):
         c.power_pressed()
         self.assertEqual(self.sup.last("home")["cmd"], "home")
         self.assertFalse(c.power_menu, "not over the game")
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         self.assertEqual((c.look(), c.screen), ("content", "home"))
         self.assertTrue(c.power_menu)
         self.assertEqual(c.power_view()["focus"], 2)
@@ -557,20 +553,20 @@ class PowerMenu(SystemBase):
 
     def test_during_a_launch_once_the_game_runs(self):
         c = self.connect()
-        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "state", "state": "launching", "game": "dev:a1"})
         c.power_pressed()
         self.assertNotIn("home", self.sup.cmds(), "a game starting can't be paused")
         self.advance(5)  # a slow start
-        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        c.on_sup({"event": "state", "state": "running", "game": "dev:a1"})
         self.assertEqual(self.sup.cmds()[-1], "home")
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         self.assertTrue(c.power_menu)
 
     def test_a_pause_long_after_isnt_the_power_buttons(self):
         c = self.connect(state="running")
         c.power_pressed()
         self.advance(4)  # the pause never came; the player pauses later
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         self.assertFalse(c.power_menu)
 
     def test_a_confirm_goes_with_the_pad_that_opened_it(self):
@@ -616,8 +612,8 @@ class PowerMenu(SystemBase):
         c.power_pressed()
         self.press("up", "up", "confirm")
         self.assertEqual(c.power_ask, "reboot")
-        c.on_sup({"event": "state", "state": "running", "game": "a1"})  # resumed from elsewhere
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.on_sup({"event": "state", "state": "running", "game": "dev:a1"})  # resumed from elsewhere
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:a1"})
         self.assertEqual((c.power_menu, c.power_ask, c.dialog_view()), (False, None, {}))
 
     def test_its_confirm_opens_on_cancel(self):
@@ -673,17 +669,6 @@ class Restarting(SystemBase):
         self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
         return c
 
-    def test_a_download_under_way_is_mentioned(self):
-        c = self.settings()
-        c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 10, "total": 100})
-        self.to("power", "Restart")
-        self.press("confirm")
-        self.assertEqual(c.dialog_view()["body"],
-                         "Gamma stops downloading; Resume picks it up later. It comes back on by itself.")
-        self.press("back")
-        c.on_sup({"event": "download", "id": "c3", "state": "installed"})
-        self.press("confirm")
-        self.assertEqual(c.dialog_view()["body"], "It comes back on by itself.")
 
     def test_the_screen_while_it_happens(self):
         c = self.restart()

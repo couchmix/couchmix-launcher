@@ -6,8 +6,6 @@ TABS = ("home", "library", "search", "avatar", "gear")
 SHELVES = ("Continue Playing", "Library", "Couch Co-op")
 # Home with nothing to play yet: one shelf, of how to get a game on.
 EMPTY_SHELF = "Get started"
-EMPTY_HINT = ("Couchmix plays the games you make. Add one from a link or another device on your network, "
-              "or turn on developer mode to send builds straight from your computer.")
 
 
 class LauncherMenus(Console):
@@ -28,7 +26,7 @@ class LauncherMenus(Console):
 
     def on_sup(self, msg):
         super().on_sup(msg)
-        if self.screen == "shelves" and not (self.games or self.carts):
+        if self.screen == "shelves" and not self.games:
             self.to_home()
 
     def press_bar(self, action):
@@ -68,15 +66,7 @@ class LauncherMenus(Console):
         if shelf == 2:
             return [(k, r) for k, r in games if r
                     and isinstance(r.get("players"), int) and r["players"] > 1]
-        return games + self.catalog_tiles()
-
-    def tile(self, key, rec):
-        t = super().tile(key, rec)
-        if key[0] == "add":
-            t["name"] = "Add your own games"
-        if t["badge"] == "Not installed":
-            t.update(brief="", icon="busy")
-        return t
+        return games + [(("game", "steam:client"), None)]
 
     def cards(self, entries):
         return [self.tile(key, rec) for key, rec in entries]
@@ -91,7 +81,7 @@ class LauncherMenus(Console):
             self.first_shelf = max(current - 1, min(self.first_shelf, current))
             rows = []
             empty = self.empty_library()
-            shelves = SHELVES if self.games or self.carts else (EMPTY_SHELF,) if empty else SHELVES[:1]
+            shelves = SHELVES if self.games else (EMPTY_SHELF,) if empty else SHELVES[:1]
             for i, title in enumerate(shelves):
                 entries = self.entries(i)
                 selected = focus if i == 0 else self.item_index if i == current else self.shelf_positions.get(i, 0)
@@ -99,7 +89,7 @@ class LauncherMenus(Console):
                 first = selected // 6 * 6
                 rows.append(dict(title=title, cards=self.cards(entries[first:first + 6]), index=selected - first))
             return {"browse": dict(rows=rows, current=current, first=self.first_shelf,
-                                   hint=EMPTY_HINT if empty else "")}
+                                   hint="")}
         if self.screen != "search":
             return {}
         entries = self.entries(self.shelf)
@@ -113,7 +103,7 @@ class LauncherMenus(Console):
 
     def press_home(self, action):
         if self.screen not in ("shelves", "search"):
-            if self.screen == "home" and not self.bar and action == "down" and (self.games or self.carts):
+            if self.screen == "home" and not self.bar and action == "down" and self.games:
                 self.shelf = 1
                 self.item_index = self.shelf_positions.get(1, 0)
                 return self.set_screen("shelves")
@@ -158,11 +148,11 @@ class LauncherMenus(Console):
 
     def select_entry(self, key):
         kind = key[0]
-        if kind == "game":
+        if key == ("game", "steam:client"):
+            self.choose(key)
+        elif kind == "game":
             self.page_from = self.screen
             self.open_game(key[1])
-        elif kind in ("cart", "catalog"):
-            self.choose(key)
 
     def typing(self):
         if self.screen == "search" and self.search_field and not self.browsing_tabs:

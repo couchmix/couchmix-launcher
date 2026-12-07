@@ -36,7 +36,7 @@ Item {
     readonly property bool screens: look === "content"
     readonly property bool modalOpen: picker.visible || dialog.visible || power.visible
     readonly property bool shelfHome: screen === "home" && !profilePage
-    readonly property bool browsePage: shelfHome || ["shelves", "search", "catalog"].includes(root.screen)
+    readonly property bool browsePage: shelfHome || ["shelves", "search"].includes(root.screen)
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
     readonly property string tabFocus: backend.header.tabFocus || ""
 
@@ -79,7 +79,7 @@ Item {
         TopBar {
             id: bar
             objectName: "topBar"
-            heading: root.screen === "search" ? "Search" : root.screen === "catalog" ? "Catalog" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
+            heading: root.screen === "search" ? "Search" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
             buttons: root.screen !== "whos"
@@ -108,7 +108,8 @@ Item {
             sourceComponent: Component { BrowseShelves {} }
         }
         GamePage { anchors.fill: parent; active: root.screen === "game" }
-        AddGame { anchors.fill: parent; active: root.screen === "add" }
+        InstallDisk { anchors.fill: parent; active: root.screen === "install" }
+        SetupSteam { anchors.fill: parent; active: root.screen === "setupsteam" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
         Order { anchors.fill: parent; active: root.screen === "order" }
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }

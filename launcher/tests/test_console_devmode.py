@@ -345,14 +345,6 @@ class Screen(DevBase):
         v = self.view()
         self.assertEqual((v["note"], v["buttons"]), (devmode.ERRORS["failed"], ["Turn on", "Cancel"]))
 
-    def test_get_started_on_home_opens_it(self):
-        c = self.connect(games=[])
-        self.state()
-        self.assertEqual(c.row_items()[1][0], ("devmode",))
-        self.press("right", "confirm")
-        self.assertEqual(c.screen, "devmode")
-        self.press("back")
-        self.assertEqual(c.screen, "home")
 
     def test_nothing_drawn_over_a_game(self):
         c = self.to_screen(on=True)
