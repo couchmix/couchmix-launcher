@@ -42,8 +42,15 @@ for dev in /dev/input/event* /dev/input/js*; do
     fi
   fi
 done
+check "Switch hidraw udev rule is installed" test -f /etc/udev/rules.d/63-couchmix-switch-hidraw.rules
 for dev in /dev/hidraw*; do
   check "physical HID access to $dev is isolated" test ! -r "$dev"
+  hid_dev=$(basename "$(readlink -f "/sys/class/hidraw/${dev##*/}/device")" 2>/dev/null || true)
+  if [[ $hid_dev == 0005:057E:* || $hid_dev == 0003:057E:* ]]; then
+    check "Switch HID rumble node $dev is root:input 660" test "$(stat -c '%U:%G %a' "$dev")" = "root:input 660"
+  else
+    check "non-Switch HID node $dev is root-only" test "$(stat -c '%U:%G %a' "$dev")" = "root:root 600"
+  fi
 done
 for dev in /dev/couchmix-pads/event*; do check "slot ${dev##*/} can rumble" test -w "$dev"; done
 if ((pads == 0)); then echo "No physical gamepad connected; pair one to verify isolation."; fi

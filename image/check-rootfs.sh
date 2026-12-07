@@ -17,9 +17,18 @@ for p in EFI/BOOT/{BOOTX64.EFI,grubx64.efi,mmx64.efi,grub.cfg} EFI/debian/{shimx
 done
 dd if="$work/disk" of="$work/root" bs=512K skip=$((rootstart*512)) count=$((rootsize*512)) iflag=skip_bytes,count_bytes status=none
 e2fsck -fn "$work/root"
-for f in /usr/local/libexec/couchmix-install-disk /usr/local/bin/godot4 /usr/games/steam /usr/games/gamescope /usr/bin/passt /etc/modules-load.d/couchmix-network.conf /boot/grub/grub.cfg /usr/share/couchmix/games/star-haul/.itch.toml; do
+for f in /usr/local/libexec/couchmix-install-disk /usr/local/bin/godot4 /usr/games/steam /usr/games/gamescope /usr/bin/passt /etc/modules-load.d/couchmix-network.conf /boot/grub/grub.cfg /usr/share/couchmix/games/star-haul/.itch.toml \
+         /etc/udev/rules.d/60-couchmix-uinput.rules /etc/udev/rules.d/61-couchmix-pad-touchpad.rules /etc/udev/rules.d/62-couchmix-pad-leds.rules \
+         /etc/udev/rules.d/63-couchmix-switch-hidraw.rules /etc/udev/rules.d/71-couchmix-pads.rules /etc/udev/rules.d/72-couchmix-hide-real-pads.rules; do
   debugfs -R "stat $f" "$work/root" 2>/dev/null | grep 'Type: regular' >/dev/null || { echo "Missing $f" >&2; exit 1; }
 done
+debugfs -R 'cat /etc/udev/rules.d/63-couchmix-switch-hidraw.rules' "$work/root" 2>/dev/null > "$work/switch-hidraw.rules"
+debugfs -R 'cat /etc/udev/rules.d/72-couchmix-hide-real-pads.rules' "$work/root" 2>/dev/null > "$work/hide-real-pads.rules"
+test "$(grep -cvE '^[[:space:]]*(#|$)' "$work/switch-hidraw.rules")" = 1
+grep -Fxq 'ACTION!="remove", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="0005:057E:*|0003:057E:*", ENV{COUCHMIX_SWITCH_HIDRAW}="1", OWNER:="root", GROUP:="input", MODE:="0660"' "$work/switch-hidraw.rules"
+grep -Fxq 'SUBSYSTEM=="hidraw", ENV{COUCHMIX_SWITCH_HIDRAW}=="1", ENV{ID_SEAT}="seat-couchmix-input", TAG-="uaccess", GOTO="couchmix_pad_end"' "$work/hide-real-pads.rules"
+grep -Fxq 'SUBSYSTEM=="hidraw", ENV{ID_SEAT}="seat-couchmix-input", TAG-="uaccess", OWNER:="root", GROUP:="root", MODE:="0600"' "$work/hide-real-pads.rules"
+! grep -Eq 'SUBSYSTEM=="hidraw".*GROUP:?="input"' "$work/hide-real-pads.rules"
 debugfs -R 'cat /usr/games/steam' "$work/root" 2>/dev/null > "$work/steam"
 grep -Fxq '#!/bin/sh' "$work/steam"
 grep -Eq '^url="https://repo\.steampowered\.com/' "$work/steam"

@@ -47,7 +47,7 @@ boot() {
     kill -0 "$guest_pid" || { tail "$kind.log"; exit 1; }
     sleep 1
   done
-  guest 'set -e; hostname | grep -x couchmix-h7; mokutil --sb-state | grep "SecureBoot enabled"; systemctl is-active couchmix-input; test -S /run/couchmix-input/couchmix-input.sock; test -e ~/couchmix/first-setup'
+  guest 'set -e; hostname | grep -x couchmix-h7; mokutil --sb-state | grep "SecureBoot enabled"; systemctl is-active couchmix-input; test -S /run/couchmix-input/couchmix-input.sock; test -e ~/couchmix/first-setup; test -f /etc/udev/rules.d/63-couchmix-switch-hidraw.rules'
   guest 'set -e
     grep -E "^/dev/zram0[[:space:]]" /proc/swaps
     grep -Eq "console=ttyS0,115200n8 console=tty0( |$)" /proc/cmdline
@@ -124,6 +124,7 @@ guest 'set -eu
   /usr/bin/python3 -c "import ctypes; ctypes.CDLL(\"libnftables.so.1\")"'
 guest 'set -e
   for service in couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher; do test "$(systemctl --user show -p NRestarts --value "$service.service")" = 0; done
+  udevadm verify /etc/udev/rules.d/60-couchmix-uinput.rules /etc/udev/rules.d/61-couchmix-pad-touchpad.rules /etc/udev/rules.d/62-couchmix-pad-leds.rules /etc/udev/rules.d/63-couchmix-switch-hidraw.rules /etc/udev/rules.d/71-couchmix-pads.rules /etc/udev/rules.d/72-couchmix-hide-real-pads.rules
   for bin in /usr/games/{steam,gamescope} /usr/bin/{love,cog,labwc,Xwayland,efibootmgr} /usr/local/bin/{godot4,couchmix-hw-check}; do test -x "$bin"; done
   test -f /usr/share/couchmix/games/star-haul/.itch.toml
   for driver in amdgpu mediatek rtl_nic; do test -d "/usr/lib/firmware/$driver"; done

@@ -46,6 +46,10 @@ umount -l "$root/dev"
 rm -rf "$root/opt/customize.sh" "$root/opt/firstboot" "$root/opt/couchmix-lsto"
 # Audit the assembled tree before creating either the disk or its factory backup.
 python3 "$repo/image/check-network-modules.py" "$root"
+for rule in 60-couchmix-uinput.rules 61-couchmix-pad-touchpad.rules 62-couchmix-pad-leds.rules \
+    63-couchmix-switch-hidraw.rules 71-couchmix-pads.rules 72-couchmix-hide-real-pads.rules; do
+  [[ -f "$root/etc/udev/rules.d/$rule" ]] || { echo "Missing udev rule in the image: $rule" >&2; exit 1; }
+done
 unexpected=$(find "$root" \( -iname steamclient.so -o -iname steamwebhelper -o -iname steam.sh \
     -o -iname 'steam-runtime*.tar.*' -o -iname 'bootstrap*.tar.xz' -o -iname ubuntu12_32 \
     -o -iname steam.png -o -iname SteamLogo.svg -o -iname loginusers.vdf -o -iname localconfig.vdf \
