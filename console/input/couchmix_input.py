@@ -1145,7 +1145,8 @@ class Service:
         self.game_slots = {}  # slot -> {"key", "connected"}: the game's numbering, while a game runs
         self.virtual = {}  # slot -> virtualpad.VirtualPad, while a game runs
         self.ff = None  # virtualpad.ForceFeedback: the clones' uploads answered, from the first clone
-        self.ignored = set()  # SDL instance ids of our own virtual pads
+        self.ignored = set()  # SDL instance ids of output devices
+        self.steam_pads = False
         # A player order set while a game was suspended (the launcher's
         # Change player order): the library's numbering from when that game
         # ends, rather than the game's.
@@ -1338,9 +1339,13 @@ class Service:
             # A game's clone of a pad, which we feed, isn't opened: SDL
             # would upload a rumble effect to it, which only we can answer.
             node = self.sdl.node(index)
-            if node and virtualpad.is_ours(read_sys(f"/sys/class/input/{node}/device/phys")):
-                self.ignored.add(iid)
-                continue
+            if node:
+                device = os.path.realpath(os.path.join(self.args_sys(), "class/input", node, "device"))
+                virtual_input = os.path.join(self.args_sys(), "devices/virtual/input") + "/"
+                if (virtualpad.is_ours(read_sys(os.path.join(device, "phys"))) or
+                        (device.startswith(virtual_input) and read_sys(os.path.join(device, "id/vendor")) == "28de")):
+                    self.ignored.add(iid)
+                    continue
             opened = self.sdl.open(index)
             if not opened:
                 continue
@@ -1427,9 +1432,10 @@ class Service:
         if p is None or not (p.node or isinstance(p, DevPad)):
             return None
         pads_dir = getattr(self.args, "pads_dir", virtualpad.PADS_DIR)
+        prefix = virtualpad.PHYS if self.steam_pads else virtualpad.LOCAL_PHYS
         try:
-            vp = (virtualpad.dev_pad(slot, pads_dir) if isinstance(p, DevPad)
-                  else virtualpad.VirtualPad(slot, p.node, home_button=p.guide, pads_dir=pads_dir))
+            vp = (virtualpad.dev_pad(slot, pads_dir, phys_prefix=prefix) if isinstance(p, DevPad)
+                  else virtualpad.VirtualPad(slot, p.node, home_button=p.guide, pads_dir=pads_dir, phys_prefix=prefix))
         except (OSError, TypeError, AttributeError) as e:  # no /dev/uinput, no access, no evdev
             self.log("virtual_pad", slot=slot, error=str(e))
             return None
@@ -1816,6 +1822,8 @@ class Service:
 
     def handle_sup(self, msg):
         ev = msg.get("event")
+        if ev == "state" or msg.get("reply_to") == "status":
+            self.steam_pads = str(msg.get("game") or "").startswith("steam:")
         if msg.get("reply_to") == "status" and msg.get("ok"):
             self.state = msg.get("state")
             if self.state in GAME_OWNS_INPUT:

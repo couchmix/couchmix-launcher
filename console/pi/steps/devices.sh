@@ -47,13 +47,13 @@ step_pad_touchpads() {
 step_virtual_pads() {
   say "a game's pads: couchmix-input's clones, in /dev/couchmix-pads"
   # couchmix-input clones each pad a game plays with through uinput, on
-  # every console, so /dev/uinput is the input group's (a game never sees
-  # it: its jail's /dev has no uinput). Each clone's node is made again in
+  # every console. Steam Input also creates remapped controllers through
+  # /dev/uinput; directory games cannot see it. Each clone's node is made again in
   # /dev/couchmix-pads (couchmix-pad-node), which is a game's /dev/input.
-  echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
+  echo 'KERNEL=="uinput", GROUP="couchmix", MODE="0660", OPTIONS+="static_node=uinput"' \
     | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
   echo uinput | sudo tee /etc/modules-load.d/couchmix-uinput.conf > /dev/null
-  # setgid input: a node made in it is the input group's at once (couchmix-pad-node).
+  # The setgid directory makes slot nodes accessible to the session at creation.
   printf '%s\n' 'd /dev/couchmix-pads 2755 root couchmix -' 'd /dev/couchmix-pads/by-kernel 0755 root couchmix -' | sudo tee /etc/tmpfiles.d/couchmix-pads.conf > /dev/null
   sudo install -D -m 755 "$CONSOLE/pi/udev/couchmix-pad-node" /usr/local/libexec/couchmix-pad-node
   sudo install -m 644 "$CONSOLE/pi/udev/71-couchmix-pads.rules" /etc/udev/rules.d/71-couchmix-pads.rules

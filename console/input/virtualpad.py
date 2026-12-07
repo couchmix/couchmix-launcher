@@ -38,6 +38,7 @@ except ImportError:  # the Mac's Python
     AbsInfo = InputDevice = UInput = None
 
 PHYS = "couchmix/pad"
+LOCAL_PHYS = "couchmix/local/pad"
 PADS_DIR = "/dev/couchmix-pads"
 UI_GET_SYSNAME = (2 << 30) | (64 << 16) | (ord("U") << 8) | 44
 EV_SYN, EV_KEY, EV_ABS, EV_MSC, EV_FF, EV_UINPUT = 0, 1, 3, 4, 0x15, 0x0101
@@ -47,7 +48,7 @@ FF_RUMBLE = 0x50
 
 
 def is_ours(phys):
-    return bool(phys) and phys.startswith(PHYS)
+    return bool(phys) and phys.startswith((PHYS, LOCAL_PHYS))
 
 
 def sdl_button_codes(keys):
@@ -65,7 +66,7 @@ DEV_KEYS = {0: 0x130, 1: 0x131, 2: 0x133, 3: 0x134, 4: 0x13a, 6: 0x13b,
 DEV_AXES = (0, 1, 3, 4, 2, 5)  # LX, LY, RX, RY, LT, RT
 
 
-def dev_pad(slot, pads_dir):
+def dev_pad(slot, pads_dir, phys_prefix=PHYS):
     if UInput is None:
         raise OSError("python3-evdev is required for synthetic pads")
     axes = [(code, AbsInfo(0, -32768 if i < 4 else 0, 32767, 0, 0, 0))
@@ -73,7 +74,7 @@ def dev_pad(slot, pads_dir):
     axes += [(code, AbsInfo(0, -1, 1, 0, 0, 0)) for code in (16, 17)]
     ui = UInput({EV_KEY: [*DEV_KEYS.values(), 0x13c], EV_ABS: axes},
                 name="Couchmix Dev Gamepad", vendor=0x045e, product=0x028e,
-                version=0x0114, bustype=3, phys=f"{PHYS}{slot}", max_effects=0)
+                version=0x0114, bustype=3, phys=f"{phys_prefix}{slot}", max_effects=0)
     vp = VirtualPad(slot, None, uinput=ui, pads_dir=pads_dir)
     vp.abs = {code: (0, 0) for code, _ in axes}
     return vp
@@ -96,7 +97,7 @@ class VirtualPad:
     the real pad's node; zero() lets everything go (a pause: the game sees
     nothing held while the launcher has the pads)."""
 
-    def __init__(self, slot, source, home_button=None, uinput=None, pads_dir=PADS_DIR):
+    def __init__(self, slot, source, home_button=None, uinput=None, pads_dir=PADS_DIR, phys_prefix=PHYS):
         """source: the real pad's event node (eventN). home_button: SDL's
         raw button number for its Home, whose key is never passed on."""
         self.slot = slot
@@ -128,7 +129,7 @@ class VirtualPad:
                 rest = 0 if ai.min < 0 < ai.max else ai.min
                 self.abs[code] = (rest, rest)
             uinput = UInput(caps, name=name, vendor=info.vendor, product=info.product, version=info.version,
-                            bustype=info.bustype, phys=f"{PHYS}{slot}", max_effects=16 if EV_FF in caps else 0)
+                            bustype=info.bustype, phys=f"{phys_prefix}{slot}", max_effects=16 if EV_FF in caps else 0)
         self.ui = uinput
         self.drop_own_handle()
         self.find_node()
