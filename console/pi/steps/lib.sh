@@ -47,8 +47,7 @@ board_family() { board >/dev/null && echo debian-amd64; }
 # True on a running console; false while building the image.
 live() { [ "$CM_MODE" = device ]; }
 # True on a running console made from the image (image/customize.sh writes
-# /etc/couchmix-release; the dev Pi, set up from Raspberry Pi OS by
-# setup.sh, has none). setup.sh runs there only in developer mode, and
+# /etc/couchmix-release; a development system installed from stock Debian has none). setup.sh runs there only in developer mode, and
 # leaves developer mode's own to it, so turning it off still takes them
 # away: the mark that keeps it on, the reboot fallback's dry run.
 image_console() { live && [ -f /etc/couchmix-release ]; }

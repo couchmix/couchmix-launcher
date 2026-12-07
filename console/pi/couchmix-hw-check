@@ -34,5 +34,5 @@ done
 for dev in /dev/couchmix-pads/event*; do check "slot ${dev##*/} can rumble" test -w "$dev"; done
 if ((pads == 0)); then echo "No physical gamepad connected; pair one to verify isolation."; fi
 check "Steam bootstrapper" test -x /usr/games/steam
-if [[ -x $HOME/.local/share/Steam/ubuntu12_32/steam ]]; then echo "Steam client downloaded"; else echo "Steam awaits first online launch"; fi
+if [[ -x $HOME/.steam/root/ubuntu12_32/steam || -x $HOME/.local/share/Steam/ubuntu12_32/steam ]]; then echo "Steam client downloaded"; else echo "Steam awaits first online launch"; fi
 exit "$fail"
