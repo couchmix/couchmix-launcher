@@ -673,6 +673,12 @@ class Supervisor:
             snapshot = await self.command("library", {})
             generation = self.library_generation
             reply = {"ok": True, **snapshot, "reply_to": "library"}
+            # A shelf's scope belongs to its SQLite snapshot. Window ownership,
+            # bootstrap progress and other live state can change while it drains.
+            if reply["ok"]:
+                for field in self.steam.status():
+                    if field != "steam_library_scope":
+                        reply.pop(field, None)
             frames = library_protocol.frames(reply, negotiated)
             while frame := await asyncio.to_thread(next, frames, None):
                 final, payload = frame
@@ -681,7 +687,17 @@ class Supervisor:
                 if generation != self.library_generation:
                     write(writer, {"ok": False, "reply_to": "library", "reason": "snapshot_changed"})
                     break
-                writer.write(payload)
+                if final and reply["ok"]:
+                    current = self.steam.status()
+                    current.pop("steam_library_scope")
+                    # Complete the same JSON object in two writes without an
+                    # await. Even a legacy multi-MiB frame stays off the encoder
+                    # on the control loop; only the small live suffix is encoded.
+                    suffix = b"," + library_protocol.encode(current)[1:]
+                    writer.write(memoryview(payload)[:-2])
+                    writer.write(suffix)
+                else:
+                    writer.write(payload)
                 await asyncio.wait_for(writer.drain(), 5)
             await asyncio.wait_for(writer.drain(), 5)
         except (OSError, TimeoutError):

@@ -113,6 +113,37 @@ class LibraryProtocolTests(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
+    async def test_final_reply_contains_current_handoff_after_home(self):
+        self.seed(2200)
+        reader, writer = await self.connect()
+        original = library_protocol.frames
+        release = threading.Event()
+        self.s.steam.operation = self.s.steam.visible = "link"
+
+        def delay_final(*args):
+            for final, payload in original(*args):
+                if final and not release.wait(10):
+                    raise ValueError("test timed out")
+                yield final, payload
+
+        with patch.object(library_protocol, "frames", delay_final):
+            try:
+                writer.write(b'{"cmd":"library","chunks":true}\n')
+                first = json.loads(await asyncio.wait_for(reader.readline(), 5))
+                self.assertEqual(first["event"], "library_chunk")
+                writer.write(b'{"cmd":"home"}\n')
+                async with asyncio.timeout(5):
+                    while json.loads(await reader.readline()).get("reply_to") != "home":
+                        continue
+            finally:
+                release.set()
+            async with asyncio.timeout(5):
+                while (final := json.loads(await reader.readline())).get("reply_to") != "library":
+                    continue
+            self.assertTrue(final["ok"])
+            self.assertIsNone(final["steam_pending"])
+            self.assertIsNone(final["steam_handoff"])
+
     async def test_existing_peers_receive_their_original_library_reply(self):
         self.seed(4)
         reader, writer = await self.connect()
