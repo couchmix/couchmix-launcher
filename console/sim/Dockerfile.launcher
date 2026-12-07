@@ -8,8 +8,7 @@
 #   docker run --rm -v "$PWD":/repo:ro -w /repo -e PYTHONPATH=launcher:console \
 #     couchmix-sim-launcher python3 -m unittest discover -s launcher/tests
 #
-# Build both for the same platform (sim/Dockerfile's --platform linux/arm64,
-# or the host's own).
+# Build both images for linux/amd64.
 
 ARG BASE=couchmix-sim
 FROM ${BASE}
