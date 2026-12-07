@@ -55,12 +55,23 @@ def unique(paths, name):
 
 
 def detect(root):
-    for entry, extension in (("project.godot", "*.pck"), ("main.lua", "*.love")):
-        if (root / entry).is_file():
-            return root / entry
-        found = unique(root.glob(extension), extension)
-        if found:
-            return found
+    if (root / "project.godot").is_file():
+        return root / "project.godot"
+    packs = sorted(p for p in root.glob("*.pck") if p.is_file())
+    if packs:
+        # Desktop Godot exports ship their own matching engine next to the pack.
+        stems = {p.stem for p in packs}
+        executables = [p for p in root.iterdir() if p.resolve().is_relative_to(root) and native(p)]
+        paired = [p for p in executables if p.name in stems or p.stem in stems]
+        preferred = [p for p in paired if p.suffix == ".x86_64"]
+        if executables:
+            return unique(preferred or paired or executables, "Godot executable")
+        return unique(packs, "*.pck")
+    if (root / "main.lua").is_file():
+        return root / "main.lua"
+    found = unique(root.glob("*.love"), "*.love")
+    if found:
+        return found
     if (root / "index.html").is_file():
         return root / "index.html"
     paths = [*root.iterdir(), *(root / "bin").glob("*")]
@@ -111,7 +122,8 @@ def resolve(directory):
             raise ValueError("Invalid .itch.toml file.")
         with manifest.open("rb") as stream:
             action = actions(tomllib.load(stream))
-        target = local_path(root, action["path"])
+        # Standard itch action paths expand {{EXT}} to the empty string on Linux.
+        target = local_path(root, action["path"].replace("{{EXT}}", "", 1))
         args = tuple(action.get("args", []))
     else:
         target = local_path(root, str(detect(root).relative_to(root)))

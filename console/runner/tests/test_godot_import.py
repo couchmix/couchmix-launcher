@@ -82,4 +82,5 @@ class GodotImport(unittest.TestCase):
         self.assertEqual(running[i:i+6], ["--overlay-src", str(self.root), "--overlay-src", str(upper), "--ro-overlay", "/app"])
         self.assertEqual(running[running.index("--bind"):][:3], ["--bind", str(self.save), "/save"])
         self.assertEqual(running[running.index(str(cache))-1:][:3], ["--bind", str(cache), "/cache"])
-        self.assertEqual(running[running.index("--")+1:], [godot.GODOT, "--path", "/app/nested", "--fullscreen", "--demo"])
+        self.assertEqual(running[running.index("--")+1:], [godot.GODOT, "--path", "/app/nested", "--fullscreen",
+                                                         "--log-file", "/cache/xdg/godot.log", "--demo"])

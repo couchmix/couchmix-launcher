@@ -124,6 +124,20 @@ class DirectoryGames(unittest.TestCase):
         script.chmod(0o755)
         self.assertEqual(manifest.resolve(self.root).kind, "native")
 
+    def test_exported_godot_pair_and_standard_itch_extension(self):
+        pack = self.root / "Couch Game.pck"
+        pack.touch()
+        self.assertEqual(manifest.resolve(self.root).kind, "godot")
+        binary = self.root / "Couch Game.x86_64"
+        binary.write_bytes(Path(shutil.which("true")).read_bytes())
+        (self.root / "uninstall.sh").write_text("#!/bin/sh\n")
+        self.assertEqual(manifest.resolve(self.root), manifest.LaunchTarget(binary, "native"))
+        (self.root / ".itch.toml").write_text('[[actions]]\nname="play"\npath="Couch Game.x86_64{{EXT}}"\nargs=["{{EXT}}"]')
+        self.assertEqual(manifest.resolve(self.root), manifest.LaunchTarget(binary, "native", ("{{EXT}}",)))
+        self.action("Couch Game.pck")
+        self.assertEqual(manifest.resolve(self.root).kind, "godot")
+
+
     def test_read_only_script_and_elf_run_at_their_original_paths(self):
         import importlib.util
 

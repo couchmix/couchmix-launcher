@@ -18,12 +18,31 @@ fails (EIO, ENOSPC) raises, once the rest is synced.
 import errno
 import hashlib
 import os
+import re
 import shutil
 import stat
 import threading
 import time
 
 SAVE_FILES_CAP = 10000
+
+
+def godot_log(parts):
+    # Also recognize logs written by older installs and by bundled Godot runtimes.
+    return (len(parts) >= 6 and parts[:3] == ("data", "godot", "app_userdata") and parts[-2] == "logs"
+            and re.fullmatch(r"godot(?:\d{4}-\d\d-\d\dT[\d.-]+)?\.log", parts[-1]) is not None)
+
+
+def save_files(root, *, library=False):
+    for folder, _, files in os.walk(root):
+        relative = os.path.relpath(folder, root)
+        parts = () if relative == "." else tuple(relative.split(os.sep))
+        if library:
+            # The storage view begins three directories above an individual save.
+            parts = parts[3:]
+        for name in files:
+            if not godot_log((*parts, name)):
+                yield os.path.join(folder, name)
 
 SYNC_HISTORY_LIMIT = 16
 SYNC_EVENT_LIMIT = 128
@@ -173,6 +192,8 @@ def _scan(path, max_files=SAVE_FILES_CAP):
                             return total, files + dirs, None, True
                         stack.append(((*rel_parts, name), child_path))
                     else:
+                        if godot_log((*rel_parts, name)):
+                            continue
                         files += 1
                         total += st.st_size
                         fp.append((child_path, st.st_size,

@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 import time
 
-from runner.saves import remove_tree
+from runner.saves import remove_tree, save_files
 
 from .registry import SLUG, directory_record, parts, tree_size
 
@@ -199,10 +199,10 @@ class Store:
         if history:
             row.update(dict(history))
         path = self.save_dir(gid)
-        row["has_save"] = path.is_dir() and any(path.iterdir())
+        row["has_save"] = any(save_files(path))
         if detail:
             row.update(save_path=str(path), save={"state": "saved" if row["has_save"] else "none",
-                                                  "bytes": tree_size(path)})
+                                                  "bytes": self._save_bytes(path)})
         return row
 
     def games(self):
@@ -225,7 +225,7 @@ class Store:
             raise ValueError("Manage this game's save files in Steam.")
         path = self.save_dir(gid)
         moved = None
-        if path.is_dir() and any(path.iterdir()):
+        if any(save_files(path)):
             moved = path.with_name(f"{path.name}.cleared-{time.time_ns()}")
             path.rename(moved)
             with self.db:
@@ -282,10 +282,20 @@ class Store:
                     remove_tree(old)
         return {"id": gid}
 
+    @staticmethod
+    def _save_bytes(path, *, library=False):
+        total = 0
+        for file in save_files(path, library=library):
+            try:
+                total += os.lstat(file).st_size
+            except FileNotFoundError:
+                continue
+        return total
+
     def storage(self):
         fs = os.statvfs(self.root)
         size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games").fetchone()
         return {"free": fs.f_bavail * fs.f_frsize, "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
                 "reserve": 256 << 20, "games_bytes": size, "games": count,
-                "saves_bytes": tree_size(self.saves),
+                "saves_bytes": self._save_bytes(self.saves, library=True),
                 "caches_bytes": tree_size(self.caches) + tree_size(self.root / "steam-covers")}

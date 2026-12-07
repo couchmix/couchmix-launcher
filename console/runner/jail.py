@@ -91,7 +91,7 @@ def command(root, save, *, cache=None, environ=None, bwrap="bwrap", seccomp_fd=N
         if work is not None:
             argv = ["/usr/local/bin/godot4", "--headless", "--path", str(path.parent), "--import"]
         else:
-            argv = ["/usr/local/bin/godot4", flag, str(value), "--fullscreen"]
+            argv = ["/usr/local/bin/godot4", flag, str(value), "--fullscreen", "--log-file", "/cache/xdg/godot.log"]
     else:
         variables["COG_PLATFORM_WL_VIEW_FULLSCREEN"] = "1"
         cmd.extend(["--ro-bind", str(Path(__file__).with_name("web.py")), "/run/game/web.py"])

@@ -95,6 +95,25 @@ class Library(unittest.TestCase):
         (other / "steamapps/appmanifest_400.acf").unlink()
         self.assertNotEqual(inputs, steam.scan_inputs(sr))
 
+    def test_godot_log_and_empty_user_directory_do_not_count_as_saved_progress(self):
+        from runner.saves import SaveWatch
+        gid = "builtin:hello"
+        save = self.store.save_dir(gid)
+        user = save / "data/godot/app_userdata/Hello"
+        logs = user / "logs"
+        logs.mkdir(parents=True)
+        watch = SaveWatch(str(save), 64)
+        (logs / "godot.log").write_text("booted\n" * 20)
+        (logs / "godot2026-12-06T18.44.22.log").touch()
+        self.assertEqual(watch.poll(), (False, None))
+        self.assertEqual(watch.poll(), (False, None))
+        self.assertFalse(self.store.games()[0]["has_save"])
+        self.assertFalse(self.store.clear_save(gid)["had_save"])
+        self.assertEqual(self.store.storage()["saves_bytes"], 0)
+        (user / "checkpoint").touch()
+        self.assertTrue(self.store.games()[0]["has_save"])
+        self.assertTrue(self.store.clear_save(gid)["had_save"])
+
     def test_login_uses_most_recent_flag_then_numeric_timestamp(self):
         login = self.root / "config/loginusers.vdf"
         login.parent.mkdir()

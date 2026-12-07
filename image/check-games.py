@@ -119,6 +119,8 @@ def smoke(host):
                 run("run", directory=godot)
                 wait_until(lambda: "Imported cover width: 960" in run("logs", "--no-follow", directory=godot),
                            "Godot could not import and load the PNG from a fresh source project.")
+                if rpc("game", id=test_games[-1])["game"]["has_save"]:
+                    raise RuntimeError("A fresh Godot project reported save data before writing a save.")
                 print(f"Passed built-in launch, edit and restart, Godot PNG import, logs, push, Home/Resume, "
                       f"{capture['width']}×{capture['height']} capture, and scope stats {stats['memory_bytes']} bytes.")
             finally:
