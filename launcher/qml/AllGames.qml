@@ -77,6 +77,7 @@ Fader {
         y: all.rowTop
         width: all.width - 2 * all.edge
         wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
         text: "Games that require a mouse and keyboard are hidden. Show them in Settings → Steam."
         color: Theme.muted
         font.family: Theme.sans
