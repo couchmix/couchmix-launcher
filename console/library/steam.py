@@ -296,7 +296,8 @@ class Scanner:
             package = root / "appcache/packageinfo.vdf"
             if package.is_file():
                 owned = steam_binary.granted_apps(package, licenses or set())
-            wanted = owned | {int(data["appid"]) for data in manifests.values()}
+            played = {int(gid.partition(":")[2]) for gid, (_, seconds) in history.items() if seconds > 0}
+            wanted = owned | played | {int(data["appid"]) for data in manifests.values()}
             metadata = {}
             for path, _, _ in products:
                 if path.name.startswith("appinfo"):
@@ -312,12 +313,18 @@ class Scanner:
             self.history, self.owned, self.metadata = history, owned, metadata
         has_products = any(item[0].name.startswith("appinfo") for item in products)
         records = {}
-        for appid in self.owned:
-            meta = self.metadata.get(appid)
-            if meta and not _tool(str(appid), meta["title"]):
-                gid = f"steam:{appid}"
-                records[gid] = Record(id=gid, source="steam", install_dir="", size=0, pinned=True,
-                                      cover=local_cover(root, str(appid), covers), state="not_installed", **meta)
+        for appid, meta in self.metadata.items():
+            if not meta or _tool(str(appid), meta["title"]):
+                continue
+            gid = f"steam:{appid}"
+            if appid in self.owned:
+                state = "not_installed"
+            elif gid in self.history and self.history[gid][1] > 0:
+                state = "history_only"
+            else:
+                continue
+            records[gid] = Record(id=gid, source="steam", install_dir="", size=0, pinned=state != "history_only",
+                                  cover=local_cover(root, str(appid), covers), state=state, **meta)
         for path, data in manifests.items():
             appid = data["appid"]
             gid = "steam:" + appid

@@ -1,5 +1,6 @@
 """The console's library metadata, profile selection and per-profile play history."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from copy import copy
 from dataclasses import astuple, fields
 import fcntl
 import json
@@ -36,6 +37,11 @@ class Store:
             path.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.meta / "library.sqlite3")
         self.db.row_factory = sqlite3.Row
+        # SQLite can return BUSY immediately when two connections both try to
+        # convert an old rollback journal to WAL. Serialize that conversion.
+        with (self.meta / "library-init.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS games (
@@ -49,14 +55,11 @@ class Store:
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, avatar INTEGER NOT NULL, created REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS current (slot INTEGER PRIMARY KEY CHECK(slot=1), profile TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS history (
-                profile TEXT REFERENCES profiles ON DELETE CASCADE, game TEXT NOT NULL,
-                last_played REAL, playtime_s REAL DEFAULT 0, play_count INTEGER DEFAULT 0, save_cleared_at REAL,
-                PRIMARY KEY (profile, game)
-            );
         """)
-        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(games)")}
+        self._init_history()
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(games)")}
             for field, declaration in (
                 ("state", "TEXT NOT NULL DEFAULT 'installed'"), ("update_needed", "INTEGER NOT NULL DEFAULT 0"),
                 ("progress", "REAL"), ("download_bytes", "INTEGER NOT NULL DEFAULT 0"),
@@ -65,11 +68,51 @@ class Store:
             ):
                 if field not in columns:
                     self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {declaration}")
-        if not self.profiles():
-            self._init_profiles()
+            if not self.profiles():
+                self._init_profiles()
         self.reconcile()
         if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
-            self._migrate_xdg_caches()
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    self._migrate_xdg_caches()
+
+    def _init_history(self):
+        # Two people using the same Couchmix profile can link different Steam
+        # accounts, including accounts that have played the same game.
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(history)")}
+        if "account" in columns:
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(history)")}
+            if "account" in columns:
+                return
+            if columns:
+                self.db.execute("ALTER TABLE history RENAME TO history_legacy")
+            self.db.execute("""
+                CREATE TABLE history (
+                    profile TEXT REFERENCES profiles ON DELETE CASCADE, game TEXT NOT NULL,
+                    account TEXT NOT NULL DEFAULT '', last_played REAL, playtime_s REAL DEFAULT 0,
+                    play_count INTEGER DEFAULT 0, save_cleared_at REAL, PRIMARY KEY(profile,game,account)
+                )
+            """)
+            if columns:
+                # Older history rows carry no Steam account identifier. Even the
+                # last scanned account cannot establish who played a given title.
+                self.db.execute("""
+                    INSERT INTO history(profile,game,account,last_played,playtime_s,play_count,save_cleared_at)
+                    SELECT profile,game,CASE WHEN game LIKE 'steam:%' THEN 'unattributed' ELSE '' END,
+                        last_played,playtime_s,play_count,save_cleared_at FROM history_legacy
+                """)
+                self.db.execute("DROP TABLE history_legacy")
+
+    def _history_account(self, gid):
+        if gid.startswith("steam:"):
+            row = self.db.execute("SELECT account FROM steam_snapshot WHERE slot=1").fetchone()
+            if row and row["account"]:
+                return row["account"]
+        return ""
 
     def _migrate_xdg_caches(self):
         # Earlier directory games used /save/cache for XDG_CACHE_HOME.
@@ -209,13 +252,13 @@ class Store:
             if history:
                 profile = self.active if profile is None else profile
                 self.db.executemany("""
-                    INSERT INTO history(profile,game,last_played,playtime_s) VALUES (?,?,?,?)
-                    ON CONFLICT(profile,game) DO UPDATE SET
+                    INSERT INTO history(profile,game,account,last_played,playtime_s) VALUES (?,?,?,?,?)
+                    ON CONFLICT(profile,game,account) DO UPDATE SET
                         last_played=COALESCE(excluded.last_played, history.last_played),
                         playtime_s=MAX(history.playtime_s, excluded.playtime_s)
                     WHERE (history.last_played IS NULL OR history.last_played <= excluded.last_played)
                       AND (history.last_played IS NOT excluded.last_played OR excluded.playtime_s > history.playtime_s)
-                """, ((profile, gid, played, seconds) for gid, (played, seconds) in history.items()
+                """, ((profile, gid, account or "", played, seconds) for gid, (played, seconds) in history.items()
                       if gid in records))
 
     def steam_library_scope(self, account):
@@ -232,7 +275,30 @@ class Store:
     def clear_steam_owned(self):
         with self.db:
             self.db.execute("DELETE FROM steam_snapshot")
-            self.db.execute("DELETE FROM games WHERE source='steam' AND state='not_installed'")
+            self.db.execute("DELETE FROM games WHERE source='steam' AND state IN ('not_installed','history_only')")
+
+    def read_library(self, account):
+        """Read every shelf from one committed revision on a worker connection."""
+        path = (self.meta / "library.sqlite3").resolve()
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            reader = copy(self)
+            reader.db = db
+            profile = reader.active
+            stored = db.execute("SELECT account FROM steam_snapshot WHERE slot=1").fetchone()
+            matches = stored is not None and account is not None and account == stored["account"]
+            games = reader.games()
+            if stored and not matches:
+                # The login file can be unavailable at boot while the previous
+                # account's SQLite cache is intact. Only share installed files.
+                games = [g for g in games if g["source"] != "steam" or g["state"] != "not_installed"]
+                for game in games:
+                    if game["source"] == "steam":
+                        game.update(last_played=None, playtime_s=0, play_count=0)
+                        game.pop("save_cleared_at", None)
+            return {"profile": profile, "games": games, "steam_history": reader.steam_history() if matches else [],
+                    "steam_free": reader.steam_free(), "steam_library_scope": reader.steam_library_scope(account)}
 
     def steam_free(self):
         games = steam_free.discovery()
@@ -243,7 +309,8 @@ class Store:
     def missing_steam_covers(self):
         return (r[0] for r in self.db.execute("""
             SELECT g.id FROM games g LEFT JOIN history h ON h.game=g.id AND h.profile=?
-            WHERE g.source='steam' AND g.cover IS NULL
+                AND h.account=COALESCE((SELECT account FROM steam_snapshot WHERE slot=1),'')
+            WHERE g.source='steam' AND g.cover IS NULL AND (g.state!='history_only' OR h.playtime_s>0)
             ORDER BY g.state IN ('installed','updating','downloading') DESC,
                      COALESCE(h.last_played,0) DESC, g.id
         """, (self.active,)))
@@ -251,6 +318,10 @@ class Store:
     def game(self, gid):
         parts(gid)
         row = self.db.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
+        if row is not None and row["state"] == "history_only":
+            if not self.db.execute("SELECT 1 FROM history WHERE profile=? AND game=? AND account=? AND playtime_s>0",
+                                   (self.active, gid, self._history_account(gid))).fetchone():
+                row = None
         if row is None:
             discovery = next((row for row in self.steam_free() if row["id"] == gid), None)
             if discovery:
@@ -265,34 +336,57 @@ class Store:
         return self.caches.joinpath(self.active, *parts(gid))
 
     def summary(self, row, detail=False):
+        profile, gid = self.active, row["id"]
+        history = self.db.execute("SELECT last_played,playtime_s,play_count,save_cleared_at FROM history "
+                                  "WHERE profile=? AND game=? AND account=?",
+                                  (profile, gid, self._history_account(gid))).fetchone()
+        return self._summary({**row, **dict(history or {})}, profile, detail=detail)
+
+    def _summary(self, row, profile, *, detail=False, check_save=True):
         row = dict(row)
-        gid = row["id"]
         row.update(name=row["title"], cover_file=row["cover"], pinned=bool(row["pinned"]),
                    update_needed=bool(row["update_needed"]), downloaded_bytes=row["download_bytes"],
-                   total_bytes=row["download_total"],
-                   kind="game", profile=self.active, last_played=None, playtime_s=0, play_count=0)
-        history = self.db.execute("SELECT last_played,playtime_s,play_count,save_cleared_at FROM history "
-                                  "WHERE profile=? AND game=?", (self.active, gid)).fetchone()
-        if history:
-            row.update(dict(history))
-        path = self.save_dir(gid)
-        row["has_save"] = has_save(path)
-        if detail:
-            row.update(save_path=str(path), save={"state": "saved" if row["has_save"] else "none",
-                                                  "bytes": self._save_sizes(path)[0]})
+                   total_bytes=row["download_total"], kind="game", profile=profile,
+                   last_played=row.get("last_played"), playtime_s=row.get("playtime_s") or 0,
+                   play_count=row.get("play_count") or 0)
+        row["has_save"] = False
+        if check_save or detail:
+            path = self.saves.joinpath(profile, *parts(row["id"]))
+            row["has_save"] = has_save(path)
+            if detail:
+                row.update(save_path=str(path), save={"state": "saved" if row["has_save"] else "none",
+                                                      "bytes": self._save_sizes(path)[0]})
         return row
 
+    def _listing(self, *, history_only):
+        profile = self.active
+        condition = "g.state='history_only' AND h.playtime_s>0" if history_only else "g.state!='history_only'"
+        rows = self.db.execute(f"""
+            SELECT g.*, h.last_played, h.playtime_s, h.play_count, h.save_cleared_at
+            FROM games g LEFT JOIN history h ON h.game=g.id AND h.profile=?
+                AND h.account=CASE WHEN g.source='steam' THEN
+                    COALESCE((SELECT account FROM steam_snapshot WHERE slot=1),'') ELSE '' END
+            WHERE {condition}
+        """, (profile,))
+        # Steam normally manages saves outside Couchmix's profile directory.
+        steam_saves = (self.saves / profile / "steam").is_dir()
+        return [self._summary(r, profile, check_save=r["source"] != "steam" or steam_saves) for r in rows]
+
+    def steam_history(self):
+        return sorted(self._listing(history_only=True),
+                      key=lambda r: (-r["playtime_s"], -(r["last_played"] or 0), r["title"].casefold()))
+
     def games(self):
-        return sorted((self.summary(r) for r in self.db.execute("SELECT * FROM games")),
+        return sorted(self._listing(history_only=False),
                       key=lambda r: (-(r["last_played"] or 0), r["title"].casefold()))
 
     def played(self, gid, seconds=0, started=False):
         with self.db:
-            self.db.execute("INSERT INTO history(profile,game,last_played,playtime_s,play_count) VALUES (?,?,?,?,?) "
-                            "ON CONFLICT(profile,game) DO UPDATE SET "
+            self.db.execute("INSERT INTO history(profile,game,account,last_played,playtime_s,play_count) VALUES (?,?,?,?,?,?) "
+                            "ON CONFLICT(profile,game,account) DO UPDATE SET "
                             "last_played=CASE WHEN excluded.play_count>0 THEN excluded.last_played ELSE last_played END, "
                             "playtime_s=playtime_s+excluded.playtime_s, play_count=play_count+excluded.play_count",
-                            (self.active, gid, time.time(), max(0, seconds), int(started)))
+                            (self.active, gid, self._history_account(gid), time.time(), max(0, seconds), int(started)))
 
     def clear_save(self, gid):
         self.game(gid)
@@ -305,7 +399,7 @@ class Store:
             path.rename(moved)
             with self.db:
                 self.db.execute("INSERT INTO history(profile,game,save_cleared_at) VALUES (?,?,?) "
-                                "ON CONFLICT(profile,game) DO UPDATE SET save_cleared_at=excluded.save_cleared_at",
+                                "ON CONFLICT(profile,game,account) DO UPDATE SET save_cleared_at=excluded.save_cleared_at",
                                 (self.active, gid, time.time()))
         return {"had_save": moved is not None, "moved_to": str(moved) if moved else None}
 
@@ -373,7 +467,7 @@ class Store:
 
     def storage(self):
         fs = os.statvfs(self.root)
-        size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games WHERE state != 'not_installed'").fetchone()
+        size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games WHERE state NOT IN ('not_installed','history_only')").fetchone()
         saved, runtime_bytes = self._save_sizes(self.saves, library=True)
         return {"free": fs.f_bavail * fs.f_frsize, "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
                 "reserve": 256 << 20, "games_bytes": size, "games": count,

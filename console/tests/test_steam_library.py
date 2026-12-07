@@ -1,9 +1,12 @@
 """Product cache records generated from scratch. No user or client files are fixtures."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import io
 import sqlite3
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -193,6 +196,106 @@ class SteamLibrary(unittest.TestCase):
         self.store.profile_command("set_profile", {"id": profile}, False)
         self.scan()
         self.assertEqual(self.store.games()[0]["playtime_s"], 30_000)
+
+    def test_modern_play_history_is_separate_from_library_and_promotes_once(self):
+        self.config.write_text(self.config.read_text().replace('"Licenses" { "0" {} "77" {} }', '').replace(
+            '"510" {', '"512" {"Playtime" "80"} "513" {"Playtime" "70"} "514" {"LastPlayed" "123"} '
+            '"516" {"Playtime" "20"} "888" {"Playtime" "99"} "510" {'))
+        self.scan()
+        self.assertEqual(self.store.games(), [])
+        self.assertEqual(self.store.storage()["games"], 0)
+        self.assertEqual([(row["id"], row["state"], row["playtime_s"]) for row in self.store.steam_history()],
+                         [("steam:511", "history_only", 3600), ("steam:510", "history_only", 900)])
+        self.assertFalse(self.store.game("steam:510")["pinned"])
+        self.assertEqual(list(self.store.missing_steam_covers()), ["steam:510", "steam:511"])
+        reopened = Store(self.data, self.root / "builtin", steam_root=self.steam)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(len(reopened.steam_history()), 2)
+        manifest = self.manifest(4)
+        self.scan()
+        self.assertEqual([(r["id"], r["playtime_s"]) for r in self.store.games()], [("steam:510", 900)])
+        self.assertEqual([r["id"] for r in self.store.steam_history()], ["steam:511"])
+        self.assertEqual(list(self.store.missing_steam_covers()), ["steam:510", "steam:511"])
+        manifest.unlink()
+        self.config.write_text(self.config.read_text().replace('"Software"', '"Licenses" {"77" {}} "Software"'))
+        self.scan()
+        self.assertEqual([r["state"] for r in self.store.games()], ["not_installed", "not_installed"])
+        self.assertEqual(self.store.steam_history(), [])
+
+    def test_modern_history_scoped_to_profile_and_account_including_shared_title(self):
+        self.config.write_text(self.config.read_text().replace('"Licenses" { "0" {} "77" {} }', ''))
+        self.scan()
+        profile = self.store.profile_command("add_profile", {"name": "Other"}, False)["id"]
+        self.store.profile_command("set_profile", {"id": profile}, False)
+        self.assertEqual(self.store.steam_history(), [])
+        with self.assertRaises(ValueError):
+            self.store.game("steam:511")
+        self.scan()
+        self.assertEqual(self.store.steam_history()[0]["playtime_s"], 3600)
+        self.login.write_text('"users" { "76561197960265771" { "MostRecent" "1" } }')
+        other = self.steam / "userdata/43/config/localconfig.vdf"
+        other.parent.mkdir(parents=True)
+        other.write_text('"UserLocalConfigStore" {"Software" {"Valve" {"Steam" {"Apps" {'
+                         '"511" {"Playtime" "1" "LastPlayed" "55"} }}}}}')
+        self.assertTrue(self.store.forget_other_steam_account("76561197960265771"))
+        self.assertEqual(self.store.steam_history(), [])
+        self.scan()
+        self.assertEqual([(r["id"], r["playtime_s"], r["last_played"]) for r in self.store.steam_history()],
+                         [("steam:511", 60, 55)])
+        self.store.clear_steam_owned()
+        self.assertEqual(self.store.steam_history(), [])
+        self.assertEqual(self.store.games(), [])
+
+    def test_concurrent_history_migration_preserves_unattributed_and_native_records(self):
+        self.store.db.close()
+        with closing(sqlite3.connect(self.data / "meta/library.sqlite3")) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("DROP TABLE history")
+            db.execute("""
+                CREATE TABLE history(profile TEXT REFERENCES profiles ON DELETE CASCADE, game TEXT NOT NULL,
+                    last_played REAL, playtime_s REAL DEFAULT 0, play_count INTEGER DEFAULT 0,
+                    save_cleared_at REAL, PRIMARY KEY(profile,game))
+            """)
+            db.executemany("INSERT INTO history VALUES ('default',?,555,9000,2,12)", [("steam:510",), ("dev:test",)])
+            db.commit()
+        start = threading.Barrier(2)
+
+        def reopen():
+            start.wait(timeout=4)
+            reopened = Store(self.data, self.root / "builtin", steam_root=self.steam)
+            try:
+                return [tuple(r) for r in reopened.db.execute(
+                    "SELECT game,account,playtime_s,save_cleared_at FROM history ORDER BY game")]
+            finally:
+                reopened.db.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            readers = [pool.submit(reopen) for _ in range(2)]
+            for reader in readers:
+                self.assertEqual(reader.result(timeout=6), [
+                    ("dev:test", "", 9000, 12), ("steam:510", "unattributed", 9000, 12)])
+        # An account that links after migration gets only its own Steam seed.
+        self.store = Store(self.data, self.root / "builtin", steam_root=self.steam)
+        self.addCleanup(self.store.db.close)
+        self.scan()
+        self.assertEqual(self.store.games()[0]["playtime_s"], 900)
+        self.assertEqual(self.store.db.execute(
+            "SELECT playtime_s FROM history WHERE account='unattributed'").fetchone()[0], 9000)
+
+    def test_clear_save_while_linked_is_profile_local(self):
+        self.scan()
+        (self.store.dev / "test").mkdir()
+        gid = self.store.register("test", "Test", True)
+        save = self.store.save_dir(gid)
+        save.mkdir(parents=True)
+        (save / "checkpoint").write_text("1")
+        self.assertTrue(self.store.clear_save(gid)["had_save"])
+        row = self.store.db.execute("SELECT account,save_cleared_at FROM history WHERE game=?", (gid,)).fetchone()
+        self.assertEqual(row["account"], "")
+        self.assertGreater(row["save_cleared_at"], 0)
+        with self.assertRaisesRegex(ValueError, "Steam"):
+            self.store.clear_save("steam:510")
+        self.assertEqual(self.store.summary(self.store.game("steam:510"))["playtime_s"], 900)
 
     def manifest(self, flags, counters=''):
         other = self.root / "drive two"
