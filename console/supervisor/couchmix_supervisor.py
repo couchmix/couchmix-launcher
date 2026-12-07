@@ -102,6 +102,7 @@ class Supervisor:
         self.offscreen = 0
         self.raise_hold = False
         self.raise_at = None
+        self.paused_during_launch = False
         self.rescan = asyncio.Event()
         self.steam_account = None
         self.save_watch = None
@@ -174,6 +175,7 @@ class Supervisor:
         self.raise_at = None
         self.pad_deadline = self.started + (1.5 if self.input_peers and self.slots else 0)
         self.nodes = []
+        self.paused_during_launch = False
         self.transition("launching")
         return {"game": gid}
 
@@ -225,9 +227,11 @@ class Supervisor:
 
     async def home(self):
         if self.state == "launching":
-            await self.quit()
-            return
-        if self.state != "running":
+            if not self.session or not self.session.steam:
+                await self.quit()
+                return
+            self.paused_during_launch = True
+        elif self.state != "running":
             return
         await self.focus("couchmix-launcher")
         self.raise_at = None
@@ -249,8 +253,15 @@ class Supervisor:
         if not self.session.steam:
             await runtime.freeze(self.session, False)
         await runtime.audio(self.session, False, self.appid())
-        self.front_since = time.monotonic()
-        self.transition("running")
+        if self.paused_during_launch:
+            self.paused_during_launch = False
+            self.started = time.monotonic()
+            self.transition("launching")
+        else:
+            self.front_since = time.monotonic()
+            self.transition("running")
+        if self.session.steam and self.args.focus != "none":
+            await runtime.mapped(self.session)
         await self.focus(self.session.window)
 
     def release_publication(self):
@@ -304,6 +315,9 @@ class Supervisor:
                 log.seek(0)
                 log.write(tail)
                 log.truncate()
+        if self.paused_during_launch:
+            await runtime.audio(self.session, True, self.appid())
+            return
         appid = self.appid()
         processes = steam.game_processes() if self.session.steam else {}
         if appid and appid in processes.values():

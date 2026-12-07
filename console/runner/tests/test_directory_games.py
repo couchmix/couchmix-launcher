@@ -100,3 +100,19 @@ class DirectoryGames(unittest.TestCase):
         self.assertEqual(diagnostics.frame_stats(stats), (None, None))
         stats.write_text("fps=20\nfocus=steam\nfps=50.00\n")
         self.assertEqual(diagnostics.frame_stats(stats), (50, 20))
+
+
+class WindowSelectors(unittest.IsolatedAsyncioTestCase):
+    async def test_bootstrap_window_can_be_replaced_by_the_big_picture_window(self):
+        from unittest.mock import AsyncMock, patch
+        session = runtime.Session(None, None, Path(), Path(), "steam", True, "tag",
+                                  frozenset({"couchmix-launcher"}))
+        with patch("runner.runtime.tool", new_callable=AsyncMock) as tool:
+            tool.side_effect = [(0, ": Steam\ncouchmix-launcher: Couchmix Launcher"), (0, ""),
+                                (0, "steamwebhelper: Steam Big Picture Mode\ncouchmix-launcher: Couchmix Launcher"), (0, "")]
+            self.assertTrue(await runtime.mapped(session))
+            self.assertEqual(session.window, "title:Steam")
+            self.assertTrue(await runtime.mapped(session))
+            self.assertEqual(session.window, "steamwebhelper")
+            self.assertEqual(tool.await_args_list[1].args[0][-1], "title:Steam")
+            self.assertEqual(tool.await_args_list[3].args[0][-1], "app_id:steamwebhelper")

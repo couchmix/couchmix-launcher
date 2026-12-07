@@ -115,12 +115,19 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap"):
 
 async def toplevels():
     rc, output = await tool(["wlrctl", "toplevel", "list"], timeout=1)
-    return frozenset(line.partition(": ")[0] for line in output.splitlines() if ": " in line) if rc == 0 else frozenset()
+    if rc:
+        return frozenset()
+    selectors = set()
+    for line in output.splitlines():
+        app, sep, title = line.partition(": ")
+        if sep and (app or title):
+            selectors.add(app or f"title:{title}")
+    return frozenset(selectors)
 
 
 async def mapped(session):
     windows = await toplevels()
-    if session.window in windows:
+    if session.window in windows and session.window not in session.existing_windows:
         return await window("find", session.window)
     # Without gamescope the engine chooses the Wayland app ID (including
     # versioned IDs such as love-11.5). Save the ID of the newly mapped
@@ -133,7 +140,8 @@ async def mapped(session):
 
 
 async def window(action, app_id):
-    rc, _ = await tool(["wlrctl", "toplevel", action, f"app_id:{app_id}"], timeout=1)
+    selector = app_id if app_id.startswith("title:") else f"app_id:{app_id}"
+    rc, _ = await tool(["wlrctl", "toplevel", action, selector], timeout=1)
     return rc == 0
 
 

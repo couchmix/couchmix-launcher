@@ -257,5 +257,5 @@ class Store:
         fs = os.statvfs(self.root)
         size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games").fetchone()
         return {"free": fs.f_bavail * fs.f_frsize, "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
-                "reserve": 256 << 20, "games_bytes": size, "carts_bytes": size, "games": count,
+                "reserve": 256 << 20, "games_bytes": size, "games": count,
                 "saves_bytes": tree_size(self.saves), "caches_bytes": tree_size(self.root / "steam-covers")}
