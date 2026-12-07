@@ -153,16 +153,23 @@ class SteamLibrary(unittest.TestCase):
         self.assertEqual(reopened.steam_library_scope("76561197960265770"), "pending")
 
     def test_snapshot_survives_partial_files(self):
+        manifest = self.manifest(4)
         self.scan()
-        for file in (self.appinfo, self.pkg, self.config, self.login):
+        for file in (self.appinfo, self.pkg, self.config, self.login, manifest, self.steam / "steamapps/libraryfolders.vdf"):
             original = file.read_bytes()
             with self.subTest(file=file.name):
                 file.write_bytes(original[:len(original) // 2])
                 with self.assertRaises(ValueError):
                     self.scan()
                 self.assertEqual({r["id"] for r in self.store.games()}, {"steam:510", "steam:511"})
+                self.assertEqual(self.store.game("steam:510")["state"], "installed")
                 file.write_bytes(original)
                 self.scan()
+        # Even validly closed structures must carry their required fields.
+        manifest.write_text('"AppState" {"appid" "510" "StateFlags" "garbled"}')
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.assertEqual(self.store.game("steam:510")["state"], "installed")
 
     def test_malformed_table_index_and_oversize_rejected(self):
         raw = apps(0x07564429, {510: self.appfields[510]})

@@ -17,7 +17,8 @@ from .registry import Record, SLUG, directory_record, parts, tree_size
 
 
 GAME_FIELDS = tuple(field.name for field in fields(Record))
-UPSERT = (f"INSERT OR REPLACE INTO games ({','.join(GAME_FIELDS)}) "
+GAME_COLUMNS = ",".join(GAME_FIELDS)
+UPSERT = (f"INSERT OR REPLACE INTO games ({GAME_COLUMNS}) "
           f"VALUES ({','.join('?' for _ in GAME_FIELDS)})")
 
 
@@ -192,9 +193,19 @@ class Store:
 
     def sync_steam(self, records, history=None, *, profile=None, account=None, scope="pending"):
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO steam_snapshot VALUES(1,?,?)", (account, scope))
-            self.db.execute("DELETE FROM games WHERE source='steam'")
-            self.db.executemany(UPSERT, (astuple(record) for record in records.values()))
+            self.db.execute("""
+                INSERT INTO steam_snapshot VALUES(1,?,?) ON CONFLICT(slot) DO UPDATE SET
+                    account=excluded.account, scope=excluded.scope
+                WHERE account IS NOT excluded.account OR scope != excluded.scope
+            """, (account, scope))
+            # Steam updates only a few transfer counters per tick. Keep the rest
+            # of a large library off the console's write path.
+            existing = {row["id"]: tuple(row) for row in self.db.execute(
+                f"SELECT {GAME_COLUMNS} FROM games WHERE source='steam'")}
+            removed = existing.keys() - records.keys()
+            self.db.executemany("DELETE FROM games WHERE id=?", ((gid,) for gid in removed))
+            values = (astuple(record) for record in records.values())
+            self.db.executemany(UPSERT, (row for row in values if row != existing.get(row[0])))
             if history:
                 profile = self.active if profile is None else profile
                 self.db.executemany("""
@@ -202,7 +213,8 @@ class Store:
                     ON CONFLICT(profile,game) DO UPDATE SET
                         last_played=COALESCE(excluded.last_played, history.last_played),
                         playtime_s=MAX(history.playtime_s, excluded.playtime_s)
-                    WHERE history.last_played IS NULL OR history.last_played <= excluded.last_played
+                    WHERE (history.last_played IS NULL OR history.last_played <= excluded.last_played)
+                      AND (history.last_played IS NOT excluded.last_played OR excluded.playtime_s > history.playtime_s)
                 """, ((profile, gid, played, seconds) for gid, (played, seconds) in history.items()
                       if gid in records))
 
