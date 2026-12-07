@@ -107,8 +107,7 @@ class Design(Base, unittest.TestCase):
         self.tap("a")
         self.assertEqual((la.screen, la.all_index()), ("all", 0))
         self.assertEqual([t["name"] for t in self.backend.all_.rows],
-                         [*(lib.display_name(g) for g in la.games), "Open Steam"])
-        self.assertEqual(self.backend.all_.rows[-1]["key"], "game:steam:client")
+                         [lib.display_name(g) for g in la.games])
         for mode in MODES:
             self.look(mode)
             self.shot(f"design-all-{mode}")

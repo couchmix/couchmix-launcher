@@ -24,6 +24,7 @@ from PySide6.QtGui import QGuiApplication
 
 from . import osk
 from .navigation import LauncherMenus
+from .steam_ui import steam_id
 from .console import GAME_FRONT, SCREENS
 from .power import PowerButton
 from .sockets import LineSocket, SUPERVISOR_LINE_MAX
@@ -59,7 +60,7 @@ class Tiles(QAbstractListModel):
     grid keeps its delegates and cover images across filter, sort and
     play-state changes. Reset the model when most of the library changes."""
 
-    ROLES = ("kind", "name", "badge", "brief", "tone", "icon", "progress", "cover")
+    ROLES = ("kind", "name", "badge", "brief", "tone", "icon", "readiness", "progress", "cover")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -126,12 +127,13 @@ class Backend(QObject):
     LOOPS = ("progress", "pairing", "joining", "devmode", "focusPulse")
 
     firstFrame = Signal()
-    cleared = Signal()  # a frame with nothing on it was swapped (render thread)
+    launchPrepared = Signal()  # dispatch after the launcher's pre-launch frame was swapped
     clearDrawn = Signal(int)  # the same, with the look_seq it was drawn under
     launchDrawn = Signal()  # the starting screen is out (render thread)
     sleepDrawn = Signal(int)  # the veil's last frame for that sleep_seq is out (render thread)
 
     lookChanged = Signal()
+    steamBackdropChanged = Signal()
     frozenChanged = Signal()
     themeChanged, theme = view_property("theme", "QVariantMap")
     screenChanged, screen = view_property("screen", str)
@@ -208,6 +210,7 @@ class Backend(QObject):
         self.frames = None
         self.views = {}
         self.look_ = "clear"
+        self.steam_backdrop = False
         self.look_seq = 0  # one more every time the look changes
         self.look_since = time.monotonic()  # when it last did
         self.clear_drawn = False  # a clear frame is out since the look became clear
@@ -224,7 +227,7 @@ class Backend(QObject):
         self.launch_timer = QTimer(self)
         self.launch_timer.setSingleShot(True)
         self.launch_timer.timeout.connect(lambda: self.send_launch("timer"))
-        self.cleared.connect(lambda: self.send_launch("frame"), Qt.QueuedConnection)
+        self.launchPrepared.connect(lambda: self.send_launch("frame"), Qt.QueuedConnection)
         self.clearDrawn.connect(self.on_clear_drawn, Qt.QueuedConnection)
         self.launchDrawn.connect(self.refresh, Qt.QueuedConnection)
         self.freeze_timer = QTimer(self)
@@ -310,6 +313,12 @@ class Backend(QObject):
             return
         c = self.console
         look = c.look()
+        # A lowered Steam window could otherwise be visible through the frozen
+        # launcher frame between focus changes, including when a game exits.
+        cover_steam = bool(c.steam_session or steam_id(c.game) or steam_id((c.starting or {}).get("game")))
+        if cover_steam != self.steam_backdrop:
+            self.steam_backdrop = cover_steam
+            self.steamBackdropChanged.emit()
         if look != self.look_:
             self.look_seq += 1
             self.look_since = time.monotonic()
@@ -491,6 +500,7 @@ class Backend(QObject):
 
     # ── properties and slots for QML ──
     look = Property(str, lambda self: self.look_, notify=lookChanged)
+    steamBackdrop = Property(bool, lambda self: self.steam_backdrop, notify=steamBackdropChanged)
     frozen = Property(bool, lambda self: self.frozen_, notify=frozenChanged)
     allTiles = Property(QObject, lambda self: self.all_, constant=True)
 

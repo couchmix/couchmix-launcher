@@ -1318,7 +1318,7 @@ class RenderThreadSnapshotTest(unittest.TestCase):
                 self.anims = {}
                 self.started = 0.0
                 self.firstFrame = mock.MagicMock()
-                self.cleared = mock.MagicMock()
+                self.launchPrepared = mock.MagicMock()
                 self.clearDrawn = mock.MagicMock()
                 self.launchDrawn = mock.MagicMock()
                 self.sleepDrawn = mock.MagicMock()
@@ -1331,7 +1331,7 @@ class RenderThreadSnapshotTest(unittest.TestCase):
         # Replace b.console with an object that explodes on any attribute read during swapped()!
         b.console = ExplodingConsole()
         f.swapped()
-        b.cleared.emit.assert_called_once()
+        b.launchPrepared.emit.assert_called_once()
         b.clearDrawn.emit.assert_called_once_with(7)
         b.sleepDrawn.emit.assert_called_once_with(3)
 

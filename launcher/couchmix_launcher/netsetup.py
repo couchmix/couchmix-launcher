@@ -1017,7 +1017,7 @@ class NetSetup:
                 self.ask_countries()
             self.setup_wifi_items()  # what it shows, from now: finding's clock starts
         elif s["step"] == "steam":
-            self.setup_sel = int(bool(self.steam_session or self.account_name()))
+            self.setup_sel = 0
             self.set_screen("setupsteam")
         else:
             # On the first profile, renamed. Before the supervisor's list is

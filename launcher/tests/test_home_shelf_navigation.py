@@ -35,11 +35,11 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         la = self.start_empty()
         browse = la.home_view()["browse"]
         self.assertEqual([r["title"] for r in browse["rows"]], ["Get started"])
-        self.assertEqual([c["name"] for c in browse["rows"][0]["cards"]], ["Open Steam", "All games"])
+        self.assertEqual([c["name"] for c in browse["rows"][0]["cards"]], ["All games"])
         self.tap("right")
         self.tap("a")
         self.assertEqual(la.screen, "all")
-        self.assertEqual([t["name"] for t in la.all_tiles()], ["Open Steam"])
+        self.assertEqual([t["name"] for t in la.all_tiles()], [])
         self.tap("b")
         self.assertEqual(la.screen, "home")
 
@@ -58,7 +58,7 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         self.tap("y")
         label = self.item("librarySelection")
         self.assertTrue(label.isVisible())
-        self.assertEqual(label.property("text"), "Installed  ·  A–Z")
+        self.assertEqual(label.property("text"), "X  Installed      Y  A–Z")
         self.tap("home")
         self.tap("up")
         self.tap("right", 2)
@@ -140,7 +140,7 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         self.assertEqual(self.la.shelf, 1)
         self.assertEqual(feed.y(), top)
 
-        # Couch Co-op, the last shelf, isn't all in view: the feed moves up
+        # Couch Co-op isn't all in view: the feed moves up
         # until it is, and no further.
         self.tap("down")
         self.pump(timeout=.3)
@@ -148,7 +148,7 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         self.assertLess(middle, top)
         self.assertGreaterEqual(middle + viewport.property("pitch"), viewport.property("edgeFadeHeight"))
         self.assertTrue(self.item("homeTopFade").isVisible())
-        self.assertFalse(self.item("homeBottomFade").isVisible())
+        self.assertTrue(self.item("homeBottomFade").isVisible())
         self.tap("up")
         self.pump(timeout=.3)
         self.assertEqual(self.la.shelf, 1)

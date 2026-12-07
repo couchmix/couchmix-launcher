@@ -1,9 +1,10 @@
 """Home shelves, Library filters and Search navigation for the launcher."""
 from . import library_ui as lib, osk
-from .console import Console
+from .console import Console, number
+from .steam_ui import controller_ready
 
 TABS = ("home", "library", "search", "avatar", "gear")
-SHELVES = ("Continue Playing", "Library", "Couch Co-op")
+SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Great with a Controller", "Most Played", "Free on Steam")
 # Home with nothing to play yet: one shelf, of how to get a game on.
 EMPTY_SHELF = "Get started"
 
@@ -26,7 +27,7 @@ class LauncherMenus(Console):
 
     def on_sup(self, msg):
         super().on_sup(msg)
-        if self.screen == "shelves" and not self.games:
+        if self.screen == "shelves" and not self.games and not self.steam_free:
             self.to_home()
 
     def press_bar(self, action):
@@ -56,17 +57,32 @@ class LauncherMenus(Console):
         self.item_index = 0
         self.set_screen("search")
 
-    def entries(self, shelf):
+    def collections(self):
         games = self.game_items()
+        owned = {key[1]: rec for key, rec in games}
+        free = [(("game", gid), owned.get(gid, rec)) for gid, rec in self.steam_free.items()]
+        if not games:
+            rows = [(EMPTY_SHELF if self.empty_library() else SHELVES[0], self.row_items())]
+        else:
+            coop = [(k, r) for k, r in games if (number(r.get("players")) or 0) > 1]
+            ready = [(k, r) for k, r in games if controller_ready(r)]
+            played = [(k, r) for k, r in games if (number(r.get("playtime_s")) or 0) > 0]
+            played.sort(key=lambda item: item[1]["playtime_s"], reverse=True)
+            rows = list(zip(SHELVES, (self.row_items(), games, coop, ready, played)))
+            rows = [(name, items) for name, items in rows if items]
+        if free:
+            rows.append(("Free on Steam", free))
+        return rows
+
+    def entries(self, shelf):
         if self.screen == "search":
-            return [(k, r) for k, r in games if r and
-                    self.search_keys.text.casefold() in (r.get("title") or lib.display_name(r)).casefold()]
-        if shelf == 0:
-            return self.row_items()
-        if shelf == 2:
-            return [(k, r) for k, r in games if r
-                    and isinstance(r.get("players"), int) and r["players"] > 1]
-        return games + [(("game", "steam:client"), None)]
+            games = self.game_items()
+            owned = {k[1] for k, _ in games}
+            games.extend((("game", gid), r) for gid, r in self.steam_free.items() if gid not in owned)
+            query = self.search_keys.text.casefold()
+            return [(key, rec) for key, rec in games if query in lib.display_name(rec).casefold()]
+        rows = self.collections()
+        return rows[min(shelf, len(rows) - 1)][1]
 
     def cards(self, entries):
         return [self.tile(key, rec) for key, rec in entries]
@@ -77,13 +93,12 @@ class LauncherMenus(Console):
         if self.place_pending is None:
             self.keep_place()
         if self.screen in ("home", "shelves") and not self.pmenu:
+            collections = self.collections()
+            self.shelf = min(self.shelf, len(collections) - 1)
             current = 0 if self.screen == "home" else self.shelf
             self.first_shelf = max(current - 1, min(self.first_shelf, current))
             rows = []
-            empty = self.empty_library()
-            shelves = SHELVES if self.games else (EMPTY_SHELF,) if empty else SHELVES[:1]
-            for i, title in enumerate(shelves):
-                entries = self.entries(i)
+            for i, (title, entries) in enumerate(collections):
                 selected = focus if i == 0 else self.item_index if i == current else self.shelf_positions.get(i, 0)
                 selected = min(selected, max(0, len(entries) - 1))
                 first = selected // 6 * 6
@@ -103,7 +118,7 @@ class LauncherMenus(Console):
 
     def press_home(self, action):
         if self.screen not in ("shelves", "search"):
-            if self.screen == "home" and not self.bar and action == "down" and self.games:
+            if self.screen == "home" and not self.bar and action == "down" and len(self.collections()) > 1:
                 self.shelf = 1
                 self.item_index = self.shelf_positions.get(1, 0)
                 return self.set_screen("shelves")
@@ -141,17 +156,13 @@ class LauncherMenus(Console):
             self.to_home()
         elif self.screen == "shelves" and action in ("up", "down"):
             self.shelf_positions[self.shelf] = self.item_index
-            self.shelf = max(0, min(len(SHELVES) - 1, self.shelf + (1 if action == "down" else -1)))
+            self.shelf = max(0, min(len(self.collections()) - 1, self.shelf + (1 if action == "down" else -1)))
             self.item_index = self.shelf_positions.get(self.shelf, 0)
             if not self.shelf:
                 self.set_screen("home")
 
     def select_entry(self, key):
-        kind = key[0]
-        if key == ("game", "steam:client"):
-            self.choose(key)
-        elif kind == "game":
-            self.page_from = self.screen
+        if key[0] == "game":
             self.open_game(key[1])
 
     def typing(self):

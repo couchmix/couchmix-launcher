@@ -89,6 +89,7 @@ Item {
                     badge: entry.modelData.badge || ""
                     brief: entry.modelData.brief || ""
                     tone: entry.modelData.tone || ""
+                    readiness: entry.modelData.readiness || ""
                     icon: entry.modelData.icon || ""
                     progress: entry.modelData.progress ?? -2
                     name: entry.modelData.name

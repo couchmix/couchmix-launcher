@@ -1,4 +1,4 @@
-"""Controller actions for the live installer and Steam setup."""
+"""Controller actions for the live installer."""
 
 from .library_ui import fmt_size
 
@@ -112,26 +112,3 @@ class InstallationScreens:
         self.install_submitted = self.system.send(cmd="install_start", **args)
         if not self.install_submitted:
             self.install_error("Lost contact with the system service. Try again.")
-
-    def account_name(self):
-        if self.steam_account.get("signed_in") is False:
-            return None
-        return self.steam_account.get("persona_name") or self.steam_account.get("account_name")
-
-    def setupsteam_view(self):
-        if self.screen != "setupsteam":
-            return {}
-        account = self.account_name()
-        return {"title": "Steam", "line": f"Signed in as {account}" if account else
-                "Open Steam to download the Valve client and sign in with a QR code. Press Home to return.",
-                "buttons": ["Open Steam", "Continue" if account else "Skip"], "focus": self.setup_sel}
-
-    def press_setupsteam(self, action):
-        if action in ("left", "right", "up", "down"):
-            self.setup_sel = int(action in ("right", "down"))
-        elif action == "back":
-            self.setup_back()
-        elif action == "confirm" and self.setup_sel == 0:
-            self.choose(("game", "steam:client"))
-        elif action == "confirm":
-            self.setup_go("profile")

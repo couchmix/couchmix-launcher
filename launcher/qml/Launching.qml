@@ -71,14 +71,15 @@ Item {
 
             Rectangle {
                 id: sweep
-                width: track.width / 4
+                width: launching.info.progress >= 0 ? track.width * launching.info.progress : track.width / 4
                 height: track.height
                 radius: track.radius
                 color: Theme.text
             }
 
             SequentialAnimation {
-                running: launching.shown && !root.frozen
+                running: launching.shown && !root.frozen && !(launching.info.progress >= 0)
+                onStopped: sweep.x = 0
                 loops: Animation.Infinite
                 onRunningChanged: backend.anim("progress", running)
                 XAnimator { target: sweep; from: 0; to: track.width - sweep.width; duration: 900; easing.type: Easing.InOutSine }

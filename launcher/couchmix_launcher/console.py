@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from .installation import InstallationScreens
+from .steam_ui import SteamScreens, TRANSFERRING, TRANSFER_LABELS, controller_ready, progress, steam_id, store_qr
 from . import covers
 from . import library_ui as lib
 from . import devmode
@@ -115,7 +116,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
             ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
-            ("power", "Power")]
+            ("steam", "Steam"), ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
 PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
@@ -125,7 +126,7 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # taken back: then on Cancel, and A takes a move left first (Restart and
 # Shut down too). Forget is one: the pad has to be paired again.
 DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download",
-               "devmode_off", "install")
+               "devmode_off", "install", "steam_sign_out", "steam_install")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
@@ -357,7 +358,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, InstallationScreens):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, InstallationScreens, SteamScreens):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -369,8 +370,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.clock = clock
         self.started = clock()
         self.init_installation()
-        self.steam_account = {}
-        self.steam_session = False
+        self.init_steam()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -613,6 +613,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         "loaded", the runner having loaded the game, for a head start on
         that frame. It's a race, and on the Pi it was lost often."""
         s = self.starting
+        if s and steam_id(s.get("game")):
+            # The lowered client is still mapped. Keep the launch screen opaque
+            # until the supervisor confirms that the game has a frame.
+            return True
         return (s is not None and (self.raise_held or not s.get("loaded"))
                 and self.clock() - self.starting_since >= LAUNCH_SHOW_S)
 
@@ -640,16 +644,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.check_setup()
 
     def game_rec(self, gid):
+        if not isinstance(gid, str):
+            return None
         if self.page_rec and self.page_rec.get("id") == gid:
             return self.page_rec
-        return next((g for g in self.games if g.get("id") == gid), None)
+        return next((g for g in self.games if g.get("id") == gid), self.steam_free.get(gid))
 
     def name_of(self, gid):
-        return "Steam" if gid == "steam:client" else lib.display_name(self.game_rec(gid) or {})
+        return lib.display_name(self.game_rec(gid) or {})
 
 
     def known(self, gid):
-        return gid == "steam:client" or bool(self.game_rec(gid))
+        return bool(self.game_rec(gid))
 
 
     def title_of(self, msg):
@@ -667,6 +673,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.power_last = None  # a power press after this is a press of its own, not an echo
         if self.powering:
             return  # restarting or shutting down: nothing to choose now
+        if (self.steam_handoff or self.steam_pending) and self.steam_handoff != "launch_prompt":
+            if action == "home" or (not self.steam_handoff and action == "back"):
+                self.steam_send("steam_link_cancel")
+            elif not self.steam_handoff and self.screen == "setupsteam" and action == "confirm":
+                self.steam_send("steam_link_cancel")
+            return
         if action == "back" and self.look() == "launching":
             return self.cancel_launch(source)
         if self.cancelling:
@@ -812,13 +824,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if cmd == "install":
             self.confirm = None
             return self.start_install(c)
-        if cmd == "steam_offline":
+        if cmd.startswith("steam_"):
             self.confirm = None
-            if self.setup:
-                self.setup["wifi_skipped"] = False
-                self.setup["step"] = "wifi"
-                return self.setup_show()
-            return self.open_settings("network")
+            return self.answer_steam_dialog(c)
         if cmd == "forget_net":
             return self.forget_net_answered(c)
         if cmd == "devmode_off":
@@ -877,6 +885,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     # is moot and must not reappear stale when it ends.
                     self.confirm = None
                     self.opts = None
+                elif (self.steam_handoff or self.steam_pending) and not msg.get("sent"):
+                    self.steam_send("steam_link_cancel")
                 elif not msg.get("sent") and self.state == "idle":
                     self.go_home(f"pad{slot}")
             elif action:
@@ -976,25 +986,25 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def row_items(self):
         games = [(key, rec) for key, rec in self.game_items()
-                 if rec.get("pinned", True) or key == self.paused_key()]
-        if self.paused_key() and self.game != "steam:client" and all(k != self.paused_key() for k, _ in games):
+                 if (rec.get("state", "installed") in ("installed", *TRANSFERRING) and rec.get("pinned", True))
+                 or key == self.paused_key()]
+        if self.paused_key() and all(k != self.paused_key() for k, _ in games):
             games.insert(0, (self.paused_key(), {"id": self.game, "title": self.name_of(self.game)}))
         items = games[:HOME_MAX]
-        if self.has_library:
-            items.append((("game", "steam:client"), None))
         items.append((("all",), None))
         return sorted(items, key=lambda item: item[0] != self.paused_key())
 
     def all_items(self):
         games = self.game_items()
         if self.library_filter == "Installed":
-            games = [(k, r) for k, r in games if not r or
-                     r.get("state") == "installed"]
+            games = [(k, r) for k, r in games if r.get("state", "installed") == "installed"]
+        elif self.library_filter == "Controller-ready":
+            games = [(k, r) for k, r in games if controller_ready(r)]
         if self.library_sort == "A–Z":
             games.sort(key=lambda item: (lib.display_name(item[1]) if item[1] else item[0][-1]).casefold())
         elif self.library_sort == "Most played":
             games.sort(key=lambda item: (item[1] or {}).get("playtime_s") or 0, reverse=True)
-        return games + [(("game", "steam:client"), None)]
+        return games
 
     @staticmethod
     def find(items, key, idx):
@@ -1113,7 +1123,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key == self.paused_key():
             return self.resume("tile")
         gid = key[1]
-        if self.paused_key() and self.game != "steam:client":
+        rec = self.game_rec(gid) or {}
+        if steam_id(gid) and rec.get("state", "installed") != "installed":
+            return self.open_game(gid)
+        if self.paused_key():
             return self.ask_switch(key, self.name_of(gid))
         self.start_play(gid)
 
@@ -1182,14 +1195,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return []
         gid = key[1]
         items = []
-        if key == self.paused_key() and gid != "steam:client":
+        if key == self.paused_key():
             items.append(("Close game", "close"))
-        if gid.startswith("steam:") and self.steam_session:
-            items.append(("Close Steam", "close_steam"))
-        if gid != "steam:client":
-            items.append(("Game info", "info"))
-            if gid.startswith("dev:") and key != self.paused_key():
-                items.append(("Uninstall", "remove"))
+        items.append(("Game info", "info"))
+        rec = self.game_rec(gid) or {}
+        if key != self.paused_key() and (gid.startswith("dev:") or (steam_id(gid) and rec.get("state") == "installed")):
+            items.append(("Uninstall", "remove"))
         return items
 
     def open_options(self, key, on):
@@ -1243,8 +1254,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.close_suspended("options")
             elif cmd == "info":
                 self.open_game(key[1])
-            elif cmd == "close_steam":
-                self.sup.send(cmd="close_steam")
             elif cmd in lib.CONFIRM:
                 self.ask_confirm(cmd, key[1])
 
@@ -1264,9 +1273,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.set_screen("home")
 
     def press_all(self, action):
+        if action == "rb" and self.install_queue:
+            return self.ask_steam_install(list(self.install_queue))
         if action in ("x", "y"):
             if action == "x":
-                filters = ("All games", "Installed")
+                filters = ("All games", "Installed", "Controller-ready")
                 self.library_filter = filters[(filters.index(self.library_filter) + 1) % len(filters)]
             else:
                 sorts = ("Recently played", "A–Z", "Most played")
@@ -1322,7 +1333,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def refresh_details(self):
         self.sup.send(cmd="storage")
-        if self.page:
+        if self.page and (self.page_rec or {}).get("state") != "store":
             self.send_game_cmd("game", self.page)
 
     def send_game_cmd(self, cmd, gid, **args):
@@ -1342,7 +1353,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page = gid
         self.page_idx, self.page_sel = 0, None
         self.set_screen("game")
-        self.send_game_cmd("game", gid)
+        if self.page_rec.get("state") != "store":
+            self.send_game_cmd("game", gid)
 
     def close_game(self):
         self.confirm = None
@@ -1352,8 +1364,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def page_actions(self):
         if self.paused_key() == ("game", self.page):
             return [] if self.quitting() else [("Resume", "resume"), ("Close game", "close")]
+        if steam_id(self.page):
+            return self.steam_page_actions(self.page_rec or {})
         acts = [("Play", "play")]
-        if lib.has_save(self.page_rec or {}) and not self.page.startswith("steam:"):
+        if lib.has_save(self.page_rec or {}):
             acts.append(("Clear save data", "clear_save"))
         if self.page.startswith("dev:"):
             acts.append(("Uninstall", "remove"))
@@ -1394,6 +1408,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.close_suspended("game")
         elif cmd in lib.CONFIRM:
             self.ask_confirm(cmd, self.page)
+        elif cmd.startswith("steam_"):
+            self.steam_game_action(cmd)
 
     def ask_confirm(self, cmd, gid):
         self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
@@ -2516,6 +2532,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             form.error = "Lost touch with the console. Try again in a moment."
         self.raise_held = False  # a supervisor that comes back holds nothing
         self.pending.clear()
+        self.steam_handoff = self.steam_pending = None
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -2532,7 +2549,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.raise_held = False
         self.state = state
         self.state_known = True
-        self.steam_session = bool(msg.get("steam_session"))
+        self.steam_snapshot(msg)
         self.game = string(msg.get("game"))
         if state != "paused" or old != "paused":
             # A Resume asked for under an earlier pause is no answer to this one.
@@ -2588,9 +2605,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.launch_waiting = False
         elif state == "idle" and event:
             self.launch_waiting = False  # it started and ended, or never started
-        if state in ("paused", "idle") and old in GAME_FRONT and self.setup and self.setup["step"] == "steam":
-            self.setup_show()
-        elif state == "paused" and old != "paused":
+        if state == "paused" and old != "paused":
             self.suspended()
         if event:
             self.log("state", state=state)
@@ -2611,6 +2626,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
             self.set_state(msg, True)
+        elif ev in ("steam_status", "steam_linked"):
+            self.steam_snapshot(msg)
+            if ev == "steam_linked":
+                self.setup_sel = 0
+                self.refresh_library()
         elif ev == "pad_lost":
             # The supervisor suspends the game; the toast waits for home.
             slot = msg.get("slot")
@@ -2646,6 +2666,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.check_storage()
         elif rt in ("clear_save", "remove"):
             self.on_done(msg)
+        elif rt in ("steam_bootstrap", "steam_link", "steam_link_cancel", "steam_sign_out", "steam_refresh", "install"):
+            if msg.get("ok"):
+                self.steam_snapshot(msg)
+                if rt == "steam_refresh":
+                    self.say("Refreshing your Steam library.")
+            elif not self.steam_error_dialog(msg.get("reason") or msg.get("error")):
+                self.say(msg.get("detail") or msg.get("error") or "Steam could not finish that action. Try again.")
         elif rt == "hold_raise":
             self.raise_held = bool(msg.get("ok")) and self.state == "launching"
             if not msg.get("ok"):
@@ -2666,8 +2693,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("command_refused", cmd=rt, error=msg.get("error"))
         elif rt == "launch" and not msg.get("ok"):
             self.launch_failed()
-            if msg.get("reason") == "steam_offline" or msg.get("error") == "steam_offline":
-                self.confirm = {"cmd": "steam_offline", "id": "steam:client"}
+            if self.steam_error_dialog(msg.get("reason") or msg.get("error")):
                 return
             if msg.get("reason"):
                 # A refusal with a reason was broadcast as "rejected" first,
@@ -2684,7 +2710,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_ended(self, msg):
         reason = string(msg.get("reason"))
-        if reason == "repeated_failures" and string(msg.get("game")):
+        if self.steam_error_dialog(reason):
+            pass  # The dialog offers the next action.
+        elif reason == "repeated_failures" and string(msg.get("game")):
             self.blocked.add(msg["game"])
             self.say(f"{self.title_of(msg)} keeps failing. Choose Play anyway to try again.")
         elif reason not in QUIET_ENDS:
@@ -2704,8 +2732,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if first:
             self.refresh_details()
         games = msg.get("games")
-        self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
-        self.steam_account = msg["steam_account"] if isinstance(msg.get("steam_account"), dict) else {}
+        self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))
+                                     and (not g["id"].startswith("steam:") or steam_id(g["id"]))])
+        self.steam_snapshot(msg)
+        self.steam_free = {g["id"]: g for g in dicts(msg.get("steam_free")) if steam_id(g.get("id"))}
+        installable = {g["id"] for g in self.games if g.get("state") == "not_installed"}
+        self.install_queue = [gid for gid in self.install_queue if gid in installable]
+        if self.page and steam_id(self.page):
+            fresh = next((g for g in self.games if g["id"] == self.page), self.steam_free.get(self.page))
+            if fresh:
+                self.page_rec = fresh
+            else:
+                self.close_game()
         self.place_arrived()
 
 
@@ -2715,7 +2753,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if msg.get("ok") and isinstance(rec, dict) and rec.get("id") == self.page:
             self.page_rec = rec
             self.games = [rec if g["id"] == self.page else g for g in self.games]
-        elif not msg.get("ok") and self.page and self.page == requested:
+        elif not msg.get("ok") and self.page and self.page == requested and self.page not in self.steam_free:
             self.close_game()
             self.say("That game has left the library.")
 
@@ -2723,9 +2761,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         cmd = msg["reply_to"]
         gid = self.replied(cmd) or msg.get("id")
         if not msg.get("ok"):
-            self.say(msg.get("detail") or "The console couldn't finish that action.")
+            if not self.steam_error_dialog(msg.get("reason") or msg.get("error")):
+                self.say(msg.get("detail") or msg.get("error") or "The console couldn't finish that action.")
             return
-        if cmd == "remove":
+        if cmd == "remove" and not steam_id(gid):
             name = self.name_of(gid)
             self.games = [g for g in self.games if g["id"] != gid]
             if self.page == gid:
@@ -2751,10 +2790,26 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         for an unknown total, or -2 when idle."""
         t = {"key": ":".join(key), "kind": key[0], "name": "", "badge": "", "brief": "", "tone": "text",
              "icon": "", "progress": -2.0, "cover": {}}
-        if key == ("game", "steam:client"):
-            t.update(name="Open Steam", cover=cover_view(key[1]))
-        elif key[0] == "game":
-            t.update(name=safe(lib.display_name(rec or {}), 120), cover=cover_view(key[1], (rec or {}).get("cover_file")))
+        if key[0] == "game":
+            rec = rec or {}
+            t.update(name=safe(lib.display_name(rec), 120), cover=cover_view(key[1], rec.get("cover_file")))
+            state = string(rec.get("state"))
+            if steam_id(key[1]):
+                if rec.get("deck_rating") in ("verified", "playable"):
+                    t["readiness"] = "Steam Deck " + rec["deck_rating"].title()
+                elif rec.get("controller_support") in ("full", "partial"):
+                    t["readiness"] = rec["controller_support"].title() + " controller support"
+            if state == "not_installed":
+                queued = key[1] in self.install_queue
+                t.update(badge="Queued for install" if queued else "Not installed", brief="Queued" if queued else "",
+                         icon="busy")
+            elif state in TRANSFER_LABELS:
+                words = TRANSFER_LABELS[state]
+                t.update(badge=words, brief=words, icon="busy", tone="sky")
+                if state in TRANSFERRING:
+                    t["progress"] = progress(rec.get("progress"))
+            elif state == "installed" and rec.get("update_needed"):
+                t.update(badge="Update available", brief="Update", icon="busy")
         else:
             t.update(name="All games")
         if key == self.paused_key():
@@ -2767,14 +2822,25 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             t.update(badge=words, brief=words, tone="text", icon="pause", progress=-2.0)
         return t
 
+    def grid_start(self):
+        # Keep the previous row and the next peeking row ready during a slide.
+        row = self.all_first_row() if self.screen == "all" else self.all_row
+        return max(0, row - 1) * COLS
+
     def all_tiles(self):
-        return [self.tile(k, rec) for k, rec in self.all_items()]
+        """The window of Library tiles the grid currently needs to draw."""
+        start = self.grid_start()
+        return [self.tile(k, rec) for k, rec in self.all_items()[start:start + 5 * COLS]]
 
     def all_view(self):
         active = self.screen == "all"
-        return {"focus": self.all_index(), "row": self.all_first_row() if active else self.all_row,
+        bumper = self.glyph("RB")
+        return {"firstItem": self.grid_start(), "count": len(self.all_items()),
+                "focus": self.all_index(), "row": self.all_first_row() if active else self.all_row,
                 "ring": active and not (self.opts and self.opts["on"] == "all"),
-                "filter": self.library_filter, "sort": self.library_sort}
+                "filter": self.library_filter, "sort": self.library_sort,
+                "filterButton": self.glyph("X"), "sortButton": self.glyph("Y"),
+                "queue": f"{bumper}   {self.queue_label()}" if self.install_queue else ""}
 
     def options_view(self):
         """The Options menu, beside its tile: {on: "home" | "all", index:
@@ -2876,8 +2942,30 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def page_status_view(self):
         if self.screen != "game":
             return {}
-        status = "Suspended." if self.paused_key() == ("game", self.page) else "Ready to play."
-        return {"tone": "text", "status": status, "progress": -2, "detail": "", "icon": ""}
+        rec = self.page_rec or {}
+        state = string(rec.get("state"))
+        detail, value = "", -2
+        status = TRANSFER_LABELS.get(state, "Ready to play.")
+        if self.paused_key() == ("game", self.page):
+            status = "Suspended."
+        elif state in TRANSFERRING:
+            value = progress(rec.get("progress"))
+            if value >= 0:
+                status += f" · {value:.0%}"
+            done = lib.fmt_size(rec.get("download_bytes", rec.get("downloaded_bytes")))
+            total = lib.fmt_size(rec.get("download_total", rec.get("total_bytes")))
+            if done and total:
+                detail = f"{done} of {total}"
+        elif state == "store":
+            status = "Free on Steam"
+            detail = rec.get("description") or ""
+        elif state == "not_installed":
+            status = "Queued for install" if self.page in self.install_queue else "Not installed"
+        elif rec.get("update_needed"):
+            status = "Update needed"
+        if steam_id(self.page) and self.steam_pending in ("install", "remove") and not self.steam_handoff:
+            detail = "Opening Steam’s confirmation… Press Home to cancel."
+        return {"tone": "text", "status": status, "progress": value, "detail": detail, "icon": ""}
 
     def page_view(self):
         if self.screen != "game" or not self.page:
@@ -2887,9 +2975,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         facts = [("Source", {"builtin": "Built in", "dev": "Developer", "steam": "Steam", "itch": "itch.io"}.get(source)),
                  ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Size", lib.fmt_size(rec.get("size"))), ("Save data", lib.save_fact(rec))]
+        if steam_id(self.page):
+            facts[1:1] = [("Controller", {"full": "Full support", "partial": "Partial support",
+                                          "none": "Mouse and keyboard"}.get(string(rec.get("controller_support")))),
+                          ("Steam Deck", {"verified": "Verified", "playable": "Playable", "unsupported": "Unsupported",
+                                          "unknown": "Unrated"}.get(string(rec.get("deck_rating")))),
+                          ("Download", lib.fmt_size(rec.get("download_total") or rec.get("total_bytes") or None))]
         acts = self.page_actions()
         return {"name": safe(lib.display_name(rec)), "cover": cover_view(self.page, rec.get("cover_file")),
                 "facts": [{"label": k, "value": v} for k, v in facts if v],
+                "storeQr": store_qr(self.page) if steam_id(self.page) else {},
                 "actions": [label for label, _ in acts], "focus": self.page_index(acts)}
 
 
@@ -2952,9 +3047,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             c = self.confirm
             return {"kind": "confirm", "title": f"Erase {c['name']}?", "body": f"All files and operating systems on {c['id']} will be erased.",
                     "yes": "Erase and install", "no": "Cancel"}
-        if self.confirm and self.confirm["cmd"] == "steam_offline":
-            return {"kind": "confirm", "title": "Steam needs an internet connection", "body": "Connect to Wi-Fi to download Steam for the first time.",
-                    "yes": "Set up Wi-Fi", "no": "Cancel"}
+        if self.confirm and self.confirm["cmd"].startswith("steam_"):
+            return self.steam_dialog_words(self.confirm)
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "switch":
             c = self.confirm
             return {"kind": "confirm", "title": safe(f"Close {c['paused']} and start {c['name']}?", 300),
@@ -3023,10 +3117,19 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         gid = self.starting.get("game")
         name = self.name_of(gid) if self.known(gid) else None
         slow = self.clock() - self.starting_since >= LAUNCH_SLOW_S
-        art = (self.game_rec(gid) or {}).get("cover_file")
+        record = self.game_rec(gid) or {}
+        art = record.get("cover_file")
+        note = "Some games take a while to start." if slow else ""
+        value = -1
+        if steam_id(gid):
+            if self.steam_prompt:
+                note = "Steam is asking something…"
+            elif self.steam_progress is not None or record.get("state") in TRANSFERRING:
+                value = progress(self.steam_progress if self.steam_progress is not None else record.get("progress"))
+                note = f"Updating · {value:.0%}" if value >= 0 else "Updating…"
         return {"title": safe(f"Starting {name}..." if name else "Starting a game...", 200),
                 "cover": cover_view(gid, art) if name else {}, "name": safe(name or "", 120),
-                "note": "Some games take a while to start." if slow else ""}
+                "note": note, "progress": value}
 
     # ── the screen dimming and going off ──
     def screen_setting(self):
@@ -3567,6 +3670,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.open_picker("net", ssid=act[1])
         elif what == "devmode":
             self.open_devmode()  # devmode.py
+        elif what == "steam":
+            self.steam_account_action(act[1])
         elif what == "tz":
             self.open_tz()  # the regions, then the cities (timezone.py)
         elif what == "netjoin":
@@ -3752,7 +3857,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def setting_groups(self):
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "network": self.network_groups,
+                "network": self.network_groups, "steam": self.steam_groups,
                 "storage": self.storage_groups, "timezone": self.tz_groups,
                 "about": self.about_groups, "power": self.power_groups}[self.section()]()
 

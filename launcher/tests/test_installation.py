@@ -67,19 +67,39 @@ class LiveInstaller(NetBase):
 
 
 class SteamSetup(NetBase):
-    def test_return_from_steam_offers_continue(self):
+    def test_consent_starts_background_bootstrap_then_link_returns_to_setup(self):
+        c = self.connect()
+        self.sys()
+        c.start_setup()
+        c.setup_go("steam")
+        self.assertIn("Steam Subscriber Agreement", c.setupsteam_view()["line"])
+        self.assertNotIn("steam_bootstrap", self.sup.cmds())
+        self.press("confirm")
+        self.assertEqual(self.sup.last("steam_bootstrap"), {"cmd": "steam_bootstrap", "consent": True})
+        c.on_sup({"event": "steam_status", "steam_consent": True, "steam_bootstrap": "downloading"})
+        self.assertEqual(c.setupsteam_view()["buttons"], ["Continue setup"])
+        c.on_sup({"event": "steam_status", "steam_bootstrap": "ready"})
+        self.assertEqual(c.setupsteam_view()["buttons"], ["Sign in to Steam", "Skip"])
+        self.press("confirm")
+        self.assertEqual(self.sup.last("steam_link"), {"cmd": "steam_link"})
+        c.on_sup({"event": "steam_status", "steam_handoff": "link"})
+        self.press("home")
+        self.assertEqual(self.sup.last("steam_link_cancel"), {"cmd": "steam_link_cancel"})
+        c.on_sup({"event": "steam_linked", "steam_handoff": None,
+                  "steam_account": {"signed_in": True, "persona_name": "Nova", "account_name": "test"}})
+        self.assertEqual(c.setupsteam_view()["line"], "Signed in as Nova · 0 games ready")
+        self.press("confirm")
+        self.assertEqual(c.screen, "profile")
+
+    def test_setup_can_finish_while_steam_downloads(self):
         c = self.connect()
         c.start_setup()
         c.setup_go("steam")
+        c.on_sup({"event": "steam_status", "steam_consent": True, "steam_bootstrap": "downloading"})
         self.press("confirm")
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "steam:client"})
-        for state in ("launching", "running", "paused"):
-            c.on_sup({"event": "state", "state": state, "game": "steam:client", "steam_session": True})
-        c.on_sup({"reply_to": "library", "ok": True, "games": [],
-                  "steam_account": {"persona_name": "Nova", "account_name": "player"}})
-        view = c.setupsteam_view()
-        self.assertEqual((view["line"], view["focus"], view["buttons"][1]), ("Signed in as Nova", 1, "Continue"))
-        self.press("confirm")
+        self.assertEqual(c.screen, "profile")
+        self.assertNotIn("steam_link", self.sup.cmds())
+        c.on_sup({"event": "steam_status", "steam_bootstrap": "ready"})
         self.assertEqual(c.screen, "profile")
 
     def test_signed_out_profile_does_not_display_last_persona_as_signed_in(self):
@@ -90,8 +110,7 @@ class SteamSetup(NetBase):
 
     def test_offline_bootstrap_dialog_opens_network_settings(self):
         c = self.connect()
-        c.choose(("game", "steam:client"))
-        c.on_sup({"reply_to": "launch", "ok": False, "reason": "steam_offline"})
+        c.on_sup({"reply_to": "steam_bootstrap", "ok": False, "reason": "steam_offline"})
         self.assertIn("internet", c.dialog_view()["title"])
         self.press("confirm")
         self.assertEqual((c.screen, c.section()), ("settings", "network"))

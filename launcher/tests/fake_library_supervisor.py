@@ -159,7 +159,7 @@ class Fake:
         if self.running:
             return {"ok": False, "error": "a game is already running"}
         gid = msg["game"]
-        if gid != "steam:client" and gid not in self.games:
+        if gid not in self.games:
             return {"ok": False, "error": "no_such_game"}
         self.launches.append(gid)
         self.running = (gid, time.monotonic() + self.args.launch_seconds + self.args.play_seconds)

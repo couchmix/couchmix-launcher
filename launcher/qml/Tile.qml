@@ -20,6 +20,7 @@ Item {
     property string badge
     property string brief
     property string tone
+    property string readiness
     property string icon
     property real progress: -2
     property var cover: ({})
@@ -98,6 +99,28 @@ Item {
         font.letterSpacing: -0.01 * px
     }
 
+    Rectangle {
+        visible: tile.readiness !== ""
+        opacity: tile.detailOpacity
+        objectName: "tileController"
+        anchors.right: parent.right
+        anchors.rightMargin: badge.inset
+        y: badge.inset
+        width: height
+        height: badge.height
+        radius: height / 2
+        color: Theme.ground
+        Accessible.role: Accessible.StaticText
+        Accessible.name: tile.readiness
+        Icon {
+            anchors.centerIn: parent
+            width: 30 * tile.u
+            height: width
+            path: Theme.icons.pad
+            color: Theme.text
+        }
+    }
+
     // The badge: on the ground's colour, at the top left.
     Rectangle {
         id: badge
@@ -113,7 +136,8 @@ Item {
         y: inset
         height: 52 * tile.u
         // 14 px, the icon, 10 px, the words, 20 px.
-        width: bare ? height : Math.min(tile.size - 2 * inset, badgeText.implicitWidth + 70 * tile.u)
+        width: bare ? height : Math.min(tile.size - 2 * inset - (tile.readiness ? height + 4 * tile.u : 0),
+                                        badgeText.implicitWidth + 70 * tile.u)
         radius: height / 2
         color: downloading ? Theme.focusText : Theme.ground
         Accessible.role: downloading ? Accessible.ProgressBar : Accessible.StaticText

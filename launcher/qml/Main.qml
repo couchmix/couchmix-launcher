@@ -47,6 +47,13 @@ Item {
     // Keep the night room’s moon above the avatar.
     readonly property real roomZoom: Theme.roomScene === "late-night" ? 1.075 : 1
 
+    Rectangle {
+        objectName: "steamBackdrop"
+        anchors.fill: parent
+        visible: root.look === "clear" && backend.steamBackdrop
+        color: "#000000"
+    }
+
     Item {
         anchors.fill: parent
         visible: root.screens || root.look === "launching"

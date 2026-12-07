@@ -151,19 +151,19 @@ class Home(Base):
 
     console_class = LauncherMenus
 
-    def test_recent_games_and_steam_on_home(self):
+    def test_recent_games_on_home(self):
         c = self.connect()
-        self.assertEqual(keys(c.row_items()), [("game", gid) for gid in ("dev:a1", "dev:c3", "dev:b2", "dev:d4", "steam:client")] + [("all",)])
+        self.assertEqual(keys(c.row_items()), [("game", gid) for gid in ("dev:a1", "dev:c3", "dev:b2", "dev:d4")] + [("all",)])
         row = c.home_view()["browse"]["rows"][0]
         self.assertEqual(row["title"], "Continue Playing")
-        self.assertEqual(row["cards"][-2]["name"], "Open Steam")
+        self.assertEqual(row["cards"][-1]["name"], "All games")
 
     def test_the_shelves_and_search(self):
         """Continue Playing, Library and Couch Co-op; Search, every game
         until something's typed, then those whose names have it."""
         c = self.connect(games=GAMES + [game("e5", "Duo", players=2)])
         rows = c.home_view()["browse"]["rows"]
-        self.assertEqual([r["title"] for r in rows], ["Continue Playing", "Library", "Couch Co-op"])
+        self.assertEqual([r["title"] for r in rows], ["Continue Playing", "Library", "Couch Co-op", "Great with a Controller"])
         self.assertEqual([t["key"] for t in rows[2]["cards"]], ["game:e5"])
         c.start_search()
         view = c.home_view()["browse"]
@@ -176,9 +176,9 @@ class Home(Base):
         games = [game(f"g{i:02}", f"Game {i}", last_played=NOW - i) for i in range(15)]
         c = self.connect(games=games)
         items = keys(c.row_items())
-        self.assertEqual(len(items), HOME_MAX + 2)
-        self.assertEqual((items[0], items[-3], items[-1]), (("game", "g00"), ("game", "g11"), ("all",)))
-        self.assertEqual(len(c.all_items()), 16, "All games has every game and Steam")
+        self.assertEqual(len(items), HOME_MAX + 1)
+        self.assertEqual((items[0], items[-2], items[-1]), (("game", "g00"), ("game", "g11"), ("all",)))
+        self.assertEqual(len(c.all_items()), 15, "All games has every game")
 
     def test_along_the_row_and_no_further(self):
         c = self.connect()
@@ -193,7 +193,7 @@ class Home(Base):
         self.press("down")
         self.assertEqual((c.screen, c.shelf), ("shelves", 1))
         self.press("up")
-        self.assertEqual((c.screen, c.row_index()), ("home", 5))
+        self.assertEqual((c.screen, c.row_index()), ("home", 4))
 
     def test_focus_follows_the_game_when_the_order_changes(self):
         c = self.connect()
@@ -205,10 +205,11 @@ class Home(Base):
         self.assertEqual(c.row_index(), 0)
         self.assertEqual(c.row_items()[0][0], ("game", "dev:c3"))
 
-    def test_steam_is_available_before_any_game_is_installed(self):
+    def test_empty_home_opens_the_library(self):
         c = self.connect(games=[])
         self.press("confirm")
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "steam:client"})
+        self.assertEqual(c.screen, "all")
+        self.assertFalse(c.all_items())
 
     def test_push_pins_a_development_game_on_home(self):
         c = self.connect(games=[])
@@ -324,7 +325,7 @@ class Options(Base):
         c = self.connect(games=[game(gid, gid) for gid in ["builtin:pong", "dev:pong", "steam:200"]])
         for g in c.games:
             options = c.option_items(("game", g["id"]))
-            self.assertEqual(("Uninstall", "remove") in options, g["id"] == "dev:pong")
+            self.assertEqual(("Uninstall", "remove") in options, g["id"] in ("dev:pong", "steam:200"))
 
     def test_beside_its_tile_on_the_ring_s_place(self):
         c = self.open("dev:c3")
@@ -432,7 +433,7 @@ class AllGames(Base):
     def test_down_onto_a_short_last_row(self):
         c = self.open()
         self.press("right", "right", "right", "right", "right", "down")
-        self.assertEqual(c.all_items()[c.all_index()][0], ("game", "steam:client"), "the last tile, under the end of the row")
+        self.assertEqual(c.all_items()[c.all_index()][0], ("game", "g8"), "the last tile, under the end of the row")
 
     def test_two_rows_show_and_it_scrolls_a_row_at_a_time(self):
         c = self.open(n=20)
@@ -655,7 +656,7 @@ class Launching(Base):
         self.assertEqual(c.look(), "clear")
         self.advance(1.1)
         self.assertEqual(c.look(), "launching")
-        self.assertEqual(c.launch_view(), {"title": "Starting a game...", "cover": {}, "name": "", "note": ""})
+        self.assertEqual(c.launch_view(), {"title": "Starting a game...", "cover": {}, "name": "", "note": "", "progress": -1})
         self.connect(state="launching")  # the library comes in
         self.assertEqual(c.launch_view()["title"], "Starting Alpha...")
 
@@ -775,25 +776,17 @@ class Suspend(Base):
         c.on_sup({"event": "state", "state": "running", "game": "e5"})
         self.assertEqual(c.row_items()[1][0], ("game", "e5"))
 
-    def test_play_from_paused_big_picture_sends_the_installed_tile_without_quitting(self):
-        c = self.suspended("steam:client")
-        c.on_sup({"reply_to": "library", "ok": True, "games": [game("steam:123", "Portal", source="steam")]})
-        self.press("right", "confirm")
-        self.assertIsNone(c.confirm)
-        self.assertEqual(c.look(), "clear")
+    def test_hidden_steam_does_not_become_a_game_or_a_close_option(self):
+        c = self.connect(games=[game("steam:123", "Steam test game"), *GAMES])
+        c.on_sup({"event": "steam_status", "steam_bootstrap": "ready"})
+        self.assertEqual(c.option_items(("game", "steam:123")), [("Game info", "info"), ("Uninstall", "remove")])
+        c.choose(("game", "steam:123"))
         c.send_launch()
         self.assertEqual(self.sup.last("launch"), {"cmd": "launch", "game": "steam:123"})
-        self.assertNotIn("quit", self.sup.cmds())
-
-    def test_local_tile_leaves_paused_big_picture_available(self):
-        c = self.suspended("steam:client")
-        c.choose(("game", "dev:a1"))
-        self.assertIsNone(c.confirm)
-        c.send_launch()
-        self.assertEqual(self.sup.last("launch"), {"cmd": "launch", "game": "dev:a1"})
-        self.assertNotIn("quit", self.sup.cmds())
-        c.on_sup({"event": "terminated", "game": "steam:client", "reason": "background"})
-        self.assertFalse(c.toasts_said)
+        c.on_sup({"event": "state", "state": "running", "game": "steam:123"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual((c.look(), c.screen), ("content", "home"))
+        self.assertIsNone(c.paused_key())
 
     def test_from_any_screen(self):
         c = self.connect(state="running")

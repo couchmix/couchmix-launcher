@@ -33,7 +33,8 @@ Fader {
 
     WidePane {
         id: surface
-        contentBottom: Math.min(page.floor, Math.max(buttons.y + buttons.height, details.y + details.height))
+        contentBottom: Math.min(page.floor, Math.max(buttons.y + buttons.height, details.y + details.height,
+                                                     store.visible ? store.y + store.height : 0))
     }
 
     Tile {
@@ -199,7 +200,7 @@ Fader {
         objectName: "details"
         x: 720 * page.u
         y: page.below + 22 * page.u  // the first line level with the first button's words
-        width: page.width - x - page.edge
+        width: (store.visible ? store.x - 32 * page.u : page.width - page.edge) - x
         spacing: 14 * page.u
         readonly property real room: page.floor - y
 
@@ -271,4 +272,39 @@ Fader {
             }
         }
     }
+    Column {
+        id: store
+        objectName: "steamStore"
+        visible: !!(page.info.storeQr && page.info.storeQr.size)
+        x: page.width - page.edge - width
+        y: page.below
+        width: 256 * page.u
+        spacing: 12 * page.u
+        QrCode {
+            objectName: "steamStoreQr"
+            width: parent.width
+            height: width
+            qrData: page.info.storeQr || ({})
+        }
+        Text {
+            width: parent.width
+            text: "View on Steam"
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            color: Theme.text
+            font.family: Theme.sans
+            font.weight: Theme.semibold
+            font.pixelSize: 28 * page.u
+        }
+        Text {
+            width: parent.width
+            text: "Scan with your phone"
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            color: Theme.muted
+            font.family: Theme.sans
+            font.pixelSize: 22 * page.u
+        }
+    }
+
 }

@@ -51,7 +51,7 @@ class Driver:
 
     def skip_steam_setup(self):
         self.assertEqual(self.la.screen, "setupsteam")
-        self.assertEqual(self.backend.views["setupsteam"]["buttons"], ["Open Steam", "Skip"])
+        self.assertEqual(self.backend.views["setupsteam"]["buttons"][-1], "Skip")
         self.tap("right")
         self.tap("a")
         self.assertEqual(self.la.screen, "profile")
