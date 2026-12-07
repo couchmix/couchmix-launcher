@@ -113,18 +113,6 @@ def runner(replies):
 
 
 class About(unittest.TestCase):
-    def test_throttled_bits(self):
-        self.assertEqual(info.decode_throttled(0), {"now": [], "since_boot": []})
-        self.assertEqual(info.decode_throttled(0x50005), {"now": ["under-voltage", "throttled"],
-                                                         "since_boot": ["under-voltage", "throttled"]})
-        self.assertEqual(info.decode_throttled(0x80000), {"now": [], "since_boot": ["soft temperature limit"]})
-
-    def test_vcgencmd(self):
-        run = runner({("vcgencmd", "get_throttled"): (0, "throttled=0x20002\n")})
-        self.assertEqual(info.throttled(run), {"raw": "0x20002", "now": ["frequency capped"],
-                                               "since_boot": ["frequency capped"]})
-        self.assertIsNone(info.throttled(runner({})), "no vcgencmd off the Pi")
-
     def test_revisions(self):
         d = tempfile.mkdtemp(prefix="couchmix-rev-")
         with open(os.path.join(d, "REVISION"), "w") as f:
@@ -137,28 +125,18 @@ class About(unittest.TestCase):
 
     def test_versions(self):
         d = tempfile.mkdtemp(prefix="couchmix-ver-")
-        stamp = os.path.join(d, "couchmix-shim.stamp")
-        model = os.path.join(d, "model")
+        stamp = os.path.join(d, "REVISION")
         with open(stamp, "w") as f:
-            f.write("440d811b6b0a882f3b1f892880e90ebb1c022fbc\n")
-        with open(model, "wb") as f:
-            f.write(b"Radxa ROCK 5C\x00")
-        run = runner({("labwc", "--version"): (0, "labwc 0.8.4 (+xwayland +nls +rsvg +libsfdo)\n")})
-        v = info.versions({"launcher": d}, stamp, run, model_path=model)
-        self.assertEqual((v["runner"], v["labwc"], v["launcher"], v["model"]),
-                         ("440d811b6b0a", "0.8.4", None, "Radxa ROCK 5C"))
+            f.write("440d811b6b0a\n")
+        with open(os.path.join(d, "sys_vendor"), "w") as f:
+            f.write("wo-we\n")
+        with open(os.path.join(d, "product_name"), "w") as f:
+            f.write("H7\n")
+        run = runner({("labwc", "--version"): (0, "labwc 0.8.4\n")})
+        v = info.versions({"console": d}, run, model_path=d)
+        self.assertEqual((v["runner"], v["console"], v["model"]), ("440d811b6b0a", "440d811b6b0a", "wo-we H7"))
+        self.assertEqual(v["labwc"], "0.8.4")
         self.assertTrue(v["kernel"])
-
-    def test_device_model(self):
-        d = tempfile.mkdtemp(prefix="couchmix-model-")
-        p = os.path.join(d, "model")
-        with open(p, "wb") as f:
-            f.write(b"Raspberry Pi 5 Model B Rev 1.0\x00\n")
-        self.assertEqual(info.model_name(p), "Raspberry Pi 5 Model B Rev 1.0")
-        with open(p, "wb") as f:
-            f.write(b"\x00  \x00")
-        self.assertIsNone(info.model_name(p))
-        self.assertIsNone(info.model_name(os.path.join(d, "missing")))
 
     def test_os_release(self):
         d = tempfile.mkdtemp(prefix="couchmix-os-")

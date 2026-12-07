@@ -1,18 +1,9 @@
 """The Wi-Fi country.
 
-Raspberry Pi OS keeps Wi-Fi blocked until a regulatory country is set
-(raspberrypi-sys-mods' rfkill default_state=0: every radio starts blocked,
-and systemd-rfkill unblocks only what it saved unblocked; a fresh image has
-nothing saved for the Wi-Fi). A console made from the Couchmix image has no
-country and no network, so there's nothing to look the country up with.
-The access points nearby say it: their beacons carry a Country element
-(802.11d, element 7), which `iw` prints as "Country: US".
+The console discovers the wireless regulatory domain from the cfg80211 module
+configuration, kernel arguments, or the running kernel. With no configured
+country, nearby access point beacons may advertise it in their Country element.
 
-What it does:
-  - At start, whether a country is set: the boot partition's cmdline.txt
-    (cfg80211.ieee80211_regdom=, where Raspberry Pi OS keeps it), else the
-    kernel's own (`iw reg get`, its global domain). Without `iw` or a Wi-Fi
-    device there's nothing to do (unknown), and the launcher doesn't wait.
   - None set: finding. The root helper unblocks Wi-Fi in the world
     domain (00, the most restrictive, which is legal everywhere: the
     kernel's domain anyway while none is set), NetworkManager is asked to
@@ -39,8 +30,7 @@ What it does:
 The root helper is /usr/local/libexec/couchmix-wifi-country
 (system/root/), started as couchmix-wifi-country@<XX|world>.service, a
 oneshot system unit that polkit lets the console's user start, and
-nothing else (system/root/install.sh). It does what raspi-config's
-do_wifi_country does, no more.
+nothing else (system/root/install.sh). It persists the selected cfg80211 module option and updates the radio.
 
 The work is slow (seconds of scanning), so it runs on a thread of its own,
 one job at a time; changed() tells the service's loop.
@@ -54,10 +44,9 @@ import threading
 import time
 import unicodedata
 
-ISO3166 = "/usr/share/zoneinfo/iso3166.tab"  # tzdata's: what raspi-config checks a country against
+ISO3166 = "/usr/share/zoneinfo/iso3166.tab"  # tzdata's: the recognized country codes
 REGDB = "/lib/firmware/regulatory.db"  # wireless-regdb's: the countries the kernel knows
-BOOT_CMDLINE = "/boot/firmware/cmdline.txt"
-ARMBIAN_ENV = "/boot/armbianEnv.txt"
+BOOT_CMDLINE = "/etc/modprobe.d/couchmix-country.conf"
 PROC_CMDLINE = "/proc/cmdline"
 # By its path: /usr/sbin isn't on a user's PATH on Debian, and this runs as
 # the console's user.
@@ -152,27 +141,16 @@ def cmdline_regdom(text):
     return val if val and val != WORLD else None
 
 
-def armbian_regdom(text):
-    """cfg80211.ieee80211_regdom= on extraargs= in /boot/armbianEnv.txt, or None."""
-    code = None
-    for m in re.finditer(r"(?m)^\s*extraargs=(.*)$", text or ""):
-        code = cmdline_regdom(m.group(1))
-    return code
-
-
-def boot_regdom(boot_cmdline=BOOT_CMDLINE, armbian_env=None, proc_cmdline=None):
-    """The regdom persisted in the active boot config (cmdline.txt or armbianEnv.txt), falling back to /proc/cmdline only when no boot config
-    file exists."""
-    for path in (boot_cmdline, armbian_env):
-        if not path:
-            continue
-        text = read_text(path)
-        if text is None:
-            continue
-        base = os.path.basename(path)
-        if base == "armbianEnv.txt":
-            return armbian_regdom(text)
-        return cmdline_regdom(text)
+def boot_regdom(boot_cmdline=BOOT_CMDLINE, proc_cmdline=None):
+    """Read the persisted cfg80211 module option, then explicit kernel arguments."""
+    text = read_text(boot_cmdline)
+    if text:
+        match = re.search(r"(?m)^options cfg80211 ieee80211_regdom=([A-Z]{2})$", text)
+        if match:
+            return match[1]
+        code = cmdline_regdom(text)
+        if code:
+            return code
     return cmdline_regdom(read_text(proc_cmdline)) if proc_cmdline else None
 
 
@@ -301,7 +279,6 @@ class WifiCountry:
         self.nm, self.net_state, self.scanned = nm, net_state, scanned
         self.iw, self.systemctl, self.boot_cmdline = iw, systemctl, boot_cmdline
         default_boot = boot_cmdline == BOOT_CMDLINE
-        self.armbian_env = ARMBIAN_ENV if default_boot else None
         self.proc_cmdline = PROC_CMDLINE if default_boot else None
         self.iso_path, self.regdb_path = iso_path, regdb_path
         self.scan_wait = scan_wait
@@ -414,12 +391,10 @@ class WifiCountry:
 
     def read(self):
         """(the country set or None, whether iw answered), and the Wi-Fi
-        device in self.device. Set is what raspi-config's get_wifi_country
-        says: the boot partition's cmdline.txt, else the kernel's global
-        domain, a known country either way (00, the world, isn't one)."""
+        device in self.device. Prefer the configured country to the kernel's global domain."""
         if self.known is None:
             self.known = countries(self.iso_path, self.regdb_path)
-        boot = boot_regdom(self.boot_cmdline, self.armbian_env, self.proc_cmdline)
+        boot = boot_regdom(self.boot_cmdline, self.proc_cmdline)
         rc, out, _ = self.call([self.iw, "reg", "get"])
         now = reg_get_country(out) if rc == 0 else None
         rc_dev, dev_out, _ = self.call([self.iw, "dev"])

@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && systemctl disable ssh.service \
     && rm -f /etc/ssh/ssh_host_* \
     && useradd -m -s /bin/bash -G input couchmix \
-    && mkdir -p /boot/firmware \
+    && mkdir -p /boot/efi \
     && rm -rf /var/lib/apt/lists/*
 # A nested rootless container can have fewer than 65,535 mapped groups.
 # Keep sshd privilege separation in a dedicated, representable system group.

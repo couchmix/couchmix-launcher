@@ -21,7 +21,7 @@ network hook. mdns.py does the work, through avahi's D-Bus API, with
 UpdateServiceTxt, rather than the record withdrawn and probed for again;
 its stdin's end withdraws it, so the record goes with this service however
 that ends. It prints a line once avahi has the record out, with avahi's
-host name (couchmix.local, or couchmix-2.local when another host had that),
+host name (couchmix-h7.local, or couchmix-h7-2.local when another host had that),
 which wire() passes on.
 
 A publisher that ends (avahi restarted, or not there at all, or no

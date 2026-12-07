@@ -50,6 +50,8 @@ class Sink:
     description: str = ""
     card: str = None  # the ALSA card's name, e.g. vc4-hdmi-0
 
+    priority: int = 0  # WirePlumber session priority
+
     @property
     def hdmi(self):
         return "hdmi" in f"{self.name} {self.description} {self.card or ''}".lower()
@@ -74,7 +76,7 @@ def pick_sink(sinks, connector=None, default=None):
     if not hdmi:
         return None
     port = hdmi_port(connector)
-    return min(hdmi, key=lambda s: (port is not None and s.port != port, s.name != default, s.id))
+    return min(hdmi, key=lambda s: (port is not None and s.port != port, s.name != default, -s.priority, s.id))
 
 
 def clamp(volume):
@@ -113,7 +115,8 @@ class Wpctl:
                 name = str(props.get("node.name") or "")
                 sinks.append(Sink(int(o["id"]), name,
                                   str(props.get("node.description") or props.get("node.nick") or name),
-                                  props.get("alsa.card_name") or props.get("api.alsa.card.name")))
+                                  props.get("alsa.card_name") or props.get("api.alsa.card.name"),
+                                  int(props.get("priority.session") or 0)))
             elif o.get("type") == "PipeWire:Interface:Metadata" and props.get("metadata.name") == "default":
                 for e in o.get("metadata") or []:
                     if e.get("key") == "default.audio.sink":
