@@ -40,7 +40,7 @@ case $1 in
     # Made in place, in one step: the supervisor starts a game once the
     # node is there, and a node the game can't open yet would be a pad it
     # never has, so the node must be the input group's the moment it
-    # exists. The directory is setgid input (tmpfiles, and here for one
+    # exists. The directory is setgid couchmix (tmpfiles, and here for one
     # made by hand), so mknod makes it so. Made under another name and
     # renamed in, a game already running would never see it: GLFW
     # (Defold) watches /dev/input for IN_CREATE and IN_ATTRIB, not
@@ -56,7 +56,11 @@ case $1 in
     flock 9
     rm -f "$dir/event$slot"
     mknod -m 0660 "$dir/event$slot" c "$major" "$minor"
-    chgrp input "$dir/event$slot"
+    chgrp couchmix "$dir/event$slot"
+    # GUdev/libmanette resolves DEVNAME from sysfs rather than enumerating by
+    # slot. Give web games a separate clone-only view with the kernel names.
+    mkdir -p "$dir/by-kernel"
+    ln -f "$dir/event$slot" "$dir/by-kernel/$node"
     ;;
   remove)
     # The node of this device only, whatever its name: by then the slot's
@@ -66,7 +70,7 @@ case $1 in
     exec 9<"$dir"
     flock 9
     want=$(printf '%x:%x' "$major" "$minor")
-    for f in "$dir"/event*; do
+    for f in "$dir"/event* "$dir/by-kernel/$node"; do
       if [ -c "$f" ] && [ "$(stat -c '%t:%T' "$f")" = "$want" ]; then
         rm -f "$f"
       fi

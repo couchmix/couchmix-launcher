@@ -1197,7 +1197,7 @@ class Service:
             s.bind(path)
         finally:
             os.umask(old_umask)
-        os.chmod(path, 0o600)
+        os.chmod(path, 0o660 if getattr(self.args, "group_socket", False) else 0o600)
         s.listen(8)
         s.setblocking(False)
         self.listener = s
@@ -2272,6 +2272,7 @@ def runtime_dir(environ=None, uid=None, run_user_dir="/run/user"):
 def parse_args(argv=None, environ=None):
     rt = runtime_dir(environ)
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--group-socket", action="store_true", help="Allow the console group to use this socket")
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
