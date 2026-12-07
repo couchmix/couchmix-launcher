@@ -59,7 +59,14 @@ rpc() {
 boot usb
 usb_identity=$(guest 'cat /etc/machine-id')
 usb_key=$(guest 'cat /etc/ssh/ssh_host_ed25519_key.pub')
-guest 'touch ~/couchmix/try-only'
+unit_records() {
+  guest 'set -eo pipefail
+    cd /var/lib/systemd
+    test -n "$(find deb-systemd-helper-enabled -type f -print -quit)"
+    find deb-systemd-*helper-* -type f -exec sha256sum {} + | LC_ALL=C sort | sha256sum'
+}
+usb_units=$(unit_records)
+guest 'touch ~/couchmix/try-only && sudo touch /var/lib/systemd/couchmix-try-only'
 request=$(rpc '{"cmd":"install_status"}' | python3 -c '
 import json, sys
 i = json.load(sys.stdin)["installer"]
@@ -83,6 +90,17 @@ boot nvme
 guest 'set -e; findmnt -nro SOURCE / | grep -x /dev/nvme0n1p2; test -f /var/lib/couchmix/installed-to-disk; test ! -e ~/couchmix/try-only; systemctl --user is-active couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher; sudo efibootmgr | grep -F Couchmix'
 [[ $(guest 'cat /etc/machine-id') != "$usb_identity" ]]
 [[ $(guest 'cat /etc/ssh/ssh_host_ed25519_key.pub') != "$usb_key" ]]
+[[ $(unit_records) == "$usb_units" ]]
+guest 'test ! -e /var/lib/systemd/couchmix-try-only && test "$(command -v gamescope)" = /usr/local/bin/gamescope && test -x /usr/local/bin/gamescope'
+guest 'set -e
+  cd ~/couchmix-console/pi/steps
+  . ./lib.sh && . ./runner.sh && . ./devices.sh
+  sudo rm /usr/local/bin/gamescope
+  step_runner
+  step_runner
+  test "$(readlink /usr/local/bin/gamescope)" = /usr/games/gamescope
+  step_input_group
+  test "$(systemctl show couchmix-input -p NeedDaemonReload --value)" = no'
 rpc '{"cmd":"install_status"}' | python3 -c 'import json,sys; assert not json.load(sys.stdin)["installer"]["available"]'
 guest 'sudo /usr/bin/python3 -' < "$here/check-input.py"
 guest 'set -e

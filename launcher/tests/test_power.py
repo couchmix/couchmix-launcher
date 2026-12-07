@@ -106,8 +106,8 @@ class PowerScanTest(unittest.TestCase):
         self.assertEqual(self.opened, [])
         self.assertEqual(pb.devs, {})
 
-    def test_rock5c_rk805_pwrkey_is_watched(self):
-        self.add("event0", "rk3588-es8316 Headphones", [2])
+    def test_only_the_dedicated_power_button_is_watched(self):
+        self.add("event0", "HD-Audio Headphones", [2])
         self.add("event1", "Microsoft X-Box 360 pad", [KEY_POWER, 304])
         button = self.add("event2", "Power Button", [KEY_POWER])
         pb = self.watch()

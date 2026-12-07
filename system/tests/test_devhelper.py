@@ -764,7 +764,7 @@ class SystemAccess(CardBase):
         st = self.helper().status()
         self.assertEqual((st["system"], st["system_how"]), (True, "card"))
 
-    def test_on_the_rock5c_card_partition_too(self):
+    def test_system_access_marker_on_the_efi_system_partition(self):
         self.card("couchmix-system-dev", where=("boot", "efi"))
         self.assertEqual(self.helper().boot(), "on")
         self.assertTrue(self.state()["system"])
@@ -1035,7 +1035,7 @@ class CardWifi(CardBase):
                                  net["ssid"].encode())
                 self.assertTrue(check(kf), kf)
 
-    def test_on_the_rock5c_card_partition_too_and_whatever_developer_mode_is(self):
+    def test_wifi_on_the_efi_system_partition_with_developer_mode_off(self):
         self.helper().save({"on": False, "extras": {"state": "none"}})
         self.put(WIFI, where=("boot", "efi"))
         self.assertEqual(self.helper().boot(), "left as it is")

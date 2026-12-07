@@ -131,7 +131,12 @@ def install(target, identity):
                         "/home/*", "/root/*", "/etc/*", "/boot/efi/*", "/var/log/*", "/var/tmp/*",
                         "/var/lib/bluetooth/*", "/var/lib/NetworkManager/*", "/var/lib/systemd/*",
                         "/var/lib/couchmix*", "/var/lib/dbus/machine-id", "/var/cache/*"]
-            run("rsync", "-aHAXx", "--numeric-ids", *("--exclude=" + x for x in excluded), "/", str(root) + "/")
+            # deb-systemd-helper uses these records on package upgrades. The
+            # rest of systemd's state (including the random seed) is per boot or machine.
+            package_units = [f"--include=/var/lib/systemd/deb-systemd-{scope}helper-{state}/***"
+                             for scope in ("", "user-") for state in ("enabled", "masked")]
+            run("rsync", "-aHAXx", "--numeric-ids", *package_units, *("--exclude=" + x for x in excluded),
+                "/", str(root) + "/")
             # Factory-owned home and configuration exclude all changes made in Try from USB.
             run("tar", "--numeric-owner", "--xattrs", "--acls", "-xpf", factory, "-C", root)
             (root / "etc/machine-id").write_text("")

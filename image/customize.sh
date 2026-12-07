@@ -42,7 +42,6 @@ ln -s /etc/machine-id /var/lib/dbus/machine-id
 : >/etc/machine-id
 mkdir -p /boot/efi "$CM_HOME/.config/couchmix" /var/lib/couchmix
 touch "$CM/first-setup" "$CM/time-zone-auto"
-ln -s /usr/games/gamescope /usr/local/bin/gamescope
 chown -R "$CM_USER:$CM_GROUP" "$CM_HOME"
 chmod 0750 "$CM_HOME"
 # The image is built in a chroot whose resolv.conf and machine name belong

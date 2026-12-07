@@ -25,6 +25,7 @@ step_input_group() {
   sudo install -d -m755 /usr/local/lib/couchmix-input
   sudo install -m644 "$CONSOLE"/input/{couchmix_input,virtualpad}.py /usr/local/lib/couchmix-input/
   sudo install -m644 "$CONSOLE/pi/systemd/couchmix-input.service" /etc/systemd/system/
+  if live; then sudo systemctl daemon-reload; fi
   sudo systemctl enable couchmix-input.service
   # Must precede 73-seat-late.rules, which applies the logind uaccess ACL.
   sudo install -m644 "$CONSOLE/pi/udev/72-couchmix-hide-real-pads.rules" /etc/udev/rules.d/

@@ -32,7 +32,7 @@ jobs:
           ARG CI_GID=1000
           ENV DEBIAN_FRONTEND=noninteractive
           RUN apt-get update && apt-get install -y --no-install-recommends \
-              python3 python3-evdev mtools e2fsprogs xz-utils \
+              python3 python3-evdev python3-seccomp mtools e2fsprogs xz-utils \
               libwayland-client0 fdisk gdisk dosfstools git openssh-client \
               dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap \
             && rm -rf /var/lib/apt/lists/*
