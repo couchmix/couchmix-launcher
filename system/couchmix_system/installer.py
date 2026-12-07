@@ -77,7 +77,7 @@ def write_boot_config(root, esp, root_uuid, esp_uuid):
     (boot / "grub/grub.cfg").write_text(
         "set default=0\nset timeout=1\nmenuentry 'Couchmix' {\n"
         f" search --no-floppy --fs-uuid --set=root {root_uuid}\n"
-        f" linux /boot/{kernel.name} root=UUID={root_uuid} ro quiet console=tty0 console=ttyS0,115200n8\n"
+        f" linux /boot/{kernel.name} root=UUID={root_uuid} ro quiet cgroup_enable=memory console=tty0 console=ttyS0,115200n8\n"
         f" initrd /boot/{initrd}\n}}\n")
 
 

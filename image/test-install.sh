@@ -81,4 +81,28 @@ guest 'set -e; findmnt -nro SOURCE / | grep -x /dev/nvme0n1p2; test -f /var/lib/
 [[ $(guest 'cat /etc/ssh/ssh_host_ed25519_key.pub') != "$usb_key" ]]
 rpc '{"cmd":"install_status"}' | python3 -c 'import json,sys; assert not json.load(sys.stdin)["installer"]["available"]'
 guest 'sudo /usr/bin/python3 -' < "$here/check-input.py"
+guest 'set -e
+  for bin in /usr/games/{steam,gamescope} /usr/bin/{love,cog,labwc,Xwayland} /usr/sbin/efibootmgr /usr/local/bin/{godot4,couchmix-hw-check}; do test -x "$bin"; done
+  test -f /usr/share/couchmix/games/star-haul/.itch.toml
+  for driver in amdgpu mediatek rtl_nic; do test -d "/usr/lib/firmware/$driver"; done
+  /usr/sbin/getcap /usr/local/libexec/couchmix-lsto | grep -F cap_net_raw=ep
+  test "$(dpkg --print-foreign-architectures)" = i386
+  for pkg in libgl1-mesa-dri:i386 libpulse0:i386 mesa-vulkan-drivers:i386; do dpkg -s "$pkg" | grep -x "Status: install ok installed"; done
+  ! dpkg -s steam-devices 2>/dev/null | grep -qx "Status: install ok installed"'
+if [[ ${COUCHMIX_CHECK_GAMES:-0} == 1 ]]; then
+  # virtio-vga uses software rendering. Exercise the real compositor, input
+  # and sandbox while launching games directly inside this disposable session.
+  guest 'systemctl --user set-environment COUCHMIX_NO_GAMESCOPE=1 && systemctl --user restart couchmix-supervisor couchmix-launcher'
+  cat > ssh_config <<EOF
+Host couchmix-test
+  HostName 127.0.0.1
+  Port $port
+  User couchmix
+  IdentityFile "$work/key"
+  IdentitiesOnly yes
+  UserKnownHostsFile "$work/known_hosts"
+  StrictHostKeyChecking yes
+EOF
+  COUCHMIX_DEV_SSH="-F '$work/ssh_config'" "$here/check-games.py" couchmix@couchmix-test
+fi
 echo "Secure Boot USB installation and independent NVMe boot passed"
