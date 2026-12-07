@@ -31,6 +31,7 @@ step_switch_hidraw
 step_no_audio_capture
 step_wifi_polkit
 step_timezone_polkit
+step_install_tools
 step_wifi_country_helper
 step_devmode
 step_wifi_powersave

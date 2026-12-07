@@ -22,16 +22,13 @@ step_pad_leds
 step_no_audio_capture
 step_wifi_polkit
 step_timezone_polkit
+step_install_tools
 step_wifi_country_helper
 step_devmode
 step_wifi_powersave
 step_lsto
 step_watchdog
 step_launcher
-install -Dm755 "$CM_HOME/couchmix-system/couchmix_system/installer.py" /usr/local/libexec/couchmix-install-disk
-install -m644 "$CM_HOME/couchmix-system/root/io.couchmix.install.policy" /usr/share/polkit-1/actions/
-install -m644 "$CM_HOME/couchmix-system/root/50-couchmix-install.rules" /etc/polkit-1/rules.d/
-install -m755 "$CONSOLE/pi/couchmix-hw-check" /usr/local/bin/
 install -m755 /opt/firstboot/couchmix-firstboot /usr/local/libexec/
 sed 's/@USER@/couchmix/g' /opt/firstboot/couchmix-firstboot.service > /etc/systemd/system/couchmix-firstboot.service
 systemctl enable couchmix-firstboot.service NetworkManager.service bluetooth.service avahi-daemon.service

@@ -3,6 +3,15 @@
 # user can't do. Each is installed by its own script in couchmix-system
 # (~/couchmix-system), as root's own copy outside the user's code.
 
+step_install_tools() {
+  say "USB installer and hardware diagnostics"
+  local system="$CM_HOME/couchmix-system"
+  sudo install -Dm755 "$system/couchmix_system/installer.py" /usr/local/libexec/couchmix-install-disk
+  sudo install -Dm644 "$system/root/io.couchmix.install.policy" /usr/share/polkit-1/actions/io.couchmix.install.policy
+  sudo install -Dm644 "$system/root/50-couchmix-install.rules" /etc/polkit-1/rules.d/50-couchmix-install.rules
+  sudo install -Dm755 "$CONSOLE/pi/couchmix-hw-check" /usr/local/bin/couchmix-hw-check
+}
+
 step_wifi_country_helper() {
   say "the Wi-Fi country's root helper (polkit)"
   # A console from the image has no Wi-Fi country, and couchmix-system sets

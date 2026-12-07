@@ -8,4 +8,10 @@ Flash the image to an identified USB stick, for example with GNOME Disks’ Rest
 
 Run `image/test-install.sh /path/to/image.img.xz` on a KVM host with qemu-system-x86, qemu-utils and OVMF to boot the signed USB copy, install it, remove the USB and check the new NVMe machine identity, services and controller permissions.
 
-The signed Debian shim, GRUB and kernel support Secure Boot with the Microsoft third-party UEFI CA enabled in firmware. Use `ssh couchmix@couchmix-h7.local couchmix-hw-check` after pairing a development computer to inspect graphics, inputs, Bluetooth, Wi-Fi, audio and Steam on the physical H7.
+The signed Debian shim, GRUB and kernel support Secure Boot with the Microsoft third-party UEFI CA enabled in firmware. After pairing, run the hardware diagnostic from your laptop to inspect graphics, inputs, Bluetooth, Wi-Fi, audio and Steam. With the default CLI pairing key, use this command on macOS or Linux.
+
+```sh
+ssh -i "${XDG_CONFIG_HOME:-$HOME/.config}/couchmix-dev/id_ed25519" couchmix@couchmix-h7.local couchmix-hw-check
+```
+
+If SSH already uses your paired key, run `ssh couchmix@couchmix-h7.local couchmix-hw-check`. To test an idle development console from a checkout, run `image/check-games.py user@host` with your SSH identity configured for that host. It launches the built-in game, watches a source edit, checks logs and scope stats, and exercises Home and Resume through the input service.

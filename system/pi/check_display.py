@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check physical scanout across resolution, Home/Resume and wake transitions.
 
-Run as the console user with a Pi claim held and a game running:
+Run as the console user with a game running on the test display:
   PYTHONPATH=~/couchmix-system python3 check_display.py --cycles 3
 
 No screencopy is taken: it can hide the oversized-plane defect. Mode choices

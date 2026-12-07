@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The volume's tick against what PipeWire hears.
 
-Run on the Pi with the console up and nothing playing. It records the HDMI
+Run on the H7 with the console up and nothing playing. It records the HDMI
 sink's monitor (check_sound.py's way, with the monitor following the
 sink's volume) while it steps the volume through couchmix-system's socket:
 
