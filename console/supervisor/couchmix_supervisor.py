@@ -603,6 +603,11 @@ class Supervisor:
             return await self.steam.bootstrap(msg)
         if cmd in ("steam_refresh", "sync"):
             self.rescan.set()
+            # The client can be asleep after an idle shutdown. A player refresh
+            # lets Valve sync new purchases while the local scanner watches.
+            if cmd == "steam_refresh" and not self.game and self.steam.access() is None:
+                await self.steam.ensure()
+                self.steam.idle_since = time.monotonic()
             return {}
         if cmd in ("steam_link", "steam_sign_out", "install"):
             return await self.steam.begin(cmd.removeprefix("steam_"), msg)

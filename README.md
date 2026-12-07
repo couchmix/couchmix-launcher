@@ -12,7 +12,7 @@ Couchmix turns an x86_64 UEFI PC into a controller-driven TV console. The wo-we 
 
 Library shows installed Steam games and games granted by the linked account’s licenses, including titles you’ve never installed or played. You can keep your Steam profile and Game details private. Couchmix reads the account’s license cache on the console and matches its packages to games in Steam’s local product data. Older clients can supply the licenses in the account’s `localconfig.vdf`.
 
-After adding a game on your phone, let the signed-in Steam client update its local cache. Couchmix picks up the change automatically. **Settings → Steam → Refresh library** also rereads the cache. If Steam has yet to supply a license list, Settings identifies the partial library. Previously played games can still appear in Most Played with playtime and a phone link to the store.
+After adding a game on your phone, let the signed-in Steam client update its local cache. Couchmix picks up the change automatically. If Steam has shut down while the console was idle, choose **Settings → Steam → Refresh library** to wake it in the background. If Steam has yet to supply a license list, Settings identifies the partial library. Previously played games can still appear in Most Played with playtime and a phone link to the store.
 
 The console advertises `couchmix-h7.local`. Developer mode in Settings lets a paired computer run a game on the TV. See [Making games](docs/DEVELOPING.md), the [CLI](dev/README.md), and the [image builder](image/README.md).
 

@@ -95,6 +95,30 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(other.status()["steam_consent"])
         self.assertIsNone(other.steam.session)
 
+    async def test_explicit_library_refresh_wakes_only_a_linked_consented_idle_console(self):
+        self.login()
+        await self.s.command("steam_refresh", {})
+        self.start.assert_not_awaited()
+        self.s.steam.marker.touch()
+        self.login(recent=0)
+        await self.s.command("steam_refresh", {})
+        self.start.assert_not_awaited()
+        self.login()
+        await self.s.command("sync", {})
+        self.s.game = "dev:playing"
+        await self.s.command("steam_refresh", {})
+        self.start.assert_not_awaited()
+        self.s.game = None
+        self.s.rescan.clear()
+        await self.s.command("steam_refresh", {})
+        self.assertTrue(self.s.rescan.is_set())
+        self.s.steam.idle_since = 0
+        await self.s.command("steam_refresh", {})
+        self.start.assert_awaited_once()
+        self.assertGreater(self.s.steam.idle_since, 0)
+        self.assertIsNone(self.s.steam.visible)
+        self.s.focus.assert_not_awaited()
+
     async def test_link_and_sign_out_wait_for_valve_and_leave_account_files_untouched(self):
         await self.warm()
         self.games({71: "installed", 72: "not_installed"})
