@@ -449,7 +449,11 @@ class Headless(Driver, unittest.TestCase):
         self.shot("home-suspended-off-the-row")
         self.fake_call({"cmd": "quit"})
         self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
-        self.assertEqual([r["key"] for r in self.shelf_cards()], [":".join(k) for k in on_row[:6]])
+        # The idle state and the refreshed play history arrive over separate
+        # messages. The newly played game keeps first place after its badge clears.
+        self.assertTrue(self.pump(lambda: la.game_rec(off[1]).get("last_played")))
+        self.assertEqual([r["key"] for r in self.shelf_cards()], [":".join(k) for k in [off, *on_row[:5]]])
+        self.assertFalse(self.shelf_cards()[0].get("badge"))
 
     def test_toasts_come_and_go(self):
         self.ready()
