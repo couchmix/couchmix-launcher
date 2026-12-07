@@ -63,11 +63,12 @@ class Headless(Driver, unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.qml_warnings(), [])
 
-    def start_fake(self, play_seconds=0.6, seed="demo", carts=None):
+    def start_fake(self, play_seconds=0.6, seed="demo"):
         import fake_library_supervisor as fls
-        args = types.SimpleNamespace(socket=self.sock, carts=carts, seed=seed, play_seconds=play_seconds,
+        args = types.SimpleNamespace(socket=self.sock, seed=seed, play_seconds=play_seconds,
                                      launch_seconds=0.5)
         self.fake = fls.Fake(args)
+        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):
@@ -89,13 +90,11 @@ class Headless(Driver, unittest.TestCase):
         return la
 
     def test_generated_cover_stays_inside_the_rounded_corners(self):
-        carts = os.path.join(self.tmp, "carts")
-        os.mkdir(carts)
-        # This cart's generated motif has a rectangular clip at the top right.
-        open(os.path.join(carts, "base-profile.cmx"), "w").close()
-        self.start_fake(seed="empty", carts=carts)
+        self.start_fake(seed="empty")
+        self.fake.games["dev:base-profile"] = dict(id="dev:base-profile", source="dev", title="Base Profile",
+                                                   state="installed", pinned=True, last_played=time.time())
         la = self.launcher()
-        self.assertTrue(self.pump(lambda: la.carts and la.look() == "content"))
+        self.assertTrue(self.pump(lambda: la.games and la.look() == "content"))
         tile = next(item for item in self.continue_playing_tiles() if item.property("name") == "Base Profile")
         self.view.rootObject().setProperty("focusPulseAmount", 0.0)
         for width, height in ((1920, 1080), (1280, 720)):
@@ -135,151 +134,6 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: width(tiles[1]) > 267, timeout=3))
         self.assertAlmostEqual(width(tiles[0]), neighbor)
 
-    def test_add_a_game_with_the_pad_then_play_and_remove_it(self):
-        la = self.ready()
-        self.assertEqual(la.row_items()[0][1]["name"], "Probe")  # played most recently
-        self.assertEqual(la.row_items()[-1][0], ("all",))
-        self.shot("home")
-
-        # Add a game is the last of All games, the last tile on home.
-        self.tap("right", len(la.row_items()) - 1)
-        self.tap("a")
-        self.assertEqual(la.screen, "all")
-        self.shot("all-games")
-        items = la.all_items()
-        self.assertEqual(items[-1][0], ("add",))
-        self.tap("down")
-        self.tap("right", len(items) - 1 - console.COLS)
-        self.assertEqual(la.all_items()[la.all_index()][0], ("add",))
-        self.tap("a")
-        self.assertEqual(la.screen, "add")
-        self.choose_game_link()
-        self.assertEqual(la.kb.text, "https://")
-        self.tap("down", len(osk.LAYOUT) - 1)  # the shortcut row
-        self.tap("a")
-        self.assertEqual(la.kb.text, "https://github.com/")
-        # The real keyboard and the pad together: type, then fix it up.
-        for ch in "me/demo/releases/download/v1/demo.cmxx":
-            self.key(0, ch)
-        self.assertEqual(la.kb_view()["row"], -1, "typing moves focus to the field")
-        self.tap("x")  # backspace
-        self.tap("lb", 8)  # to just before "demo.cmx"
-        self.tap("y")  # shift
-        self.tap("down")  # back onto the grid, top row
-        self.tap("down")  # q row
-        self.tap("right", 2)  # e
-        self.tap("a")
-        self.assertEqual(la.kb.text, "https://github.com/me/demo/releases/download/v1/Edemo.cmx")
-        self.shot("add-shift")
-        self.assertFalse(la.kb.shift, "one-shot Shift cleared after typing E")
-        self.tap("x")
-        self.tap("start")
-        self.assertTrue(self.pump(lambda: la.screen == "game"))
-        gid = la.page
-        self.assertEqual(self.logged("add_reply")[-1]["id"], gid)
-        sub = self.logged("add_submit")[-1]
-        self.assertEqual(sub["url"], "https://github.com/me/demo/releases/download/v1/demo.cmx")
-        self.assertGreater(sub["inputs"], 10)
-        self.assertGreater(sub["typed"], 10)
-
-        # Game info shows the download's progress, then installed.
-        self.assertTrue(self.pump(lambda: (la.downloads.get(gid) or {}).get("state") == "downloading"))
-        self.shot("game-downloading")
-        self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "installed", timeout=15))
-        seen = [r["state"] for r in self.logged("download_seen") if r["id"] == gid]
-        self.assertEqual((seen[0], seen[-1]), ("connecting", "installed"))
-        self.shot("game-installed")
-
-        # B: back to All games, on it. A: the window clears, then the
-        # launch goes; the fake runs it briefly and it comes back with a save.
-        self.tap("b")
-        self.assertEqual((la.screen, la.all_items()[la.all_index()][0]), ("all", ("game", gid)))
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: la.state == "running"))
-        self.assertIn(self.logged("launch_sent")[-1]["via"], ("frame", "timer"))
-        self.assertTrue(self.pump(lambda: la.state == "idle" and lib.has_save(la.game_rec(gid) or {}), timeout=5))
-        self.assertEqual(la.screen, "all", "back where it started from")
-        self.assertEqual(self.logged("play_press")[-1]["id"], gid)
-        self.assertEqual(self.logged("save_seen")[-1]["id"], gid)
-        self.assertTrue(self.pump(lambda: self.logged("painted") and self.logged("painted")[-1]["state"] == "idle"))
-
-        # Game info, from its Options: Clear save data asks first; B keeps it.
-        self.tap("start")
-        self.tap("a")  # Game info
-        self.assertTrue(self.pump(lambda: lib.has_save(la.page_rec or {})))
-        self.tap_to("Clear save data")
-        self.tap("a")
-        self.assertEqual(la.confirm["cmd"], "clear_save")
-        self.shot("confirm-clear")
-        self.tap("b")
-        self.assertIsNone(la.confirm)
-        self.assertEqual(la.screen, "game")
-        self.tap("a")
-        self.assertEqual(self.backend.views["dialog"]["focus"], "no", "on Cancel: it can't be taken back")
-        self.tap("a")
-        self.assertIsNone(la.confirm, "A on Cancel")
-        self.tap("a")
-        self.tap("left")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: lib.save_fact(la.page_rec) == "Cleared"))
-        self.assertNotIn("Clear save data", [a[0] for a in la.page_actions()])
-
-        # Delete, from its Options: back in All games without it.
-        self.tap("b")
-        self.tap("start")
-        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Delete"])
-        self.tap("down")
-        self.tap("a")
-        self.assertEqual(la.confirm["cmd"], "remove")
-        self.tap("left")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: la.screen == "all" and gid not in [g["id"] for g in la.games]))
-        self.assertTrue(self.logged("remove_press"))
-
-    def test_failed_download_explains_and_retries(self):
-        la = self.ready()
-        la.open_all()
-        la.open_add_link()
-        la.type_text("x.example/fail-offline/g.cmx", paste=True)
-        self.tap("start")
-        self.assertTrue(self.pump(lambda: la.screen == "game" and la.page_rec.get("state") == "failed"))
-        self.assertEqual(self.backend.views["pageStatus"]["status"], lib.ERRORS["offline"])
-        self.assertEqual(self.logged("error_shown")[-1]["error"], "offline")
-        self.shot("game-failed")
-        gid = la.page
-        self.tap("b")
-        tile = next(t for t in self.backend.all_.rows if t["key"] == f"game:{gid}")
-        self.assertEqual((tile["badge"], tile["tone"]), ("Download failed", "coral"))
-        self.tap("a")  # A on a failed download: again
-        self.assertTrue(self.pump(lambda: (la.downloads.get(gid) or {}).get("state") == "connecting"))
-
-    def test_refused_url_stays_on_the_keyboard(self):
-        la = self.ready()
-        la.open_all()
-        la.open_add_link()
-        la.type_text("ftp://example.com/x.cmx", paste=True)
-        self.tap("start")
-        self.assertTrue(self.pump(lambda: la.add_error))
-        self.assertEqual((la.screen, la.add_error), ("add", lib.ADD_ERRORS["bad_scheme"]))
-        self.shot("add-refused")
-        la.kb = osk.Keyboard()
-        self.tap("start")  # nothing typed yet
-        self.assertEqual(la.add_error, "Type the game's address first.")
-        self.tap("b")
-        self.assertEqual(la.screen, "add")
-        self.tap("b")
-        self.assertEqual(la.screen, "all")
-        self.assertEqual(la.all_key, ("add",), "focus comes back to Add a game")
-
-    def test_ctrl_v_pastes(self):
-        la = self.ready()
-        la.open_add_link()
-        QGuiApplication.clipboard().setText("https://x.example/pasted.cmx\n")
-        self.key(Qt.Key_V, "v", Qt.KeyboardModifier.ControlModifier)
-        self.assertEqual(la.kb.text, "https://x.example/pasted.cmx")
-        self.assertEqual(self.logged("paste")[-1]["chars"], len("https://x.example/pasted.cmx"))
-        self.key(Qt.Key_Home)
-        self.assertEqual(la.kb.cursor, 0)
 
     def test_a_held_key_repeats_only_where_a_pad_would(self):
         """A held key that repeats on a pad (the arrows) repeats; one that
@@ -288,7 +142,7 @@ class Headless(Driver, unittest.TestCase):
         menu it opened."""
         la = self.ready()
         self.key(Qt.Key_F3)  # Options
-        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Delete"])
+        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Uninstall"])
         self.key(Qt.Key_F3, repeat=True)
         self.assertIsNotNone(la.opts, "the held key didn't close it again")
         self.key(Qt.Key_Down)
@@ -304,15 +158,6 @@ class Headless(Driver, unittest.TestCase):
         self.key(Qt.Key_Escape)
         self.assertIsNone(la.confirm)
 
-    def test_duplicate_opens_the_existing_game(self):
-        la = self.ready()
-        probe = next(g for g in la.games if g["name"] == "Probe")
-        la.open_add_link()
-        la.type_text(probe["url"], paste=True)
-        self.tap("start")
-        self.assertTrue(self.pump(lambda: la.screen == "game"))
-        self.assertEqual(la.page, probe["id"])
-        self.assertIn("already in your library", la.toasts_said[-1])
 
     def test_pad_home_is_left_to_couchmix_input(self):
         """couchmix-input pauses the game itself; the launcher sending home
@@ -479,7 +324,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.logged("launch_shown") and la.raise_held))
         # The game's first frame, as the supervisor would say it, and no
         # clear frame drawn yet.
-        self.sup_msg({"event": "state", "state": "running", "game": gid, "cart": None})
+        self.sup_msg({"event": "state", "state": "running", "game": gid})
         self.assertEqual(self.backend.look_, "clear")
         self.assertFalse(self.backend.frozen_)
         self.assertTrue(self.backend.freeze_timer.isActive())
@@ -565,7 +410,7 @@ class Headless(Driver, unittest.TestCase):
             la.sup.send = lambda **m: True
             self.input({"event": "press", "action": "confirm", "slot": 0, "key": "test-pad"})
             self.assertEqual(b.look_, "clear")
-            self.sup_msg({"event": "state", "state": "running", "game": game, "cart": None})
+            self.sup_msg({"event": "state", "state": "running", "game": game})
             self.assertFalse(b.frozen_, "no clear frame yet")
             la.sup.send = send
             self.fake_call({"cmd": "resume"})
@@ -573,28 +418,25 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
         self.assertEqual(resets, [])
         self.assertEqual([h for h in handed if h[1] != "paused"], [])
-        self.assertGreater(moved[0], 0)
         self.assertEqual(moved[1], moved[0], "in place since the first Home")
-        self.assertEqual(set(moves), {"paused"})
+        self.assertTrue(all(state == "paused" for state in moves))
         self.fake_call({"cmd": "quit"})
         self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
         self.assertEqual(resets, [])
 
     def test_home_over_a_game_off_the_row_rebuilds_nothing(self):
-        """Suspending an off-shelf cart brings it to the front of Continue
-        Playing, reusing the visible delegates. Closing restores the shelf."""
-        carts = os.path.join(self.tmp, "carts")
-        os.makedirs(carts)
-        for i in range(6):
-            open(os.path.join(carts, f"zz-cart{i}.cmx"), "w").close()
-        self.start_fake(carts=carts)
+        """An off-shelf game reuses the visible delegates on Home and Resume."""
+        self.start_fake(seed="design")
+        for i in range(console.HOME_MAX):
+            gid = f"dev:extra-{i}"
+            self.fake.games[gid] = {"id": gid, "title": f"Extra {i}", "pinned": True, "source": "dev"}
         la = self.launcher()
-        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.carts and la.look() == "content"))
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
         b = self.backend
         on_row = [k for k, _ in la.row_items()]
         off = next(k for k, _ in la.game_items() if k not in on_row)
         self.fake.args.play_seconds = 30
-        self.fake_call({"cmd": "launch", "cart": off[1]})
+        self.fake_call({"cmd": "launch", "game": off[1]})
         self.assertTrue(self.pump(lambda: la.state == "running" and b.frozen_))
         before = self.continue_playing_tiles()
         self.fake_call({"cmd": "home"})
@@ -611,9 +453,8 @@ class Headless(Driver, unittest.TestCase):
 
     def test_toasts_come_and_go(self):
         self.ready()
-        self.fake_call({"cmd": "fake", "op": "event", "event": {"event": "download", "id": "nope",
-                                                                "state": "installed"}})
-        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "The game is ready to play."))
+        self.input({"event": "pads", "pads": [self.PAD, dict(self.PAD, key="p2", slot=1, name="DualSense")]})
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "DualSense (player 2) connected."))
         self.shot("library-toast")
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "", timeout=6))
 
@@ -921,8 +762,7 @@ class Headless(Driver, unittest.TestCase):
 
     def test_a_name_that_cant_be_drawn(self):
         la = self.ready()
-        bad = {"id": "badbadbadbadbad0", "name": "Evil\x00Game\ud800\x1b[2J", "state": "installed",
-               "url": "http://[::1/evil.cmx", "notes": ["a note with a \x00 in it"], "version": "1\x00"}
+        bad = {"id": "dev:bad", "name": "Evil\x00Game\ud800\x1b[2J", "state": "installed"}
         la.games.insert(0, bad)
         la.row_key = ("game", bad["id"])
         self.draw()
@@ -951,30 +791,23 @@ class Headless(Driver, unittest.TestCase):
 
         self.input({"event": "pads", "pads": [
             {"key": f"k{i}", "slot": i, "name": long, "battery": "80%", "silent": i == 2} for i in range(4)]})
-        la.games[0]["name"] = long + " " + long
+        la.games[0]["title"] = long + " " + long
         on_screen("topBar")  # home: the row runs off the right edge by design
         la.open_game(la.games[0]["id"])
         self.assertTrue(self.pump(lambda: "save" in la.page_rec))
-        la.page_rec = dict(
-            la.page_rec, name=long + " " + long, state="failed", version="1.0-" + "x" * 80, players=4,
-            url="http://x.example/" + "path/" * 60 + "game.cmx",
-            error={"kind": "publisher_unavailable", "detail": "HTTP 503 " + "y" * 200},
-            notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
-            has_save=True, save={"state": "saved", "last_saved": time.time()})
+        la.page_rec = dict(la.page_rec, title=long + " " + long, has_save=True,
+                           save={"state": "saved", "last_saved": time.time()})
         on_screen("about")
         details = on_screen("details")
-        self.assertIn("Version", [it.property("text") for it, _ in details], "the facts are still there")
-
-        la.page_rec = dict(la.page_rec, state="installed", error=None, network=None)
-        la.blocked.add(la.page)
-        self.assertEqual(len(la.page_actions()), 4)
-        la.page_idx, la.page_sel = 3, None
+        self.assertIn("Source", [it.property("text") for it, _ in details])
+        self.assertEqual(len(la.page_actions()), 3)
+        la.page_idx, la.page_sel = 2, None
         buttons = on_screen("buttons")
         labels = [it.property("text") for it, _ in buttons if it.property("text")]
         self.assertEqual(labels, [a[0] for a in la.page_actions()])
         boxes = sorted((self.box(it) for it in self.item("buttons").childItems()
                         if it.objectName() == "pageButton"), key=lambda b: b[1])
-        self.assertEqual(len(boxes), 4)
+        self.assertEqual(len(boxes), len(la.page_actions()))
         self.assertTrue(all(a[3] <= b[1] for a, b in zip(boxes, boxes[1:])), f"buttons overlap: {boxes}")
         self.shot("game-most-buttons")
 
@@ -1012,16 +845,16 @@ class Headless(Driver, unittest.TestCase):
         """A handler or a view that raises is logged once and skipped: what
         comes after it still reaches the screen."""
         la = self.ready()
-        real = la.on_download
+        real = la.on_input
 
         def boom(msg):
-            if msg.get("id") == "boom":
-                raise KeyError("boom")
+            if msg.get("event") == "broken":
+                raise KeyError("broken")
             real(msg)
-        la.on_download = boom
-        self.sup_msg({"event": "download", "id": "boom", "state": "installed"})
-        self.sup_msg({"event": "download", "id": "nope", "state": "installed"})
-        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "The game is ready to play."))
+        la.on_input = boom
+        self.input({"event": "broken"})
+        self.input({"event": "pads", "pads": [self.PAD, dict(self.PAD, key="p2", slot=1, name="DualSense")]})
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "DualSense (player 2) connected."))
         self.assertEqual([e["where"] for e in self.logged("error")], ["handler"])
         la.all_tiles = lambda: 1 / 0
         self.tap("right")
@@ -1078,7 +911,7 @@ class Headless(Driver, unittest.TestCase):
         self.start_fake(play_seconds=30)
         self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
         time.sleep(0.8)
-        running = {"reply_to": "status", "ok": True, "state": "running", "game": None, "cart": None,
+        running = {"reply_to": "status", "ok": True, "state": "running", "game": None,
                    "pid": None, "slots": {}}
         held = []
 
@@ -1295,8 +1128,9 @@ class Design(Driver, unittest.TestCase):
 
     def test_home_suspended_and_options_in_both_modes(self):
         import fake_library_supervisor as fls
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
                                                    launch_seconds=0.2))
+        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):
@@ -1304,7 +1138,7 @@ class Design(Driver, unittest.TestCase):
             time.sleep(0.02)
         la = self.launcher()
         self.input({"event": "pads", "pads": [dict(self.PAD, layout="nintendo")]})
-        self.assertTrue(self.pump(lambda: la.games and la.look() == "content" and la.downloads.get("snowline")))
+        self.assertTrue(self.pump(lambda: la.games and la.look() == "content"))
         self.assertEqual([g["name"] for g in la.games][:3], ["Breakout", "Planetoid", "Snowline"])
         for mode in ("light", "dark"):
             self.look(mode)

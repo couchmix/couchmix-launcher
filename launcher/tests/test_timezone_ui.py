@@ -111,8 +111,9 @@ class TimeZone(Driver, unittest.TestCase):
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
         self.addCleanup(self.bt.close)
         self.bt.paired[PRO] = {"name": "Pro Controller", "connected": True}
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
                                                    launch_seconds=0.2))
+        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):
@@ -198,7 +199,7 @@ class TimeZone(Driver, unittest.TestCase):
         self.tap("a")  # Couchmix Home: saved, joined straight away
         self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("done"), timeout=10))
         self.tap("a")
-        self.assertEqual(la.screen, "profile")
+        self.skip_steam_setup()
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "home" and not la.setup))
         self.assertTrue(self.pump(lambda: la.tz.get("how") == "looked_up", timeout=10), la.tz)

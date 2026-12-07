@@ -16,10 +16,11 @@ from test_library_screens import Base, qt  # noqa: E402
 class HomeShelfNavigation(Base, unittest.TestCase):
 
     def start_empty(self):
-        """The launcher on a library with nothing in it: no game, no dev cart."""
+        """The launcher on a library with nothing in it: before any games are registered."""
         import fake_library_supervisor as fls
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="empty", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="empty", play_seconds=600,
                                                    launch_seconds=0.2))
+        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):
@@ -34,25 +35,11 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         la = self.start_empty()
         browse = la.home_view()["browse"]
         self.assertEqual([r["title"] for r in browse["rows"]], ["Get started"])
-        self.assertEqual([c["kind"] for c in browse["rows"][0]["cards"]], ["add", "devmode"])
-        self.assertIn("developer mode", browse["hint"])
-        self.draw()
-        feed = self.item("homeShelfFeed")
-        hint = next(child for row in feed.childItems() for child in row.childItems()
-                    if child.objectName() == "homeEmptyHint")
-        self.assertTrue(hint.isVisible())
-        self.assertEqual(hint.property("text"), browse["hint"])
-        self.assertTrue(hint.property("lineCount") <= 3, hint.property("lineCount"))
-        # Add a game opens Add a game; B comes back to Home.
-        self.tap("a")
-        self.assertEqual(la.screen, "add")
-        self.tap("home")
-        self.assertEqual(la.screen, "home")
-        # Developer mode opens its screen, and B goes back Home, not to
-        # Settings.
+        self.assertEqual([c["name"] for c in browse["rows"][0]["cards"]], ["Open Steam", "All games"])
         self.tap("right")
         self.tap("a")
-        self.assertEqual(la.screen, "devmode")
+        self.assertEqual(la.screen, "all")
+        self.assertEqual([t["name"] for t in la.all_tiles()], ["Open Steam"])
         self.tap("b")
         self.assertEqual(la.screen, "home")
 
