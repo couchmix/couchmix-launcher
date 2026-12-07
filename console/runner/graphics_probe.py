@@ -16,6 +16,8 @@ class Device:
     name: str
     software: bool
     max_texture: int = 0
+    vendor_id: str | None = None
+    device_id: str | None = None
 
 
 def _library(soname):
@@ -191,6 +193,30 @@ class VkInstanceCreateInfo(C.Structure):
                 ("enabledExtensionCount", UInt), ("ppEnabledExtensionNames", Handle)]
 
 
+def _physical_devices(instance, enumerate_devices):
+    # Between the count and fill calls a device can appear. VK_INCOMPLETE
+    # still returns valid handles. Retry for a full inventory, bounded in case
+    # the set keeps changing while the console is starting.
+    for _ in range(3):
+        count = UInt()
+        status = enumerate_devices(instance, C.byref(count), None)
+        if status == -3:  # VK_ERROR_INITIALIZATION_FAILED, e.g. no usable Vulkan GPU
+            return []
+        if status != 0:
+            raise RuntimeError(f"vkEnumeratePhysicalDevices returned {status}")
+        if not count.value:
+            return []
+        devices = (Handle * count.value)()
+        status = enumerate_devices(instance, C.byref(count), devices)
+        if status == -3:
+            return []
+        if status == 0:
+            break
+        if status != 5:  # VK_INCOMPLETE
+            raise RuntimeError(f"vkEnumeratePhysicalDevices returned {status}")
+    return devices[:count.value]
+
+
 def vulkan_devices():
     lib = _library("libvulkan.so.1")
     if not lib:
@@ -206,17 +232,7 @@ def vulkan_devices():
     if status != 0:
         raise RuntimeError(f"vkCreateInstance returned {status}")
     try:
-        count = UInt()
-        status = enumerate_devices(instance, C.byref(count), None)
-        if status != 0:
-            raise RuntimeError(f"vkEnumeratePhysicalDevices returned {status}")
-        if not count.value:
-            return
-        devices = (Handle * count.value)()
-        status = enumerate_devices(instance, C.byref(count), devices)
-        if status != 0:
-            raise RuntimeError(f"vkEnumeratePhysicalDevices returned {status}")
-        for device in devices[:count.value]:
+        for device in _physical_devices(instance, enumerate_devices):
             # VkPhysicalDeviceProperties has a fixed ABI. Reserve aligned space
             # for the whole structure and read its five leading uint32s and name.
             buf = (C.c_uint64 * 512)()
@@ -224,20 +240,27 @@ def vulkan_devices():
             prefix = C.cast(buf, C.POINTER(UInt))
             version = f"{(prefix[0] >> 22) & 127}.{(prefix[0] >> 12) & 1023}"
             name = C.string_at(C.addressof(buf) + 20, 256).split(b"\0", 1)[0].decode("utf-8", "replace")
-            yield Device("vulkan", version, name, prefix[4] == 4)  # VK_PHYSICAL_DEVICE_TYPE_CPU
+            yield Device("vulkan", version, name, prefix[4] == 4,  # VK_PHYSICAL_DEVICE_TYPE_CPU
+                         vendor_id=f"0x{prefix[2]:04x}", device_id=f"0x{prefix[3]:04x}")
     finally:
         destroy(instance, None)
 
 
-def detect(allow_software):
+def enumerate_graphics(allow_software):
+    yield from egl_devices(allow_software)
+    yield from vulkan_devices()
+
+
+def detect(allow_software, devices=None):
     """Prefer real devices, then the highest version of each API."""
+    if devices is None:
+        devices = enumerate_graphics(allow_software)
     best = {}
-    for devices in (egl_devices(allow_software), vulkan_devices()):
-        for device in devices:
-            if device.software and not allow_software:
-                continue
-            current = best.get(device.api)
-            if current is None or ((not device.software, version_key(device.version)) >
-                                   (not current.software, version_key(current.version))):
-                best[device.api] = device
+    for device in devices:
+        if device.software and not allow_software:
+            continue
+        current = best.get(device.api)
+        if current is None or ((not device.software, version_key(device.version)) >
+                               (not current.software, version_key(current.version))):
+            best[device.api] = device
     return best

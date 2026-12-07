@@ -212,6 +212,18 @@ def dicts(v):
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
+def hardware_notice(report, *, with_action=False):
+    if not isinstance(report, dict) or report.get("status") not in ("degraded", "unsupported"):
+        return ""
+    warning = next(iter(dicts(report.get("warnings"))), {})
+    summary = string(warning.get("summary"))
+    if not summary:
+        summary = ("This PC has unsupported hardware." if report["status"] == "unsupported"
+                   else "This PC has limited hardware support.")
+    action = string(warning.get("action")) if with_action else None
+    return safe(" ".join(filter(None, (summary, action))))
+
+
 def cover_view(key, path=None):
     """Use the installed cover art when present, or generate a cover from the ID."""
     path = string(path)
@@ -3426,6 +3438,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_system_down(self):
         self.sys = {}
+        self.sys_info = None
         self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
         self.devpair_answered = None
         self.devpair_since = None
@@ -3449,6 +3462,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             power = msg.get("power")
             self.sys = {"display": self.clean_display(msg.get("display")),
                         "sound": self.clean_sound(msg.get("sound")),
+                        "hardware_notice": hardware_notice(msg.get("hardware")),
                         "power": power if isinstance(power, dict) else None}
             now_displays = {(o["name"], o["display"]) for o in self.sys["display"]["outputs"]}
             new_display = self.seen_displays is not None and bool(now_displays - self.seen_displays)
@@ -4124,6 +4138,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  ("Console", v.get("console"))]
         if model:
             facts.append(("Model", model))
+        hardware = i.get("hardware")
+        if isinstance(hardware, dict) and hardware:
+            facts.append(("Graphics", hardware.get("gpu")))
         facts += [("Steam account", self.account_name() or "Signed out"), ("OS", v.get("os")), ("Kernel", v.get("kernel")),
                   ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
                   ("Temperature", None if temp is None else f"{temp:.0f} °C")]
@@ -4135,7 +4152,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # and ID.
         dev = R("action", devmode.TITLE, "On" if self.dev.get("on") else "Off", act=("devmode",), icon="code")
         ident = [R("info", k, val, tone="" if known else "muted") for k, val, known in self.identity_rows()]
-        return [G(rows=[dev]),
+        note = hardware_notice(hardware, with_action=True)
+        return [G(rows=[dev], note=note, tone="bad" if note else "muted"),
                 G(rows=ident + [R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
                                   tone="" if isinstance(val, str) and val else "muted") for k, val in facts])]
 

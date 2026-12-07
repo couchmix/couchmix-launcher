@@ -113,6 +113,16 @@ class Picking(unittest.TestCase):
         self.assertIsNone(pick_sink([USB, BT], "HDMI-A-1", default=USB.name))
         self.assertIsNone(pick_sink([], "HDMI-A-1"))
 
+    def test_displayport_output_and_unrelated_sinks_named_after_the_monitor(self):
+        dp = Sink(64, "alsa_output.pci-0000_00_1f.3.digital", "DisplayPort TV")
+        named_dp = Sink(65, "alsa_output.pci-0000_03_00.1.displayport-stereo", "TV")
+        for name in (USB.name, BT.name, "alsa_output.pci-0000_00_1f.3.analog-stereo",
+                     "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink"):
+            other = Sink(60, name, "DisplayPort Monitor Headphones")
+            self.assertIsNone(pick_sink([other], "DP-1"), name)
+        self.assertEqual(pick_sink([dp, named_dp], "DP-1", default=named_dp.name), named_dp)
+        self.assertEqual(pick_sink([dp], "DP-1"), dp)
+
     def test_a_pc_gpus_hdmi(self):
         gpu = Sink(90, "alsa_output.pci-0000_01_00.1.hdmi-stereo", "TU106 High Definition Audio Controller "
                    "Digital Stereo (HDMI)", "HDA NVidia")
@@ -330,6 +340,20 @@ class RealWpctl(unittest.TestCase):
         sinks, default = Wpctl(run).state()
         self.assertEqual(sinks, [HDMI0, HDMI1])
         self.assertEqual(default, HDMI1.name)
+
+    def test_intel_sof_ucm_routes_for_each_hdmi_port(self):
+        # Synthetic SOF/UCM nodes. The HDMI device numbers start at 1.
+        nodes = [{"id": i, "type": "PipeWire:Interface:Node",
+                  "info": {"props": {"media.class": "Audio/Sink", "alsa.card_name": "sof-hda-dsp",
+                                     "node.name": f"alsa_output.pci-0000_00_1f.3.HiFi__{route}__sink"}}}
+                 for i, route in enumerate(("HDMI1", "hdmi2", "HDMI3", "Speaker"), 50)]
+        run, _ = self.runner({("pw-dump",): (0, json.dumps(nodes), "")})
+        sinks, _ = Wpctl(run).state()
+        self.assertEqual([sink.port for sink in sinks], [0, 1, 2, None])
+        for index in range(3):
+            self.assertEqual(pick_sink(sinks, f"HDMI-A-{index + 1}", default=sinks[0].name), sinks[index])
+        self.assertEqual(pick_sink(sinks, "DP-1", default=sinks[1].name), sinks[1])
+        self.assertFalse(sinks[3].hdmi)
 
     def test_volume(self):
         run, _ = self.runner({("wpctl", "get-volume", "57"): (0, "Volume: 0.40\n", ""),

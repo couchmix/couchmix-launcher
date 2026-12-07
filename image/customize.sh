@@ -4,6 +4,11 @@ set -euo pipefail
 name=$1 rev=$2
 CM_MODE=image
 CM_USER=couchmix
+# A flashable image must carry early updates for both CPU vendors regardless
+# of the processor on the build machine. Keep this policy for kernel upgrades.
+echo 'AMD64UCODE_INITRAMFS=early' >> /etc/default/amd64-microcode
+printf 'IUCODE_TOOL_INITRAMFS=early\nIUCODE_TOOL_SCANCPUS=no\n' >> /etc/default/intel-microcode
+update-initramfs -u -k all
 useradd -M -u 1000 -s /bin/bash couchmix
 . /home/couchmix/couchmix-console/pi/steps/lib.sh
 for part in runner session boot devices network time helpers; do . "$CONSOLE/pi/steps/$part.sh"; done

@@ -52,13 +52,21 @@ class Sink:
 
     @property
     def hdmi(self):
-        return "hdmi" in f"{self.name} {self.description} {self.card or ''}".lower()
+        name = self.name.lower()
+        if (name.startswith(("bluez_output.", "alsa_output.usb-")) or ".analog-" in name
+                or name.endswith(("__speaker__sink", "__headphones__sink"))):
+            return False
+        node = f"{name} {self.description.lower()}"
+        return "hdmi" in node or "displayport" in node or "hdmi" in (self.card or "").lower()
 
     @property
     def port(self):
-        """ALSA card profiles number HDMI outputs as hdmi-stereo, hdmi-stereo-extra1, …"""
+        """Zero-based output number for a legacy ALSA profile or a UCM HDMI device."""
         match = re.search(r"\.hdmi-(?:stereo|surround(?:71)?)(?:-extra(\d+))?$", self.name)
-        return int(match[1] or 0) if match else None
+        if match:
+            return int(match[1] or 0)
+        ucm = re.search(r"__HDMI([1-9][0-9]*)__sink$", self.name, re.IGNORECASE)
+        return int(ucm[1]) - 1 if ucm else None
 
 
 def hdmi_port(connector):

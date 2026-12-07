@@ -1,11 +1,11 @@
 # Couchmix Launcher
 
-Couchmix turns an x86_64 UEFI PC into a controller-driven TV console. The wo-we H7 image includes four-player Star Haul and runtimes for LÖVE, Godot 4 and HTML games. Linked Steam games appear alongside local games in the Couchmix library.
+Couchmix turns an x86_64 UEFI PC into a controller-driven TV console. The Debian image targets AMD and Intel graphics, with the wo-we H7 as its reference PC. Check the [hardware matrix](docs/HARDWARE.md) for driver requirements and validation results. The image includes four-player Star Haul and runtimes for LÖVE, Godot 4 and HTML games. Linked Steam games appear alongside local games in the Couchmix library.
 
 ## Start on the TV
 
 1. Build the Debian Trixie USB image with `image/build.sh`. Verify its SHA-256 before writing it to a USB stick.
-2. Boot the H7 from the stick. From Windows, choose **Settings → System → Recovery → Advanced startup → Restart now → Use a device** and select the UEFI USB device.
+2. Boot the PC from the stick in 64-bit UEFI mode. From Windows, choose **Settings → System → Recovery → Advanced startup → Restart now → Use a device** and select the UEFI USB device.
 3. Try Couchmix from USB, or choose an internal drive and confirm **Erase and install**. Installation erases the selected drive. When prompted, unplug the USB stick and restart.
 4. Pair a controller and set up the network. To link Steam, accept the download notice and sign in through Valve's screen. You can also skip Steam, choose a profile and play Star Haul offline. Steam linking is available later in Settings.
 5. Select a game in Couchmix to install or play it. Valve handles confirmations. Press Home to return to Couchmix.

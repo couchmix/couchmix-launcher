@@ -63,7 +63,9 @@ class InstallationScreens:
         if phase == "done":
             message = message or "Unplug the USB drive and press A to restart."
         elif phase == "ready":
-            message = "Try from USB keeps your changes on the USB drive. Installing starts with a fresh console."
+            notice = self.sys.get("hardware_notice")
+            message = (f"{notice} Try from USB first. See Settings → About for details." if notice else
+                       "Try from USB keeps your changes on the USB drive. Installing starts with a fresh console.")
         buttons = self.install_buttons()
         self.install_focus = min(self.install_focus, max(0, len(buttons) - 1))
         return {"title": "Couchmix is installed" if phase == "done" else "Install Couchmix",

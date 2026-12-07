@@ -193,6 +193,22 @@ class Scanout(unittest.TestCase):
                 self.assertTrue(self.reader.error)
         self.loader.assert_not_called()
 
+    def test_shared_connector_name_requires_one_connected_card(self):
+        other = self.reader.root / "card0-HDMI-A-1"
+        other.mkdir()
+        (other / "connector_id").write_text("40\n")
+        status = self.reader.root / "card1-HDMI-A-1/status"
+        status.write_text("connected\n")
+        (other / "status").write_text("disconnected\n")
+        self.assertEqual(self.read()["connector"], 35)
+        (other / "status").write_text("connected\n")
+        self.assertIsNone(self.reader.read("HDMI-A-1"))
+        self.assertIn("No unique DRM connector", self.reader.error)
+        (other / "status").write_text("disconnected\n")
+        status.write_text("disconnected\n")
+        self.assertIsNone(self.reader.read("HDMI-A-1"))
+        self.assertIn("No unique DRM connector", self.reader.error)
+
     def test_missing_library_device_and_atomic_support_are_safe(self):
         self.loader.side_effect = OSError("libdrm absent")
         self.assertIsNone(self.reader.read("HDMI-A-1"))

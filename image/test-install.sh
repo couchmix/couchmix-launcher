@@ -15,6 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 xz -dc "$img" > usb.raw
+(( $(stat -c %s usb.raw) < 16 * 1024**3 )) || { echo 'Image too large for a 16 GiB USB stick' >&2; exit 1; }
 truncate -s 16G usb.raw
 qemu-img create -q -f qcow2 nvme.qcow2 20G
 ssh-keygen -q -t ed25519 -f key -N ''
@@ -59,6 +60,14 @@ rpc() {
   guest 'cd ~/couchmix-system && read -r request && python3 -m couchmix_system --send "$request"' <<<"$1"
 }
 boot usb
+# virtio-vga deliberately exercises the unsupported graphics path. The live
+# installer must still be able to install and boot this disposable machine.
+rpc '{"cmd":"info"}' | python3 -c '
+import json, sys
+hardware = json.load(sys.stdin)["hardware"]
+assert hardware["uefi"] and hardware["status"] == "unsupported", hardware
+assert any(w["code"] in ("software_gpu", "no_hardware_gpu") and w["action"]
+           for w in hardware["warnings"]), hardware'
 usb_identity=$(guest 'cat /etc/machine-id')
 usb_key=$(guest 'cat /etc/ssh/ssh_host_ed25519_key.pub')
 unit_records() {
@@ -95,7 +104,7 @@ wait "$guest_pid"
 guest_pid=
 mv known_hosts usb_known_hosts
 boot nvme
-guest 'set -e; findmnt -nro SOURCE / | grep -x /dev/nvme0n1p2; test -f /var/lib/couchmix/installed-to-disk; test ! -e ~/couchmix/try-only; systemctl --user is-active couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher'
+guest 'set -e; findmnt -nro SOURCE / | grep -x /dev/nvme0n1p2; test -f /var/lib/couchmix/installed-to-disk; test ! -e ~/couchmix/try-only'
 if [[ ${COUCHMIX_TEST_NO_NVRAM:-0} == 1 ]]; then
   guest '! sudo efibootmgr | grep -F Couchmix'
   echo "NVMe booted through the signed fallback after firmware refused the boot entry"
@@ -118,20 +127,33 @@ guest 'set -e
 rpc '{"cmd":"install_status"}' | python3 -c 'import json,sys; assert not json.load(sys.stdin)["installer"]["available"]'
 guest 'sudo /usr/bin/python3 -' < "$here/check-input.py"
 guest '/usr/bin/python3 -' < "$here/check-steam-setup.py"
+guest 'sudo /bin/bash -s' < "$here/check-hardware.sh"
+guest 'sudo /usr/bin/python3 - /' < "$here/check-hardware-policy.py"
+guest '/usr/local/bin/couchmix-hw-check --json; test "$?" -eq 1' | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert report["hardware"]["status"] == "unsupported"
+assert any(c["level"] == "PASS" and c["check"] == "Switch hidraw udev rule is installed"
+           for c in report["checks"]), report["checks"]
+assert any(c["level"] == "FAIL" and c["check"] in ("software_gpu", "no_hardware_gpu")
+           for c in report["checks"]), report["checks"]
+print("Installed couchmix-hw-check --json reported unsupported virtual graphics (exit 1).")'
 guest 'set -eu
   test -c /dev/net/tun && test -x /usr/bin/pasta
   for module in tun nf_tables nf_conntrack nft_ct nf_conncount nft_connlimit; do test -d "/sys/module/$module"; done
   /usr/bin/python3 -c "import ctypes; ctypes.CDLL(\"libnftables.so.1\")"'
 guest 'set -e
-  for service in couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher; do test "$(systemctl --user show -p NRestarts --value "$service.service")" = 0; done
+  for service in couchmix-system couchmix-bt couchmix-supervisor couchmix-launcher; do
+    systemctl --user is-active "$service"
+    test "$(systemctl --user show -p NRestarts --value "$service.service")" = 0
+  done
   udevadm verify /etc/udev/rules.d/60-couchmix-uinput.rules /etc/udev/rules.d/61-couchmix-pad-touchpad.rules /etc/udev/rules.d/62-couchmix-pad-leds.rules /etc/udev/rules.d/63-couchmix-switch-hidraw.rules /etc/udev/rules.d/71-couchmix-pads.rules /etc/udev/rules.d/72-couchmix-hide-real-pads.rules
   for bin in /usr/games/{steam,gamescope} /usr/bin/{love,cog,labwc,Xwayland,efibootmgr} /usr/local/bin/{godot4,couchmix-hw-check}; do test -x "$bin"; done
   test -f /usr/share/couchmix/games/star-haul/.itch.toml
-  for driver in amdgpu mediatek rtl_nic; do test -d "/usr/lib/firmware/$driver"; done
+  for driver in amdgpu mediatek rtl_nic i915 xe intel/sof ath10k brcm; do test -d "/usr/lib/firmware/$driver"; done
+  test -s /usr/share/alsa/ucm2/ucm.conf
   /usr/sbin/getcap /usr/local/libexec/couchmix-lsto | grep -F cap_net_raw=ep
-  test "$(dpkg --print-foreign-architectures)" = i386
-  for pkg in libgl1-mesa-dri:i386 libpulse0:i386 mesa-vulkan-drivers:i386; do dpkg -s "$pkg" | grep -x "Status: install ok installed"; done
-  ! dpkg -s steam-devices 2>/dev/null | grep -qx "Status: install ok installed"'
+  test "$(dpkg --print-foreign-architectures)" = i386'
 if [[ ${COUCHMIX_CHECK_GAMES:-0} == 1 ]]; then
   # virtio-vga uses software rendering. Exercise the real compositor, input
   # and sandbox while launching games directly inside this disposable session.

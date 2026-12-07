@@ -41,6 +41,8 @@ mount --rbind /dev "$root/dev"
 mount --make-rslave "$root/dev"
 mount -t proc proc "$root/proc"
 chroot "$root" /opt/customize.sh "$name" "$rev"
+chroot "$root" /bin/bash -s < "$repo/image/check-hardware.sh"
+chroot "$root" /usr/bin/python3 - / < "$repo/image/check-hardware-policy.py"
 umount "$root/proc"
 umount -l "$root/dev"
 rm -rf "$root/opt/customize.sh" "$root/opt/firstboot" "$root/opt/couchmix-lsto"
@@ -73,7 +75,8 @@ write_boot_config(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])
 PY
 # The factory snapshot supplies a clean config and home even after Try from USB.
 tar -C "$root" --xattrs --acls --numeric-owner -cpf "$root/usr/share/couchmix/factory.tar" etc home/couchmix var/lib/couchmix-devmode
-root_mib=$(( $(du -sm --apparent-size "$root" | cut -f1) * 12 / 10 + 512 ))
+root_bytes=$(du -sb "$root" | cut -f1)
+root_mib=$(( (root_bytes + 1048575) / 1048576 * 12 / 10 + 512 ))
 echo $(( (root_mib + 515) * 1048576 )) > "$root/usr/share/couchmix/install-bytes"
 truncate -s 512M "$work/efi.fs"
 mkfs.vfat -F32 -n COUCHMIX "$work/efi.fs"
@@ -89,4 +92,5 @@ xz -T4 -2 -c "$img" > "$work/$name.img.xz"
 mv "$work/$name.img.xz" "$out/"
 (cd "$out" && sha256sum "$name.img.xz" > "$name.img.xz.sha256")
 printf 'board=x86_64\nrevision=%s\nroot_uuid=%s\nesp_partuuid=%s\nimage_bytes=%s\n' "$rev" "$rootid" "$espid" "$(stat -c %s "$img")" > "$out/$name.info"
+printf 'rootfs_bytes=%s\ncompressed_bytes=%s\n' "$root_bytes" "$(stat -c %s "$out/$name.img.xz")" >> "$out/$name.info"
 echo "$out/$name.img.xz"

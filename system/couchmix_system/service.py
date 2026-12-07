@@ -38,6 +38,7 @@ whenever something in them changes:
                     "how": null | "announced|picked|moved", "announced": {"US": {"aps", "best"}},
                     "aps": n | null, "error": null | "no_helper|denied|failed|not_set|..."},
    "setup": {"wanted": bool},
+   "hardware": {"status": "supported|degraded|unsupported", "warnings": [first warning, if any]},
    "time_zone": {"zone": "Europe/London" | null, "region": "Europe", "city": "London",
                  "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
                  "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
@@ -107,10 +108,13 @@ date as those change (sync_devmode).
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "status"}                     -> the whole state, as in the "system" event
                                            (display, sound, power, network, wifi_country,
-                                           setup, time_zone, devmode)
+                                           setup, time_zone, devmode, identity, installer, hardware)
   {"cmd": "info"}                       -> versions {runner, launcher, console, system,
                                            model, os, kernel, labwc}, uptime_s,
-                                           temperature_c, throttled {raw, now, since_boot}
+                                           temperature_c, throttled {raw, now, since_boot},
+                                           hardware (startup report with GPU, driver, Vulkan,
+                                           memory, UEFI, Secure Boot, GPUs and all warnings).
+                                           Each warning has code, severity, summary and action.
   {"cmd": "set_mode", "mode": id | "auto", "output": name}
                                         output defaults to the first; a mode is a
                                         trial, back by itself in 15 s, unless kept
@@ -204,7 +208,7 @@ import threading
 import time
 import traceback
 
-from . import announce, devhelper, devmode, display, edid, info, installer, network, timezone, wificountry
+from . import announce, devhelper, devmode, display, edid, hardware, info, installer, network, timezone, wificountry
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -417,6 +421,8 @@ class Service:
         self.drm = None
         self.sent = None  # the last state broadcast
         self.versions = {}
+        self.hardware = {}
+        self.hardware_summary = {}
         self.running = True
         # The network: its work runs on a thread of its own,
         # which wakes this loop through a pipe when there's news.
@@ -519,7 +525,8 @@ class Service:
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
                 "network": self.network.wire(), "wifi_country": self.country.wire(),
                 "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
-                "devmode": self.devmode.wire(), "identity": self.identity(), "installer": self.installer.wire()}
+                "devmode": self.devmode.wire(), "identity": self.identity(), "installer": self.installer.wire(),
+                "hardware": self.hardware_summary}
 
     def publish(self):
         self.sync_devmode()
@@ -921,7 +928,7 @@ class Service:
         if cmd == "status":
             return {"ok": True, **self.state()}
         if cmd == "info":
-            return {"ok": True, "versions": self.versions, **info.facts(self.run)}
+            return {"ok": True, "versions": self.versions, "hardware": self.hardware, **info.facts(self.run)}
         if cmd == "set_mode":
             mode = msg.get("mode")
             err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None)
@@ -1084,7 +1091,8 @@ class Service:
     def start(self):
         self.listen()
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.versions = info.versions({"launcher": self.args.launcher_dir, "console": self.args.console_dir,
+        console_dir = getattr(self.args, "console_dir", None)
+        self.versions = info.versions({"launcher": self.args.launcher_dir, "console": console_dir,
                                        "system": here}, run=self.run)
         self.log("system_start", pid=os.getpid(), versions=self.versions, settings=self.settings.data,
                  dry_run=self.args.power_dry_run)
@@ -1095,6 +1103,17 @@ class Service:
         power, err = self.read_screen_power()
         self.log("output_power_read", outputs=power, error=err, power=self.screen_power)
         sd_notify("READY=1")
+        # Cold USB driver loading can take seconds. The launcher can now start
+        # drawing, and its first socket event will include the completed report.
+        try:
+            self.hardware = hardware.classify(probe=hardware.runner_probe(console_dir, run=self.run))
+        except Exception as exc:
+            self.log("hardware_read_failed", error=repr(exc)[:300])
+            self.hardware = {"status": "degraded", "gpu": None, "warnings": [{
+                "code": "hardware_info_unavailable", "severity": "degraded",
+                "summary": "Hardware information could not be read.",
+                "action": "Run couchmix-hw-check for a fresh report."}]}
+        self.hardware_summary = {"status": self.hardware["status"], "warnings": self.hardware["warnings"][:1]}
         self.sound_poll()
         self.start_monitor()
         self.watch_drm()

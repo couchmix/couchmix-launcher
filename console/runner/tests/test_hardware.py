@@ -92,24 +92,82 @@ class GraphicsProbe(unittest.TestCase):
                 devices[0] = 42
             return 0
         def properties(device, buf):
-            struct.pack_into("=5I", buf, 0, (1 << 22) | (3 << 12) | 287, 0, 0, 0, 4)
+            struct.pack_into("=5I", buf, 0, (1 << 22) | (3 << 12) | 287, 0, 0x10005, 0, 4)
             ctypes.memmove(ctypes.addressof(buf) + 20, b"lavapipe", 8)
         destroy = mock.Mock()
         with mock.patch.object(gpu, "_library", return_value=True), mock.patch.object(
                 gpu, "_bind", side_effect=[mock.Mock(return_value=0), enumerate_devices, properties, destroy]):
-            self.assertEqual(list(gpu.vulkan_devices()), [gpu.Device("vulkan", "1.3", "lavapipe", True)])
+            self.assertEqual(list(gpu.vulkan_devices()), [gpu.Device("vulkan", "1.3", "lavapipe", True,
+                                                                    vendor_id="0x10005", device_id="0x0000")])
         destroy.assert_called_once()
+
+    def test_no_usable_vulkan_device_keeps_the_egl_profile(self):
+        gles = gpu.Device("gles", "3.2", "Intel", False)
+        def fail_on_fill(instance, count, devices):
+            count._obj.value = 1
+            return -3 if devices is not None else 0
+
+        for enumerate_devices in (mock.Mock(return_value=-3), fail_on_fill):
+            with self.subTest(enumerate=enumerate_devices):
+                destroy = mock.Mock()
+                with mock.patch.object(gpu, "egl_devices", return_value=[gles]), mock.patch.object(
+                        gpu, "_library", return_value=True), mock.patch.object(
+                        gpu, "_bind", side_effect=[mock.Mock(return_value=0), enumerate_devices,
+                                                  mock.Mock(), destroy]):
+                    profile = hardware.probe()
+                self.assertEqual(profile["graphics"], {"gles": "3.2"})
+                self.assertEqual(profile["vulkan_devices"], [])
+                destroy.assert_called_once()
+
+    def test_incomplete_vulkan_listing_recounts_devices(self):
+        counts = iter([1, 2])
+        def enumerate_devices(instance, count, devices):
+            if devices is None:
+                count._obj.value = next(counts)
+                return 0
+            for i in range(len(devices)):
+                devices[i] = i + 1
+            return 5 if len(devices) == 1 else 0
+
+        self.assertEqual(gpu._physical_devices(None, enumerate_devices), [1, 2])
+
+    def test_repeated_incomplete_listing_returns_valid_handles_in_bounded_time(self):
+        def hotplug(instance, count, devices):
+            count._obj.value = 1
+            if devices is None:
+                return 0
+            devices[0] = 42
+            return 5
+
+        enumerate_devices = mock.Mock(side_effect=hotplug)
+        self.assertEqual(gpu._physical_devices(None, enumerate_devices), [42])
+        self.assertEqual(enumerate_devices.call_count, 6)
 
     def test_profile_filters_software(self):
         egl = gpu.Device("gles", "3.2", "llvmpipe", True, 16384)
         vk = gpu.Device("vulkan", "1.4", "lavapipe", True)
         with mock.patch.object(gpu, "egl_devices", return_value=[egl]), mock.patch.object(
                 gpu, "vulkan_devices", return_value=[vk]):
-            self.assertEqual(hardware.probe(False, 3000)["graphics"], {})
+            profile = hardware.probe(False, 3000)
+            self.assertEqual(profile["graphics"], {})
+            self.assertFalse(profile["software_gpu"])
+            self.assertTrue(profile["software_only"])
             sim = hardware.probe(True, 3000)
         self.assertEqual(sim["graphics"], {"gles": "3.2", "vulkan": "1.4"})
         self.assertTrue(sim["software_gpu"])
         self.assertEqual(sim["preferred_graphics"], "gles")
+
+    def test_vulkan_inventory_keeps_the_integrated_gpu_and_distinguishes_missing_icds(self):
+        intel = gpu.Device("vulkan", "1.3", "Intel", False, vendor_id="0x8086", device_id="0x1234")
+        dgpu = gpu.Device("vulkan", "1.4", "NVIDIA", False, vendor_id="0x10de", device_id="0x5678")
+        with mock.patch.object(gpu, "egl_devices", return_value=[]), mock.patch.object(
+                gpu, "vulkan_devices", side_effect=[[intel, dgpu], []]):
+            profile = hardware.probe()
+            self.assertEqual(profile["vendors"], {"vulkan": "0x10de"})
+            self.assertEqual(profile["graphics"]["vulkan"], "1.4")
+            self.assertEqual(profile["vulkan_devices"][0], {"name": "Intel", "vendor": "0x8086", "device": "0x1234",
+                                                            "version": "1.3", "software": False})
+            self.assertFalse(hardware.probe()["software_only"])
 
     def test_software_overrides(self):
         for env in ({"WLR_RENDERER": "pixman"}, {"WLR_BACKENDS": "headless"}, {"LIBGL_ALWAYS_SOFTWARE": "1"},

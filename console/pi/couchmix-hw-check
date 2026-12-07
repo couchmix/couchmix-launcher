@@ -1,63 +1,10 @@
 #!/bin/bash
-# Run as the console user over SSH or from its session.
-set -u
+# Join the console user's graphical session when the check is run over SSH.
 export PATH="$PATH:/usr/games"
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')}
-fail=0
-check() {
-  local label=$1
-  shift
-  if "$@"; then echo "PASS  $label"; else echo "FAIL  $label"; fail=1; fi
-}
-check "amdgpu render device" bash -c 'for n in /sys/class/drm/renderD*/device/driver; do [[ $(basename "$(readlink -f "$n")") == amdgpu ]] && exit 0; done; exit 1'
-check "Mesa RADV Vulkan" bash -c 'vulkaninfo --summary 2>/dev/null | grep -i radv'
-check "nested gamescope presents a Vulkan window" timeout 20 gamescope -w 640 -h 360 -- vkcube --c 5
-check "Wi-Fi interface" bash -c 'nmcli -f TYPE,DEVICE,STATE device | grep -w wifi'
-for iface in /sys/class/net/*/wireless; do
-  [[ -d $iface ]] || continue
-  netdev=${iface%/wireless}
-  echo "Wi-Fi ${netdev##*/} driver $(basename "$(readlink -f "$netdev/device/driver")")"
-done
-check "Bluetooth adapter" bluetoothctl show
-echo "Paired Bluetooth devices"; bluetoothctl devices Paired
-check "input service" systemctl is-active couchmix-input
-check "Steam Input can create virtual controllers" test -w /dev/uinput
-check "compressed swap is active" grep -E '^/dev/zram0[[:space:]]' /proc/swaps
-check "PipeWire outputs" wpctl status
-shopt -s nullglob
-pads=0
-for dev in /dev/input/event* /dev/input/js*; do
-  if udevadm info -q property "$dev" | grep -qx ID_INPUT_JOYSTICK=1; then
-    phys=$(cat "/sys/class/input/${dev##*/}/device/phys" 2>/dev/null)
-    if [[ $phys == couchmix/pad* ]]; then
-      check "read/write virtual pad $dev" test -w "$dev"
-    elif [[ $phys == couchmix/local/pad* ]]; then
-      check "local game clone is private at $dev" test ! -r "$dev"
-    elif udevadm info -q property "$dev" | grep -qx COUCHMIX_STEAM_VIRTUAL=1; then
-      check "Steam game can open remapped controller $dev" test -w "$dev"
-    else
-      [[ ${dev##*/} == event* ]] && pads=$((pads+1))
-      check "physical pad $dev is isolated" test ! -r "$dev"
-    fi
-  fi
-done
-check "Switch hidraw udev rule is installed" test -f /etc/udev/rules.d/63-couchmix-switch-hidraw.rules
-for dev in /dev/hidraw*; do
-  check "physical HID access to $dev is isolated" test ! -r "$dev"
-  hid_dev=$(basename "$(readlink -f "/sys/class/hidraw/${dev##*/}/device")" 2>/dev/null || true)
-  if [[ $hid_dev == 0005:057E:* || $hid_dev == 0003:057E:* ]]; then
-    check "Switch HID rumble node $dev is root:input 660" test "$(stat -c '%U:%G %a' "$dev")" = "root:input 660"
-  else
-    check "non-Switch HID node $dev is root-only" test "$(stat -c '%U:%G %a' "$dev")" = "root:root 600"
-  fi
-done
-for dev in /dev/couchmix-pads/event*; do check "slot ${dev##*/} can rumble" test -w "$dev"; done
-if ((pads == 0)); then echo "No physical gamepad connected; pair one to verify isolation."; fi
-check "Steam bootstrapper" test -x /usr/games/steam
-steam_status="Steam awaits a player-approved download"
-for root in "$HOME"/.steam/{steam,root,debian-installation} "$HOME/.local/share/Steam"; do
-  if [[ -x "$root/ubuntu12_32/steam" ]]; then steam_status="Steam client downloaded"; break; fi
-done
-echo "$steam_status"
-exit "$fail"
+if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+  display=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^WAYLAND_DISPLAY=//p')
+  if [[ -n $display ]]; then export WAYLAND_DISPLAY="$display"; else unset WAYLAND_DISPLAY; fi
+fi
+export PYTHONPATH="$HOME/couchmix-system${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/python3 -P -m couchmix_system.hw_check "$@"

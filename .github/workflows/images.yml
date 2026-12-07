@@ -38,7 +38,7 @@ jobs:
       - name: Install image inspection tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fdisk e2fsprogs mtools xz-utils
+          sudo apt-get install -y --no-install-recommends fdisk e2fsprogs mtools xz-utils initramfs-tools-core
 
       - name: Verify image rootfs and release metadata
         run: |

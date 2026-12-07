@@ -36,6 +36,22 @@ class LiveInstaller(NetBase):
         self.press("confirm", "confirm")
         self.assertIsNone(self.system.last("install_start"))
 
+    def test_hardware_warning_before_info_or_erasing_a_drive(self):
+        c = self.connect()
+        for status in ("unsupported", "degraded"):
+            warning = {"summary": "This GPU lacks Vulkan 1.3."}
+            c.on_system({"event": "system", "hardware": {"status": status, "warnings": [warning]},
+                         "installer": {"available": True, "disks": [SSD], "phase": "ready"}})
+            view = c.install_view()
+            self.assertIn(warning["summary"], view["line"])
+            self.assertIn("Settings → About", view["line"])
+            self.assertEqual(view["buttons"], ["Install Couchmix to this PC", "Try from USB"])
+        self.press("confirm")
+        self.assertEqual(c.dialog_focus(), "no")
+        self.press("confirm", "down", "confirm")
+        self.assertTrue(c.try_usb)
+        self.assertIsNone(self.system.last("install_start"))
+
     def test_try_usb_continues_setup_and_ignores_later_disk_updates(self):
         c = self.connect()
         self.status()

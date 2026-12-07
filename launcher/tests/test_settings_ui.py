@@ -172,6 +172,48 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(list(facts)[:4], ["Name", "Address", "Console ID", "Launcher"])
         self.assertEqual(facts["labwc"], "0.8.4")
 
+    def test_about_hardware_warning_and_full_facts_fit_on_tv(self):
+        la = self.ready()
+        self.open_settings()
+        la.sys_info = None
+        self.to("about")
+        self.assertTrue(self.pump(lambda: la.sys_info))
+        summary = "This console has less than 4 GiB of usable system memory after firmware and graphics reservations."
+        action = "Use at least 4 GiB of usable memory for Couchmix. For Steam Proton games, use 8 GiB or more."
+        versions = dict(la.sys_info["versions"], model="Hybrid mini PC", kernel="6.12.73+deb13-amd64")
+        versions.update(dict.fromkeys(("runner", "launcher", "system", "console"), "ef2eea5ea289-dirty"))
+        reply = {**la.sys_info, "versions": versions,
+                 "throttled": {"now": [], "since_boot": []}}
+        gpus = ("AMD Radeon Graphics (RADV RENOIR) (amdgpu / Vulkan 1.4)",
+                "AMD Radeon 780M Graphics (RADV PHOENIX) (amdgpu / Vulkan 1.4)",
+                "Intel(R) Arc(tm) A380 Graphics (DG2) (i915 / Vulkan 1.4)",
+                "AMD Radeon 780M Graphics (RADV PHOENIX, LLVM 19.1.7, DRM 3.61, "
+                "6.12.73+deb13-amd64) (amdgpu / Vulkan 1.4)")
+        for width, height in ((1920, 1080), (1280, 720)):
+            self.view.resize(width, height)
+            for gpu in gpus:
+                with self.subTest(width=width, gpu=gpu):
+                    hardware = {"gpu": gpu, "status": "unsupported",
+                                "warnings": [{"summary": summary, "action": action}]}
+                    self.backend.wrap(la.on_system)(dict(reply, hardware=hardware))
+                    self.on_screen("setPane")
+                    items = self.drawn(self.item("setPane"))
+                    labels = [it.property("text") for it, _ in items if it.objectName() == "setRowLabel"]
+                    expected = [row["label"] for group in la.settings_view()["groups"] for row in group["rows"]]
+                    self.assertEqual(len(expected), 17)  # Developer mode and all 16 possible facts
+                    self.assertCountEqual(labels, expected)
+                    self.assertIn(gpu, [it.property("text") for it, _ in items if it.objectName() == "setRowDetail"])
+                    for it, (_, top, _, bottom) in items:
+                        if it.objectName() in ("setRowDetail", "setRowLabel"):
+                            row = self.box(it.parentItem().parentItem())
+                            self.assertFalse(it.property("truncated"), it.property("text"))
+                            self.assertGreaterEqual(top, row[1] - 0.01, it.property("text"))
+                            self.assertLessEqual(bottom, row[3] + 0.01, it.property("text"))
+                    note = next(it for it, _ in items if it.objectName() == "setNote")
+                    self.assertEqual(note.property("text"), f"{summary} {action}")
+                    self.assertFalse(note.property("truncated"))
+                    self.assertEqual(note.property("color").name(), self.backend.views["theme"]["coral"].lower())
+
     def test_volume_and_mute_through_couchmix_system(self):
         la = self.ready()
         self.open_settings()

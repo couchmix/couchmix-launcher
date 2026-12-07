@@ -242,6 +242,24 @@ class SettingsScreen(SystemBase):
         self.assertEqual(lines["Model"], "Raspberry Pi 5 Model B Rev 1.0")
         self.assertEqual(lines["Throttled"], "No")
 
+    def test_about_graphics_and_recommended_action(self):
+        c = self.settings()
+        self.to("about")
+        warning = {"summary": "NVIDIA drives the TV.", "action": "Connect the TV to the integrated HDMI port."}
+        report = {"gpu": "NVIDIA (nouveau)", "status": "unsupported", "warnings": [warning]}
+        reply = {"reply_to": "info", "ok": True, "versions": {"model": "Hybrid PC"}, "hardware": report}
+        c.on_system(reply)
+        rows = self.rows(1)
+        self.assertEqual(list(rows)[:6], ["Name", "Address", "Console ID", "Launcher", "System", "Runner"])
+        self.assertEqual(list(rows).index("Graphics"), list(rows).index("Model") + 1)
+        self.assertEqual(rows["Graphics"], report["gpu"])
+        group = c.settings_view()["groups"][0]
+        self.assertEqual((group["tone"], group["note"]), ("bad", warning["summary"] + " " + warning["action"]))
+        c.on_system({**reply, "hardware": {"gpu": "Intel (i915 / Vulkan 1.3)", "status": "supported"}})
+        self.assertEqual(c.settings_view()["groups"][0]["note"], "")
+        c.on_system({"reply_to": "info", "ok": True})
+        self.assertNotIn("Graphics", self.rows(1))
+
     def test_storage(self):
         c = self.settings()
         self.to("storage")

@@ -1,4 +1,4 @@
-"""Verify isolated game networking in every kernel in an unpacked H7 rootfs."""
+"""Verify isolated game networking in every kernel in an unpacked x86_64 console rootfs."""
 from pathlib import Path
 import sys
 

@@ -6,11 +6,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "system"))
 from couchmix_system.installer import write_boot_config
+
+POLICY = runpy.run_path(str(REPO / "image/check-hardware-policy.py"))
 
 
 class ImageTests(unittest.TestCase):
@@ -35,12 +38,102 @@ class ImageTests(unittest.TestCase):
         steps = REPO / "console/pi/steps"
         raw = subprocess.check_output(["bash", "-c",
             '. "$1"; printf "%s\\n" "${PKGS_CONSOLE[@]}"', "test", str(steps / "packages.sh")], text=True)
-        self.assertTrue({"steam-installer", "shim-signed", "grub-efi-amd64-signed", "linux-image-amd64",
-                         "mesa-vulkan-drivers:i386", "gamescope", "cog", "love", "systemd-zram-generator",
-                         "passt", "libnftables1", "iproute2"}.issubset(raw.splitlines()))
-        self.assertNotIn("steam-devices", raw.splitlines())
+        packages = set(raw.splitlines())
+        required = {"steam-installer", "shim-signed", "grub-efi-amd64-signed", "linux-image-amd64",
+                    "mesa-vulkan-drivers", "mesa-vulkan-drivers:i386", "gamescope", "cog", "love",
+                    "systemd-zram-generator", "passt", "libnftables1", "iproute2", "amd64-microcode",
+                    "intel-microcode", "firmware-amd-graphics", "firmware-intel-graphics", "firmware-intel-misc",
+                    "firmware-sof-signed", "firmware-intel-sound", "alsa-ucm-conf", "alsa-topology-conf",
+                    "firmware-atheros", "firmware-brcm80211", "firmware-iwlwifi", "firmware-mediatek",
+                    "firmware-realtek", "firmware-misc-nonfree", "mesa-va-drivers", "intel-media-va-driver"}
+        self.assertEqual(required - packages, set())
+        forbidden = {"steam-devices", "nvidia-driver", "nvidia-kernel-dkms", "nvidia-open-kernel-dkms",
+                     "firmware-nvidia-graphics"}
+        self.assertEqual(forbidden & packages, set())
+        for line in (steps.parent / "couchmix.list").read_text().splitlines():
+            self.assertEqual(set(line.split()[3:]), {"main", "contrib", "non-free-firmware"})
         godot = (REPO / "console/pi/godot.sh").read_text()
         self.assertRegex(godot, r"(?m)^sha512=[a-f0-9]{128}$")
+
+    def test_migrate_only_managed_sources_including_mmdebstrap_blank_lines(self):
+        console = REPO / "console"
+        desired = (console / "pi/couchmix.list").read_text()
+        legacy = desired.replace(" non-free-firmware", " non-free non-free-firmware")
+        with tempfile.TemporaryDirectory() as tmp:
+            etc = Path(tmp) / "etc"
+            main = etc / "apt/sources.list"
+            extra = etc / "apt/sources.list.d/couchmix.list"
+            extra.parent.mkdir(parents=True)
+            def configure():
+                subprocess.run(["bash", "-ec", 'CONSOLE=$1; . "$1/pi/steps/packages.sh"; '
+                                'sudo() { "$@"; }; configure_package_sources "$2"', "test", console, etc], check=True)
+
+            # A stock Debian installation may explicitly enable non-free.
+            main.write_text(legacy)
+            extra.write_text(legacy)
+            configure()
+            self.assertEqual(main.read_text(), legacy)
+            self.assertEqual(extra.read_text(), desired)
+            # A locally edited extra source also belongs to its operator.
+            extra.write_text("# custom\n" + legacy)
+            configure()
+            self.assertEqual(extra.read_text(), "# custom\n" + legacy)
+
+            (etc / "couchmix-release").touch()
+            main.write_text(legacy.replace("\n", "\n\n"))
+            extra.write_text(legacy)
+            configure()
+            configure()
+            self.assertEqual(main.read_text(), desired)
+            self.assertFalse(extra.exists())
+            main.write_text("# operator edit\n" + legacy)
+            configure()
+            self.assertEqual(main.read_text(), "# operator edit\n" + legacy)
+            self.assertEqual(extra.read_text(), desired)
+
+    def test_package_audit_checks_sections_dkms_and_multiarch_payloads(self):
+        def package(name, section="libs", status="install ok installed"):
+            name, _, arch = name.partition(":")
+            return f"Package: {name}\nArchitecture: {arch or 'amd64'}\nSection: {section}\nStatus: {status}\n\n"
+        valid = "".join(package(name) for name in POLICY["REQUIRED"])
+        check = POLICY["check_packages"]
+        check(valid + package("removed-dkms", status="deinstall ok config-files"))
+        for name, section in [("unlisted-driver", "non-free/libs"), ("dkms", "kernel"),
+                              ("future-driver-dkms", "kernel"), ("firmware-nvidia-graphics", "non-free-firmware/kernel")]:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                check(valid + package(name, section))
+        with self.assertRaisesRegex(ValueError, "mesa-vulkan-drivers:i386"):
+            check(valid.replace(package("mesa-vulkan-drivers:i386"), ""))
+
+    def test_source_audit_reads_active_list_and_deb822_components(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apt = Path(tmp)
+            (apt / "sources.list.d").mkdir()
+            (apt / "sources.list").write_text("deb [arch=amd64,i386] https://example.invalid trixie main contrib non-free-firmware # non-free\n")
+            sources = apt / "sources.list.d/local.sources"
+            sources.write_text("Types: deb\nEnabled: no\nComponents: non-free\n")
+            check = POLICY["check_sources"]
+            check(apt)
+            with sources.open("a") as stream:
+                stream.write("\nTypes: deb\nComponents: main\n non-free\n")
+            with self.assertRaisesRegex(ValueError, "non-free"):
+                check(apt)
+            sources.unlink()
+            (apt / "sources.list.d/local.list").write_text("deb-src https://example.invalid trixie main non-free\n")
+            with self.assertRaisesRegex(ValueError, "non-free"):
+                check(apt)
+
+    def test_microcode_only_counts_nonempty_files_in_early_archives(self):
+        def unpack(args, check):
+            root = Path(args[2])
+            for archive, name, data in [("early", "AuthenticAMD", b"amd"),
+                                        ("early2", "GenuineIntel", b""),
+                                        ("main", "GenuineIntel", b"too late")]:
+                path = root / archive / "kernel/x86/microcode" / (name + ".bin")
+                path.parent.mkdir(parents=True)
+                path.write_bytes(data)
+        with patch("subprocess.run", side_effect=unpack), self.assertRaisesRegex(ValueError, "early GenuineIntel"):
+            POLICY["check_microcode"](Path("initrd.img-test"))
 
     def test_invalid_board_fails_before_build(self):
         result = subprocess.run([REPO / "image/build.sh", "--board", "invalid"], capture_output=True)

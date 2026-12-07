@@ -16,6 +16,7 @@ import threading
 import time
 import types
 import unittest
+from functools import partial
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -215,6 +216,8 @@ class Base(unittest.TestCase):
         self.patch(service, "HOTPLUG_CHECKS_S", (0.05, 0.3))
         self.patch(service, "SOUND_SETTLE_S", 0.05)
         self.patch(service, "MONITOR_RETRY_S", (0.1, 0.2))
+        self.patch(service.hardware, "classify", partial(service.hardware.classify, sys_root=self.tmp,
+                                                         proc_root=self.tmp, dev_root=self.tmp))
 
     def patch(self, mod, name, value):
         old = getattr(mod, name)
@@ -379,7 +382,35 @@ class Basics(Base):
         r = c.call("info")
         self.assertTrue(r["ok"])
         self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "model", "os", "kernel", "labwc"})
-        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
+        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled", "hardware"})
+        report = r["hardware"]
+        first = c.wait(lambda m: m.get("event") == "system")
+        self.assertEqual(first["hardware"], {"status": report["status"], "warnings": report["warnings"][:1]})
+        self.assertIn("no_hardware_gpu", [w["code"] for w in report["warnings"]])
+        self.patch(service.hardware, "runner_probe", lambda *a, **kw: self.fail("probed twice"))
+        self.assertEqual(c.call("info")["hardware"], report)
+
+    def test_system_starts_without_console_dir(self):
+        args = self.args()
+        del args.console_dir
+        self.patch(self, "args", lambda dry_run: args)
+        c = self.start()
+        r = c.call("info")
+        self.assertTrue(r["ok"])
+        self.assertIsNone(r["versions"]["console"])
+        self.assertIn("no_hardware_gpu", [w["code"] for w in r["hardware"]["warnings"]])
+
+    def test_diagnostic_failure_still_serves_info_and_installer_state(self):
+        def broken_classifier(**kw):
+            raise OSError("DRM device disappeared")
+
+        self.patch(service.hardware, "classify", broken_classifier)
+        c = self.start()
+        first = c.wait(lambda m: m.get("event") == "system")
+        self.assertEqual(first["hardware"]["warnings"][0]["code"], "hardware_info_unavailable")
+        self.assertEqual(c.call("info")["hardware"]["status"], "degraded")
+        self.assertTrue(c.call("install_status")["ok"])
+        self.assertIn("DRM device disappeared", self.logged("hardware_read_failed")[0]["error"])
 
     def test_send_from_the_command_line(self):
         import contextlib

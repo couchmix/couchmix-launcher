@@ -40,13 +40,19 @@ def version_key(value):
 def probe(allow_software=False, memory_max_mb=None):
     from runner import graphics_probe
     total = memtotal_bytes()
-    devices = graphics_probe.detect(allow_software)
+    observed = list(graphics_probe.enumerate_graphics(allow_software))
+    devices = graphics_probe.detect(allow_software, observed)
     graphics = {api: item.version for api, item in devices.items()}
     vk = devices.get("vulkan")
     return {"arch": platform.machine(), "graphics": graphics, "memory_total_mb": total >> 20 if total else None,
             "memory_max_mb": memory_max_mb if memory_max_mb is not None else auto_memory_max(total) >> 20,
             "preferred_graphics": "vulkan" if vk and not vk.software else "gles",
             "software_gpu": any(dev.software for dev in devices.values()),
+            "software_only": bool(observed) and all(dev.software for dev in observed),
+            "vendors": {api: dev.vendor_id for api, dev in devices.items() if dev.vendor_id},
+            "vulkan_devices": [{"name": d.name, "vendor": d.vendor_id, "device": d.device_id,
+                                "version": d.version, "software": d.software}
+                               for d in observed if d.api == "vulkan"],
             "details": {api: value.name for api, value in devices.items()}}
 
 

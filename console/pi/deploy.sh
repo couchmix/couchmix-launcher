@@ -1,5 +1,5 @@
 #!/bin/bash
-# Update an H7 whose owner enabled system access in developer mode.
+# Update an x86_64 console whose owner enabled system access in developer mode.
 set -euo pipefail
 host=${1:?usage: deploy.sh user@console}
 cd "$(dirname "$0")/../.."

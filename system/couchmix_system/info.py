@@ -9,8 +9,8 @@ expose, never leaves the console.
 """
 
 import hashlib
-import glob
 import os
+from pathlib import Path
 import platform
 import re
 import subprocess
@@ -82,7 +82,7 @@ def model_name(path="/sys/class/dmi/id"):
 
 def versions(dirs, run=subprocess.run, model_path="/sys/class/dmi/id"):
     """dirs: {"launcher": path, "console": path, "system": path}."""
-    revisions = {name: revision(path, run) for name, path in dirs.items()}
+    revisions = {name: revision(path, run) if path is not None else None for name, path in dirs.items()}
     return {"runner": revisions.get("console"), **revisions,
             "model": model_name(model_path),
             "os": os_name(), "kernel": platform.release() or None, "labwc": labwc_version(run)}
@@ -96,18 +96,33 @@ def uptime_s(path="/proc/uptime"):
         return None
 
 
-def temperature_c(path=None):
-    if path is None:
-        path = "/sys/class/thermal/thermal_zone0/temp"
-        for name in glob.glob("/sys/class/hwmon/hwmon*/name"):
-            if first_line(name) == "k10temp":
-                path = os.path.join(os.path.dirname(name), "temp1_input")
-                break
-    line = first_line(path)
-    try:
-        return round(int(line) / 1000, 1) if line else None
-    except ValueError:
-        return None
+def _temperature_inputs(sys_class):
+    drivers = [(first_line(name), name.parent) for name in sorted(sys_class.glob("hwmon/hwmon*/name"))]
+    for preferred in ("k10temp", "zenpower", "coretemp"):
+        devices = [directory for driver, directory in drivers if driver == preferred]
+        if preferred == "coretemp":
+            for directory in devices:
+                for label in directory.glob("temp*_label"):
+                    if first_line(label) == "Package id 0":
+                        yield label.with_name(label.name.replace("_label", "_input"))
+        for directory in devices:
+            yield directory / "temp1_input"
+    for zone_type in sorted(sys_class.glob("thermal/thermal_zone*/type")):
+        if first_line(zone_type) == "x86_pkg_temp":
+            yield zone_type.with_name("temp")
+    yield sys_class / "thermal/thermal_zone0/temp"
+
+
+def temperature_c(path=None, *, sys_class="/sys/class"):
+    inputs = (path,) if path is not None else _temperature_inputs(Path(sys_class))
+    for sensor in inputs:
+        line = first_line(sensor)
+        if line is not None:
+            try:
+                return round(int(line) / 1000, 1)
+            except ValueError:
+                continue
+    return None
 
 
 def facts(run=subprocess.run):

@@ -17,10 +17,29 @@ for p in EFI/BOOT/{BOOTX64.EFI,grubx64.efi,mmx64.efi,grub.cfg} EFI/debian/{shimx
 done
 dd if="$work/disk" of="$work/root" bs=512K skip=$((rootstart*512)) count=$((rootsize*512)) iflag=skip_bytes,count_bytes status=none
 e2fsck -fn "$work/root"
-for f in /usr/local/libexec/couchmix-install-disk /usr/local/bin/godot4 /usr/games/steam /usr/games/gamescope /usr/bin/passt /etc/modules-load.d/couchmix-network.conf /boot/grub/grub.cfg /usr/share/couchmix/games/star-haul/.itch.toml \
+python3 "$(dirname "$0")/check-hardware-policy.py" "$work/root"
+require_path() {
+  debugfs -R "stat $1" "$work/root" 2>/dev/null | grep -F "Type: $2" >/dev/null || { echo "Missing $2 $1" >&2; exit 1; }
+}
+for f in /usr/local/libexec/couchmix-install-disk /usr/local/bin/godot4 /usr/games/steam /usr/games/gamescope /usr/bin/passt /etc/modules-load.d/couchmix-network.conf /boot/grub/grub.cfg /usr/share/couchmix/games/star-haul/.itch.toml /usr/share/alsa/ucm2/ucm.conf \
          /etc/udev/rules.d/60-couchmix-uinput.rules /etc/udev/rules.d/61-couchmix-pad-touchpad.rules /etc/udev/rules.d/62-couchmix-pad-leds.rules \
          /etc/udev/rules.d/63-couchmix-switch-hidraw.rules /etc/udev/rules.d/71-couchmix-pads.rules /etc/udev/rules.d/72-couchmix-hide-real-pads.rules; do
-  debugfs -R "stat $f" "$work/root" 2>/dev/null | grep 'Type: regular' >/dev/null || { echo "Missing $f" >&2; exit 1; }
+  require_path "$f" regular
+done
+for dir in /usr/lib/firmware/{amdgpu,i915,xe,intel/sof,mediatek,rtl_nic,ath10k,brcm} /usr/share/alsa/topology; do
+  require_path "$dir" directory
+done
+# Trixie's ICD JSON is shared between architectures. The loader resolves the
+# library filename against the calling program's multiarch search path.
+for driver in radeon intel intel_hasvk; do
+  manifest=/usr/share/vulkan/icd.d/${driver}_icd.json
+  debugfs -R "cat $manifest" "$work/root" 2>/dev/null | python3 -c '
+import json, sys
+if json.load(sys.stdin)["ICD"]["library_path"] != "libvulkan_" + sys.argv[1] + ".so":
+    sys.exit("Unexpected library path in " + sys.argv[2])' "$driver" "$manifest"
+  for arch in x86_64 i386; do
+    require_path "/usr/lib/${arch}-linux-gnu/libvulkan_${driver}.so" regular
+  done
 done
 debugfs -R 'cat /etc/udev/rules.d/63-couchmix-switch-hidraw.rules' "$work/root" 2>/dev/null > "$work/switch-hidraw.rules"
 debugfs -R 'cat /etc/udev/rules.d/72-couchmix-hide-real-pads.rules' "$work/root" 2>/dev/null > "$work/hide-real-pads.rules"

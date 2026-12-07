@@ -15,9 +15,10 @@ EDID at all, a size outside the CTA ones up to 1080p) leaves the list as
 it is. Interlaced modes don't count: wlroots leaves them out.
 """
 
-import glob
-import os
+from pathlib import Path
 import re
+
+from .info import first_line
 
 HEADER = b"\x00\xff\xff\xff\xff\xff\xff\x00"
 
@@ -157,14 +158,23 @@ def lists(edid, width, height, hz=None):
     return any((w, h) == (width, height) and (hz is None or r == hz) for w, h, r in found)
 
 
+def connector_dir(connector, root):
+    """Resolve a compositor output name to the same DRM card for EDID and scanout."""
+    if not isinstance(connector, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,63}", connector):
+        raise ValueError("Invalid DRM output name")
+    matches = list(Path(root).glob(f"card*-{connector}"))
+    if len(matches) > 1:
+        matches = [path for path in matches if first_line(path / "status") == "connected"]
+    if len(matches) != 1:
+        raise OSError("No unique DRM connector for " + connector)
+    return matches[0]
+
+
 def read_edid(connector, root="/sys/class/drm"):
-    for path in glob.glob(os.path.join(root, f"card*-{connector}", "edid")):
-        try:
-            with open(path, "rb") as f:
-                return f.read()
-        except OSError:
-            pass
-    return b""
+    try:
+        return (connector_dir(connector, root) / "edid").read_bytes()
+    except (OSError, ValueError):
+        return b""
 
 
 def invented(connector, cmdline, root="/sys/class/drm"):
