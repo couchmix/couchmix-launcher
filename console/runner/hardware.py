@@ -5,14 +5,22 @@ from pathlib import Path
 import platform
 
 
-def memtotal_bytes(meminfo="/proc/meminfo"):
+def _memory_field(field, meminfo):
     try:
         for line in Path(meminfo).read_text().splitlines():
-            if line.startswith("MemTotal:"):
+            if line.startswith(field + ":"):
                 return int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def memtotal_bytes(meminfo="/proc/meminfo"):
+    return _memory_field("MemTotal", meminfo)
+
+
+def memavailable_bytes(meminfo="/proc/meminfo"):
+    return _memory_field("MemAvailable", meminfo)
 
 
 def auto_memory_max(total):

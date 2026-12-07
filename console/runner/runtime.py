@@ -73,7 +73,6 @@ class Session:
     existing_windows: frozenset = frozenset()
     import_marker: Path | None = None
     nested: bool = False
-    before_app: frozenset = frozenset()
 
     @property
     def preparing(self):
@@ -84,11 +83,12 @@ class Session:
         return self.process.pid
 
 
-async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *, alongside_steam=False):
-    is_steam = gid.startswith("steam:")
+async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *, alongside_steam=False, steam_consent=None):
+    # A client has no game ID. Only Valve handles Steam game launches.
+    is_steam = gid is None
     stamp = str(time.time_ns())
     logs.mkdir(parents=True, exist_ok=True)
-    log = logs / (stamp + "-" + gid.replace(":", "-") + ".log")
+    log = logs / (stamp + "-" + (gid or "steam").replace(":", "-") + ".log")
     stats = log.with_suffix(".stats")
     stats.touch()
     env = os.environ.copy()
@@ -96,10 +96,11 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *
     env.update(COUCHMIX_AUDIO_TAG=tag, PULSE_PROP=f"application.id={tag}", PIPEWIRE_PROPS=f'{{ application.id = "{tag}" }}')
     import_marker = None
     if is_steam:
+        if steam_consent is None or not steam_consent.is_file():
+            raise ValueError("Steam download consent is required.")
         window = "steam"
-        command = [sys.executable, "-I", str(Path(__file__).with_name("steam_client.py")), "-gamepadui", "-tenfoot"]
-        if gid != "steam:client":
-            command.append("steam://rungameid/" + gid.split(":")[1])
+        command = [sys.executable, "-I", str(Path(__file__).with_name("steam_client.py")),
+                   str(steam_consent), str(root), str(log.with_suffix(".bootstrap")), "-gamepadui", "-tenfoot"]
     else:
         from runner.manifest import resolve
         target = resolve(root)
@@ -120,7 +121,7 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *
         if alongside_steam:
             # The native Wayland backend hardcodes its app_id. SDL lets labwc
             # distinguish this window from the still-running Steam compositor.
-            window = "gamescope-local"
+            window = "gamescope-steam" if is_steam else "gamescope-local"
             backend = ["--backend", "sdl"]
             env.update(SDL_VIDEODRIVER="wayland", SDL_VIDEO_WAYLAND_WMCLASS=window, SDL_VIDEO_X11_WMCLASS=window)
         command = ["gamescope", "-W", str(width), "-H", str(height), "-w", "1920", "-h", "1080",
@@ -136,8 +137,8 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None, *
     return Session(proc, unit, log, stats, window, is_steam, tag, before, import_marker, nested)
 
 
-async def toplevels():
-    rc, output = await tool(["wlrctl", "toplevel", "list"], timeout=1)
+async def toplevels(*matches):
+    rc, output = await tool(["wlrctl", "toplevel", "list", *matches], timeout=1)
     if rc:
         return frozenset()
     selectors = set()
@@ -152,27 +153,59 @@ def steam_client_window(selector):
     return selector.casefold() in ("steam", "steamwebhelper", "title:steam", "title:steam big picture mode")
 
 
-async def activate_steam(session, appid=None):
-    before = await toplevels() if appid and not session.nested else frozenset()
-    url = f"steam://rungameid/{appid}" if appid else "steam://open/bigpicture"
-    rc, _ = await tool(["/usr/games/steam", url], timeout=8)
+async def steam_focused(session):
+    active = await toplevels("state:active")
+    if session.nested:
+        return session.window in active
+    return any(steam_client_window(w) or w.casefold().startswith("steam_app_") or w.casefold() == "zenity"
+               for w in active)
+
+
+async def steam_uri(uri):
+    rc, _ = await tool(["/usr/games/steam", uri], timeout=8)
     if rc:
-        raise ValueError("Steam did not accept the launch request.")
-    session.before_app = before
-    await audio(session, False)
+        raise ValueError("Steam did not accept the request.")
+
+
+def gamescope_display(session):
+    try:
+        fields = session.log_path.with_suffix(".display").read_text().split()
+    except OSError:
+        return None
+    return fields[0] if fields and re.fullmatch(r":[0-9]+", fields[0]) else None
+
+
+async def focused_apps(session):
+    display = gamescope_display(session)
+    if display is None:
+        return
+    try:
+        proc = await asyncio.create_subprocess_exec("xprop", "-display", display, "-root", "-notype",
+                                                    "-spy", "GAMESCOPE_FOCUSED_APP_GFX",
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return
+    try:
+        while line := await proc.stdout.readline():
+            value = re.search(rb" = (0x[0-9a-fA-F]+|[0-9]+)", line)
+            yield int(value[1], 0) if value else None
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await proc.wait()
 
 
 async def mapped(session, appid=None):
     if session.nested:
         # Gamescope publishes the global focus window after its first completed
         # buffer commit. The outer labwc surface can be mapped much earlier.
-        try:
-            fields = session.log_path.with_suffix(".display").read_text().split()
-        except FileNotFoundError:
+        display = gamescope_display(session)
+        if not display:
             return False
-        if not fields or not re.fullmatch(r":[0-9]+", fields[0]):
-            return False
-        rc, props = await tool(["xprop", "-display", fields[0], "-root", "-notype",
+        rc, props = await tool(["xprop", "-display", display, "-root", "-notype",
                                 "GAMESCOPE_FOCUSED_WINDOW", "GAMESCOPE_FOCUSED_APP_GFX"], timeout=1)
         values = {name: int(value, 0) for name, value in
                   re.findall(r"^(GAMESCOPE_FOCUSED_\w+) = (0x[0-9a-fA-F]+|[0-9]+)$", props, re.M)}
@@ -187,10 +220,8 @@ async def mapped(session, appid=None):
     if session.steam:
         clients = {w for w in new if steam_client_window(w)}
         if appid:
-            exact = {w for w in new if w.casefold() == f"steam_app_{appid}"}
-            game_windows = new - session.before_app - clients
-            candidates = exact or game_windows
-        elif clients:
+            candidates = {w for w in windows if w.casefold() == f"steam_app_{appid}"}
+        else:
             candidates = clients
         if candidates == clients:
             candidates = {w for w in clients if w.casefold() == "steamwebhelper"} or clients
@@ -274,6 +305,39 @@ async def close(session, *, was_frozen=False, close_window=True):
                 except ProcessLookupError:
                     pass
             await asyncio.wait_for(session.process.wait(), 2)
+
+
+def shader_work(session, proc=Path("/proc")):
+    # Replaying downloaded pipelines continues after the ACF reports installed.
+    # Check workers belonging to our Steam scope (or our session in --no-scope).
+    scope = diagnostics.scope_path(session.pid, session.unit)
+    if scope:
+        paths = (proc / str(pid) for pid in diagnostics.scope_pids(scope))
+    else:
+        paths = (path for path in proc.iterdir() if path.name.isdecimal())
+    for path in paths:
+        try:
+            exe = path.joinpath("exe").readlink().name
+            if exe not in ("fossilize_replay", "fossilize-replay"):
+                continue
+            if scope or (session.unit and session.unit in (path / "cgroup").read_text().strip().split("/")):
+                return True
+            if os.getsid(int(path.name)) == session.pid:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+async def shutdown_steam(session, client_ready):
+    if session.process.returncode is None and client_ready:
+        # Do not re-invoke the Debian installer after an interrupted bootstrap.
+        await tool(["/usr/games/steam", "-shutdown"], timeout=5)
+        try:
+            await asyncio.wait_for(session.process.wait(), 4)
+        except TimeoutError:
+            pass
+    await close(session, close_window=False)
 
 
 async def close_app(appid):
