@@ -102,11 +102,12 @@ class Library(unittest.TestCase):
         user = save / "data/godot/app_userdata/Hello"
         logs = user / "logs"
         logs.mkdir(parents=True)
-        watch = SaveWatch(str(save), 64)
+        watch = SaveWatch(str(save), 1024)
         (logs / "godot.log").write_text("booted\n" * 20)
         (logs / "godot2026-12-06T18.44.22.log").touch()
         self.assertEqual(watch.poll(), (False, None))
         self.assertEqual(watch.poll(), (False, None))
+        self.assertIsNotNone(SaveWatch(str(save), 64).poll()[1])
         self.assertFalse(self.store.games()[0]["has_save"])
         self.assertFalse(self.store.clear_save(gid)["had_save"])
         self.assertEqual(self.store.storage()["saves_bytes"], 0)

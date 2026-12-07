@@ -192,14 +192,13 @@ def _scan(path, max_files=SAVE_FILES_CAP):
                             return total, files + dirs, None, True
                         stack.append(((*rel_parts, name), child_path))
                     else:
-                        if godot_log((*rel_parts, name)):
-                            continue
                         files += 1
                         total += st.st_size
-                        fp.append((child_path, st.st_size,
-                                   st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
                         if files + dirs > max_files:
                             return total, files + dirs, None, False
+                        if not godot_log((*rel_parts, name)):
+                            fp.append((child_path, st.st_size,
+                                       st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
             finally:
                 try:
                     os.close(dfd)
