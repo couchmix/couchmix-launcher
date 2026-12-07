@@ -10,6 +10,8 @@ Couchmix turns an x86_64 UEFI PC into a controller-driven TV console. The wo-we 
 4. Pair a controller and set up the network. To link Steam, accept the download notice and sign in through Valve's screen. You can also skip Steam, choose a profile and play Star Haul offline. Steam linking is available later in Settings.
 5. Select a game in Couchmix to install or play it. Valve handles confirmations. Press Home to return to Couchmix.
 
+Steam games installed on the console appear in Library. Couchmix also lists uninstalled games when Steam supplies the signed-in account’s licenses in its local files. On clients that omit that list, a previously played game can still appear in Most Played with its playtime and a phone link to the store. A never-installed, never-played game needs a license entry to appear in Library.
+
 The console advertises `couchmix-h7.local`. Developer mode in Settings lets a paired computer run a game on the TV. See [Making games](docs/DEVELOPING.md), the [CLI](dev/README.md), and the [image builder](image/README.md).
 
 ## Development

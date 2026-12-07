@@ -23,3 +23,9 @@ If SSH already uses your paired key, run `ssh couchmix@couchmix-h7.local couchmi
 - Queue two owned games and start the batch. Confirm each with the pad. Watch the native progress rings after Couchmix returns. Test Home during a confirmation, Uninstall on an installed title, and a store QR on a phone.
 - Start a native Steam game and a Windows game using Proton. Check 1080p60 output on the AMD GPU. Verify the first game frame, Home, Resume and game exit on the TV. Listen for hidden client audio. Exercise a game with a first-run prompt and one with a pending update.
 - Leave a download running on Home. Launch Star Haul alongside Steam and check that the local game receives a single input per press. Sign out through Valve's screen, then check that uninstalled titles from the previous account disappear.
+
+For the live Steam acceptance check, use a freshly linked account with a controller-supported game and a Steam Deck-rated game in its visible library. Leave Steam's global and per-game compatibility settings at their defaults. While a Windows-only Steam game is running on the TV, run this from the checkout on a paired laptop. It compares Couchmix's badges with the client’s local product cache and checks which runtime launched the game. The account data stays on the console.
+
+```sh
+ssh couchmix@couchmix-h7.local 'python3 - --live' < image/check-steam-setup.py
+```
