@@ -1029,8 +1029,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def to_home(self):
         """Home, as it is when a game is suspended or Home is pressed: every
-        other screen and menu closed (what was typed into Add a game is
-        kept), the row focused."""
+        other screen and menu closed and the row focused."""
         self.close_screens()
         self.whos = None
         self.set_screen("home")

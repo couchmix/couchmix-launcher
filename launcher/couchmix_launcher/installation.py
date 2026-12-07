@@ -16,7 +16,7 @@ class InstallationScreens:
         disks = status.get("disks") or []
         if self.confirm and self.confirm["cmd"] == "install":
             chosen = (self.confirm["id"], self.confirm["disk_id"])
-            if chosen not in [(d["path"], d["id"]) for d in disks] or status.get("phase") != "ready":
+            if chosen not in [(d["path"], d["id"]) for d in disks] or status.get("phase") not in ("ready", "error"):
                 self.confirm = None
         if self.install_target not in [d["path"] for d in disks]:
             self.install_target = disks[0]["path"] if disks else ""
