@@ -1,7 +1,7 @@
 # Declarative package set shared by the rootfs builder and console setup.
 PKGS_CONSOLE=(
   systemd-sysv systemd-timesyncd dbus-user-session libpam-systemd
-  linux-image-amd64 initramfs-tools grub-efi-amd64-signed shim-signed grub-common
+  linux-image-amd64 initramfs-tools grub-efi-amd64 grub-efi-amd64-signed shim-signed grub-common
   grub-efi-amd64-bin efibootmgr cloud-guest-utils gdisk fdisk dosfstools mtools
   firmware-amd-graphics firmware-misc-nonfree firmware-realtek firmware-mediatek firmware-iwlwifi
   amd64-microcode
@@ -18,8 +18,16 @@ PKGS_CONSOLE=(
 )
 
 step_packages() {
+  if ! cmp -s "$CONSOLE/pi/couchmix.list" /etc/apt/sources.list; then
+    sudo install -Dm644 "$CONSOLE/pi/couchmix.list" /etc/apt/sources.list.d/couchmix.list
+  fi
   sudo dpkg --add-architecture i386
   printf 'steam steam/license note \nsteam steam/question select I AGREE\n' | sudo debconf-set-selections
   sudo apt-get update
   sudo apt-get install --no-install-recommends -y "${PKGS_CONSOLE[@]}"
+  local tmp
+  tmp=$(mktemp -d)
+  "$CONSOLE/pi/godot.sh" "$HOME/.cache/couchmix" "$tmp/godot4"
+  sudo install -m755 "$tmp/godot4" /usr/local/bin/godot4
+  rm -rf "$tmp"
 }

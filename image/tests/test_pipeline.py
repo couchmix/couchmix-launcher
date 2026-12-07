@@ -36,8 +36,8 @@ class ImageTests(unittest.TestCase):
         self.assertTrue({"steam-installer", "shim-signed", "grub-efi-amd64-signed", "linux-image-amd64",
                          "mesa-vulkan-drivers:i386", "gamescope", "cog", "love"}.issubset(raw.splitlines()))
         self.assertNotIn("steam-devices", raw.splitlines())
-        board = (REPO / "image/boards/x86_64.conf").read_text()
-        self.assertRegex(board, r"(?m)^GODOT_SHA512=[a-f0-9]{128}$")
+        godot = (REPO / "console/pi/godot.sh").read_text()
+        self.assertRegex(godot, r"(?m)^sha512=[a-f0-9]{128}$")
 
     def test_invalid_board_fails_before_build(self):
         result = subprocess.run([REPO / "image/build.sh", "--board", "invalid"], capture_output=True)

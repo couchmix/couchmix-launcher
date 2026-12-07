@@ -15,7 +15,7 @@ cleanup() {
   rm -rf --one-file-system "$work"
 }
 trap cleanup EXIT
-basekey=$(cat "$repo/image/base.sh" "$repo/console/pi/steps/packages.sh" "$repo/launcher/packages.txt" | sha256sum | cut -c1-16)
+basekey=$(cat "$repo/image/base.sh" "$repo/console/pi/couchmix.list" "$repo/console/pi/steps/packages.sh" "$repo/launcher/packages.txt" | sha256sum | cut -c1-16)
 base="$cache/base-$basekey"
 if [[ ! -d $base ]]; then
   "$repo/image/base.sh" "$work/base"
@@ -23,15 +23,7 @@ if [[ ! -d $base ]]; then
 fi
 root="$work/root"
 cp -a --reflink=auto "$base" "$root"
-godot="Godot_v${GODOT_VERSION}_linux.x86_64"
-archive="$cache/$godot.zip"
-if [[ ! -f $archive ]] || ! echo "$GODOT_SHA512  $archive" | sha512sum --status -c; then
-  curl --fail --location --retry 3 -o "$work/godot.zip" "https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION/$godot.zip"
-  echo "$GODOT_SHA512  $work/godot.zip" | sha512sum -c
-  mv "$work/godot.zip" "$archive"
-fi
-unzip -p "$archive" "$godot" > "$root/usr/local/bin/godot4"
-chmod 755 "$root/usr/local/bin/godot4"
+"$repo/console/pi/godot.sh" "$cache" "$root/usr/local/bin/godot4"
 cc -O2 -o "$root/opt/couchmix-lsto" "$repo/console/bt/couchmix_lsto.c"
 # Keep home clean and ensure the installed isolated input service runs only its
 # root-owned copy. Never archive unrelated files from a developer's checkout.

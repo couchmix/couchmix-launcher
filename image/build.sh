@@ -45,7 +45,7 @@ else
       mapping+=("--$kind" 0:0:1 "--$kind" 1:1:10000 "--$kind" 65534:10001:2)
     done
   fi
-  "$engine" run --rm "${mapping[@]}" --platform linux/amd64 --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+  "$engine" run --rm "${mapping[@]}" --platform linux/amd64 --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
     -v "$repo:/repo:ro" -v "$out:/out" -v "$cache:/cache" couchmix-x86-builder \
     /repo/image/inside.sh /repo /out /cache "$name" "$rev"
 fi
