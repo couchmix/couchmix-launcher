@@ -8,7 +8,7 @@ import sys
 from .manifest import resolve
 
 
-def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None):
+def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None, upper=None, work=None):
     root, save = Path(root).resolve(strict=True), Path(save).resolve(strict=True)
     env = os.environ if environ is None else environ
     target = resolve(root)
@@ -18,8 +18,18 @@ def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None):
            "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--proc", "/proc",
            "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home", "--dir", "/run/game",
-           "--perms", "0700", "--tmpfs", "/run/user/game", "--ro-bind", str(root), "/app",
-           "--bind", str(save), "/save", "--chdir", "/app"]
+           "--perms", "0700", "--tmpfs", "/run/user/game"]
+    if upper is None:
+        cmd.extend(["--ro-bind", str(root), "/app"])
+    elif work is not None:
+        cmd.extend(["--overlay-src", str(root), "--overlay", str(upper), str(work), "/app"])
+    else:
+        cmd.extend(["--overlay-src", str(root), "--overlay-src", str(upper), "--ro-overlay", "/app"])
+    if work is None:
+        cmd.extend(["--bind", str(save), "/save"])
+    else:
+        cmd.extend(["--tmpfs", "/save"])
+    cmd.extend(["--chdir", "/app"])
     for name in ("/etc/fonts", "/etc/alternatives", "/etc/ld.so.cache", "/etc/localtime", "/etc/vulkan",
                  "/etc/ssl/certs", "/etc/passwd", "/etc/group", "/etc/os-release", "/etc/machine-id",
                  "/etc/pipewire", "/etc/pulse", "/etc/alsa", "/etc/drirc", "/sys/dev/char",
@@ -69,7 +79,10 @@ def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None):
         argv = ["love", str(path.parent if path.name == "main.lua" else path)]
     elif target.kind == "godot":
         flag, value = ("--path", path.parent) if path.name == "project.godot" else ("--main-pack", path)
-        argv = ["/usr/local/bin/godot4", flag, str(value), "--fullscreen"]
+        if work is not None:
+            argv = ["/usr/local/bin/godot4", "--headless", "--path", str(path.parent), "--import"]
+        else:
+            argv = ["/usr/local/bin/godot4", flag, str(value), "--fullscreen"]
     else:
         variables["COG_PLATFORM_WL_VIEW_FULLSCREEN"] = "1"
         cmd.extend(["--ro-bind", str(Path(__file__).with_name("web.py")), "/run/game/web.py"])
@@ -78,7 +91,7 @@ def command(root, save, *, environ=None, bwrap="bwrap", seccomp_fd=None):
         cmd.extend(["--setenv", key, value])
     if seccomp_fd is not None:
         cmd.extend(["--seccomp", str(seccomp_fd)])
-    return [*cmd, "--remount-ro", "/", "--", *argv, *target.args]
+    return [*cmd, "--remount-ro", "/", "--", *argv, *(target.args if work is None else ())]
 
 
 def filter_fd(web=False):

@@ -119,6 +119,7 @@ class Supervisor:
     def status(self):
         session = self.session
         return {"state": self.state, "game": self.game, "profile": self.store.active,
+                "preparing": bool(session and session.preparing),
                 "slots": self.slots, "later_slots": self.later_slots, "steam_session": bool(self.steam_session),
                 "pid": session.pid if session else None, "unit": session.unit if session else None,
                 "log_path": str(session.log_path) if session else self.last_log}
@@ -197,7 +198,8 @@ class Supervisor:
                 self.rescan.set()
             root = self.store.game(self.game)["install_dir"]
             save = self.store.save_dir(self.game)
-            self.session = await runtime.start(self.game, root, save, self.logs, self.args.scope, self.args.bwrap)
+            self.session = await runtime.start(self.game, root, save, self.logs, self.args.scope,
+                                               self.args.bwrap, self.store.cache_dir(self.game))
             from runner.saves import SaveWatch
             self.save_watch = await asyncio.to_thread(SaveWatch, str(save), 1 << 30)
         self.last_log = str(self.session.log_path)
@@ -212,6 +214,7 @@ class Supervisor:
             if file != self.session.log_path:
                 file.unlink(missing_ok=True)
                 file.with_suffix(".stats").unlink(missing_ok=True)
+                file.with_suffix(".ready").unlink(missing_ok=True)
 
     async def running(self):
         self.release_publication()
@@ -323,6 +326,11 @@ class Supervisor:
         if appid and appid in processes.values():
             self.app_seen = time.monotonic()
         if self.state == "launching":
+            if self.session.preparing:
+                # Large first-time imports run headlessly. Window readiness and
+                # its deadline start when the importer hands off to game mode.
+                self.started = time.monotonic()
+                return
             if appid:
                 ready = appid in processes.values()
             elif self.args.focus == "none":

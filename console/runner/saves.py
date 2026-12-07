@@ -18,6 +18,7 @@ fails (EIO, ENOSPC) raises, once the rest is synced.
 import errno
 import hashlib
 import os
+import shutil
 import stat
 import threading
 import time
@@ -340,6 +341,15 @@ def chmod_dirs_nofollow(root):
             os.close(root_fd)
         except OSError:
             pass
+
+
+def remove_tree(path):
+    """Remove a stopped game's data, including directories left inaccessible by it."""
+    try:
+        shutil.rmtree(path)
+    except PermissionError:
+        chmod_dirs_nofollow(path)
+        shutil.rmtree(path)
 
 
 def size(n):

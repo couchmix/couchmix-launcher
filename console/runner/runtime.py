@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import time
 
@@ -70,13 +71,18 @@ class Session:
     steam: bool
     audio_tag: str
     existing_windows: frozenset = frozenset()
+    import_marker: Path | None = None
+
+    @property
+    def preparing(self):
+        return self.import_marker is not None and not self.import_marker.exists()
 
     @property
     def pid(self):
         return self.process.pid
 
 
-async def start(gid, root, save, logs, scoped=True, bwrap="bwrap"):
+async def start(gid, root, save, logs, scoped=True, bwrap="bwrap", cache=None):
     is_steam = gid.startswith("steam:")
     stamp = str(time.time_ns())
     logs.mkdir(parents=True, exist_ok=True)
@@ -86,6 +92,7 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap"):
     env = os.environ.copy()
     tag = "couchmix.game." + stamp
     env.update(COUCHMIX_AUDIO_TAG=tag, PULSE_PROP=f"application.id={tag}", PIPEWIRE_PROPS=f'{{ application.id = "{tag}" }}')
+    import_marker = None
     if is_steam:
         window = "steam"
         command = [sys.executable, "-I", str(Path(__file__).with_name("steam_client.py")), "-gamepadui", "-tenfoot"]
@@ -97,6 +104,9 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap"):
         window = {"native": target.path.stem, "godot": "Godot", "love": "love", "web": "cog"}[target.kind]
         save.mkdir(parents=True, exist_ok=True)
         command = [sys.executable, "-I", str(Path(__file__).resolve()), str(root), str(save), bwrap]
+        if target.path.name == "project.godot":
+            import_marker = log.with_suffix(".ready")
+            command.extend([str(cache) if cache else "", str(import_marker)])
     if shutil.which("gamescope") and os.environ.get("COUCHMIX_NO_GAMESCOPE") != "1":
         width, height = await output_size()
         command = ["gamescope", "-W", str(width), "-H", str(height), "-w", "1920", "-h", "1080",
@@ -110,7 +120,7 @@ async def start(gid, root, save, logs, scoped=True, bwrap="bwrap"):
     with log.open("ab") as stream:
         proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=stream,
                                                    stderr=stream, env=env, start_new_session=True)
-    return Session(proc, unit, log, stats, window, is_steam, tag, before)
+    return Session(proc, unit, log, stats, window, is_steam, tag, before, import_marker)
 
 
 async def toplevels():
@@ -234,7 +244,28 @@ async def close_app(appid):
         raise ValueError("Steam is still closing the game.")
 
 
-if __name__ == "__main__":
-    web = jail.resolve(sys.argv[1]).kind == "web"
-    cmd = jail.command(sys.argv[1], sys.argv[2], bwrap=sys.argv[3], seccomp_fd=jail.filter_fd(web))
+def enter(argv):
+    root, save = Path(argv[0]).resolve(strict=True), Path(argv[1])
+    bwrap = argv[2]
+    target = jail.resolve(root)
+    fd = jail.filter_fd(target.kind == "web")
+    upper = None
+    if target.path.name == "project.godot":
+        from runner import godot
+        cache = Path(argv[3]) if len(argv) > 3 and argv[3] else save.with_name(f".{save.name}.godot-cache")
+        version = subprocess.check_output([godot.GODOT, "--version"], timeout=10).strip()
+
+        def run_import(upper, work):
+            cmd = jail.command(root, save, bwrap=bwrap, seccomp_fd=fd, upper=upper, work=work)
+            subprocess.run(cmd, check=True, pass_fds=(fd,))
+            os.lseek(fd, 0, os.SEEK_SET)
+
+        upper = godot.prepare(root, target.path.relative_to(root), cache, version, run_import)
+        if len(argv) > 4:
+            Path(argv[4]).touch()
+    cmd = jail.command(root, save, bwrap=bwrap, seccomp_fd=fd, upper=upper)
     os.execvp(cmd[0], cmd)
+
+
+if __name__ == "__main__":
+    enter(sys.argv[1:])

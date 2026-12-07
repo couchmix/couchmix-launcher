@@ -6,9 +6,10 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import sqlite3
 import time
+
+from runner.saves import remove_tree
 
 from .registry import SLUG, directory_record, parts, tree_size
 
@@ -20,6 +21,7 @@ class Store:
         self.dev = self.root / "dev"
         self.meta = self.root / "meta"
         self.saves = self.root / "saves"
+        self.caches = self.root / "caches"
         self.locks = self.meta / "dev-locks"
         for path in (self.dev, self.meta, self.saves, self.locks):
             path.mkdir(parents=True, exist_ok=True)
@@ -117,7 +119,9 @@ class Store:
                     self.db.execute("UPDATE current SET profile=?", (self.profiles()[0]["id"],))
             removed = path.exists()
             if removed:
-                shutil.rmtree(path)
+                remove_tree(path)
+            if (self.caches / pid).is_dir():
+                remove_tree(self.caches / pid)
             return {"active": self.active, "saves_removed": removed}
         raise ValueError("Unknown profile command.")
 
@@ -160,6 +164,9 @@ class Store:
 
     def save_dir(self, gid):
         return self.saves.joinpath(self.active, *parts(gid))
+
+    def cache_dir(self, gid):
+        return self.caches.joinpath(self.active, *parts(gid))
 
     def summary(self, row, detail=False):
         row = dict(row)
@@ -246,11 +253,12 @@ class Store:
                 path.rename(trash)
             with self.db:
                 self.db.execute("DELETE FROM games WHERE id=?", (gid,))
-            for old in (trash, *self.dev.glob("." + slug + ".stage-*")):
+            caches = (self.caches / row["id"] / source / slug for row in self.profiles())
+            for old in (trash, *self.dev.glob("." + slug + ".stage-*"), *caches):
                 if old.is_symlink():
                     old.unlink()
                 elif old.is_dir():
-                    shutil.rmtree(old)
+                    remove_tree(old)
         return {"id": gid}
 
     def storage(self):
@@ -258,4 +266,5 @@ class Store:
         size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games").fetchone()
         return {"free": fs.f_bavail * fs.f_frsize, "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
                 "reserve": 256 << 20, "games_bytes": size, "games": count,
-                "saves_bytes": tree_size(self.saves), "caches_bytes": tree_size(self.root / "steam-covers")}
+                "saves_bytes": tree_size(self.saves),
+                "caches_bytes": tree_size(self.caches) + tree_size(self.root / "steam-covers")}
