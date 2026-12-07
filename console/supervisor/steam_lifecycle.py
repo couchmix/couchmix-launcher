@@ -9,6 +9,7 @@ from runner import hardware, runtime, steam_client
 
 IDLE_SECONDS = 300
 HANDOFF_SECONDS = 300
+SIGN_OUT_SETTLE_SECONDS = 1
 STARTUP_SECONDS = 900
 RESERVE = 256 << 20
 
@@ -32,6 +33,7 @@ class SteamLifecycle:
         self.prompt_since = None
         self.queue = deque()
         self.operation_account = None
+        self.signed_out_since = None
         self.dispatched = False
         self.next_poll = self.next_idle_check = self.next_mute = 0
         self.ready = False
@@ -40,7 +42,7 @@ class SteamLifecycle:
 
     def status(self):
         return {"steam_session": self.session is not None, "steam_account": self.sup.steam_account,
-                "steam_library_scope": self.sup.store.steam_library_scope((self.sup.steam_account or {}).get("steamid64")),
+                "steam_library_scope": self.sup.store.steam_library_scope(self.sup.account_id()),
                 "steam_consent": self.marker.is_file(), "steam_bootstrap": self.phase,
                 "steam_download_progress": self.download_progress, "steam_progress": self.progress,
                 "steam_handoff": self.visible, "steam_pending": self.operation, "steam_prompt": self.prompt_since is not None,
@@ -102,6 +104,8 @@ class SteamLifecycle:
 
     async def hide(self):
         self.operation = self.visible = self.prompt_since = None
+        self.operation_account = None
+        self.signed_out_since = None
         self.queue.clear()
         self.dispatched = False
         self.idle_since = time.monotonic()
@@ -127,9 +131,12 @@ class SteamLifecycle:
                 continue
             if row["state"] not in ("not_installed", "paused"):
                 raise ValueError("Select an owned Steam game to install.")
-            sizes.append(row["download_total"] or row["size"] or 0)
+            # Steam has already allocated space for a paused download or update.
+            # Its client checks the remaining space when the player resumes it.
+            if row["state"] == "not_installed":
+                sizes.append(row["download_total"] or row["size"] or 0)
             queued.append(gid[6:])
-        if queued:
+        if sizes:
             # Steam's confirmation chooses the actual library and checks the final
             # depot size. Do not reject an external library merely because root is full.
             libraries = [p for p in steam.libraries(self.root) if p.is_dir()]
@@ -183,17 +190,25 @@ class SteamLifecycle:
                 account = steam.account(self.root, strict=True)
             except (ValueError, OSError):
                 return
-            linked = bool((account or {}).get("signed_in"))
-            if (op == "link" and linked) or (op == "sign_out" and not linked):
+            current = account["steamid64"] if account and account["signed_in"] else None
+            if op == "sign_out" and current is None and self.session.process.returncode is None:
+                self.sup.observe_account(account)
+                # The picker can briefly clear the selection between two users.
+                if self.signed_out_since is None:
+                    self.signed_out_since = now
+                if now - self.signed_out_since < SIGN_OUT_SETTLE_SECONDS:
+                    return
+            else:
+                self.signed_out_since = None
+            if (op == "link" and current) or (op == "sign_out" and current != self.operation_account):
                 self.sup.observe_account(account)
                 await self.hide()
-                if linked:
+                if current:
                     self.sup.broadcast("steam_linked", steam_account=account)
-                else:
-                    self.sup.store.clear_steam_owned()
-                    await self.shutdown()
+                # Steam may be switching accounts via its picker. Leave the
+                # client behind Couchmix until the normal idle shutdown so a
+                # sign-in or active download can continue in the same process.
                 self.sup.rescan.set()
-                self.sup.broadcast("library_changed")
                 return
         if self.session.process.returncode is not None:
             return
@@ -209,7 +224,7 @@ class SteamLifecycle:
                 return
             state = (manifest or {}).get("state")
             confirmed = (state in ("queued", "downloading", "updating", "installed") if op == "install"
-                         else state in (None, "uninstalling"))
+                         else state in (None, "uninstalling", "not_installed"))
             if confirmed:
                 self.queue.popleft()
                 self.dispatched = False
@@ -247,9 +262,8 @@ class SteamLifecycle:
                 # Valve may exit immediately after the player confirms sign-out.
                 if self.operation == "sign_out":
                     await self.poll_operation(now)
-                    if self.session is None:
-                        return
-                await self.hide()
+                if self.operation:
+                    await self.hide()
             if not self.ready or self.session.process.returncode:
                 self.phase = "failed"
                 self.error = "Steam stopped during startup. Check the connection and try again."

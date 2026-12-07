@@ -23,6 +23,8 @@ CACHE_42_77 = bytes.fromhex("495645714d7a4a4c2f20bdfb85b1")
 CACHE_42_77_99 = bytes.fromhex("495645714d7a4a4c2f207154333df194e4d9")
 CACHE_43_88 = bytes.fromhex("5149702a2a6ff4ced1b5")
 CACHE_42_EMPTY = bytes.fromhex("495689defb95")
+# Package 77 expired, package 88 active; flags precede each package ID.
+CACHE_42_EXPIRED_77_ACTIVE_88 = bytes.fromhex("495645777d72500335695b56330654455354")
 
 
 def u32(value):
@@ -123,7 +125,8 @@ class SteamLibrary(unittest.TestCase):
 
     def scan(self):
         user, records, history, scope = self.scanner.snapshot(
-            self.steam, steam.scan_inputs(self.steam), self.data / "steam-covers")
+            self.steam, steam.scan_inputs(self.steam), self.data / "steam-covers",
+            last_owned_account=self.store.last_owned_steam_account())
         account = user["steamid64"] if user and user["signed_in"] else None
         self.store.sync_steam(records, history, account=account, scope=scope)
         return user, records
@@ -228,6 +231,101 @@ class SteamLibrary(unittest.TestCase):
         self.assertEqual(set(self.scan()[1]), {"steam:510", "steam:511", "steam:517"})
         new = self.store.summary(self.store.game("steam:517"))
         self.assertEqual((new["state"], new["playtime_s"], new["last_played"]), ("not_installed", 0, None))
+
+    def test_fresh_signin_waits_for_account_files(self):
+        self.config.unlink()
+        self.manifest(4)
+        user, records = self.scan()
+        self.assertEqual(set(records), {"steam:510"})
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "pending")
+        self.config.write_text('"UserLocalConfigStore" {}')
+        self.scan()
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "installed_only")
+        self.config.with_name("licensecache").write_bytes(CACHE_42_77)
+        self.assertEqual(set(self.scan()[1]), {"steam:510", "steam:511"})
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "owned")
+
+    def test_fresh_licensed_account_shows_manifest_while_product_files_arrive(self):
+        self.config.unlink()
+        self.config.with_name("licensecache").write_bytes(CACHE_42_77)
+        self.manifest(1024, '"BytesDownloaded" "41" "BytesToDownload" "100"')
+        originals = {path: path.read_bytes() for path in (self.appinfo, self.pkg)}
+        for absent in ((self.appinfo,), (self.pkg,), (self.pkg, self.appinfo)):
+            with self.subTest(absent=[p.name for p in absent]):
+                for path in absent:
+                    path.unlink()
+                user, records = self.scan()
+                self.assertEqual(set(records), {"steam:510"})
+                self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "pending")
+                game = self.store.game("steam:510")
+                title = "Pilots" if self.appinfo in absent else "Two Pilots"
+                self.assertEqual((game["title"], game["state"], game["progress"]), (title, "downloading", .41))
+                for path in absent:
+                    path.write_bytes(originals[path])
+        self.assertEqual(set(self.scan()[1]), {"steam:510", "steam:511"})
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "owned")
+
+    def test_missing_product_files_preserve_committed_library_even_after_restart(self):
+        self.manifest(4)
+        user, _ = self.scan()
+        saved = self.store.games()
+        for path in (self.appinfo, self.pkg):
+            with self.subTest(absent=path.name):
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, "product cache"):
+                    self.scan()
+                self.scanner = steam.Scanner()
+                self.store = Store(self.data, self.root / "builtin", steam_root=self.steam)
+                self.addCleanup(self.store.db.close)
+                with self.assertRaisesRegex(ValueError, "product cache"):
+                    self.scan()
+                self.assertEqual(self.store.games(), saved)
+                self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "owned")
+                path.write_bytes(original)
+                self.scan()
+
+    def test_account_switch_with_missing_product_file_keeps_only_installed_games(self):
+        self.manifest(4)
+        self.scan()
+        self.assertEqual({r["id"] for r in self.store.games()}, {"steam:510", "steam:511"})
+        self.login.write_text('"users" {"76561197960265771" {"MostRecent" "1"}}')
+        other = self.steam / "userdata/43/config/licensecache"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(CACHE_43_88)
+        saved = self.pkg.read_bytes()
+        self.pkg.unlink()
+        user, records = self.scan()
+        self.assertEqual(set(records), {"steam:510"})
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "pending")
+        self.assertEqual(self.store.steam_history(), [])
+        self.pkg.write_bytes(saved)
+        self.assertEqual(set(self.scan()[1]), {"steam:510", "steam:514"})
+        self.assertEqual(self.store.steam_library_scope(user["steamid64"]), "owned")
+
+    def test_expired_grant_loses_installable_games_but_keeps_installed_game_and_history(self):
+        cache = self.config.with_name("licensecache")
+        cache.write_bytes(CACHE_42_77)
+        self.manifest(4)
+        self.scan()
+        self.assertEqual({row["id"] for row in self.store.games()}, {"steam:510", "steam:511"})
+        cache.write_bytes(CACHE_42_EXPIRED_77_ACTIVE_88)
+        self.scan()
+        self.assertEqual({r["id"]: r["state"] for r in self.store.games()},
+                         {"steam:510": "installed", "steam:514": "not_installed"})
+        self.assertEqual([row["id"] for row in self.store.steam_history()], ["steam:511"])
+        # A legacy list with flags for the same grants gives the same result.
+        cache.unlink()
+        self.config.write_text(self.config.read_text().replace('"77" {}', '"77" {"Flags" "8"} "88" {}'))
+        self.scan()
+        self.assertEqual({row["id"] for row in self.store.games()}, {"steam:510", "steam:514"})
+        self.config.write_text(self.config.read_text().replace('"Flags" "8"', '"Flags" "truncated"'))
+        with self.assertRaisesRegex(ValueError, "license flags"):
+            self.scan()
+        self.assertEqual({row["id"] for row in self.store.games()}, {"steam:510", "steam:514"})
+        cache.write_bytes(CACHE_42_77)
+        self.scan()
+        self.assertEqual({row["id"] for row in self.store.games()}, {"steam:510", "steam:511"})
 
     def test_modern_cache_precedes_legacy_even_when_empty(self):
         self.config.write_text('"UserLocalConfigStore" {"Licenses" {"88" {}}}')
@@ -464,6 +562,22 @@ class SteamLibrary(unittest.TestCase):
         self.scan()
         self.store.clear_steam_owned()
         self.assertEqual([r["id"] for r in self.store.games()], ["steam:510"])
+
+    def test_manifest_precedes_its_product_metadata(self):
+        self.appinfo.write_bytes(apps(0x07564429, {511: self.appfields[511]}))
+        for flags, state in ((1024, "downloading"), (4, "installed")):
+            manifest = self.manifest(flags, '"BytesDownloaded" "27" "BytesToDownload" "100"')
+            rec = self.scan()[1]["steam:510"]
+            self.assertEqual((rec.title, rec.state, rec.size, rec.progress), ("Pilots", state, 12345, .27))
+            self.assertEqual(Path(rec.install_dir), manifest.parent / "common/Pilots")
+            self.assertIsNone(rec.controller_support)
+        manifest.write_text(manifest.read_text().replace('"name" "Pilots"', '"name" "Proton Experimental"'))
+        self.assertNotIn("steam:510", self.scan()[1])
+        self.manifest(4)
+        self.appinfo.write_bytes(apps(0x07564429, self.appfields))
+        self.assertEqual(self.scan()[1]["steam:510"].title, "Two Pilots")
+        self.appinfo.write_bytes(apps(0x07564429, {510: {"name": "Pilots Tools", "type": "Tool"}}))
+        self.assertNotIn("steam:510", self.scan()[1])
 
     def test_local_cover_precedes_downloaded_cover_and_discovery_promotes(self):
         art = self.cache / "librarycache/510/library_600x900.jpg"

@@ -130,6 +130,22 @@ class Library(unittest.TestCase):
         login.write_text('"users" {' + rows + ' "4" {"MostRecent" "1"} }')
         self.assertEqual(steam.account(self.root)["steamid64"], "4")
 
+    def test_login_requires_one_selected_account_with_reusable_login(self):
+        login = self.root / "config/loginusers.vdf"
+        login.parent.mkdir()
+        for rows, expected in (
+            ('"1" {"AllowAutoLogin" "1" "Timestamp" "99"}', None),
+            ('"1" {"MostRecent" "1" "AllowAutoLogin" "0"}', None),
+            ('"1" {"AutoLogin" "0"} "2" {"AutoLogin" "1"}', "2"),
+            ('"1" {"MostRecent" "1" "AutoLogin" "0"} "2" {"AutoLogin" "1"}', "2"),
+            ('"1" {"MostRecent" "0" "AutoLogin" "1"}', None),
+            ('"1" {"MostRecent" "1"} "2" {"MostRecent" "1"}', None),
+        ):
+            with self.subTest(rows=rows):
+                login.write_text('"users" {' + rows + '}')
+                account = steam.account(self.root, strict=True)
+                self.assertEqual(account["steamid64"] if account["signed_in"] else None, expected)
+
     def test_steam_processes_match_complete_environment_entry(self):
         for name, value in (("1", b"xSteamAppId=12"), ("2", b"PATH=/usr/bin\0SteamAppId=12\0X=3"),
                             ("3", b"SteamAppId=123")):

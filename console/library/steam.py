@@ -93,17 +93,18 @@ def account(root, strict=False):
     if not rows:
         return None
 
-    def last_login(entry):
-        row = entry[1]
-        try:
-            timestamp = int(row.get("timestamp", 0))
-        except (TypeError, ValueError):
-            timestamp = 0
-        return row.get("mostrecent") == "1", timestamp
-
-    uid, row = max(rows, key=last_login)
+    # Some clients use AutoLogin in place of MostRecent. AllowAutoLogin is
+    # permission to reuse a login; on its own it cannot select an account.
+    # A remembered name or timestamp must never unlock that person's library.
+    selected = [
+        (uid, row) for uid, row in rows
+        if row.get("mostrecent", row.get("autologin")) == "1"
+        and row.get("autologin", "1") == "1" and row.get("allowautologin", "1") == "1"
+    ]
+    linked = len(selected) == 1
+    uid, row = selected[0] if linked else max(rows, key=lambda entry: number(entry[1].get("timestamp")))
     return {"steamid64": uid, "persona_name": row.get("personaname"), "account_name": row.get("accountname"),
-            "signed_in": row.get("mostrecent") == "1"}
+            "signed_in": linked}
 
 
 def libraries(root, strict=False):
@@ -233,7 +234,7 @@ def _tool(appid, name):
     return appid in TOOLS or re.match(r"^(proton(?:$|[ -])|steam linux runtime|steamworks common redistributables)", name, re.I)
 
 
-def _local_data(config):
+def _local_data(config, *, read_licenses):
     if not config:
         return {}, None
     try:
@@ -256,7 +257,18 @@ def _local_data(config):
     # Old clients explicitly list this account's licenses in its localconfig.
     # packageinfo by itself is global and can contain packages from other users.
     licenses = user.get("licenses")
-    return history, {number(key) for key in licenses} if isinstance(licenses, dict) else None
+    if not read_licenses or not isinstance(licenses, dict):
+        return history, None
+    active = set()
+    for key, row in licenses.items():
+        if isinstance(row, dict) and "flags" in row:
+            raw = row["flags"]
+            if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,10}", raw) or int(raw) > 0xffffffff:
+                raise ValueError("Invalid Steam license flags.")
+            if int(raw) & steam_binary.INACTIVE_LICENSE_FLAGS:
+                continue
+        active.add(number(key))
+    return history, active
 
 
 def _controller_support(declared, categories, deck_rating):
@@ -302,7 +314,7 @@ class Scanner:
         self.metadata = self.owned = self.history = None
         self.scope = "pending"
 
-    def snapshot(self, root, inputs, covers):
+    def snapshot(self, root, inputs, covers, *, last_owned_account=None):
         user = account(root, strict=True)
         manifests = {path: _manifest(path) for path, _, _ in inputs if path.suffix == ".acf"}
         account_id, config, license_cache = account_files(root, user)
@@ -310,8 +322,9 @@ class Scanner:
                     or item[0].name.startswith("appinfo") or item[0] in (config, license_cache)]
         signature = (config, products, frozenset(data["appid"] for data in manifests.values()))
         if self.signature != signature:
-            history, licenses = _local_data(config)
-            if any(path == license_cache for path, _, _ in products):
+            has_license_cache = any(path == license_cache for path, _, _ in products)
+            history, licenses = _local_data(config, read_licenses=not has_license_cache)
+            if has_license_cache:
                 # This file is authoritative, even for an empty license list.
                 # Let a failed read defer publication until Steam finishes writing.
                 licenses = steam_binary.licensed_packages(license_cache, account_id)
@@ -326,15 +339,17 @@ class Scanner:
                 if path.name.startswith("appinfo"):
                     metadata.update((appid, _metadata(common)) for appid, common in steam_binary.apps(path, wanted))
             scope = "pending"
-            if config and licenses is None:
-                scope = "installed_only"
-            elif config and any(p.name.startswith("appinfo") for p, _, _ in products) and package.is_file():
+            if licenses is None:
+                if any(path == config for path, _, _ in products):
+                    scope = "installed_only"
+            elif any(p.name.startswith("appinfo") for p, _, _ in products) and package.is_file():
                 scope = "owned"
-            elif licenses:
+            elif licenses and last_owned_account == user["steamid64"]:
+                # Preserve a committed same-account library while Steam replaces
+                # its product files. A fresh account can still show its manifests.
                 raise ValueError("Waiting for Steam product cache.")
         else:
             history, owned, metadata, scope = self.history, self.owned, self.metadata, self.scope
-        has_products = any(item[0].name.startswith("appinfo") for item in products)
         records = {}
         for appid, meta in metadata.items():
             if not meta or _tool(str(appid), meta["title"]):
@@ -352,8 +367,9 @@ class Scanner:
             appid = data["appid"]
             gid = "steam:" + appid
             meta = metadata.get(int(appid))
-            # Installed games from older clients may have no product cache yet.
-            if meta is None and (int(appid) in metadata or has_products):
+            # Steam can write a manifest before the app's product entry.
+            # An indexed non-game still takes precedence over the manifest.
+            if meta is None and int(appid) in metadata:
                 continue
             name = (meta or {}).get("title") or data.get("name", "")
             folder = data.get("installdir")

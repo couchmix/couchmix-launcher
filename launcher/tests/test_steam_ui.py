@@ -210,6 +210,35 @@ class Steam(NetBase):
         self.assertFalse(c.steam_history)
         self.assertNotIn("Most Played", dict(c.collections()))
 
+    def test_cover_updates_patch_visible_rows_and_open_page_without_requests(self):
+        c = self.c
+        self.library(dict(PAD), free=(dict(STORE),), history=(dict(HISTORY),))
+        c.open_game(PAD["id"])
+        before = list(self.sup.cmds())
+        covers = {row["id"]: f"/covers/{row['id'][6:]}.jpg" for row in (PAD, STORE, HISTORY, OTHER)}
+        c.on_sup({"event": "library_changed", "covers": covers})
+        for row in (c.games[0], c.steam_free[STORE["id"]], c.steam_history[HISTORY["id"]], c.page_rec):
+            self.assertEqual((row["cover"], row["cover_file"]), (covers[row["id"]],) * 2)
+        self.assertIsNone(c.library_record(OTHER["id"]))
+        self.assertEqual(self.sup.cmds(), before)
+
+    def test_cover_updates_survive_older_chunks_and_reset_on_disconnect(self):
+        c = self.c
+        self.library(dict(PAD))
+        c.refresh_library()
+        c.on_sup({"event": "library_chunk", "index": 0, "section": "games", "rows": [dict(PAD)]})
+        c.on_sup({"event": "library_changed", "covers": {PAD["id"]: "/covers/101.jpg"}})
+        requests = self.sup.cmds().count("library")
+        c.on_sup({"reply_to": "library", "ok": True, "chunk_count": 1, "steam_account": PERSONA})
+        self.assertEqual(c.games[0]["cover_file"], "/covers/101.jpg")
+        self.assertEqual(self.sup.cmds().count("library"), requests)
+        c.refresh_library()
+        c.on_sup({"event": "library_changed", "covers": {OTHER["id"]: "/covers/103.jpg"}})
+        c.on_sup_down()
+        c.on_sup_up()
+        self.library(dict(OTHER))
+        self.assertIsNone(c.games[0].get("cover_file"))
+
     def test_chunked_snapshots_publish_atomically_and_retry_after_a_switch(self):
         c = self.c
         c.refresh_library()
@@ -291,6 +320,50 @@ class Steam(NetBase):
         c.on_sup({"reply_to": "install", "ok": False, "reason": "steam_auth_required"})
         self.press("confirm")
         self.assertEqual((c.screen, c.section()), ("settings", "steam"))
+
+    def test_manage_steam_transfers_from_game_info_and_options(self):
+        c = self.c
+        gid = PAD["id"]
+        for state, installed, status, actions in (
+                ("queued", False, "Download queued", ["Uninstall"]),
+                ("downloading", False, "Downloading", ["Uninstall"]),
+                ("updating", True, "Updating", ["Uninstall"]),
+                ("paused", False, "Download paused", ["Resume download", "Uninstall"]),
+                ("paused", True, "Update paused", ["Resume update", "Uninstall"])):
+            with self.subTest(state=state, fully_installed=installed):
+                self.library(dict(PAD, state=state, fully_installed=installed, update_needed=True))
+                c.open_all()
+                self.press("confirm")
+                self.assertEqual(c.page_view()["actions"], actions)
+                self.assertEqual(c.page_status_view()["status"], status)
+                self.assertEqual(c.all_tiles()[0]["badge"], status)
+                if state == "paused":
+                    self.sup.sent.clear()
+                    self.press("confirm")
+                    self.assertEqual(self.sup.last("install"), {"cmd": "install", "id": gid})
+                    self.press("down")
+                self.press("confirm")
+                self.assertEqual(c.dialog_view()["title"], "Uninstall Rocket Room?")
+                self.assertIn("remove this game's local files", c.dialog_view()["body"])
+                self.sup.sent.clear()
+                self.press("confirm")
+                self.assertIsNone(self.sup.last("remove"))
+                self.press("confirm", "left", "confirm")
+                self.assertEqual(self.sup.last("remove"), {"cmd": "remove", "id": gid})
+                self.press("back", "start")
+                self.assertEqual(c.options_view()["items"], ["Game info", *actions])
+                if state == "paused":
+                    self.sup.sent.clear()
+                    self.press("down", "confirm")
+                    self.assertEqual(self.sup.last("install"), {"cmd": "install", "id": gid})
+                    self.press("start", "down")
+                self.sup.sent.clear()
+                self.press("down", "confirm", "left", "confirm")
+                self.assertEqual(self.sup.last("remove"), {"cmd": "remove", "id": gid})
+        self.library(dict(PAD, state="uninstalling"))
+        self.press("confirm")
+        self.assertFalse(c.page_actions())
+        self.assertEqual(c.option_items(("game", gid)), [("Game info", "info")])
 
     def test_settings_consent_link_refresh_and_valve_signout(self):
         c = self.c

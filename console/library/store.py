@@ -271,6 +271,10 @@ class Store:
         row = self.db.execute("SELECT scope FROM steam_snapshot WHERE slot=1 AND account=?", (account,)).fetchone()
         return row["scope"] if row else "pending"
 
+    def last_owned_steam_account(self):
+        row = self.db.execute("SELECT account FROM steam_snapshot WHERE slot=1 AND scope='owned'").fetchone()
+        return row["account"] if row else None
+
     def forget_other_steam_account(self, account):
         row = self.db.execute("SELECT account FROM steam_snapshot WHERE slot=1").fetchone()
         if row and row["account"] != account:
@@ -283,10 +287,13 @@ class Store:
             self.db.execute("DELETE FROM steam_snapshot")
             self.db.execute("DELETE FROM games WHERE source='steam' AND state IN ('not_installed','history_only')")
 
+    def _read_connection(self):
+        path = (self.meta / "library.sqlite3").resolve()
+        return closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True))
+
     def read_library(self, account):
         """Read every shelf from one committed revision on a worker connection."""
-        path = (self.meta / "library.sqlite3").resolve()
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        with self._read_connection() as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             reader = copy(self)
@@ -320,6 +327,21 @@ class Store:
             ORDER BY g.state IN ('installed','updating','downloading') DESC,
                      COALESCE(h.last_played,0) DESC, g.id
         """, (self.active,)))
+
+    def set_cached_steam_cover(self, gid, path):
+        # A download can finish after a profile or account switch. Only publish
+        # it to the current library, and prefer any art Steam has since supplied.
+        try:
+            row = self.game(gid)
+        except ValueError:
+            return None
+        if row["cover"]:
+            return row["cover"]
+        appid = gid.partition(":")[2]
+        path = steam.local_cover(self.steam_root, appid, self.root / "steam-covers") or str(path)
+        with self.db:
+            self.db.execute("UPDATE games SET cover=? WHERE id=?", (path, gid))
+        return path
 
     def game(self, gid):
         parts(gid)
@@ -474,7 +496,9 @@ class Store:
 
     def storage(self):
         fs = os.statvfs(self.root)
-        size, count = self.db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games WHERE state NOT IN ('not_installed','history_only')").fetchone()
+        with self._read_connection() as db:
+            size, count = db.execute("SELECT COALESCE(SUM(size),0), COUNT(*) FROM games "
+                                     "WHERE state NOT IN ('not_installed','history_only')").fetchone()
         saved, runtime_bytes = self._save_sizes(self.saves, library=True)
         return {"free": fs.f_bavail * fs.f_frsize, "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
                 "reserve": 256 << 20, "games_bytes": size, "games": count,

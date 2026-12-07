@@ -153,3 +153,104 @@ class LibraryProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(response["games"]), len(response["steam_history"])), (2, 2))
         self.assertNotIn("chunk_count", response)
         self.assertEqual(json.loads(await reader.readline())["reply_to"], "status")
+
+    async def test_art_backfill_batches_updates_and_preserves_legacy_notifications(self):
+        store = self.s.store
+        self.s.steam.marker.touch()
+        acf = self.s.args.steam_root / "steamapps/appmanifest_510.acf"
+        acf.parent.mkdir(parents=True, exist_ok=True)
+        acf.write_text('"AppState" {"appid" "510" "StateFlags" "4" "name" "Test Game" "installdir" "TestGame"}')
+        expected = {row["id"] for row in store.steam_free()} | {"steam:510"}
+        modern, modern_writer = await self.connect()
+        legacy, legacy_writer = await self.connect()
+        for reader, writer, chunks in ((modern, modern_writer, True), (legacy, legacy_writer, False)):
+            writer.write(library_protocol.encode({"cmd": "library", "chunks": chunks}))
+            async with asyncio.timeout(5):
+                while json.loads(await reader.readline()).get("reply_to") != "library":
+                    continue
+
+        def synthetic_cover(appid, folder):
+            folder.mkdir(exist_ok=True)
+            path = folder / f"{appid}.jpg"
+            path.write_bytes(b"synthetic cover")
+            return path
+
+        with (patch("supervisor.couchmix_supervisor.STEAM_SCAN_INTERVAL", .01),
+              patch("library.steam.cache_cover", synthetic_cover)):
+            scanner = asyncio.create_task(self.s.scan())
+            try:
+                async with asyncio.timeout(5):
+                    for reader in (modern, legacy):
+                        first = json.loads(await reader.readline())
+                        self.assertEqual(first["event"], "library_changed")
+                        self.assertNotIn("covers", first)
+                    updated = json.loads(await modern.readline())
+                    self.assertEqual(set(updated["covers"]), expected)
+                    old = json.loads(await legacy.readline())
+                    self.assertEqual(old["event"], "library_changed")
+                    self.assertNotIn("covers", old)
+            finally:
+                self.s.stop.set()
+                self.s.rescan.set()
+                await scanner
+        # A reconnect can recover every cover from the committed library.
+        snapshot = store.read_library(self.account)
+        all_art = {row["id"]: row["cover_file"] for row in snapshot["games"] + snapshot["steam_free"]}
+        self.assertEqual({gid: all_art[gid] for gid in expected}, updated["covers"])
+
+    async def test_completed_covers_respect_current_art_account_and_profile(self):
+        self.seed(2)
+        store = self.s.store
+        owned, history = "steam:330000", "steam:330001"
+        self.assertEqual(store.set_cached_steam_cover(owned, "/new/cover.jpg"), store.game(owned)["cover"])
+        with store.db:
+            store.db.execute("UPDATE games SET cover=NULL WHERE id=?", (owned,))
+        art = self.s.args.steam_root / "appcache/librarycache"
+        art.mkdir(parents=True)
+        official_owned = art / "330000_library_600x900.jpg"
+        official_owned.touch()
+        self.assertEqual(store.set_cached_steam_cover(owned, "/new/cover.jpg"), str(official_owned))
+        self.assertEqual(store.game(owned)["cover"], str(official_owned))
+        second = (await self.s.command("add_profile", {"name": "Second"}))["id"]
+        await self.s.command("set_profile", {"id": second})
+        self.assertIsNone(store.set_cached_steam_cover(history, "/new/history.jpg"))
+        self.login.write_text('"users" {}')
+        self.s.refresh_account()
+        self.assertIsNone(store.set_cached_steam_cover(owned, "/new/cover.jpg"))
+        # Curated discoveries are public across profiles. Keep Steam's own art
+        # if it landed while the CDN request was in flight.
+        free = store.steam_free()[0]["id"]
+        appid = free.partition(":")[2]
+        official = art / f"{appid}_library_600x900.jpg"
+        official.touch()
+        self.assertEqual(store.set_cached_steam_cover(free, "/new/store.jpg"), str(official))
+
+    async def test_storage_walk_leaves_same_socket_controls_responsive(self):
+        reader, writer = await self.connect()
+        writer.write(b'{"cmd":"library","chunks":true}\n')
+        async with asyncio.timeout(5):
+            while json.loads(await reader.readline()).get("reply_to") != "library":
+                continue
+        started, release = threading.Event(), threading.Event()
+        original = self.s.store._save_sizes
+
+        def delay_sizes(*args, **kwargs):
+            started.set()
+            if not release.wait(5):
+                raise ValueError("test timed out")
+            return original(*args, **kwargs)
+
+        with patch.object(self.s.store, "_save_sizes", delay_sizes):
+            try:
+                writer.write(b'{"cmd":"storage"}\n')
+                self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                writer.write(b'{"cmd":"home"}\n')
+                reply = json.loads(await asyncio.wait_for(reader.readline(), 2))
+                self.assertEqual(reply["reply_to"], "home")
+                self.assertTrue(reply["ok"])
+            finally:
+                release.set()
+            reply = json.loads(await asyncio.wait_for(reader.readline(), 2))
+            self.assertEqual(reply["reply_to"], "storage")
+            self.assertTrue(reply["ok"])
+            self.assertIsInstance(reply["caches_bytes"], int)

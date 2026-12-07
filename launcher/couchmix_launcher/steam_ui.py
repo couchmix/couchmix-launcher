@@ -40,6 +40,22 @@ def requires_mouse_keyboard(rec):
     return rec.get("controller_support") == "none"
 
 
+def transfer_label(state, rec):
+    if state == "paused" and rec.get("fully_installed"):
+        return "Update paused"
+    return TRANSFER_LABELS.get(state)
+
+
+def steam_management_actions(rec):
+    state = rec.get("state")
+    actions = []
+    if state == "paused":
+        actions.append(("Resume update" if rec.get("fully_installed") else "Resume download", "steam_install"))
+    if state in ("installed", "paused", "queued", *TRANSFERRING):
+        actions.append(("Uninstall", "remove"))
+    return actions
+
+
 class SteamScreens:
     def init_steam(self):
         self.steam_account = {}
@@ -99,8 +115,10 @@ class SteamScreens:
                      "steam_progress", "steam_download_progress", "steam_prompt", "steam_library_scope"):
             if name in msg:
                 setattr(self, name, msg[name])
-        if previous_pending != self.steam_pending and self.steam_pending == "install" and self.screen == "all":
-            self.say("Opening Steam’s install confirmation… Press Home to cancel.")
+        if (previous_pending != self.steam_pending and self.steam_pending in ("install", "remove")
+                and self.screen in ("home", "all")):
+            operation = "install" if self.steam_pending == "install" else "uninstall"
+            self.say(f"Opening Steam’s {operation} confirmation… Press Home to cancel.")
 
     def steam_send(self, cmd, **fields):
         if not self.sup.send(cmd=cmd, **fields):
@@ -212,13 +230,14 @@ class SteamScreens:
             return []
         actions = []
         if state == "installed":
-            actions = [("Update & Play" if rec.get("update_needed") else "Play", "play"), ("Uninstall", "remove")]
+            actions = [("Update & Play" if rec.get("update_needed") else "Play", "play")]
         elif state == "not_installed":
             actions = [("Install now", "steam_install")]
             if self.page in self.install_queue:
                 actions.append(("Remove from install queue", "steam_dequeue"))
             else:
                 actions.append(("Add to install queue", "steam_queue"))
+        actions.extend(steam_management_actions(rec))
         if self.install_queue:
             actions.append((self.queue_label(), "steam_install_queue"))
         return actions
@@ -236,14 +255,18 @@ class SteamScreens:
             self.ask_steam_install(ids)
 
     def ask_steam_install(self, ids):
-        warnings = [self.name_of(gid) for gid in ids if requires_mouse_keyboard(self.game_rec(gid) or {})]
+        warnings = []
+        for gid in ids:
+            rec = self.game_rec(gid) or {}
+            if rec.get("state") == "not_installed" and requires_mouse_keyboard(rec):
+                warnings.append(self.name_of(gid))
         if warnings:
             self.confirm = {"cmd": "steam_install", "id": ids[0], "ids": ids, "name": ", ".join(warnings)}
         else:
             self.submit_steam_install(ids)
 
     def submit_steam_install(self, ids):
-        ids = [gid for gid in ids if (self.game_rec(gid) or {}).get("state") == "not_installed"]
+        ids = [gid for gid in ids if (self.game_rec(gid) or {}).get("state") in ("not_installed", "paused")]
         if ids:
             self.steam_send("install", **({"id": ids[0]} if len(ids) == 1 else {"ids": ids}))
 

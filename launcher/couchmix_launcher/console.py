@@ -7,10 +7,11 @@ import pathlib
 import stat
 import tempfile
 import time
+from itertools import chain
 
 from .installation import InstallationScreens
-from .steam_ui import (SteamScreens, TRANSFERRING, TRANSFER_LABELS, controller_ready, progress,
-                      requires_mouse_keyboard, steam_id, store_qr)
+from .steam_ui import (SteamScreens, TRANSFERRING, controller_ready, progress, requires_mouse_keyboard,
+                      steam_id, steam_management_actions, store_qr, transfer_label)
 from . import covers
 from . import library_ui as lib
 from . import devmode
@@ -379,8 +380,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.library_inflight = self.library_dirty = False
         self.library_parts = None
         self.library_chunk_index = 0
+        self.library_cover_updates = {}
         self.games = []  # records, recently played first
         self.storage = None
+        self.storage_inflight = self.storage_dirty = False
         self.blocked = set()  # games refused for repeated failures
         # command -> [id, ...] in the order sent, for replies that don't name
         # the game: the supervisor answers one connection's commands in order.
@@ -1210,9 +1213,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key == self.paused_key():
             items.append(("Close game", "close"))
         items.append(("Game info", "info"))
-        rec = self.game_rec(gid) or {}
-        if key != self.paused_key() and (gid.startswith("dev:") or (steam_id(gid) and rec.get("state") == "installed")):
-            items.append(("Uninstall", "remove"))
+        if key != self.paused_key():
+            if steam_id(gid):
+                items.extend(steam_management_actions(self.game_rec(gid) or {}))
+            elif gid.startswith("dev:"):
+                items.append(("Uninstall", "remove"))
         return items
 
     def open_options(self, key, on):
@@ -1266,6 +1271,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.close_suspended("options")
             elif cmd == "info":
                 self.open_game(key[1])
+            elif cmd == "steam_install":
+                self.ask_steam_install([key[1]])
             elif cmd in lib.CONFIRM:
                 self.ask_confirm(cmd, key[1])
 
@@ -1347,9 +1354,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.refresh_details()
 
     def refresh_details(self):
-        self.sup.send(cmd="storage")
+        self.refresh_storage()
         if self.page and (self.page_rec or {}).get("state") not in ("store", "history_only"):
             self.send_game_cmd("game", self.page)
+
+    def refresh_storage(self):
+        if self.storage_inflight:
+            self.storage_dirty = True
+        else:
+            self.storage_inflight = self.sup.send(cmd="storage")
 
     def send_game_cmd(self, cmd, gid, **args):
         if not self.sup.send(cmd=cmd, id=gid, **args):
@@ -2550,6 +2563,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.pending.clear()
         self.library_inflight = self.library_dirty = False
         self.library_parts = None
+        self.library_cover_updates.clear()
+        self.storage_inflight = self.storage_dirty = False
         self.steam_handoff = self.steam_pending = None
         self.launch_failed()
 
@@ -2668,7 +2683,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.buffer_library_chunk(msg)
             return
         elif ev == "library_changed":
-            self.refresh_library()
+            if isinstance(msg.get("covers"), dict):
+                updates = {gid: path for gid, path in msg["covers"].items()
+                           if steam_id(gid) and isinstance(path, str) and os.path.isabs(path)}
+                self.apply_covers(updates)
+                if self.library_inflight:
+                    # A snapshot already in transit may predate these downloads.
+                    self.library_cover_updates.update(updates)
+                if self.screen == "settings" and self.section() == "storage":
+                    self.refresh_storage()
+            else:
+                self.refresh_library()
         elif ev == "profiles" or rt == "profiles":
             self.on_profiles(msg)
         elif rt in ("add_profile", "edit_profile", "set_profile", "delete_profile"):
@@ -2682,9 +2707,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif rt == "game":
             self.on_game(msg)
         elif rt == "storage":
+            self.storage_inflight = False
             if msg.get("ok"):
                 self.storage = msg
                 self.check_storage()
+            if self.storage_dirty:
+                self.storage_dirty = False
+                self.refresh_storage()
         elif rt in ("clear_save", "remove"):
             self.on_done(msg)
         elif rt in ("steam_bootstrap", "steam_link", "steam_link_cancel", "steam_sign_out", "steam_refresh", "install"):
@@ -2768,8 +2797,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.apply_library({**msg, **parts})
             else:
                 self.log("incomplete_library")
+            if self.library_cover_updates:
+                self.apply_covers(self.library_cover_updates)
+        self.library_cover_updates.clear()
         if retry or msg.get("reason") == "snapshot_changed":
             self.refresh_library()
+
+    def apply_covers(self, updates):
+        for rec in chain(self.games, self.steam_history.values(), self.steam_free.values(), (self.page_rec,)):
+            if rec and not rec.get("cover_file") and rec.get("id") in updates:
+                rec["cover"] = rec["cover_file"] = updates[rec["id"]]
 
     def apply_library(self, msg):
         first = not self.has_library
@@ -2855,8 +2892,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 queued = key[1] in self.install_queue
                 t.update(badge="Queued for install" if queued else "Not installed", brief="Queued" if queued else "",
                          icon="busy")
-            elif state in TRANSFER_LABELS:
-                words = TRANSFER_LABELS[state]
+            elif words := transfer_label(state, rec):
                 t.update(badge=words, brief=words, icon="busy", tone="sky")
                 if state in TRANSFERRING:
                     t["progress"] = progress(rec.get("progress"))
@@ -2999,7 +3035,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         rec = self.page_rec or {}
         state = string(rec.get("state"))
         detail, value = "", -2
-        status = TRANSFER_LABELS.get(state, "Ready to play.")
+        status = transfer_label(state, rec) or "Ready to play."
         if self.paused_key() == ("game", self.page):
             status = "Suspended."
         elif state in TRANSFERRING:
@@ -3021,7 +3057,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             detail = rec.get("description") or ""
         elif state == "not_installed":
             status = "Queued for install" if self.page in self.install_queue else "Not installed"
-        elif rec.get("update_needed"):
+        elif state == "installed" and rec.get("update_needed"):
             status = "Update needed"
         if steam_id(self.page) and self.steam_pending in ("install", "remove") and not self.steam_handoff:
             detail = "Opening Steam’s confirmation… Press Home to cancel."
@@ -3135,6 +3171,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
         if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
+            if self.confirm["cmd"] == "remove" and steam_id(self.confirm["id"]):
+                body = "Confirm in Steam to stop any download and remove this game's local files."
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),
                     "body": body, "yes": yes, "no": "Cancel"}
         return {}
@@ -3636,7 +3674,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.set_screen("settings")
         self.system.send(cmd="info")
         if self.has_library:
-            self.sup.send(cmd="storage")  # what's free is on Storage's row
+            self.refresh_storage()  # what's free is on Storage's row
         if section == "controllers":
             self.bt.send(cmd="list")
 
@@ -3651,7 +3689,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif what == "controllers":
             self.bt.send(cmd="list")
         elif what == "storage" and self.has_library:
-            self.sup.send(cmd="storage")
+            self.refresh_storage()
         elif what == "network":
             self.scan_now()
         elif what == "timezone":

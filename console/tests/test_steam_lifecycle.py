@@ -12,6 +12,7 @@ from library.registry import Record
 from runner import runtime
 from runner.steam_client import listening
 from supervisor.couchmix_supervisor import Supervisor, arg_parser
+from supervisor.steam_lifecycle import IDLE_SECONDS, SIGN_OUT_SETTLE_SECONDS
 from runner.runtime import mapped, shutdown_steam
 
 
@@ -59,9 +60,9 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         '"BytesDownloaded" "2" "BytesToDownload" "4"}')
         return path
 
-    async def poll(self):
+    async def poll(self, ahead=0):
         self.s.steam.next_poll = 0
-        await self.s.steam.poll(time.monotonic())
+        await self.s.steam.poll(time.monotonic() + ahead)
 
     async def warm(self):
         await self.s.command("steam_bootstrap", {"consent": True})
@@ -134,6 +135,7 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.s.rescan.is_set())
         self.s.broadcast.assert_any_call("steam_linked", steam_account=self.s.steam_account)
         self.s.focus.assert_awaited_with("couchmix-launcher")
+        self.games({71: "installed", 72: "not_installed"})
         await self.s.command("steam_sign_out", {})
         await self.poll()
         self.uri.assert_awaited_once_with("steam://settings/account")
@@ -144,10 +146,60 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.login(recent=0)
         before = self.account_path.read_bytes()
         await self.poll()
+        self.assertIsNone(self.s.account_id())
+        await self.poll(ahead=SIGN_OUT_SETTLE_SECONDS)
         self.assertEqual(self.account_path.read_bytes(), before)
         self.assertIsNone(self.s.status()["steam_handoff"])
-        self.shutdown.assert_awaited_once_with(self.session, True)
         self.assertEqual([row["id"] for row in self.s.store.games()], ["steam:71"])
+        self.shutdown.assert_not_awaited()
+        await self.poll(ahead=IDLE_SECONDS + 1)
+        self.shutdown.assert_awaited_once_with(self.session, True)
+
+    async def test_signout_with_stale_most_recent_and_auto_login_disabled(self):
+        self.login()
+        await self.warm()
+        self.games({71: "installed", 72: "not_installed"})
+        await self.s.command("steam_sign_out", {})
+        await self.poll()
+        self.account_path.write_text('"users" {"76561197960265741" {"MostRecent" "1" "AllowAutoLogin" "0"}}')
+        before = self.account_path.read_bytes()
+        self.session.process.returncode = 0
+        await self.poll()
+        self.assertIsNone(self.s.account_id())
+        self.assertIsNone(self.s.steam.operation)
+        self.assertIsNone(self.s.steam.session)
+        self.assertEqual([r["id"] for r in self.s.store.games()], ["steam:71"])
+        self.assertEqual(self.account_path.read_bytes(), before)
+
+    async def test_signout_switch_reclaims_focus_and_keeps_the_new_client(self):
+        self.login()
+        await self.warm()
+        self.games({71: "installed", 72: "not_installed"})
+        await self.s.command("steam_sign_out", {})
+        await self.poll()
+        self.login(recent=0)
+        await self.poll()
+        self.assertEqual(self.s.steam.visible, "sign_out")
+        self.login(steamid="76561197960265742")
+        await self.poll()
+        self.assertEqual(self.s.account_id(), "76561197960265742")
+        self.s.focus.assert_awaited_with("couchmix-launcher")
+        self.s.broadcast.assert_any_call("steam_linked", steam_account=self.s.steam_account)
+        self.assertIsNone(self.s.steam.operation)
+        self.shutdown.assert_not_awaited()
+        self.assertEqual([r["id"] for r in self.s.store.games()], ["steam:71"])
+
+    async def test_switch_without_a_signed_out_interval_completes_the_handoff(self):
+        self.login()
+        await self.warm()
+        await self.s.command("steam_sign_out", {})
+        await self.poll()
+        self.login(steamid="76561197960265742")
+        await self.poll()
+        self.assertIsNone(self.s.status()["steam_handoff"])
+        self.s.broadcast.assert_any_call("steam_linked", steam_account=self.s.steam_account)
+        self.s.focus.assert_awaited_with("couchmix-launcher")
+        self.shutdown.assert_not_awaited()
 
     async def test_live_updater_with_ipc_does_not_start_the_sign_in_handoff(self):
         await self.s.command("steam_bootstrap", {"consent": True})
@@ -212,6 +264,30 @@ class SteamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.manifest(71, 1024)
         await self.poll()
         self.uri.assert_awaited_once_with("steam://install/71")
+
+    async def test_resume_paused_update_then_uninstall_without_removing_manifest_file(self):
+        await self.warm()
+        self.login()
+        self.games({71: "paused"})
+        self.manifest(71, 4 | 512)
+        with patch("shutil.disk_usage", return_value=Mock(free=0)):
+            await self.s.command("install", {"id": "steam:71"})
+        await self.poll()
+        self.uri.assert_awaited_once_with("steam://install/71")
+        self.assertEqual(self.s.steam.visible, "install")
+        await self.poll()
+        self.uri.assert_awaited_once()
+        self.manifest(71, 4 | 1024)
+        await self.poll()
+        self.assertIsNone(self.s.steam.operation)
+        self.games({71: "updating"})
+        await self.s.command("remove", {"id": "steam:71"})
+        await self.poll()
+        self.uri.assert_awaited_with("steam://uninstall/71")
+        self.manifest(71, 1)  # Steam left the app's now-uninstalled manifest on disk.
+        await self.poll()
+        self.assertIsNone(self.s.steam.operation)
+        self.s.focus.assert_awaited_with("couchmix-launcher")
 
     async def test_launch_tracks_process_and_frame_with_prompt_only_outside_updates(self):
         await self.warm()

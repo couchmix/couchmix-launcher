@@ -24,6 +24,8 @@ from supervisor.steam_lifecycle import SteamLifecycle, refusal
 
 INPUT_COMMANDS = {"status", "pads_ready", "set_pads", "home", "resume", "pad_lost"}
 PROFILE_COMMANDS = {"profiles", "set_profile", "add_profile", "edit_profile", "delete_profile"}
+STEAM_SCAN_INTERVAL = 1
+COVER_NOTIFY_INTERVAL = 8
 
 
 def sd_notify(message):
@@ -86,6 +88,7 @@ class Supervisor:
         self.results.mkdir(parents=True, exist_ok=True)
         self.logs = self.results / "runs"
         self.clients = set()
+        self.chunk_peers = set()
         self.input_peers = set()
         self.lock = asyncio.Lock()
         self.stop = asyncio.Event()
@@ -144,7 +147,10 @@ class Supervisor:
     def broadcast(self, kind, **fields):
         message = {"event": kind, "t": time.monotonic(), **fields}
         for peer in self.clients:
-            write(peer, message)
+            if "covers" in fields and peer not in self.chunk_peers:
+                write(peer, {"event": kind, "t": message["t"]})
+            else:
+                write(peer, message)
         if kind in ("state", "terminated", "rejected"):
             logging.info("%s", json.dumps({k: v for k, v in message.items() if k != "steam_account"}))
 
@@ -509,6 +515,9 @@ class Supervisor:
         retry = {}
         art = None
         next_art = 0
+        cover_updates = {}
+        cover_generation = self.library_generation
+        notify_at = 0
         try:
             while not self.stop.is_set():
                 forced = self.rescan.is_set()
@@ -520,7 +529,8 @@ class Supervisor:
                     profile = self.store.active
                     if previous != (inputs, profile) or forced:
                         account, records, history, scope = await asyncio.to_thread(
-                            scanner.snapshot, self.args.steam_root, inputs, covers)
+                            scanner.snapshot, self.args.steam_root, inputs, covers,
+                            last_owned_account=self.store.last_owned_steam_account())
                         # Link, logout or a profile switch may have occurred during disk I/O.
                         if not self.rescan.is_set() and self.store.active == profile:
                             account_id = account["steamid64"] if account and account["signed_in"] else None
@@ -532,30 +542,41 @@ class Supervisor:
                                 self.broadcast("library_changed")
                 except (OSError, ValueError) as exc:
                     logging.debug("Retrying Steam library scan: %s", exc)
+                if cover_generation != self.library_generation:
+                    # The new profile/account gets a fresh library snapshot.
+                    cover_updates.clear()
+                    cover_generation = self.library_generation
                 if art and art.done():
                     try:
                         cover = art.result()
                     except OSError:
                         cover = None
                     if cover:
-                        with self.store.db:
-                            self.store.db.execute("UPDATE games SET cover=? WHERE id=?", (str(cover), gid))
-                        self.broadcast("library_changed")
+                        path = self.store.set_cached_steam_cover(gid, cover)
+                        if path:
+                            if not cover_updates:
+                                notify_at = time.monotonic() + COVER_NOTIFY_INTERVAL
+                            cover_updates[gid] = path
                     else:
                         retry[gid] = time.monotonic() + 3600
                     art = None
                 now = time.monotonic()
                 if self.steam_consent and not art and now >= next_art:
                     # At most one request in flight, off the manifest polling path.
-                    next_art = now + 1
+                    next_art = now + STEAM_SCAN_INTERVAL
                     candidates = chain(self.store.missing_steam_covers(),
                                        (r["id"] for r in self.store.steam_free() if not r["cover"]))
                     retry = {key: value for key, value in retry.items() if value > now}
                     gid = next((key for key in candidates if key not in retry), None)
                     if gid:
                         art = asyncio.create_task(asyncio.to_thread(steam.cache_cover, gid.split(":")[1], covers))
+                    else:
+                        notify_at = now  # flush the final batch as soon as the queue drains
+                if cover_updates and now >= notify_at:
+                    self.broadcast("library_changed", covers=cover_updates.copy())
+                    cover_updates.clear()
                 with suppress(TimeoutError):
-                    await asyncio.wait_for(self.rescan.wait(), 1)
+                    await asyncio.wait_for(self.rescan.wait(), STEAM_SCAN_INTERVAL)
         finally:
             if art:
                 art.cancel()
@@ -593,7 +614,7 @@ class Supervisor:
                 self.broadcast("library_changed")
             return result
         if cmd == "storage":
-            return self.store.storage()
+            return await asyncio.to_thread(self.store.storage)
         if cmd == "dev_register":
             slug = msg.get("slug")
             gid = self.store.register(slug, msg.get("title"), msg.get("pinned", False))
@@ -710,9 +731,20 @@ class Supervisor:
         except (ValueError, OverflowError, sqlite3.Error) as exc:
             write(writer, {"ok": False, "reply_to": "library", "detail": str(exc)})
 
+    async def send_storage(self, writer):
+        try:
+            result = {"ok": True, **await self.command("storage", {})}
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            result = {"ok": False, "error": str(exc), "detail": str(exc)}
+        try:
+            write(writer, {**result, "reply_to": "storage"})
+            await asyncio.wait_for(writer.drain(), 5)
+        except (OSError, TimeoutError):
+            writer.close()
+
     async def client(self, reader, writer, restricted=False):
         self.clients.add(writer)
-        snapshot_task = None
+        reads = {}
         try:
             while line := await reader.readline():
                 cmd = None
@@ -723,16 +755,23 @@ class Supervisor:
                     cmd = msg["cmd"]
                     if restricted and cmd not in INPUT_COMMANDS:
                         raise ValueError("Command unavailable on the controller socket.")
-                    if cmd == "library":
-                        # Legacy peers receive their one-line reply in request order.
-                        # Capable peers can issue Home and other commands on this
-                        # same socket while a large, back-pressured snapshot drains.
-                        if snapshot_task:
-                            await snapshot_task
-                        negotiated = msg.get("chunks") is True
-                        snapshot_task = asyncio.create_task(self.send_library(writer, negotiated))
-                        if not negotiated:
-                            await snapshot_task
+                    if cmd in ("library", "storage"):
+                        # Preserve legacy reply order. The launcher can send controls
+                        # on the same socket during a library read or filesystem walk.
+                        if cmd in reads:
+                            await reads[cmd]
+                        if cmd == "library":
+                            negotiated = msg.get("chunks") is True
+                            if negotiated:
+                                self.chunk_peers.add(writer)
+                            else:
+                                self.chunk_peers.discard(writer)
+                            read = self.send_library(writer, negotiated)
+                        else:
+                            read = self.send_storage(writer)
+                        reads[cmd] = asyncio.create_task(read)
+                        if writer not in self.chunk_peers:
+                            await reads[cmd]
                         continue
                     async with self.lock:
                         result = {"ok": True, **await self.command(cmd, msg, writer)}
@@ -743,9 +782,10 @@ class Supervisor:
         except (OSError, ValueError, TimeoutError):
             pass
         finally:
-            if snapshot_task:
-                snapshot_task.cancel()
-                await asyncio.gather(snapshot_task, return_exceptions=True)
+            for task in reads.values():
+                task.cancel()
+            await asyncio.gather(*reads.values(), return_exceptions=True)
+            self.chunk_peers.discard(writer)
             self.clients.discard(writer)
             self.input_peers.discard(writer)
             writer.close()

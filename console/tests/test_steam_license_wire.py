@@ -37,6 +37,20 @@ class LicenseWireTests(unittest.TestCase):
         self.path.write_bytes(bytes.fromhex("4956457175784a4c2f20bdfb85b1"))
         self.assertEqual(steam_binary.licensed_packages(self.path, 42), {77})
 
+    def test_flags_apply_to_each_grant_and_preserve_unrelated_bits(self):
+        def grant(package, flags):
+            # All fixture package IDs fit in one byte.
+            license = bytes([8, package, 56]) + bytes.fromhex(flags)
+            return bytes([18, len(license)]) + license
+
+        # 0x08 expired, 0x20 admin cancellation, 0x400 fraud lock, 0x40000 partner revocation.
+        message = (grant(1, "08") + grant(2, "20") + grant(3, "80 08") + grant(4, "80 80 10")
+                   + grant(5, "10") + grant(6, "80 04")  # cancelled renewal and expired region restriction
+                   + grant(7, "09") + grant(7, "01")     # one of two grants remains active
+                   + grant(8, "01") + grant(8, "09"))
+        self.path.write_bytes(bytes(b ^ mask for b, mask in zip(message, steam_binary._license_mask(42))) + b"TEST")
+        self.assertEqual(steam_binary.licensed_packages(self.path, 42), {5, 6, 7, 8})
+
     def test_invalid_wire_data(self):
         cases = {
             "bad tag": "2650b1ebfbb1",
@@ -48,6 +62,8 @@ class LicenseWireTests(unittest.TestCase):
             "package ID overflow": "345667c6c5ded82e9989fcc0",
             "failed license list": "2e52b1ebfbb1",
             "wrong package ID type": "345265469bf3e6d1",
+            "wrong flags type": "3454670b7f5e54455354",
+            "flags exceed uint32": "3458670b7dded8bec73454455354",
             "truncated unknown field": "2e5175399bf3e6d1",
             "footer only": "00000000",
         }

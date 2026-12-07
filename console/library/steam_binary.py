@@ -8,6 +8,9 @@ MAX_RECORD = 32 << 20
 MAX_STRINGS = 500_000
 MAX_APPS = 1_000_000
 MAX_FILE = 2 << 30
+# ELicenseFlags. Cancelling a renewal can leave the paid period active.
+# Expired, CancelledByAdmin, CancelledByFriendlyFraudLock, CancelledByPartner.
+INACTIVE_LICENSE_FLAGS = 0x08 | 0x20 | 0x400 | 0x40000
 
 
 def _license_mask(accountid):
@@ -80,18 +83,22 @@ class _LicenseWire:
 
     def package(self, end):
         # package_id is optional in the wire schema and defaults to package 0.
-        package = 0
+        package = flags = 0
         while self.pos < end:
             field, wire = self.tag(end)
-            if field == 1:
-                if wire != 0:
-                    raise ValueError("Invalid Steam package ID field.")
-                package = self.varint(end)
-                if package > 0xffffffff:
-                    raise ValueError("Oversized Steam package ID.")
-            else:
+            if field not in (1, 7):
                 self.skip(wire, end)
-        return package
+                continue
+            if wire != 0:
+                raise ValueError("Invalid Steam license integer field.")
+            value = self.varint(end)
+            if value > 0xffffffff:
+                raise ValueError("Oversized Steam license integer.")
+            if field == 1:
+                package = value
+            else:
+                flags = value
+        return 0 if flags & INACTIVE_LICENSE_FLAGS else package
 
 
 def licensed_packages(path, accountid):
