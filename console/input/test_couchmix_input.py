@@ -570,7 +570,7 @@ class FakeSupervisor:
             self.slots = self.later
             self.later = None
         self.state = state
-        self.send({"event": "state", "state": state, "cart": "x.cmx", "game": None})
+        self.send({"event": "state", "state": state, "game": "dev:example"})
 
     def send(self, msg):
         try:

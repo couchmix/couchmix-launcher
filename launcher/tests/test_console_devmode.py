@@ -348,7 +348,7 @@ class Screen(DevBase):
 
     def test_nothing_drawn_over_a_game(self):
         c = self.to_screen(on=True)
-        c.on_sup({"event": "state", "state": "running", "cart": "probe.cmx"})
+        c.on_sup({"event": "state", "state": "running", "game": "dev:probe"})
         self.assertEqual(self.view(), {})
 
 
@@ -458,11 +458,11 @@ class PairingPrompt(DevBase):
 
     def test_not_over_a_game_but_once_it_suspends(self):
         c = self.connect()
-        c.on_sup({"event": "state", "state": "running", "cart": "probe.cmx"})
+        c.on_sup({"event": "state", "state": "running", "game": "dev:probe"})
         self.asking()
         self.assertEqual(self.dialog(), {}, "the game has the screen")
         self.settle()
-        c.on_sup({"event": "state", "state": "paused", "cart": "probe.cmx"})
+        c.on_sup({"event": "state", "state": "paused", "game": "dev:probe"})
         self.assertEqual(self.dialog()["kind"], "devpair")
         self.press("left", "confirm")
         self.assertEqual(self.sent("devmode_pair"), [], "its first moment starts when it's seen")

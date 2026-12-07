@@ -114,6 +114,8 @@ class InstallationScreens:
             self.install_error("Lost contact with the system service. Try again.")
 
     def account_name(self):
+        if self.steam_account.get("signed_in") is False:
+            return None
         return self.steam_account.get("persona_name") or self.steam_account.get("account_name")
 
     def setupsteam_view(self):

@@ -60,35 +60,5 @@ class Facts(unittest.TestCase):
         self.assertIsNone(lib.to_epoch("yesterday"))
 
 
-def store_record(**kw):
-    """A record shaped like the supervisor's library (library/store.py
-    new_record, then what a download or a run adds)."""
-    rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.cmx",
-           "normalized_url": "https://x.example/blocks.cmx", "state": "not_installed",
-           "added": NOW - 60, "name": "blocks", "name_source": "url", "version": None, "players": None,
-           "notes": [], "creator": None,
-           "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
-           "installed_at": None, "validation": None, "error": None, "unplayable": None,
-           "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
-           "has_save": False, "download": None}
-    rec.update(kw)
-    return rec
-
-
-def installed(**kw):
-    meta = {"name": "Blocks", "version": "2.0", "players": 2, "notes": []}
-    fields = dict(state="installed", size=5_000_000, installed_at=NOW - 30,
-                  final_url="https://cdn.x.example/blocks.cmx", validation={"ok": True, "meta": meta},
-                  **{k: v for k, v in meta.items() if k != "notes"})
-    return store_record(**{**fields, **kw})
-
-
-def addon(state="installed", **kw):
-    """An add-on's full record, attached to Blocks (b1)."""
-    return {"id": "w1", "name": "Winter Levels", "state": state, "kind": "addon", "parent": "b1",
-            "parent_name": "Blocks", "version": "1.0.0", "size": 48_211_968, "url": "https://x.example/w.cmx.json",
-            **kw}
-
-
 if __name__ == "__main__":
     unittest.main()

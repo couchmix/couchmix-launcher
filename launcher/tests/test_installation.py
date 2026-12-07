@@ -82,6 +82,12 @@ class SteamSetup(NetBase):
         self.press("confirm")
         self.assertEqual(c.screen, "profile")
 
+    def test_signed_out_profile_does_not_display_last_persona_as_signed_in(self):
+        c = self.connect()
+        c.on_sup({"reply_to": "library", "ok": True, "games": [],
+                  "steam_account": {"signed_in": False, "persona_name": "Previous player"}})
+        self.assertIsNone(c.account_name())
+
     def test_offline_bootstrap_dialog_opens_network_settings(self):
         c = self.connect()
         c.choose(("game", "steam:client"))
