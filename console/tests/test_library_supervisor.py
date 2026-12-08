@@ -1755,11 +1755,13 @@ class SaveSync(Base):
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("saved", m, 20), self.sup.output())
         [ev] = self.wait_kind("save_synced", game=gid)
-        self.assertEqual((ev["files"], ev["dirs"]), (1, 2), ev)
+        # Every directory entry from this save up to the store root must survive a power cut.
+        parents = [save_dir]
+        while parents[-1] != self.root:
+            parents.append(os.path.dirname(parents[-1]))
+        self.assertEqual((ev["files"], ev["dirs"]), (1, len(parents)), ev)
         paths = [e["path"] for e in self.synced()]
-        # The file, then its directory (the rename), then the profile's (the
-        # save directory's own name, made at the launch).
-        want = [os.path.join(save_dir, "save.bin"), save_dir, os.path.dirname(save_dir)]
+        want = [os.path.join(save_dir, "save.bin"), *parents]
         self.assertEqual([p for p in paths if p in want], want, paths)
         self.c.call("quit")
         self.assertEqual(self.ended(m)["reason"], "quit")

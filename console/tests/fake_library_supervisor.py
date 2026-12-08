@@ -203,9 +203,9 @@ class Fake:
         self.run_download(gid, cancel, True)
 
     def run_download(self, gid, cancel, updating):
-        self.workers = [worker for worker in self.workers if worker.is_alive()]
+        self.workers = [(worker, stop) for worker, stop in self.workers if worker.is_alive()]
         worker = threading.Thread(target=self.download, args=(gid, cancel, updating), daemon=True)
-        self.workers.append(worker)
+        self.workers.append((worker, cancel))
         worker.start()
 
     def download(self, gid, cancel, updating=False):
@@ -654,10 +654,9 @@ class Fake:
         self.done.set()
         if self.server_thread:
             self.server_thread.join()
-        with self.lock:
-            for cancel in list(self.cancels.values()):
-                cancel.set()
-        for worker in self.workers:
+        for worker, cancel in self.workers:
+            cancel.set()
+        for worker, _ in self.workers:
             worker.join()
         self.ticker_thread.join()
 
