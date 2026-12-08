@@ -53,14 +53,14 @@ def _install(asset, dest, *, executable=False):
     tmp = Path(name)
     try:
         say(f"Downloading {asset} …")
-        with os.fdopen(fd, "wb") as output, _release_stream(
-                f"https://github.com/{REPO}/releases/download/{RELEASE}/{asset}") as response:
+        with os.fdopen(fd, "wb") as output:
             digest = hashlib.sha256()
-            for chunk in iter(lambda: response.read(1 << 20), b""):
-                if output.tell() + len(chunk) > 64 << 20:
-                    raise Fail(f"flash tool asset {asset} exceeds its download size limit")
-                digest.update(chunk)
-                output.write(chunk)
+            with _release_stream(f"https://github.com/{REPO}/releases/download/{RELEASE}/{asset}") as response:
+                for chunk in iter(lambda: response.read(1 << 20), b""):
+                    if output.tell() + len(chunk) > 64 << 20:
+                        raise Fail(f"flash tool asset {asset} exceeds its download size limit")
+                    digest.update(chunk)
+                    output.write(chunk)
             if digest.hexdigest() != expected:
                 raise Fail(f"SHA-256 mismatch for flash tool asset {asset}")
             output.flush()
@@ -139,8 +139,13 @@ def _install_windows_driver(command):
               "$p=Start-Process -Verb RunAs -Wait -PassThru -FilePath $env:COUCHMIX_DRIVER_COMMAND "
               "-ArgumentList $env:COUCHMIX_DRIVER_ARGS -WorkingDirectory $env:SystemRoot; exit $p.ExitCode")
     result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script], env=env)
-    if result.returncode:
+    # pnputil may have staged the package while requesting a restart (3010)
+    # or found no better driver (259). The caller must still observe WinUSB
+    # bound at this same USB location before allowing the flash to proceed.
+    pnputil = system32 / "pnputil.exe"
+    if result.returncode and not (command[0] == str(pnputil) and result.returncode in (3010, 259)):
         raise Fail(f"Windows could not install WinUSB (installer exit {result.returncode})")
+    return result.returncode
 
 
 def ensure_windows_driver(board):
@@ -157,7 +162,7 @@ def ensure_windows_driver(board):
     if recovery_devices() != devices:
         raise Fail("USB recovery device changed before driver installation")
     say(f"Windows needs its WinUSB driver for {board}. Approve the driver installation prompt.")
-    _install_windows_driver(command)
+    code = _install_windows_driver(command)
     for _ in range(20):
         found = recovery_devices()
         if found and (len(found) != 1 or (found[0].board, found[0].location) != (board, device.location)):
@@ -165,4 +170,6 @@ def ensure_windows_driver(board):
         if found and not found[0].needs_driver:
             return
         time.sleep(0.5)
+    if code == 3010:
+        raise Fail("Windows requested a restart before binding WinUSB. Restart, reconnect in recovery mode and retry.")
     raise Fail("Windows has not bound WinUSB yet. Reconnect the board in recovery mode and retry.")

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 from urllib.parse import quote
 
@@ -13,6 +14,9 @@ from .artifacts import _release_stream, cache_root
 
 CHUNK = 1 << 20
 BOARDS = ("pi5", "rock5c")
+RELEASES_PER_PAGE = 100
+MAX_RELEASE_PAGES = 10
+PROGRESS_BYTES = 64 * CHUNK
 
 
 def cache_dir():
@@ -46,10 +50,13 @@ def repository():
 
 def latest_release(repo, board):
     pattern = re.compile(rf"couchmix-launcher-{re.escape(board)}-[a-zA-Z0-9._-]+\.img\.xz")
-    page = 1
-    while True:
-        with _release_stream(f"https://api.github.com/repos/{repo}/releases?per_page=30&page={page}") as stream:
-            releases = json.load(stream)
+    for page in range(1, MAX_RELEASE_PAGES + 1):
+        url = f"https://api.github.com/repos/{repo}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
+        with _release_stream(url) as stream:
+            data = stream.read()
+        # curl reports transport/HTTP failures on leaving the stream context.
+        # Parse only after a successful transfer so callers get its diagnostic.
+        releases = json.loads(data)
         if not isinstance(releases, list):
             raise Fail("invalid image release list from GitHub")
         for release in releases:
@@ -63,9 +70,9 @@ def latest_release(repo, board):
                 raise Fail(f"ambiguous or incomplete {board} image release; supply --image PATH")
             name = names[0]
             return release["tag_name"], name, assets[name].get("digest")
-        if len(releases) < 30:
+        if len(releases) < RELEASES_PER_PAGE:
             raise Fail(f"no {board} image release has been published; supply --image PATH")
-        page += 1
+    raise Fail(f"no {board} image among the latest {RELEASES_PER_PAGE * MAX_RELEASE_PAGES} releases; supply --image PATH")
 
 
 def resolve(path, board):
@@ -78,7 +85,10 @@ def resolve(path, board):
     tag, name, digest = latest_release(repo, board)
     base = f"https://github.com/{repo}/releases/download/{quote(tag, safe='')}/{name}"
     with _release_stream(base + ".sha256") as stream:
-        expected = checksum(stream.read(4096), name)
+        data = stream.read(4097)
+    if len(data) > 4096:
+        raise Fail(f"release checksum for {name} is too large")
+    expected = checksum(data, name)
     if digest is not None and digest != "sha256:" + expected:
         raise Fail(f"release and sidecar SHA-256 disagree for {name}")
     folder = cache_dir() / expected
@@ -90,10 +100,15 @@ def resolve(path, board):
     with tempfile.TemporaryDirectory(dir=folder) as work:
         staged = Path(work) / name
         sha = hashlib.sha256()
+        received = shown = 0
         with _release_stream(base) as source, staged.open("xb") as dest:
             for chunk in iter(lambda: source.read(CHUNK), b""):
                 sha.update(chunk)
                 dest.write(chunk)
+                received += len(chunk)
+                if received - shown >= PROGRESS_BYTES:
+                    say(f"Downloaded {received // CHUNK} MiB of {name}", stream=sys.stderr)
+                    shown = received
         if sha.hexdigest() != expected:
             raise Fail(f"SHA-256 mismatch for {name}")
         os.replace(staged, image)

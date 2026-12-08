@@ -124,17 +124,16 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: couchmix-image-*
           path: images
-      - name: Publish images and checksums
+      - name: Verify artifact checksums and publish the complete draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          shopt -s nullglob
-          files=(images/*/*.img.xz images/*/*.img.xz.sha256)
-          tag="images-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --prerelease --latest=false --title "Couchmix board images ($GITHUB_RUN_ID)" \
-            --notes "Board images verified by the rootfs and first-boot checks."
+          BOARD: ${{ inputs.board }}
+        run: python3 image/publish.py images --board "$BOARD"
