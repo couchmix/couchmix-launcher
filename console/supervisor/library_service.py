@@ -25,7 +25,7 @@ class LibraryService:
         self.store.downloads.on_change = self.changed
         self.store.db.execute("""CREATE TABLE IF NOT EXISTS launch_failures (
             game TEXT PRIMARY KEY, count INTEGER NOT NULL, pending INTEGER NOT NULL)""")
-        self.installing = set()
+        self.installing = {}
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="library")
         self.slots = threading.BoundedSemaphore(16)
 
@@ -77,7 +77,13 @@ class LibraryService:
                     self.changed()
                 return {"ok": True, **result}
             if cmd == "library":
-                return {"ok": True, "games": self.store.games(), "failures": dict(self.sup.failures),
+                games = {g["id"]: g for g in self.store.games()}
+                for key, status in self.installing.items():
+                    repo = key.removeprefix("github:")
+                    row = games.setdefault(key, {"id": key, "name": repo, "repo": repo,
+                                                "source": "github", "state": "downloading"})
+                    row["download"] = status
+                return {"ok": True, "games": list(games.values()), "failures": dict(self.sup.failures),
                         "profile": self.store.active}
             if cmd == "dev_register":
                 key = self.store.register(msg.get("slug"), msg.get("title"), msg.get("pinned", False))
@@ -115,9 +121,10 @@ class LibraryService:
                     "id": msg.get("id"), "query": msg.get("query")}
         install = cmd in ("download", "update")
         if install:
-            self.installing.add(msg["id"])
-            self.sup.broadcast({"event": "download", "id": msg["id"], "state": "downloading",
-                                "updating": cmd == "update"})
+            status = {"event": "download", "id": msg["id"], "state": "downloading",
+                      "updating": cmd == "update"}
+            self.installing[msg["id"]] = status
+            self.sup.broadcast(status)
         self.pool.submit(self.worker, cmd, msg, conn)
         if install:
             return {"ok": True, "id": msg["id"]}
@@ -143,9 +150,10 @@ class LibraryService:
                     # Installed games stay playable offline.
                     try:
                         rec = self.store.summary(self.store.game(gid), detail=True)
+                        rec.pop("update_needed", None)
                     except ValueError:
                         raise exc
-                if rec.get("update_needed") is not None:
+                if rec.get("repo") and rec.get("state") == "installed" and rec.get("update_needed") is not None:
                     rec["update"] = {"state": "available" if rec["update_needed"] else "up_to_date",
                                      "version": rec.get("latest_tag")}
                 payload = {"game": rec}
@@ -160,7 +168,7 @@ class LibraryService:
             self.slots.release()
         with self.sup.lock:
             if install:
-                self.installing.discard(gid)
+                self.installing.pop(gid, None)
                 if result["ok"]:
                     self.sup.failures.pop(gid, None)
                     self.sup.save_failures(gid)
@@ -169,6 +177,8 @@ class LibraryService:
                                     "error": None if result["ok"] else {"detail": result["detail"]}})
                 self.changed()
             else:
+                if cmd == "game" and result["ok"] and gid in self.installing:
+                    result["game"]["download"] = self.installing[gid]
                 if cmd == "check_update" and result["ok"]:
                     self.sup.broadcast({"event": "update_check", "id": gid, "update": result["game"].get("update")})
                 self.sup.reply(conn, {"reply_to": cmd, "id": gid, "query": msg.get("query"), **result})
