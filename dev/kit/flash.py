@@ -132,7 +132,7 @@ def native(tool, args, device, work, *, capture=True, timeout=120):
             raise Fail("USB permission denied. Grant the current user USB access with a udev rule or install sudo")
         command = ["sudo", "--", *command]
     try:
-        result = subprocess.run(command, cwd=work, stdout=subprocess.PIPE if capture else None,
+        result = subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture else None,
                                 stderr=subprocess.STDOUT if capture else None, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Fail(f"{tool.name} timed out; check the board power and USB data cable") from None
@@ -158,14 +158,21 @@ def rock_storage(tools, recovery, work):
     current = rock_device(exe, recovery, work, "Maskrom")
     native(exe, ["db", tools.payload], current, work)
     deadline = time.monotonic() + 30
-    while True:
-        try:
-            current = rock_device(exe, recovery, work, "Loader")
-            break
-        except Fail:
-            if time.monotonic() >= deadline:
-                raise Fail("the ROCK 5C loader did not appear on its original USB port; check power and retry")
-            time.sleep(0.4)
+    while time.monotonic() < deadline:
+        devices = flash_host.recovery_devices()
+        if devices:
+            if len(devices) != 1 or (devices[0].board, devices[0].location) != (recovery.board, recovery.location):
+                raise Fail("USB target changed while the ROCK 5C loader was starting")
+            if devices[0].needs_driver:
+                flash_tools.ensure_windows_driver(recovery.board)
+            try:
+                current = rock_device(exe, recovery, work, "Loader")
+                break
+            except Fail:
+                pass  # The first stage may still be visible during re-enumeration.
+        time.sleep(0.4)
+    else:
+        raise Fail("the ROCK 5C loader did not appear on its original USB port; check power and retry")
     try:
         native(exe, ["cs", "1"], current, work)
         info = native(exe, ["rfi"], current, work)

@@ -94,6 +94,11 @@ def disks():
         if (!$admin -and !$usb -and $hw.PNPDeviceID -notlike 'SD\*') { return }
         $vols = @($parts | ForEach-Object { $_.AccessPaths } |
                   Where-Object { $_ -and $_.StartsWith('\\?\Volume{') } | Sort-Object -Unique)
+        foreach ($p in $parts) {
+            if ($p.DriveLetter -and !@($p.AccessPaths | Where-Object {
+                $_ -and $_.StartsWith('\\?\Volume{')
+            }).Count) { throw 'Cannot identify a mounted volume to lock' }
+        }
         $arrival = prop $hw.PNPDeviceID DEVPKEY_Device_LastArrivalDate
         [pscustomobject]@{number=$number; size=$size; model=$hw.Model; instance=$hw.PNPDeviceID; sector=$sector;
             serial=$hw.SerialNumber; arrival=[string]$arrival.Ticks; usb=$usb; location=$loc; volumes=$vols}

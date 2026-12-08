@@ -119,6 +119,37 @@ class HostTests(unittest.TestCase):
         self.assertEqual(recovery, [host.Recovery("rock5c", "777", True)])
         self.assertEqual(disks["disk4"], ("888", host.GADGET, 45))
 
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows raw handle APIs")
+    def test_windows_aligned_write_to_temporary_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp) / "fake disk.bin"
+            scratch.touch()
+            disk = dataclasses.replace(self.drive, path=str(scratch))
+            with mock.patch.object(windows, "_same_disk", return_value=disk), \
+                    mock.patch.object(windows, "_control") as ioctl, windows.target(disk) as drive:
+                host._transfer(io.BytesIO(b"x" * 65536), drive, 65536)
+            self.assertEqual(scratch.read_bytes(), b"x" * 65536)
+            self.assertEqual(ioctl.call_args.args[1], 0x002d4808)
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows process handles")
+    def test_windows_anonymous_pipe_transports_image_and_reports_failure(self):
+        # CI's elevated account exercises runas without a UAC prompt. Never
+        # request administrator access just to run this test on a developer PC.
+        import ctypes
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            self.skipTest("requires already elevated Windows runner")
+        script = ("import sys; sys.path.insert(0,sys.argv.pop(1)); "
+                  "from kit.flash_host_windows import worker_pipe; "
+                  "expected=int(sys.argv.pop(1)); "
+                  "\nwith worker_pipe(*map(int,sys.argv[1:])) as src:\n"
+                  " if len(src.read()) != expected: raise ValueError('length mismatch')")
+        argv = [sys.executable, "-I", "-B", "-c", script, str(DEV)]
+        with windows.elevated_pipe([*argv, "65536"]) as sink:
+            host._send_chunks([b"x" * 65536], sink, 65536)
+        with self.assertRaisesRegex(Fail, "length mismatch"):
+            with windows.elevated_pipe([*argv, "512"]) as sink:
+                sink.write(b"short")
+
     def test_windows_unbound_driver_and_gadget_ancestry(self):
         row = {"id": "USB\\VID_2207&PID_350B\\A", "location": "USBROOT(0)#USB(1)", "problem": 28, "service": None}
         with mock.patch.object(windows, "_powershell", return_value=[row]):
