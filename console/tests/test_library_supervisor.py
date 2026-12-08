@@ -264,6 +264,29 @@ class GitHubReleases(unittest.TestCase):
         self.assertEqual(self.c.call("library")["games"], [])
         self.assertEqual(save.read_bytes(), b"progress")
 
+    def test_can_cancel_while_validating_the_installed_directory(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        started = threading.Event()
+        resume = threading.Event()
+        load = couchmix_supervisor.cartmanifest.load_tree
+
+        def wait_for_sd_card(*args, **kwargs):
+            started.set()
+            resume.wait(5)
+            return load(*args, **kwargs)
+
+        with mock.patch.object(couchmix_supervisor.cartmanifest, "load_tree", wait_for_sd_card):
+            mark = self.c.mark()
+            self.c.sock.sendall((json.dumps({"cmd": "launch", "game": self.gid}) + "\n").encode())
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.c.call("status", timeout=2)["state"], "launching")
+                self.assertTrue(self.c.call("quit", timeout=2)["ok"])
+            finally:
+                resume.set()
+            self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="idle"))
+
     def test_release_without_an_arm64_build(self):
         wrong_asset = self.release("v1", "linux-x86_64")
         detail = self.c.call("game", id=self.gid)["game"]
