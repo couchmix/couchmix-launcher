@@ -92,6 +92,21 @@ jobs:
           overwrite: true
           path: install-smoke.json
           if-no-files-found: error
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
+      - name: Test USB flashing and inspect host storage without writing a device
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            couchmix flash --help
+          else
+            python dist/couchmix.pyz flash --help
+          fi
+          python -m unittest discover -s source/dev/tests -p 'test_flash*.py'
+          python -m unittest discover -s source/dev/tests -p 'test_completion_powershell.py'
+          python -I -c 'import os, sys; sys.path.insert(0, os.path.abspath("dist/couchmix.pyz")); from kit import flash_host; flash_host.recovery_devices(); flash_host.list_disks()'
 
   windows-embedded:
     needs: assemble

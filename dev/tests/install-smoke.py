@@ -140,6 +140,7 @@ def verify(kit, arch):
         reported = cli("--version", capture=True).stdout.decode("utf-8", "replace").strip()
         if reported != f"couchmix {kit_version}":
             raise RuntimeError(f"unexpected --version output: {reported!r}")
+        cli("flash", "--help", capture=True)
 
         project = root / "installed game"
         cli("new", str(project))
