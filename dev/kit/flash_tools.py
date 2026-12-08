@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from cli_common import Fail, say
-from .artifacts import _release_stream
+from .artifacts import _release_stream, cache_root
 from .flash_tools_pins import RELEASE, SHA256
 
 REPO = "couchmix/couchmix-launcher"
@@ -35,11 +35,7 @@ def _target():
 
 
 def cache_dir():
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
-    else:
-        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return base / "couchmix/flash-tools" / RELEASE
+    return cache_root() / "flash-tools" / RELEASE
 
 
 def _install(asset, dest, *, executable=False):

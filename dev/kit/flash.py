@@ -18,7 +18,7 @@ from . import card, fat, flash_host, flash_image, flash_tools
 CHUNK = 1024 * 1024
 CONNECT = ("Pi 5: remove power, hold Power, and plug a USB-C data cable into the computer.\n"
            "ROCK 5C: install the eMMC, remove microSD, short the MaskROM pins, connect the top blue "
-           "USB-A OTG port to the computer and apply power. Release the short after detection.")
+           "USB-A OTG port to the computer and apply USB-C power. Release the short after detection.")
 EMMC = "Could not verify ROCK 5C eMMC. Install its eMMC module or use --device with a microSD reader."
 
 

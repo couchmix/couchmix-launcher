@@ -9,18 +9,14 @@ import tempfile
 from urllib.parse import quote
 
 from cli_common import Fail, say
-from .artifacts import _release_stream
+from .artifacts import _release_stream, cache_root
 
 CHUNK = 1 << 20
 BOARDS = ("pi5", "rock5c")
 
 
 def cache_dir():
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
-    else:
-        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return base / "couchmix/images"
+    return cache_root() / "images"
 
 
 def file_board(name):
