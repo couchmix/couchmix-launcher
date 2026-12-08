@@ -10,7 +10,7 @@ build for aarch64 Linux with SDL3:
     dpkg --add-architecture arm64, then apt install gcc-aarch64-linux-gnu
     libsdl3-dev:arm64 pkgconf);
   - Docker or Podman: it compiles in the Couchmix SDK image
-    (ghcr.io/couchmix/sdk:trixie, what the release workflow on GitHub
+    (ghcr.io/couchmix/sdk:v1, what the release workflow on GitHub
     builds in), pulled the first time. When that can't be pulled
     (offline, say), it makes a small Debian image with the compiler and
     SDL3 instead (a minute or two, once).
@@ -53,7 +53,7 @@ LIBS = ["-lm"]
 
 # The Couchmix SDK: the console's libraries and both toolchains, native
 # on an arm64 computer (an Apple Silicon Mac, say), cross anywhere else.
-SDK_IMAGE = "ghcr.io/couchmix/sdk:trixie"
+SDK_IMAGE = "ghcr.io/couchmix/sdk:v1"
 PULL_TIMEOUT = 1800  # seconds: it's big, and a stalled pull mustn't hang a build
 # A failed pull isn't tried again for a day while the small image is here.
 PULL_FAILED = ROOT / "build" / ".sdk-pull-failed"

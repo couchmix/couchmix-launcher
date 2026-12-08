@@ -109,7 +109,7 @@ class WorkflowShapes(unittest.TestCase):
         self.assertEqual(workflow["on"], {"push": {"tags": ["v*"]}})
         self.assertEqual(workflow["permissions"], {"contents": "write"})
         job = workflow["jobs"]["release"]
-        self.assertEqual((job["runs-on"], job["container"]), ("ubuntu-24.04-arm", "ghcr.io/couchmix/sdk:trixie"))
+        self.assertEqual((job["runs-on"], job["container"]), ("ubuntu-24.04-arm", "ghcr.io/couchmix/sdk:v1"))
         steps = job["steps"]
         self.assertEqual(steps[0]["uses"], "actions/checkout@v4")
         self.assertEqual(steps[1]["run"], "python3 build.py --force --with native")
@@ -238,7 +238,7 @@ class StarterContainerImage(unittest.TestCase):
         self.assertEqual(self.image(), self.build.IMAGE)
         self.assertEqual(self.verbs(), ["pull", "build"])
         pull = next(c for c in self.commands if c[1] == "pull")
-        self.assertEqual(pull[2], "ghcr.io/couchmix/sdk:trixie")
+        self.assertEqual(pull[2], "ghcr.io/couchmix/sdk:v1")
 
 
 if __name__ == "__main__":

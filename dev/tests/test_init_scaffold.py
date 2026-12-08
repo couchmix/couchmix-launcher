@@ -17,7 +17,7 @@ except ImportError:  # CI's Python has no PyYAML; the text checks still run
     yaml = None
 
 PAGES = "-Wl,-z,max-page-size=16384"
-SDK_JOB = "runs-on: ubuntu-24.04-arm\n    container: ghcr.io/couchmix/sdk:trixie\n"
+SDK_JOB = "runs-on: ubuntu-24.04-arm\n    container: ghcr.io/couchmix/sdk:v1\n"
 GODOT_PRESETS = '''[preset.0]
 
 name="Pi build"
@@ -39,7 +39,7 @@ PROJECTS = {
     "make": ({"Makefile": "TARGET := racer\nall:\n\tcc -o $(TARGET) main.c $(LDFLAGS)\n"},
              [SDK_JOB, f'export LDFLAGS="{PAGES}', "name 'racer'", "dir: dist"], ["bin/racer"]),
     "rust": ({"Cargo.toml": '[package]\nname = "moon_race"\nversion = "0.1.0"\n', "Cargo.lock": ""},
-             ["runs-on: ubuntu-24.04-arm", "container: ghcr.io/couchmix/sdk:trixie", f"-C link-arg={PAGES}",
+             ["runs-on: ubuntu-24.04-arm", "container: ghcr.io/couchmix/sdk:v1", f"-C link-arg={PAGES}",
               "cargo build --release --locked", "target/release/moon_race", "release-action@v1"],
              ["bin/moon_race"]),
     "go": ({"go.mod": "module github.com/studio/moon-race/v2\n\ngo 1.22\n", "cmd/racer/main.go": "package main\n"},

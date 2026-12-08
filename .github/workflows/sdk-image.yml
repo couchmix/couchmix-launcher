@@ -1,6 +1,6 @@
 name: Couchmix SDK image
 
-# ghcr.io/couchmix/sdk:trixie, the container game release workflows build
+# ghcr.io/couchmix/sdk:v1, the container game release workflows build
 # games in and the couchmix/release-action Docker action runs: linux/arm64
 # with a native toolchain, linux/amd64 with a cross one. Each architecture
 # is built on its own runner (no emulation) and smoke-tested; main
@@ -117,7 +117,7 @@ jobs:
           retention-days: 1
 
   publish:
-    name: Publish ghcr.io/couchmix/sdk:trixie
+    name: Publish ghcr.io/couchmix/sdk:v1
     needs: build
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'couchmix/couchmix-launcher'
     runs-on: ubuntu-24.04
@@ -137,7 +137,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag both architectures as trixie
+      - name: Tag both architectures as v1
         working-directory: ${{ runner.temp }}/digests
         run: |
           set -euo pipefail
@@ -146,8 +146,8 @@ jobs:
           [ "${#refs[@]}" -eq 2 ] || { echo "expected 2 digests, got ${#refs[@]}" >&2; exit 1; }
           docker buildx imagetools create \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --annotation "index:org.opencontainers.image.description=Build, check and release native Linux aarch64 games for Couchmix (Debian trixie)" \
+            --annotation "index:org.opencontainers.image.description=Build, check and release native Linux aarch64 games for Couchmix (v1 runtime, Debian trixie)" \
             --annotation "index:org.opencontainers.image.licenses=MIT" \
             --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
-            -t "$IMAGE:trixie" -t "$IMAGE:trixie-${GITHUB_SHA::12}" "${refs[@]}"
-          docker buildx imagetools inspect "$IMAGE:trixie"
+            -t "$IMAGE:v1" -t "$IMAGE:v1-${GITHUB_SHA::12}" "${refs[@]}"
+          docker buildx imagetools inspect "$IMAGE:v1"

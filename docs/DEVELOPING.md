@@ -132,7 +132,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-24.04-arm
-    container: ghcr.io/couchmix/sdk:trixie
+    container: ghcr.io/couchmix/sdk:v1
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -155,7 +155,7 @@ Its inputs are `dir` (the built game; the repository root by default),
 `prerelease`, `url`, `asset`, and `sha256`. Re-running a failed job
 finishes the same release.
 
-The Couchmix SDK image, `ghcr.io/couchmix/sdk:trixie`, holds Debian
+The Couchmix SDK image, `ghcr.io/couchmix/sdk:v1`, holds Debian
 trixie's development files for every library the console provides, a C
 and C++ toolchain, CMake, Ninja, and the `couchmix` CLI. Its
 `linux/arm64` variant builds natively. Its `linux/amd64` variant

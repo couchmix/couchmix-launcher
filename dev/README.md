@@ -99,9 +99,9 @@ Use `couchmix use` to choose among paired TVs and `couchmix forget` to remove a 
 
 ### Maintaining the release action
 
-Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:trixie`. `dev/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
+Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:v1`. `dev/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
 
-`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. Change the action's inputs or outputs in both places: `action.yml` in `couchmix/release-action`, then a new `v1.x.y` tag there with `v1` moved to it (`git tag -f v1 'v1.x.y^{}' && git push -f origin v1`). A change that breaks `v1` workflows needs `v2`.
+`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. Change the action's inputs or outputs in both places: `action.yml` in `couchmix/release-action`, then a new `v1.x.y` tag there with `v1` moved to it (`git tag -f v1 'v1.x.y^{}' && git push -f origin v1`). A change that breaks `v1` workflows or the console's runtime ABI needs `v2` (both `ghcr.io/couchmix/sdk:v2` and `couchmix/release-action@v2`).
 
 ## Verify the kit
 

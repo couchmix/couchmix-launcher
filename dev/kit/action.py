@@ -1,5 +1,5 @@
 """couchmix github-action: the entry point of the couchmix/release-action
-GitHub Action, a Docker action that runs ghcr.io/couchmix/sdk:trixie.
+GitHub Action, a Docker action that runs ghcr.io/couchmix/sdk:v1.
 
 GitHub passes the action's inputs as INPUT_<NAME> environment variables
 (dir, asset-name, tag, prerelease, generate-notes, token) and reads its

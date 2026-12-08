@@ -1,4 +1,4 @@
-# The Couchmix SDK, published as ghcr.io/couchmix/sdk:trixie: what it takes
+# The Couchmix SDK, published as ghcr.io/couchmix/sdk:v1: what it takes
 # to build a native Linux aarch64 game for the console, against the
 # console's own Debian trixie libraries, plus the couchmix CLI to check,
 # pack and release it.
@@ -31,7 +31,7 @@ RUN python3 dev/build-zipapp.py --version "$COUCHMIX_VERSION" -o /couchmix
 
 FROM ${DEBIAN}
 LABEL org.opencontainers.image.title="Couchmix SDK" \
-      org.opencontainers.image.description="Build, check and release native Linux aarch64 games for Couchmix (Debian trixie)" \
+      org.opencontainers.image.description="Build, check and release native Linux aarch64 games for Couchmix (v1 runtime, Debian trixie)" \
       org.opencontainers.image.source="https://github.com/couchmix/couchmix-launcher" \
       org.opencontainers.image.licenses="MIT"
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -91,7 +91,7 @@ ENV CMAKE_TOOLCHAIN_FILE=/usr/local/share/couchmix/aarch64-linux-gnu.cmake \
     PKG_CONFIG_aarch64_unknown_linux_gnu=aarch64-linux-gnu-pkg-config \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
-    COUCHMIX_SDK=trixie
+    COUCHMIX_SDK=v1
 
 # zipapp made it executable; COPY keeps the mode.
 COPY --from=cli /couchmix /usr/local/bin/couchmix

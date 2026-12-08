@@ -2,7 +2,7 @@
 
 Run `couchmix dev` to play the included ARM64 SDL3 game on a paired TV. Each connected controller gets a character. The left stick and D-pad move, A jumps, and B changes color. A keyboard can join with Space.
 
-Edit `src/main.c` to change the game. After an edit, the laptop rebuilds `bin/game` using a local ARM64 compiler with SDL3 or a Docker/Podman container (the Couchmix SDK image, `ghcr.io/couchmix/sdk:trixie`). Run `python3 build.py --desktop` to compile and play on a desktop with a C compiler, pkg-config, and SDL3 installed.
+Edit `src/main.c` to change the game. After an edit, the laptop rebuilds `bin/game` using a local ARM64 compiler with SDL3 or a Docker/Podman container (the Couchmix SDK image, `ghcr.io/couchmix/sdk:v1`). Run `python3 build.py --desktop` to compile and play on a desktop with a C compiler, pkg-config, and SDL3 installed.
 
 The TV reads the title and entry point from `couchmix.json` and artwork from `cover.png`. Put additional game data in `assets/`.
 
