@@ -101,14 +101,7 @@ if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityR
                            check=True, env=dict(env, COUCHMIX_TEST_PRIVATE_KEY=str(key)))
 
 
-def default_cart():
-    for candidate in (_HERE.parent / "hello_sdl3.cmx", _HERE.parents[2] / "console/carts/out/hello_sdl3.cmx"):
-        if candidate.is_file():
-            return candidate
-    raise RuntimeError("could not locate prebuilt hello_sdl3.cmx fixture")
-
-
-def verify(kit, arch, cart=None):
+def verify(kit, arch):
     machine = platform.machine().lower()
     architectures = {"arm64": "aarch64", "aarch64": "aarch64", "x64": "x86_64",
                      "x86_64": "x86_64", "amd64": "x86_64"}
@@ -130,11 +123,6 @@ def verify(kit, arch, cart=None):
     receipt = {"system": system, "os_release": platform.release(), "machine": machine, "host": host,
                "cli_sha256": hashlib.sha256(candidate).hexdigest(),
                "kit_version": kit_version, "kit_repository": kit_repo}
-    cart_path = Path(cart).resolve() if cart else default_cart()
-    sidecar_path = Path(str(cart_path) + ".json")
-    if not cart_path.is_file() or not sidecar_path.is_file():
-        raise RuntimeError(f"missing fixture cart or sidecar at {cart_path}")
-
     with tempfile.TemporaryDirectory() as staging:
         root = Path(staging)
 
@@ -153,39 +141,15 @@ def verify(kit, arch, cart=None):
         if reported != f"couchmix {kit_version}":
             raise RuntimeError(f"unexpected --version output: {reported!r}")
 
-        project = root / "installed smoke"
-        tree = project / "cart"
-        tree.mkdir(parents=True)
-        with zipfile.ZipFile(cart_path) as archive:
-            archive.extractall(tree)
-        manifest = json.loads(sidecar_path.read_text(encoding="utf-8"))
-        manifest.pop("cart", None)
-        (tree / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        program = tree / manifest["exec"][0]
-        if os.name != "nt":
-            program.chmod(0o755)
-
-        cli("-C", str(project), "init", "--cart", "cart", "--agents")
+        project = root / "installed game"
+        cli("new", str(project))
+        report = json.loads(cli("-C", str(project), "check", "--json", capture=True).stdout)
+        if not report["ok"] or report["path"] != "bin/game" or report["runtime"] != "native":
+            raise RuntimeError(f"Invalid ARM64 starter project: {report}")
+        receipt["native_check"] = report
+        cli("-C", str(project), "init", "--agents")
         if not (project / "AGENTS.md").is_file():
             raise RuntimeError("couchmix init --agents did not write AGENTS.md")
-        report = json.loads(cli("-C", str(project), "check", "--static", "--json", capture=True).stdout)
-        audit = report["static"]
-        if (report["ok"] is not True or audit["machine"] != 183 or audit["interp"] != "/lib/ld-linux-aarch64.so.1"
-                or not {"libSDL3.so.0", "libc.so.6"} <= set(audit["needed"])):
-            raise RuntimeError(f"static check failed on fixture cart: {report}")
-        packed = project / "dist/game.cmx"
-        cli("pack", str(tree), "-o", str(packed))
-        receipt["static_check"] = dict(audit, packed_sha256=hashlib.sha256(packed.read_bytes()).hexdigest())
-
-        starter = root / "starter smoke"
-        cli("new", str(starter))
-        starter_report = json.loads(cli("-C", str(starter), "check", "--static", "--json", capture=True).stdout)
-        starter_audit = starter_report["static"]
-        if (starter_report["ok"] is not True or starter_audit["machine"] != 183
-                or starter_audit["interp"] != "/lib/ld-linux-aarch64.so.1"
-                or not {"libSDL3.so.0", "libc.so.6"} <= set(starter_audit["needed"])):
-            raise RuntimeError(f"static check failed on starter project: {starter_report}")
-        receipt["starter_check"] = starter_audit
     return receipt
 
 
@@ -194,8 +158,7 @@ if __name__ == "__main__":
     parser.add_argument("--kit", type=Path, required=True)
     parser.add_argument("--arch", choices=("arm64", "x64"), required=True)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--cart", type=Path, help="prebuilt aarch64 .cmx fixture (with .cmx.json sidecar)")
     args = parser.parse_args()
-    result = json.dumps(verify(args.kit.resolve(), args.arch, args.cart), indent=2)
+    result = json.dumps(verify(args.kit.resolve(), args.arch), indent=2)
     args.receipt.write_text(result + "\n", encoding="utf-8")
     print(result)

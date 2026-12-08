@@ -355,7 +355,7 @@ def _files(root):
                 if _link(st):
                     raise Refused("bad_tree", f"{rel} is a link; include the actual file or directory")
                 if stat.S_ISREG(st.st_mode):
-                    files[rel] = st.st_mode
+                    files[rel] = (Path(entry.path), _executable(st.st_mode))
                 elif stat.S_ISDIR(st.st_mode):
                     if rel == "couchmix.json":
                         raise Refused("manifest_damaged", "couchmix.json must be a regular file")
@@ -400,15 +400,28 @@ def _executable(mode):
     return os.name == "nt" or bool(mode & 0o111)
 
 
-def _detect(root, files):
+def _source_files(root, selection):
+    """Inventory the laptop files selected for SSH sync, including internal file aliases."""
+    files = {}
+    for rel, source in selection.items():
+        path = Path(source).resolve(strict=True)
+        if not path_inside(rel) or not path.is_relative_to(root) or not path.is_file():
+            raise Refused("bad_tree", f"{rel} must be a file inside the project")
+        # The sender restores executable mode for ELF and shebang files, including
+        # Windows checkouts. _check_program below tests the contents of each candidate.
+        files[rel] = (path, True)
+    return files
+
+
+def _detect(files):
     found = []
     first_error = None
-    for rel, mode in sorted(files.items()):
+    for rel, (path, executable) in sorted(files.items()):
         parent, _, name = rel.rpartition("/")
-        if parent not in ("", "bin") or not _executable(mode) or name.endswith(".so") or ".so." in name:
+        if parent not in ("", "bin") or not executable or name.endswith(".so") or ".so." in name:
             continue
         try:
-            if _check_program(root / rel, rel, detect=True):
+            if _check_program(path, rel, detect=True):
                 found.append(rel)
         except Refused as error:
             # A multi-platform build may ship programs for other systems.
@@ -425,33 +438,36 @@ def _detect(root, files):
     return found[0]
 
 
-def load_tree(path, *, title=None) -> Manifest:
+def load_tree(path, *, title=None, source_files=None) -> Manifest:
     """Validate an unpacked game and resolve its launch command without executing it.
 
     The manifest title takes precedence over the caller's repo/title fallback and
     the folder name. The caller must keep this tree stable during validation and use.
+    The developer CLI can pass a filtered mapping of game filenames to source paths.
+    The console always inventories the installed directory and verifies its file modes.
     """
     root = Path(os.path.abspath(path))
     try:
-        files = _files(root)
+        files = _files(root) if source_files is None else _source_files(root, source_files)
         obj = {}
         if "couchmix.json" in files:
-            with _regular_file(root / "couchmix.json") as stream:
+            with _regular_file(files["couchmix.json"][0]) as stream:
                 obj = loads(stream.read(MANIFEST_MAX + 1))
         explicit = "exec" in obj
         if not explicit:
-            obj["exec"] = [_detect(root, files)]
+            obj["exec"] = [_detect(files)]
         cover = next((name for name in COVERS if name in files), None)
         man = Manifest(obj, title=title or root.name or "Untitled game", cover=cover)
         if explicit:
             if man.program not in files:
                 raise Refused("bad_exec", f"the program {man.program!r} is missing from the game directory")
-            if not _executable(files[man.program]):
+            entry, executable = files[man.program]
+            if not executable:
                 raise Refused("bad_exec", f"mark {man.program!r} executable (chmod +x)")
-            _check_program(root / man.program, man.program, detect=False)
-        for rel in files:
+            _check_program(entry, man.program, detect=False)
+        for rel, (entry, _) in files.items():
             if rel != man.program and is_bundled_lib(rel):
-                with _regular_file(root / rel) as stream:
+                with _regular_file(entry) as stream:
                     check_shared_lib(_elf_reader(stream), os.fstat(stream.fileno()).st_size, f"the library {rel}")
         return man
     except OSError as error:

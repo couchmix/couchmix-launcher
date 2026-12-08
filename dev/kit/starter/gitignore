@@ -1,7 +1,3 @@
-# Packed carts (couchmix pack) and the build's leftovers.
-/dist/
-*.cmx
-*.cmx.json
-/cart/bin/.game.new
-# python3 build.py --desktop: the game built for this computer.
 /build/
+/bin/.game.new
+__pycache__/

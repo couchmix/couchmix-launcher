@@ -50,7 +50,7 @@ class InputCLI(unittest.TestCase):
             thread = threading.Thread(target=serve, daemon=True)
             thread.start()
             with patch.dict(CLI["main"].__globals__, {"make_target": lambda *_: LocalTarget()}), \
-                    patch.dict(os.environ, {"XDG_RUNTIME_DIR": tmp}), redirect_stdout(io.StringIO()) as out:
+                    patch.dict(os.environ, {"COUCHMIX_INPUT_SOCKET": str(Path(tmp) / "couchmix-input.sock")}), redirect_stdout(io.StringIO()) as out:
                 CLI["main"](["input", "--json", "--pad", "4", "A", "right:150ms", "home", "disconnect"])
             thread.join(5)
         self.assertFalse(thread.is_alive())

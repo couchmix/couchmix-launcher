@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build src/*.c into cart/bin/game, the console's Linux aarch64 program.
+"""Build src/*.c into bin/game, the console's Linux aarch64 program.
 
 couchmix dev runs this on every save. It uses the first way it finds to
 build for aarch64 Linux with SDL3:
@@ -12,14 +12,14 @@ build for aarch64 Linux with SDL3:
   - Docker or Podman: the first time, it makes a small Debian image with
     the compiler and SDL3 (a minute or two), then compiles in it.
 
-With none of them, the game still plays as it came: the cart has it built
+With none of them, the game still plays as it came: the starter has it built
 already, and .build-stamp says from which sources. A build only has to
 happen once src/ changes. Options: --force builds even then, and
 --with native, cross or container picks the way.
 
 --desktop builds the game for this computer instead, with its own C
 compiler and SDL3 (found by pkg-config), into build/desktop/, and plays it
-there: the keyboard and any controller play. The cart stays as it is.
+there: the keyboard and any controller play. The console build stays in bin/.
 """
 import argparse
 import hashlib
@@ -36,7 +36,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
-PROGRAM = ROOT / "cart" / "bin" / "game"
+PROGRAM = ROOT / "bin" / "game"
 STAMP = ROOT / ".build-stamp"
 DESKTOP = ROOT / "build" / "desktop" / ("game.exe" if os.name == "nt" else "game")
 
@@ -239,16 +239,16 @@ def main():
     except (OSError, UnicodeError):
         have = None
     if not args.force and have == want and PROGRAM.is_file():
-        print("cart/bin/game is up to date with src/")
+        print("bin/game is up to date with src/")
         return 0
     temporary = PROGRAM.with_name(".game.new")
     try:
         name, build = toolchain(args.way)
         if build is None:
             raise Failed("Can't build for the console here: this needs Docker or Podman, or an aarch64\n"
-                         "Linux compiler with SDL3 (README.md says how). The cart keeps the game as it\n"
+                         "Linux compiler with SDL3 (README.md says how). bin/game stays as it\n"
                          "was last built; changes in src/ need one of those to reach the TV.")
-        print(f"Building cart/bin/game ({name})", flush=True)
+        print(f"Building bin/game ({name})", flush=True)
         PROGRAM.parent.mkdir(parents=True, exist_ok=True)
         build(temporary)
         os.chmod(temporary, 0o755)
@@ -259,7 +259,7 @@ def main():
     finally:
         temporary.unlink(missing_ok=True)
     STAMP.write_text(want + "\n", encoding="ascii")
-    print("Built cart/bin/game")
+    print("Built bin/game")
     return 0
 
 

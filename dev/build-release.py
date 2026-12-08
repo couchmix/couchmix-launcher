@@ -13,10 +13,8 @@ import zipfile
 from kit_source import DEFAULT_REPOSITORY as REPO, INSTALLERS, installer_bytes, repository_name
 
 DEV = Path(__file__).resolve().parent
-# couchmix new's starter: its sources, and the cart built from them.
-STARTER = {"kit/starter/src/main.c", "kit/starter/build.py", "kit/starter/.build-stamp",
-           "kit/starter/README.md", "kit/starter/gitignore",
-           "kit/starter/cart/manifest.json", "kit/starter/cart/bin/game"}
+STARTER = {f"kit/starter/{name}" for name in ("couchmix.json", "bin/game", "cover.png",
+                                               ".github/workflows/release.yml", "build.py", "src/main.c")}
 
 
 def version(tag):

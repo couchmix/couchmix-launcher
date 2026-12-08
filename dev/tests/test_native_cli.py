@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 import zipfile
 
-from test_tool import TOOL, elf, load_tool, make_tree
+from test_tool import TOOL, load_tool
 
 DEV = Path(TOOL).parent
 sys.path.insert(0, str(DEV))
@@ -41,38 +41,7 @@ class NativeCLI(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.cli = load_tool()
 
-    def test_interactive_pack_and_audit_use_the_installed_kit(self):
-        app = self.root / "kit.pyz"
-        subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", app], check=True)
-        tree = make_tree(str(self.root / "cart"), files=[("asset", b"sprites")])
-        project = argparse.Namespace(cart=tree, tree=True, dir=self.temp.name, cfg={})
-        expected = self.cli.cart_audit(project)
-        hashes = self.cli.runner_modules()[1].PackHashes()
-        with patch.object(self.cli, "ARCHIVE", str(app)), patch.object(sys, "path", sys.path.copy()):
-            archive, tmp = self.cli.pack_tree(tree, "demo.cmx", hashes=hashes, tick=lambda: None)
-            self.addCleanup(shutil.rmtree, tmp, True)
-            self.assertEqual(self.cli.cart_digest(archive), hashes.digest)
-            self.assertIn("asset", hashes.members)
-            self.assertEqual(self.cli.cart_audit(project, tick=lambda: None), expected)
-            project.cart, project.tree = archive, False
-            self.assertEqual(self.cli.cart_audit(project, tick=lambda: None), self.cli.cart_audit(project))
 
-    def test_cancelled_pack_removes_partial_output(self):
-        self.cli.runner_modules()
-        temp = self.root / "stage"
-        temp.mkdir()
-        (self.root / "build_tasks.py").write_text(
-            "import json, sys, time\nfrom pathlib import Path\n"
-            "def main():\n"
-            "    Path(json.loads(sys.argv[3])['out'] + '.part').touch()\n"
-            "    time.sleep(30)\n")
-        def quit_after_pack_starts():
-            if (temp / "demo.cmx.part").exists():
-                raise self.cli.DevQuit()
-        with patch.object(self.cli, "ARCHIVE", str(self.root)), \
-                patch.object(tempfile, "mkdtemp", return_value=str(temp)), self.assertRaises(self.cli.DevQuit):
-            self.cli.pack_tree(self.root, "demo.cmx", tick=quit_after_pack_starts)
-        self.assertFalse(temp.exists())
 
     def test_installed_zipapp_initializes_outside_checkout(self):
         app = self.root / "couchmix.pyz"
@@ -81,21 +50,15 @@ class NativeCLI(unittest.TestCase):
         self.assertEqual(version.strip(), "couchmix development")
         project = self.root / "sample game"
         project.mkdir()
-        command = [sys.executable, "-I", app, "init", "--cart", "build/cart", "--agents"]
-        created = subprocess.run(command, cwd=project, check=True, capture_output=True, text=True)
-        self.assertIn("next: couchmix dev", created.stdout)
-        cfg = json.loads((project / "couchmix-dev.json").read_text())
-        self.assertEqual(cfg["cart"], "build/cart")
-        agents_text = (project / "AGENTS.md").read_text()
-        self.assertFalse((project / "CLAUDE.md").exists())
-        steps = ("run\n", "input --pad", "screenshot -o", "check --json\n", "find --json", "pair --console")
-        offsets = [agents_text.index("couchmix " + step) for step in steps]
-        self.assertEqual(offsets, sorted(offsets))
-        for snippet in ("couchmix pair", "couchmix check --json",
-                        "couchmix screenshot -o frame.png --json", "couchmix input --pad 1",
-                        "couchmix serve", "couchmix publish --repo OWNER/REPO"):
-            self.assertIn(snippet, agents_text)
-        self.assertNotIn("couchmix build", agents_text)
+        (project / "bin").mkdir()
+        (project / "bin/game").write_text("#!/bin/sh\nexit 0\n")
+        (project / "bin/game").chmod(0o755)
+        command = [sys.executable, "-I", app, "init", "--agents"]
+        subprocess.run(command, cwd=project, check=True, capture_output=True)
+        self.assertEqual(json.loads((project / "couchmix-dev.json").read_text()), {})
+        report = subprocess.check_output([sys.executable, "-I", app, "check", "--json"], cwd=project)
+        self.assertEqual(json.loads(report)["path"], "bin/game")
+        self.assertIn("couchmix dev", (project / "AGENTS.md").read_text())
 
         (project / "CLAUDE.md").write_text("Project-specific guidance\n")
         subprocess.run([sys.executable, "-I", app, "init", "--agents"], cwd=project,
@@ -185,20 +148,6 @@ class NativeCLI(unittest.TestCase):
         with self.assertRaisesRegex(artifacts.urllib.error.URLError, "non-HTTPS"):
             handler.redirect_request(req, None, 302, "Found", {}, "http://example.com/b")
 
-    def test_check_runtime_does_not_swallow_dev_quit_when_agent_closed(self):
-        agent = Mock(closed=False, poll_keys=lambda: None)
-
-        def fail_upload(*_args, **_kwargs):
-            agent.closed = True
-            raise self.cli.DevQuit()
-
-        agent.sup.side_effect = AssertionError("must not call sup() on a closed agent")
-        project = Mock(name="p", dir=str(self.root), console_cart="game.cmx", tree=False, cart="game.cmx",
-                       packed=lambda *a, **kw: ("game.cmx", None))
-        with patch.object(self.cli, "delta_pack_options", return_value={}), \
-                patch.object(self.cli, "install_cart", side_effect=fail_upload), \
-                self.assertRaises(self.cli.DevQuit):
-            self.cli.check_runtime(agent, project, {})
 
     def test_completion_reads_paired_ids_and_unique_names(self):
         config = self.root / "couchmix-dev"
@@ -230,16 +179,16 @@ class NativeCLI(unittest.TestCase):
             with self.subTest(shell=shell):
                 script = subprocess.check_output([sys.executable, "-I", app, "completion", shell],
                                                  cwd=self.root, text=True)
-                for word in ("couchmix", "uninstall", "bundle-from", "static", "board", "2GB", "4GB"):
+                for word in ("couchmix", "uninstall", "prepare-card", "check", "push"):
                     self.assertIn(word, script)
-                for hidden in ("--seconds", "--template"):
+                for hidden in ("--seconds", "--static"):
                     self.assertNotIn(hidden, script)
 
     def test_grouped_help_and_first_dev_hint(self):
         with redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
             self.cli.main(["--help"])
         help_text = output.getvalue()
-        for heading in ("Develop", "Playtest & inspect on the TV", "Pair a TV & publish"):
+        for heading in ("Develop", "Playtest & inspect on the TV", "Pair a TV & deploy"):
             self.assertIn(heading, help_text)
         self.assertIn("upgrade", help_text)
         self.assertIn("uninstall", help_text)
@@ -247,8 +196,7 @@ class NativeCLI(unittest.TestCase):
         self.assertNotIn("  build ", help_text)
         outside = subprocess.run([sys.executable, TOOL, "dev"], cwd=self.root, capture_output=True, text=True)
         self.assertNotEqual(outside.returncode, 0)
-        self.assertIn("couchmix-dev init, then couchmix-dev dev", outside.stderr)
-        self.assertIn("start a new game: couchmix-dev new my-game", outside.stderr)
+        self.assertIn("couchmix-dev new", outside.stderr)
 
     def test_pairing_and_discovery_show_the_installed_command(self):
         from test_pair import CLIENT_KEY, FakeConsole, ID
@@ -283,7 +231,7 @@ class NativeCLI(unittest.TestCase):
                 self.assertIn(f"{name} pair --finish", json.loads(matched.stdout)["instruction"])
                 paired = cli("pair", "--finish")
                 self.assertEqual(paired.returncode, 0, paired.stderr)
-                self.assertIn(f"{name} push game.cmx", paired.stdout)
+                self.assertIn(f"{name} push --launch", paired.stdout)
                 hint = runpy.run_path(str(tool))["find_hint"]
                 found = {"name": label, "id": ID, "next": "pair", "default": False}
                 self.assertEqual(hint([found], {}, [], {}), f"{label}: pair with it: {name} pair --console {ID}")
@@ -366,40 +314,7 @@ class NativeCLI(unittest.TestCase):
             with self.assertRaisesRegex(self.cli.Fail, "Privacy_LocalNetwork"):
                 self.cli.pair_begin(args)
 
-    def test_windows_authored_project_paths_are_canonical_in_cart(self):
-        tree = self.root / "cart"
-        make_tree(str(tree), manifest={"couchmix": 1, "id": "com.example.game", "exec": [r"bin\game"]})
-        (self.root / "couchmix-dev.json").write_text(json.dumps({
-            "cart": "cart", "watch": [r"cart\**\*"], "build": "example"}))
-        project = self.cli.find_project(self.root)
-        self.assertEqual(project.built(), "cart/bin/game")
-        self.assertIn("cart/manifest.json", project.scan())
-        packed, temp = project.packed()
-        self.addCleanup(shutil.rmtree, temp)
-        self.assertEqual(json.loads(Path(packed + ".json").read_text())["exec"], ["bin/game"])
-        with zipfile.ZipFile(packed) as archive:
-            self.assertIn("bin/game", archive.namelist())
-        ns = {}
-        exec(self.cli.AGENT, ns)
-        self.assertTrue(ns["inside"](r"carts\test.cmx").endswith("/carts/test.cmx"))
-        with self.assertRaises(ValueError):
-            ns["inside"](r"..\outside")
 
-    def test_pack_build_can_bundle_dependencies_for_an_existing_cart(self):
-        tree = self.root / "cart"
-        make_tree(tree, program=elf(needed=("libexample.so.1",)))
-        vendor = self.root / "vendor"
-        vendor.mkdir()
-        (vendor / "libexample.so.1").write_bytes(elf(interp=False))
-        (self.root / "couchmix-dev.json").write_text(json.dumps({
-            "cart": "cart", "bundle_from": ["vendor"]}))
-        command = [sys.executable, TOOL, "-C", str(self.root)]
-        report = subprocess.run(command + ["check", "--static", "--json"], capture_output=True)
-        self.assertNotEqual(report.returncode, 0)
-        self.assertFalse((tree / "lib").exists())
-        subprocess.run(command + ["pack", "cart", "-o", str(self.root / "game.cmx"), "--build"],
-                       check=True, capture_output=True)
-        self.assertEqual((tree / "lib/libexample.so.1").read_bytes(), (vendor / "libexample.so.1").read_bytes())
 
     @unittest.skipIf(os.name == "nt", "POSIX terminal byte sequences")
     def test_terminal_ignores_split_function_and_cursor_keys(self):
@@ -449,7 +364,7 @@ class NativeCLI(unittest.TestCase):
 
     def test_static_check_builds_project_and_reports_failure(self):
         (self.root / "couchmix-dev.json").write_text(json.dumps({
-            "cart": "game.cmx", "build": "python3 build.py"}))
+            "build": "python3 build.py"}))
         (self.root / "build.py").write_text('raise SystemExit("intentional build failure")')
         cmd = subprocess.run([sys.executable, TOOL, "-C", self.root, "check", "--static", "--json"],
                              capture_output=True)
@@ -494,7 +409,7 @@ class NativeCLI(unittest.TestCase):
         (self.root / "src").mkdir()
         (self.root / ".gitignore").write_text("/build/\n*.o\n")
         (self.root / "src/.gitignore").write_text("generated.c\n")
-        paths = dict.fromkeys(["build/cart/bin/game", "src/a.o", "src/generated.c", "src/main.c"])
+        paths = dict.fromkeys(["build/bin/game", "src/a.o", "src/generated.c", "src/main.c"])
         self.assertEqual(list(terminal_ui.visible_files(self.root, paths)), ["src/main.c"])
 
     def test_watch_patterns_without_git_respect_directory_boundaries(self):
