@@ -54,6 +54,8 @@ class FlashCommand(unittest.TestCase):
         self.stub(flash, "private_windows_stage")
         self.native = self.stub(flash.subprocess, "run", side_effect=self.run_tool)
         self.loader = False
+        self.rock_label = "Maskrom"
+        self.reboot_error = False
         self.flash_sectors = 16
         self.rock_media = bytearray()
         self.corrupt_readback = False
@@ -131,8 +133,10 @@ class FlashCommand(unittest.TestCase):
         op = args[0]
         self.events.append(op)
         if op == "ld":
-            mode = "Loader" if self.loader else "Maskrom"
-            output = f"DevNo=1 Vid=0x2207,Pid=0x350b,LocationID=12a {mode}\n"
+            output = f"DevNo=1 Vid=0x2207,Pid=0x350b,LocationID=12a {self.rock_label}\n"
+        elif op == "td":
+            if not self.loader:
+                return subprocess.CompletedProcess(argv, 1, b"Test Device failed!")
         elif op in ("db", "-d"):
             self.assertEqual(args[1:], [str(self.tools.payload)])
             self.loader = True
@@ -159,6 +163,8 @@ class FlashCommand(unittest.TestCase):
             dest.write_bytes(bytes(count * 512) if self.corrupt_readback else self.rock_media[lba * 512:(lba + count) * 512])
         else:
             self.assertEqual(op, "rd")
+            if self.reboot_error:
+                return subprocess.CompletedProcess(argv, 1, b"", b"USB reset lost its reply")
         return subprocess.CompletedProcess(argv, 0, output.encode())
 
     def check_no_secrets_disclosed(self):
@@ -188,13 +194,47 @@ class FlashCommand(unittest.TestCase):
         self.board("rock5c")
         self.assertEqual(self.run_cli("--image", self.make_image("rock5c"), "--board", "rock5c", "--yes"), 0)
         self.assertEqual([e for e in self.events if e != "ld"],
-                         ["preflight", "db", "cs", "rfi", "patch", "cs", "wl", "cs", "wl", "rl", "rd"])
+                         ["preflight", "td", "db", "td", "cs", "rfi", "patch", "td", "cs", "wl",
+                          "td", "cs", "wl", "td", "rl", "td", "rd"])
         files, = self.payloads
         self.assertEqual(set(files), {card.PUB, card.SECRET})
         self.assertEqual(self.rock_media, self.stock[:512] + b"".join(files.values()).ljust(1024, b"\0") + self.stock[-512:])
         self.assertEqual(len(card.pending()), 1)
         self.disk_writer.assert_not_called()
         self.check_no_secrets_disclosed()
+
+    def test_rock_reuses_running_loader_and_keeps_pairing_when_reset_loses_reply(self):
+        self.board("rock5c")
+        self.loader = True
+        self.rock_label = "Loader"
+        self.reboot_error = True
+        self.assertEqual(self.run_cli("--image", self.make_image("rock5c"), "--board", "rock5c", "--yes"), 0)
+        self.assertNotIn("db", self.events)
+        self.assertEqual(self.events[-1], "rd")
+        self.assertEqual(card.pending()[0]["secret"].encode() + b"\n", self.payloads[0][card.SECRET])
+        self.assertIn("power-cycle", self.err.getvalue())
+        self.assertIn("USB reset lost its reply", self.err.getvalue())
+        self.check_no_secrets_disclosed()
+
+    def test_rock_waits_for_reenumeration_and_refuses_a_different_port(self):
+        self.board("rock5c")
+        scans = iter([flash_host.DiscoveryPending("no port yet"), [], [replace(self.plugged, location="port-4")]])
+
+        def recovery_devices():
+            if not self.loader:
+                return [self.plugged]
+            scan = next(scans)
+            if isinstance(scan, Exception):
+                raise scan
+            return scan
+
+        self.attached.side_effect = recovery_devices
+        with mock.patch.object(flash.time, "sleep"):
+            self.fail_cli("--image", self.make_image("rock5c"), "--board", "rock5c", "--yes",
+                          text="USB target changed")
+        self.assertNotIn("cs", self.events)
+        self.assertNotIn("wl", self.events)
+        self.key.assert_not_called()
 
     def test_rock_empty_emmc_and_readback_mismatch(self):
         self.board("rock5c")
@@ -232,6 +272,8 @@ class FlashCommand(unittest.TestCase):
     def test_script_confirmation_and_internal_drive_refusal(self):
         image = self.make_image()
         self.fail_cli("--device", self.disk.path, "--image", image, text="--yes")
+        self.identify.assert_not_called()
+        self.disks.assert_not_called()
         self.key.assert_not_called()
         self.fail_cli("--device", "/dev/system-disk", "--image", image, "--yes", text="external whole disk")
         self.patch_fat.assert_not_called()

@@ -40,8 +40,8 @@ $acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)")
 
 
 @contextmanager
-def private_file(directory, name):
-    """Native tools reopen paths. Close them for Windows and scrub before unlinking."""
+def private_file(directory, name, *, scrub=True):
+    """Native tools reopen paths. Scrub files containing provisioned data."""
     path = directory / name
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     os.close(fd)
@@ -49,15 +49,16 @@ def private_file(directory, name):
         yield path
     finally:
         try:
-            with path.open("r+b", buffering=0) as stream:
-                left = os.fstat(stream.fileno()).st_size
-                zeros = bytes(CHUNK)
-                while left:
-                    n = stream.write(zeros[:min(len(zeros), left)])
-                    if not n:
-                        raise OSError("short write clearing temporary image")
-                    left -= n
-                os.fsync(stream.fileno())
+            if scrub:
+                with path.open("r+b", buffering=0) as stream:
+                    left = os.fstat(stream.fileno()).st_size
+                    zeros = bytes(CHUNK)
+                    while left:
+                        n = stream.write(zeros[:min(len(zeros), left)])
+                        if not n:
+                            raise OSError("short write clearing temporary image")
+                        left -= n
+                    os.fsync(stream.fileno())
         finally:
             path.unlink(missing_ok=True)
 
@@ -84,12 +85,20 @@ def disk_label(disk):
     return f"{clean_text(disk.model)} ({disk.size:,} bytes, {clean_text(disk.path, 256)})"
 
 
+def poll_recovery():
+    try:
+        return flash_host.recovery_devices()
+    except flash_host.DiscoveryPending:
+        # Do not select a board from a partial USB snapshot.
+        return None
+
+
 def choose_target(args, timeout=120):
     if args.device:
         return None, flash_host.get_disk(args.device)
     say(CONNECT)
-    devices = flash_host.recovery_devices()
-    if not devices and not args.yes and sys.stdin.isatty():
+    devices = poll_recovery()
+    if devices == [] and not args.yes and sys.stdin.isatty():
         disks = flash_host.list_disks()
         if disks:
             say("Press Enter to wait for a board over USB, or choose a card reader / enclosure:")
@@ -108,7 +117,7 @@ def choose_target(args, timeout=120):
         if time.monotonic() >= deadline:
             raise Fail("no recovery board found; check the USB data cable and power, or use --device PATH")
         time.sleep(0.5)
-        devices = flash_host.recovery_devices()
+        devices = poll_recovery()
     if len(devices) != 1:
         raise Fail("connect one recovery board at a time")
     recovery, = devices
@@ -128,51 +137,58 @@ def still_connected(recovery):
 def native(tool, args, device, work, *, capture=True, timeout=120):
     command = [str(tool), *map(str, args)]
     if sys.platform.startswith("linux") and not device.writable:
-        if not shutil.which("sudo"):
-            raise Fail("USB permission denied. Grant the current user USB access with a udev rule or install sudo")
-        command = ["sudo", "--", *command]
+        command = flash_host.sudo_argv(command)
     try:
         result = subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture else None,
-                                stderr=subprocess.STDOUT if capture else None, timeout=timeout)
+                                stderr=subprocess.PIPE if capture else None, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Fail(f"{tool.name} timed out; check the board power and USB data cable") from None
     output = (result.stdout or b"").decode("utf-8", "replace")
     if result.returncode:
-        detail = clean_text(output[-1024:], 1024)
+        detail = clean_text(((result.stderr or b"").decode("utf-8", "replace") or output)[-1024:], 1024)
         raise Fail(f"{tool.name} {args[0]} failed ({result.returncode}). {detail}".rstrip())
     return output
 
 
-def rock_device(tool, recovery, work, mode):
+def rock_device(tool, recovery, work, *, ready=True):
     current = still_connected(recovery)
     listing = native(tool, ["ld"], current, work)
     entries = [line for line in listing.splitlines() if "DevNo=" in line]
-    if (len(entries) != 1 or not re.search(rf"Vid=0x2207,Pid=0x350b,LocationID=[0-9a-f]+\s+{mode}\b",
-                                         entries[0], re.IGNORECASE)):
-        raise Fail(f"expected a single ROCK 5C in {mode} mode")
+    if (len(entries) != 1 or not re.search(r"Vid=0x2207,Pid=0x350b,LocationID=[0-9a-f]+\s+(Maskrom|Loader)\b",
+                                           entries[0], re.IGNORECASE)):
+        raise Fail("expected a single ROCK 5C recovery device")
+    # rkdeveloptool derives the mode label from bcdUSB. The RK3588 USB plug
+    # can still identify as Maskrom after downloading the loader into RAM.
+    if ready:
+        native(tool, ["td"], current, work, timeout=4)
     return current
 
 
 def rock_storage(tools, recovery, work):
     exe = tools.executable
-    current = rock_device(exe, recovery, work, "Maskrom")
-    native(exe, ["db", tools.payload], current, work)
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        devices = flash_host.recovery_devices()
-        if devices:
-            if len(devices) != 1 or (devices[0].board, devices[0].location) != (recovery.board, recovery.location):
-                raise Fail("USB target changed while the ROCK 5C loader was starting")
-            if devices[0].needs_driver:
-                flash_tools.ensure_windows_driver(recovery.board)
-            try:
-                current = rock_device(exe, recovery, work, "Loader")
-                break
-            except Fail:
-                pass  # The first stage may still be visible during re-enumeration.
-        time.sleep(0.4)
-    else:
-        raise Fail("the ROCK 5C loader did not appear on its original USB port; check power and retry")
+    current = rock_device(exe, recovery, work, ready=False)
+    try:
+        native(exe, ["td"], current, work, timeout=4)
+    except Fail:
+        # The raw BootROM cannot run storage commands. A retry after cancelling
+        # at confirmation can already have a working loader on the same port.
+        native(exe, ["db", tools.payload], still_connected(recovery), work)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            devices = poll_recovery()
+            if devices:
+                if len(devices) != 1 or (devices[0].board, devices[0].location) != (recovery.board, recovery.location):
+                    raise Fail("USB target changed while the ROCK 5C loader was starting")
+                if devices[0].needs_driver:
+                    flash_tools.ensure_windows_driver(recovery.board)
+                try:
+                    current = rock_device(exe, recovery, work)
+                    break
+                except Fail:
+                    pass  # Enumeration can complete before the storage protocol is ready.
+            time.sleep(0.4)
+        else:
+            raise Fail("the ROCK 5C loader did not respond on its original USB port; check power and retry")
     try:
         native(exe, ["cs", "1"], current, work)
         info = native(exe, ["rfi"], current, work)
@@ -185,7 +201,7 @@ def rock_storage(tools, recovery, work):
 
 
 def rock_write(tools, recovery, work, start_lba, path):
-    current = rock_device(tools.executable, recovery, work, "Loader")
+    current = rock_device(tools.executable, recovery, work)
     # cs reads back the selected medium. Repeat immediately before each write.
     native(tools.executable, ["cs", "1"], current, work)
     native(tools.executable, ["wl", str(start_lba), path], current, work, capture=False, timeout=3600)
@@ -225,13 +241,12 @@ def patch_slice(source, part, files, path):
         os.fsync(stream.fileno())
 
 
-def verify_rock_slice(tools, recovery, work, part, expected):
-    with private_file(work, "readback.img") as readback:
-        current = rock_device(tools.executable, recovery, work, "Loader")
-        native(tools.executable, ["rl", str(part.start_lba), str(part.size_lba), readback],
-               current, work, capture=False, timeout=300)
-        if flash_image.file_digest(expected) != flash_image.file_digest(readback):
-            raise Fail("ROCK 5C card partition read-back differs; retry the flash before booting")
+def verify_rock_slice(tools, recovery, work, part, expected, readback):
+    current = rock_device(tools.executable, recovery, work)
+    native(tools.executable, ["rl", str(part.start_lba), str(part.size_lba), readback],
+           current, work, capture=False, timeout=300)
+    if flash_image.file_digest(expected) != flash_image.file_digest(readback):
+        raise Fail("ROCK 5C card partition read-back differs; retry the flash before booting")
 
 
 @contextmanager
@@ -264,7 +279,9 @@ def opened_image(path, raw_required, work, downloaded=False):
         if raw_required:
             # rkdeveloptool opens a filename for each operation. A private staged
             # copy also fixes the identity of local .img inputs throughout the write.
-            raw = stack.enter_context(private_file(work, "board.img"))
+            # A local image may already carry credentials. Official downloads
+            # are stock and the personalized slice is staged separately.
+            raw = stack.enter_context(private_file(work, "board.img", scrub=not downloaded))
             with raw.open("wb") as dest:
                 shutil.copyfileobj(source, dest, CHUNK)
             source = stack.enter_context(raw.open("rb"))
@@ -284,6 +301,8 @@ def run(args, command, pair_key):
         raise Fail(f"run {command} flash as the user who will pair the console; the writer requests its own elevation")
     if args.no_prepare and (args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin):
         raise Fail("--no-prepare cannot be combined with Wi-Fi or system provisioning")
+    if not args.yes and not sys.stdin.isatty():
+        raise Fail("use --yes to confirm this operation in a script")
     path = flash_image.resolve(args.image, args.board) if args.image else None
     image_board = flash_image.file_board(path.name) if path else None
     if image_board:
@@ -334,7 +353,7 @@ def run(args, command, pair_key):
         check_source()
         provision = nullcontext((None, None)) if args.no_prepare else card.provision(
             part.board, *pair_key(), wifi, args.system)
-        with provision as (_, files), ExitStack() as prepared:
+        with ExitStack() as prepared, provision as (_, files):
             replacement = None
             if files:
                 replacement = prepared.enter_context(private_file(work, "card.img"))
@@ -344,10 +363,16 @@ def run(args, command, pair_key):
                 rock_write(tools, recovery, work, 0, raw)
                 if replacement:
                     rock_write(tools, recovery, work, part.start_lba, replacement)
-                    verify_rock_slice(tools, recovery, work, part, replacement)
-                native(tools.executable, ["rd"], rock_device(tools.executable, recovery, work, "Loader"), work)
+                    readback = prepared.enter_context(private_file(work, "readback.img"))
+                    verify_rock_slice(tools, recovery, work, part, replacement, readback)
             else:
                 flash_host.write_disk(disk, prepared_chunks(source, total, part, replacement, check_source), total)
+        if rock:
+            try:
+                native(tools.executable, ["rd"], rock_device(tools.executable, recovery, work), work, timeout=10)
+            except (Fail, OSError) as exc:
+                say(f"The image was written. Disconnect USB and power-cycle the ROCK 5C. "
+                    f"Automatic reboot could not be confirmed ({exc}).", stream=sys.stderr)
     say("Flash complete. Disconnect USB, connect the console to the TV, and power it on.")
     if not args.no_prepare:
         say(f"Once it joins the network, run '{command} dev' from your game folder.")
