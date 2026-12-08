@@ -1,7 +1,5 @@
 /* hello_sdl3: a bar moving across the screen through SDL3's renderer and a
- * quiet 330 Hz tone through SDL_OpenAudioDeviceStream: proof that SDL3
- * games run (the shim's SDL3 hooks: the present, the window, the audio
- * stream's pause).
+ * quiet 330 Hz tone through SDL_OpenAudioDeviceStream.
  *
  * Lines:
  *   hello_sdl3: init

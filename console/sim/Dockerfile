@@ -1,6 +1,6 @@
 # Headless stand-in for the Pi: Debian trixie arm64 (what current Raspberry Pi
 # OS is built on), the couchmix-1 runtime's libraries, the runner's jail
-# (bubblewrap, python3-seccomp) and shim, labwc on the headless wlroots
+# (bubblewrap, python3-seccomp) and Wayland proxy, labwc on the headless wlroots
 # backend, and software GL. Good for checking that the pieces fit together,
 # for building and running native game folders against the console's libraries.
 #
@@ -24,8 +24,7 @@ RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
       && apt-get install -y --no-install-recommends "${PKGS_RUNTIME[@]}"' \
     && rm -rf /var/lib/apt/lists/* /tmp/couchmix-packages.sh
 
-# The shim, where the runner looks for it when it isn't beside runner/ (the
-# repo is mounted read-only for some suites).
+# Install the native helpers for suites that mount the source tree read-only.
 COPY runner/shim.c runner/audio_fader.c runner/wlproxy.c runner/vram_layer.c runner/VkLayer_couchmix_vram.json runner/Makefile /build/shim/
 RUN make -C /build/shim all \
     && install -D -m 755 /build/shim/couchmix-wlproxy /usr/local/lib/couchmix/couchmix-wlproxy \

@@ -43,8 +43,7 @@ units, the logs since the last sample, and the disk: per service (the
 supervisor, launcher, couchmix-input, couchmix-system, couchmix-bt, labwc,
 PipeWire and the game) PSS, RSS, anonymous memory, open files and
 threads; results/ and runs/, the library, saves and free disk;
-temperature and throttling; the launcher's dropped frames and the game's
-frame times; saves written; unit restarts; OOM kills (the user
+temperature and throttling; the launcher's dropped frames; saves written; unit restarts; OOM kills (the user
 manager's memory.events and the supervisor's terminated reasons); and any
 line couchmix-reboot@ adds to results/reboot.log.
 

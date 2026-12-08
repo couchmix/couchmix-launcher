@@ -473,7 +473,7 @@ class Command(unittest.TestCase):
     def test_env(self):
         e = self.jail(fullscreen=True).env()
         self.assertEqual(e["HOME"], "/save")
-        self.assertEqual(e["LD_PRELOAD"], jail.JAIL_SHIM)
+        self.assertNotIn("LD_PRELOAD", e)
         self.assertEqual(e["LD_LIBRARY_PATH"], "/app/lib")
         self.assertNotIn("COUCHMIX_SAVE_MAX", e)
         self.assertEqual((e["SDL_AUDIODRIVER"], e["LIBGL_ALWAYS_SOFTWARE"], e["GAME_X"]), ("dummy", "1", "y"))
@@ -555,7 +555,7 @@ class Command(unittest.TestCase):
         self.assertIn("--bind /saves/x /save", s)
         self.assertIn("--dev-bind /dev/dri/renderD128 /dev/dri/renderD128", s)
         self.assertIn("--dev-bind /dev/dri/card1 /dev/dri/card1", s)
-        self.assertIn("--ro-bind /opt/shim.so /run/couchmix/couchmix-shim.so", s)
+        self.assertNotIn(jail.JAIL_SHIM, s)
         self.assertIn(f"--size {jail.TMP_BYTES} --tmpfs /tmp", s)
         self.assertIn(f"--size {jail.RUN_BYTES} --tmpfs /run", s)
         self.assertIn(f"--ro-bind-try /nonexistent/pulse/native /run/user/{os.getuid()}/pulse/native", s)
@@ -569,16 +569,20 @@ class Command(unittest.TestCase):
         setenv = {a[i + 1]: a[i + 2] for i, x in enumerate(a) if x == "--setenv"}
         self.assertEqual(setenv, j.env())
 
-    def test_missing_shim_fails_closed(self):
-        m = manifest.Manifest({"exec": ["bin/game"]})
+    def test_tracer_is_loaded_only_for_a_requested_dev_trace(self):
         with tempfile.NamedTemporaryFile(suffix=".so") as custom:
+            manifest_ = manifest.Manifest({"exec": ["play"]})
+            env = {"COUCHMIX_SHIM": custom.name}
             with mock.patch.object(jail, "SHIM_PLACES", ()):
-                self.assertEqual(jail.find_shim({"COUCHMIX_SHIM": custom.name}), custom.name)
-                found = jail.Jail("/games/x", "/saves/x", m, environ={"COUCHMIX_SHIM": custom.name}, dri=[])
-                self.assertEqual(found.shim, custom.name)
-
-                missing = jail.Jail("/games/x", "/saves/x", m, environ={}, dri=[], shim=None)
-                self.assertIsNone(missing.shim)
+                plain = jail.Jail("/game", "/save", manifest_, environ=env, extra_env={"LD_PRELOAD": "/old.so"}, dri=[])
+                self.assertIsNone(plain.shim)
+                self.assertNotIn("LD_PRELOAD", plain.env())
+                self.assertNotIn(jail.JAIL_SHIM, plain.argv(10, 11, 12, 13))
+                traced = jail.Jail("/game", "/save", manifest_, environ=env, extra_env={"COUCHMIX_DEV_TRACE": "1"}, dri=[])
+                self.assertEqual(traced.shim, custom.name)
+                self.assertEqual(traced.env()["LD_PRELOAD"], jail.JAIL_SHIM)
+                self.assertIn(f"--ro-bind {custom.name} {jail.JAIL_SHIM}", " ".join(traced.argv(10, 11, 12, 13)))
+                missing = jail.Jail("/game", "/save", manifest_, environ={}, extra_env={"COUCHMIX_DEV_TRACE": "1"}, dri=[])
                 with self.assertRaisesRegex(RuntimeError, "couchmix-shim.so"):
                     missing.build()
 
@@ -666,12 +670,12 @@ def _bwrap_runs():
 
 
 class DirectoryHarness(unittest.TestCase):
-    @unittest.skipUnless(_bwrap_runs() and jail.find_shim(), "needs bwrap with user namespaces, seccomp and the shim")
+    @unittest.skipUnless(_bwrap_runs(), "needs bwrap with user namespaces and seccomp")
     def test_launch_script_in_the_game_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = os.path.join(tmp, "play")
             with open(script, "w") as stream:
-                stream.write('#!/bin/sh\nset -e\nprintf "%s %s\\n" "$PWD" "$1"\n'
+                stream.write('#!/bin/sh\nset -e\ntest -z "${LD_PRELOAD+x}"\n[ ! -e /run/couchmix/couchmix-shim.so ]\nprintf "%s %s\\n" "$PWD" "$1"\n'
                              'echo played > "$COUCHMIX_SAVE_DIR/slot"\n'
                              'echo downloaded > "$COUCHMIX_DATA_DIR/asset"\nexit 3\n')
             os.chmod(script, 0o755)
@@ -679,7 +683,7 @@ class DirectoryHarness(unittest.TestCase):
                 json.dump({"exec": ["play", "two words"]}, stream)
             with tempfile.TemporaryDirectory() as save:
                 result = subprocess.run([sys.executable, "-m", "runner.tests.harness", tmp, "--save-dir", save],
-                                        cwd=CONSOLE, env={"PATH": os.defpath, "COUCHMIX_SHIM": jail.find_shim()},
+                                        cwd=CONSOLE, env={"PATH": os.defpath},
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 3, result.stderr)
                 self.assertEqual(result.stdout.strip(), "/app two words")

@@ -143,7 +143,6 @@ REASONS = {
     "bad_exec": "couldn't be started: the game is missing an executable",
     "bad_env": "asks for settings this console doesn't allow",
     "bad_elf": "isn't built for this console",
-    "static_binary": "is built in a way this console doesn't run",
     "bad_tree": "has files in it that this console doesn't accept",
     "disk_full": "ran out of storage space on the console",
     "data_too_large": "ran out of room for downloaded data",
@@ -715,8 +714,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def quitting(self):
         """The suspended game is closing (Close game, or Yes to closing it
         for another): it saves and exits, which can take up to the
-        supervisor's --quit-grace, or, for a game in a long asset load, up
-        to its --load-deadline (30 s). Until it's gone there's nothing to
+        supervisor's --quit-grace. Until it's gone there's nothing to
         choose, and nothing resumes it: the supervisor refuses that too."""
         return bool(self.switch or self.closing)
 

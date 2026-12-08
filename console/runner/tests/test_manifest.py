@@ -110,8 +110,13 @@ class Elf(unittest.TestCase):
         self.refused("bad_elf", b"#!/bin/sh\n" + bytes(100))
         self.refused("bad_elf", elf(machine=62))
         self.refused("bad_elf", elf(elf_type=1))
-        self.refused("static_binary", elf(interp=False))
         self.refused("bad_elf", elf()[:80])
+
+    def test_absent_and_malformed_elf_interpreters(self):
+        self.assertIsNone(info_of(elf(interp=False, needed=()))["interp"])
+        self.refused("bad_elf", elf(interp="x" * 300))
+        self.refused("bad_elf", elf(interp="/lib/broken\0name"))
+        self.refused("bad_elf", elf(interp=False, align=4096))
 
     def test_graphics_dependencies_are_diagnostic_only(self):
         for needed in (("libc.so.6",), (), ("libEGL.so.1",), ("libSDL3.so.0",), ("libvulkan.so.1",)):
@@ -177,6 +182,12 @@ class DirectoryGame(unittest.TestCase):
         self.assertEqual((game.env, game.hardware), ({"MODE": "ranked"}, hardware))
         self.assertTrue(game.internet and game.native_scale)
 
+    def test_static_program_detected_and_selected_explicitly(self):
+        self.file("game", elf(interp=False, needed=(), elf_type=2), 0o755)
+        self.assertEqual(manifest.load_tree(self.root).program, "game")
+        self.configure(exec=["game", "--play"])
+        self.assertEqual(manifest.load_tree(self.root).host_exec(), ["/app/game", "--play"])
+
     def test_discovery_selects_only_compatible_executables(self):
         self.configure(title="Blocks 2")
         self.file("blocks", b"#!/bin/sh\n", 0o755)
@@ -199,7 +210,7 @@ class DirectoryGame(unittest.TestCase):
         self.metadata.unlink()
         for content, message in ((elf(machine=62), "aarch64"), (elf(align=4096), "16 KiB"),
                                  (elf(interp="/lib/ld-musl-aarch64.so.1"), "loader /lib/ld-musl"),
-                                 (elf(interp=False), "dynamically"), (b"#!/bin/sh\r\n", "Unix-style")):
+                                 (b"#!/bin/sh\r\n", "Unix-style")):
             with self.subTest(message=message):
                 self.file("blocks", content, 0o755)
                 with self.assertRaisesRegex(manifest.Refused, message):

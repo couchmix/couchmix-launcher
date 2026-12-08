@@ -325,7 +325,7 @@ The power tests launch a native arm64 game, pause it, and check its save on disk
 before the system asks logind to reboot. From the repository root on an arm64
 Linux host with user namespaces enabled, build the console test image and run
 its headless compositor. This image includes the C compiler, SDL2 headers,
-bubblewrap and the Couchmix shim used by the tests.
+bubblewrap and the Couchmix runner components used by the tests.
 
 ```sh
 docker build -t couchmix-sim -f console/sim/Dockerfile console

@@ -91,9 +91,12 @@ mixer, TTF and net and SDL3 image and TTF are included. Bundle additional
 libraries your engine needs in `lib/`. The native QA programs are small
 working SDL2, SDL3, and GLES examples. [Package list](../console/pi/steps/packages.sh) · [Examples](../console/carts)
 
-Build dynamically linked native binaries for glibc and keep their ELF load
-segments compatible with the Pi's 16 KiB pages. For a toolchain that
+Static AArch64 Linux binaries and dynamically linked glibc binaries are both supported.
+Keep ELF load segments compatible with the Pi's 16 KiB pages. For a toolchain that
 defaults to 4 KiB alignment, link with `-Wl,-z,max-page-size=16384`.
+
+Normal launches use no preload. With developer backtraces enabled, the console
+can load its crash tracer into dynamically linked Local Dev games.
 
 ## Files, saves, and networking
 
@@ -105,9 +108,12 @@ defaults to 4 KiB alignment, link with `-Wl,-z,max-page-size=16384`.
 | `/tmp` | Temporary storage for this launch. Mesa's persistent shader cache is managed separately. |
 
 Couchmix syncs settled saves to disk. Saves have no per-game size or file
-limit. The console stops a game if its saves grow with less than 256 MiB free. Store progress in `/save` and large downloaded assets in `/data`.
-Players can clear these independently on the game page. The shared-data
-limit is 16 GiB or 100,000 entries. Downloads should handle interruptions,
+limit. Players can clear saves and shared downloads independently on the game
+page. The console stops a game if its saves or shader cache grow while less
+than 256 MiB is free. An oversized shader cache can be cleared after exit.
+
+Store progress in `/save` and large downloaded assets in `/data`. The
+shared-data limit is 16 GiB or 100,000 entries. Downloads should handle interruptions,
 including the player pressing Home during a transfer.
 
 The game runs in bubblewrap with a seccomp filter. Its internet setting

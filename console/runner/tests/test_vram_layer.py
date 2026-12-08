@@ -21,10 +21,8 @@ class VulkanMemoryLayer(unittest.TestCase):
             self.skipTest("bwrap cannot create a user namespace")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # During the migration other game features may still use a preload.
-            # Start a fresh interpreter without it to test the layer in isolation.
             script = root / "game"
-            script.write_text("#!/bin/sh\nunset LD_PRELOAD\nexec /usr/bin/python3 /app/probe.py\n")
+            script.write_text("#!/bin/sh\ntest -z \"${LD_PRELOAD+x}\" || exit 1\nexec /usr/bin/python3 /app/probe.py\n")
             script.chmod(0o755)
             shutil.copy(HERE / "vram_probe.py", root / "probe.py")
             man = manifest.Manifest({"exec": ["game"]})

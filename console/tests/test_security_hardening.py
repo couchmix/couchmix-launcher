@@ -210,37 +210,34 @@ class SupervisorHardeningTests(unittest.TestCase):
         finally:
             runner_saves.chmod_dirs_nofollow(cache_path)
 
-    def test_spawn_failure_closes_all_control_descriptors(self):
-        self.sup.args.dev_backtraces = True
+    def test_failed_spawn_releases_the_jail_and_only_traces_requested_dev_games(self):
         tree = stage_game(Path(self.tmp, "dev"), "probe")
-        gid = "dev:probe"
-        game = self.sup.new_game(gid, gid, "default", "probe", str(self.sup.library.store.save_dir(gid)),
-                                 str(self.sup.library.store.cache_dir(gid)), manifest.load_tree(tree), str(tree))
-        jail = mock.Mock()
-        jail.build.return_value = (["bwrap"], ())
-        real_pipe = os.pipe
-        descriptors = []
-
-        def tracked_pipe():
-            pair = real_pipe()
-            descriptors.extend(pair)
-            return pair
-
-        with (mock.patch.object(sup_mod.cartjail, "Jail", return_value=jail) as create_jail,
-              mock.patch.object(os, "pipe", side_effect=tracked_pipe),
-              mock.patch.object(subprocess, "Popen", side_effect=ValueError("spawn failed")) as spawn):
-            with self.assertRaisesRegex(ValueError, "spawn failed"):
-                self.sup.spawn_game(game)
-        self.assertEqual(create_jail.call_args.kwargs["extra_env"]["COUCHMIX_DEV_TRACE"], "1")
-
-        self.assertEqual(spawn.call_args.kwargs["stdin"], subprocess.DEVNULL)
-        self.assertEqual(len(descriptors), 2)
-        for fd in descriptors:
-            with self.assertRaises(OSError):
-                os.fstat(fd)
-        self.assertIsNone(game.jail)
-        jail.close.assert_called_once_with()
-        jail.release.assert_called_once_with()
+        for gid, backtraces, override, traced in (
+            ("dev:probe", False, False, False),
+            ("dev:probe", True, False, True),
+            ("dev:probe", False, True, True),
+            ("github:owner/probe", True, True, False),
+        ):
+            with self.subTest(gid=gid, backtraces=backtraces, override=override):
+                self.sup.args.dev_backtraces = backtraces
+                self.sup.args.game_env = ["COUCHMIX_DEV_TRACE=1"] if override else []
+                game = self.sup.new_game(
+                    gid, gid, "default", "probe", str(self.sup.library.store.save_dir(gid)),
+                    str(self.sup.library.store.cache_dir(gid)), manifest.load_tree(tree), str(tree),
+                )
+                jail = mock.Mock()
+                jail.build.return_value = (["bwrap"], ())
+                with (mock.patch.object(sup_mod.cartjail, "Jail", return_value=jail) as create_jail,
+                      mock.patch.object(subprocess, "Popen", side_effect=ValueError("spawn failed")) as spawn):
+                    with self.assertRaisesRegex(ValueError, "spawn failed"):
+                        self.sup.spawn_game(game)
+                env = create_jail.call_args.kwargs["extra_env"]
+                self.assertEqual(env.get("COUCHMIX_DEV_TRACE"), "1" if traced else None)
+                self.assertEqual(game.dev_trace, traced)
+                self.assertEqual(spawn.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                self.assertIsNone(game.jail)
+                jail.close.assert_called_once_with()
+                jail.release.assert_called_once_with()
 
     def test_set_pads_and_pad_lost_validation(self):
         # set_pads validation

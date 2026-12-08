@@ -27,7 +27,7 @@ test-proxy: couchmix-wlproxy tests/wlproxy_test
 
 
 couchmix-shim.so: shim.c
-	$(CC) $(CFLAGS) -fvisibility=hidden -shared -o $@ shim.c -ldl
+	$(CC) $(CFLAGS) -fvisibility=hidden -shared -o $@ shim.c
 
 test: test-vram test-proxy couchmix-shim.so
 

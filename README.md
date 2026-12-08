@@ -33,7 +33,7 @@ Claim the shared development console before deployment or hardware tests.
 
 Run `./test` from the repository root. Use `./test --list` to see the suites,
 `./test --suite <name>` to select one, or `./test --sanitize` to run the
-native shim tests with sanitizers.
+native runner tests with sanitizers.
 
 ## License
 

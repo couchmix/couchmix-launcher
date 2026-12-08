@@ -23,9 +23,6 @@
  * Z or Space A, X or Shift B, C X, V Y, Q L, E R, Enter Start, Backspace
  * Select.
  *
- * Frame N is the frame the shim reports as "F N" once it's presented, so
- * an edge's frame compares with the heartbeat's.
- *
  * Lines:
  *   probe: init
  *   probe: edge pad=P frame=N t=MS buttons=0xBBBB was=0xBBBB

@@ -22,7 +22,7 @@ mode holds each way, at least 1 (scale_for). A 4K TV is at scale 2, so its
 logical size, the size labwc gives a fullscreen window, is 1920x1080. A
 game draws that and labwc scales it up to the TV, where at scale 1 a game
 drew 3840x2160: four times the fill and the memory. (Told the scale, some
-would still draw at the TV's own pixels: the shim hides it from them.) The
+would still draw at the TV's own pixels: the Wayland proxy reports scale 1 to them.) The
 launcher draws at the TV's own pixels either way: Qt honours the scale.
 1080p, 1440p and 720p are at scale 1. A whole number, since
 wl_output tells a client a fraction as the next one up, and an integer

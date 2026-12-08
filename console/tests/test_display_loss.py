@@ -372,7 +372,7 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
                 self.assertEqual(sup.state, "paused")
                 self.assertIsNone(game.kill_reason)
 
-            # TV turns back on and player resumes -> sends SIGUSR2 + SIGCONT cleanly
+            # TV turns back on and player resumes -> thaws the game cleanly
             write_connector(self.drm_dir, "card0-HDMI-A-1", "connected")
             clock.advance(0.1)
             sup.watchdog_tick(clock.now)

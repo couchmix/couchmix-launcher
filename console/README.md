@@ -1,7 +1,7 @@
 # Couchmix console services
 
 The supervisor launches a native aarch64 game from its installed folder in
-a systemd scope using bubblewrap, seccomp, and the Couchmix shim. The
+a systemd scope using bubblewrap, seccomp, and a dedicated Wayland proxy. The
 library manages public GitHub releases and developer builds. Input and
 Bluetooth services route controllers and handle the Home button.
 [Making games for Couchmix](../docs/DEVELOPING.md)
@@ -17,8 +17,7 @@ Shared game downloads live under `data/` with the same source and game path.
 
 Launch replies and events include a `launch_id` and a source fingerprint. The
 fingerprint covers the named Python files in `supervisor/`, `runner/`, and
-`library/`, the shim sources in `runner/`, and the preload shim binary that the
-jail uses. The identity also records the shim path and digest. When no shim is
+`library/`, the native sources in `runner/`, and the optional developer crash tracer. The identity also records the shim path and digest. When no shim is
 found, `launcher_shim_error` says so. The supervisor computes it once before
 accepting launches.
 The `game_pid` event and `status` response bind the game PID and process start

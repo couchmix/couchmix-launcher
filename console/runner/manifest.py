@@ -232,14 +232,8 @@ def is_bundled_lib(rel):
     return base.endswith(".so") or ".so." in base
 
 
-def elf_info(read, size, what="the program", *, require_interp=True):
-    """The program's ELF facts: {"machine", "interp", "needed"}, from
-    read(offset, n) -> bytes (a file or in-memory reader).
-    Refused if it isn't a dynamically linked ELF64 for this machine whose
-    loadable segments satisfy 16 KiB page alignment (Pi 5 + ROCK 5C).
-    DT_NEEDED is diagnostic, not a rendering check: engines can load EGL
-    or Vulkan with dlopen. The launch deadline requires an actual present
-    through the shim, whichever libraries the program links at startup."""
+def elf_info(read, size, what="the program", *, library=False):
+    """Read the ELF loader and dependencies, checking the ARM64 ABI and 16 KiB page alignment."""
     head = read(0, ELF_HEAD)
     if len(head) < ELF_HEAD or head[:4] != b"\x7fELF":
         raise Refused("bad_elf", f"{what} isn't an ELF program")
@@ -250,8 +244,8 @@ def elf_info(read, size, what="the program", *, require_interp=True):
     if e_machine != MACHINE:
         raise Refused("bad_elf", f"{what} is built for another machine (ELF machine {e_machine}, "
                                  f"this console is {MACHINE}, aarch64)")
-    if e_type not in ((2, 3) if require_interp else (3,)):
-        raise Refused("bad_elf", f"{what} isn't an executable" if require_interp else f"{what} isn't a shared library")
+    if e_type not in ((3,) if library else (2, 3)):
+        raise Refused("bad_elf", f"{what} isn't a shared library" if library else f"{what} isn't an executable")
     if e_phentsize != 56 or not 0 < e_phnum <= MAX_PHDRS or e_phoff + e_phnum * 56 > size:
         raise Refused("bad_elf", f"{what} has a damaged header")
     ph = read(e_phoff, e_phnum * 56)
@@ -273,15 +267,17 @@ def elf_info(read, size, what="the program", *, require_interp=True):
                     "link with -Wl,-z,max-page-size=16384)",
                 )
             loads.append((p_vaddr, p_offset, p_filesz))
-        elif p_type == PT_INTERP and p_filesz < 256 and p_offset + p_filesz <= size:
-            interp = read(p_offset, p_filesz).rstrip(b"\0").decode("utf-8", "replace")
+        elif p_type == PT_INTERP:
+            if interp is not None or not 1 < p_filesz < 256 or p_offset + p_filesz > size:
+                raise Refused("bad_elf", f"{what} has a damaged loader path")
+            name = read(p_offset, p_filesz)
+            if len(name) != p_filesz or name[-1:] != b"\0" or b"\0" in name[:-1]:
+                raise Refused("bad_elf", f"{what} has a damaged loader path")
+            interp = name[:-1].decode("utf-8", "replace")
         elif p_type == PT_DYNAMIC and p_filesz <= MAX_DYNAMIC and p_offset + p_filesz <= size:
             dynamic = read(p_offset, p_filesz)
     if not loads:
         raise Refused("bad_elf", f"{what} has no loadable segments")
-    if require_interp and interp is None:
-        raise Refused("static_binary", f"{what} is statically linked; link the program dynamically, "
-                                       "so the console can see its frames")
     needed = []
     if dynamic:
         entries = [struct.unpack_from("<qQ", dynamic, o) for o in range(0, len(dynamic) - 15, 16)]
@@ -312,7 +308,7 @@ def check_shared_lib(read, size, what="the library"):
     alignment. Non-ELF files (linker scripts or tiny test fixtures) are ignored."""
     if read(0, 4) != b"\x7fELF":
         return None
-    return elf_info(read, size, what, require_interp=False)
+    return elf_info(read, size, what, library=True)
 
 
 def check_interp(info, what="the program"):
@@ -369,7 +365,8 @@ def _check_program(path, rel, *, detect):
         elif head == b"\x7fELF":
             what = f"the program {rel}"
             info = elf_info(_elf_reader(stream), os.fstat(stream.fileno()).st_size, what)
-            check_interp(info, what)
+            if info["interp"] is not None:
+                check_interp(info, what)
         elif detect:
             return False
         else:

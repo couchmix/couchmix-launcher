@@ -1,7 +1,7 @@
 """The jail a game runs in: the bwrap
 command line, the seccomp filter, and finding the game's pid.
 
-    j = Jail(root, save_dir, manifest.load_tree(root), control_fd=r)
+    j = Jail(root, save_dir, manifest.load_tree(root))
     argv, fds = j.build()        # run argv with pass_fds=fds, then j.close()
     j.start_network()           # releases the game after the filtered TAP is ready
     pid = j.game_pid(timeout)    # the game's pid outside, once bwrap has said
@@ -11,7 +11,7 @@ and cgroup namespaces: /usr read-only, the game's directory read-only at /app,
 its saves at /save, shared downloads at /data, its shader cache at /var/cache/mesa (when it's given
 one), a tmpfs /tmp, the GPU's nodes, its pads (the clones in
 /dev/couchmix-pads, as /dev/input), the Wayland and PipeWire PulseAudio
-(pulse/native) sockets, the shim, and nothing else. No capabilities, and a
+(pulse/native) sockets. Developer launches may also load a crash tracer. No capabilities, and a
 seccomp filter on top. Needs bubblewrap and python3-seccomp. Online launches
 also use pasta, iproute2 and libnftables to configure the private network.
 """
@@ -224,7 +224,7 @@ class Jail:
     """One launch's jail. build() makes the fds bwrap reads and returns the
     command; close() closes them once bwrap has started (or failed to)."""
 
-    def __init__(self, root, save_dir, man, *, control_fd=None, fullscreen=False,
+    def __init__(self, root, save_dir, man, *, fullscreen=False,
                  environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
                  die_with_parent=True, cache_dir=None, allow_software_gpu=None,
                  network=None, data_dir=None):
@@ -242,7 +242,6 @@ class Jail:
         self.net_files = {}
         self.net_inode = None
         self.man = man
-        self.control_fd = control_fd
         self.fullscreen = fullscreen
         self.environ = dict(os.environ if environ is None else environ)
         self.allow_software_gpu = (hardware.software_gpu_allowed(self.environ) if allow_software_gpu is None
@@ -255,7 +254,10 @@ class Jail:
         # The supervisor's jails outlive it: the next supervisor SIGTERMs a
         # game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
-        self.shim = shim or find_shim(self.environ)
+        self.extra_env.pop("LD_PRELOAD", None)
+        self.shim = None
+        if self.extra_env.get("COUCHMIX_DEV_TRACE") == "1":
+            self.shim = shim or find_shim(self.environ)
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
             self.user = pwd.getpwuid(self.uid).pw_name
@@ -314,8 +316,6 @@ class Jail:
             e["WAYLAND_DISPLAY"] = "wayland-0"
             e["XDG_SESSION_TYPE"] = "wayland"
             e.setdefault("SDL_VIDEODRIVER", "wayland")
-        if self.control_fd is not None:
-            e["COUCHMIX_CONTROL_FD"] = str(self.control_fd)
         # The game's own shared libraries, in its lib/.
         e["LD_LIBRARY_PATH"] = "/app/lib"
         if self.vram_layer:
@@ -429,9 +429,9 @@ class Jail:
         compositor, the game's Wayland socket is a security context made
         here; release() ends it once the game has. Raises
         wayland.WaylandError if the compositor won't make one, or
-        RuntimeError if couchmix-shim.so is missing."""
-        if not self.shim:
-            raise RuntimeError("couchmix-shim.so isn't installed")
+        RuntimeError if a requested tool is missing."""
+        if self.extra_env.get("COUCHMIX_DEV_TRACE") == "1" and not self.shim:
+            raise RuntimeError("the requested development tracer couchmix-shim.so isn't installed")
         if self.data_dir:
             os.makedirs(self.data_dir, mode=0o755, exist_ok=True)
             if not stat.S_ISDIR(os.lstat(self.data_dir).st_mode):
@@ -476,8 +476,6 @@ class Jail:
         fds = list(self.fds)
         if self.network:
             fds.append(self.block_write)  # retained by the supervisor until startup succeeds
-        if self.control_fd is not None:
-            fds.append(self.control_fd)
         return argv, fds
 
     def start_network(self):

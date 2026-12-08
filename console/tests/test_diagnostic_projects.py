@@ -75,7 +75,7 @@ class Jail(unittest.TestCase):
         self.assertEqual(env["LD_LIBRARY_PATH"], "/app/lib")
         self.assertEqual(env["GAME_DATA"], "/app/assets")
         self.assertEqual(env["HOME"], "/save")
-        self.assertEqual(env["LD_PRELOAD"], jail.JAIL_SHIM)
+        self.assertNotIn("LD_PRELOAD", env)
 
     def test_build_passes_its_fds(self):
         j = self.jail(man())

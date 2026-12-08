@@ -163,7 +163,9 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 | Path | What |
 |---|---|
 | `~/couchmix-console`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
-| `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | the runner's shim, preloaded into every game |
+| `~/couchmix/lib/{couchmix-wlproxy,couchmix-audio-fader}` | game display proxy and PipeWire fader |
+| `~/couchmix/lib/{libVkLayer_couchmix_vram.so,VkLayer_couchmix_vram.json}` | Vulkan memory budget layer |
+| `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | optional developer crash tracer |
 | `~/couchmix/` (dev, github, data, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 

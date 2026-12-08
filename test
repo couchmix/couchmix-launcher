@@ -130,8 +130,7 @@ def _run_runner_c(fail_fast: bool, sanitize: bool) -> bool:
         if not ok_ubsan and fail_fast:
             return False
 
-        # The uninstrumented game and its old preload require different
-        # ASan initialization order. Exercise the standalone proxy under both.
+        # Exercise both the protocol proxy and Vulkan dispatch under ASan and UBSan.
         asan_dir = tmp_path / "asan"
         shutil.copytree(runner_src, asan_dir)
         asan_cflags = f"{SANITIZE_BASE_CFLAGS} -fsanitize=address,undefined -fno-sanitize-recover=all"
@@ -183,7 +182,7 @@ SUITES: list[tuple[str, str, Callable[[bool, bool], bool]]] = [
     ("image", "SD card image pipeline script checks", _run_image),
     ("system", "System service unit and integration tests", _run_system),
     ("dev", "Developer CLI tests", _run_dev),
-    ("runner-c", "C shim tests (with --sanitize: UBSan + ASan)", _run_runner_c),
+    ("runner-c", "C runner tests (with --sanitize: UBSan + ASan)", _run_runner_c),
     ("runner-py", "Runner Python jail and native manifest tests", _run_runner_py),
     ("console", "Console library, supervisor, and setup tests", _run_console),
     ("bt", "Bluetooth FakeBackend and lsto helper tests", _run_bt),
@@ -263,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--sanitize",
         action="store_true",
-        help="Run C shim tests under sanitizers in a temporary directory.",
+        help="Run C runner tests under sanitizers in a temporary directory.",
     )
     args = parser.parse_args(argv)
 

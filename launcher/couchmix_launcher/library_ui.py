@@ -36,7 +36,6 @@ UNPLAYABLE = {
     "bad_exec": "This game doesn't say how to start the game.",
     "bad_env": "This game asks for settings this console doesn't allow.",
     "bad_elf": "This game isn't built for this console.",
-    "static_binary": "This game is built in a way this console doesn't run.",
     "bad_tree": "This game has files in it that this console doesn't accept.",
     "disk_full": "This game ran out of storage space on the console.",
     "missing_library": "This game needs software this console doesn't have.",

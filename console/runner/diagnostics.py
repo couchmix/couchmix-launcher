@@ -253,9 +253,7 @@ def gpu_render_status(
 
 
 def launcher_identity(root, shim, *, dri="/dev/dri", environ=None):
-    """Hash the deployed services and the preloaded shim once, before launch
-    deadlines. The shim runs inside the game and sets heartbeat, pause and
-    checkpoint timing, so its binary is part of the identity."""
+    """Fingerprint the deployed runner sources and optional developer crash tracer."""
     root = Path(root)
     paths = sorted(
         path

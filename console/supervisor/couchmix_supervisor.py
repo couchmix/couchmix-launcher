@@ -450,9 +450,8 @@ class Game:
         self.cgroup_frozen = False
         self.cgroup_freeze_failed = False
         self.rumble_muted = False
+        self.dev_trace = False
         self.log_lock = threading.Lock()
-        self.suspended = False  # legacy pause state
-        self.suspended_at = None
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
         self.kill_detail = None
@@ -472,7 +471,6 @@ class Game:
         # game_pid, found from bwrap's info fd, and jail_pid is the jail's
         # first process (bwrap's reaper), whose death takes all of it.
         self.jail = None
-        self.ctl_w = None  # the control pipe's write end: S, R, Q to the shim
         self.pid_start_ticks = None
         self.game_pid = None
         self.game_start_ticks = None
@@ -975,7 +973,6 @@ class Supervisor:
                 return self.abandon(g, "data_too_large", detail)
         if save_dir:
             g.saves = SaveWatch(save_dir, sync_root=self.library.store.root)
-        ctl_r, ctl_w = os.pipe()
         env = dict(os.environ)
         # Explicit, so SDL2 goes to Wayland without trying X11 first: the
         # jail has no X server to reach.
@@ -985,7 +982,9 @@ class Supervisor:
         for kv in self.args.game_env:
             k, _, v = kv.partition("=")
             extra_env[k] = v
-        if (gid or "").startswith("dev:") and getattr(self.args, "dev_backtraces", False):
+        trace_requested = extra_env.pop("COUCHMIX_DEV_TRACE", None) == "1"
+        g.dev_trace = (gid or "").startswith("dev:") and (trace_requested or getattr(self.args, "dev_backtraces", False))
+        if g.dev_trace:
             extra_env["COUCHMIX_DEV_TRACE"] = "1"
         if getattr(self, "vram_budget", 0) > 0:
             extra_env.setdefault("COUCHMIX_VRAM_BUDGET", str(self.vram_budget))
@@ -994,7 +993,6 @@ class Supervisor:
         extra_env.setdefault("COUCHMIX_MEMORY_MAX", str(self.mem_max))
         jail_kwargs = {
             "allow_software_gpu": self.allow_software_gpu,
-            "control_fd": ctl_r,
             "fullscreen": self.args.fullscreen,
             "environ": env,
             "extra_env": extra_env,
@@ -1011,11 +1009,6 @@ class Supervisor:
             if g.cache_path:
                 g.initial_cache = cache_usage(g.cache_path)
         except (OSError, RuntimeError, ValueError, cartmanifest.Refused) as e:
-            for fd in (ctl_r, ctl_w):
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
             if j is not None:
                 j.release()
             reason = e.reason if isinstance(e, cartmanifest.Refused) else "jail_failed"
@@ -1049,25 +1042,18 @@ class Supervisor:
                                     stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
         except BaseException as e:
             logf.close()
-            for fd in (ctl_r, ctl_w):
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
             j.close()
             j.release()
             g.jail = None
             if isinstance(e, OSError):
                 return self.abandon(g, "jail_failed", f"bwrap didn't start: {e}")
             raise
-        os.close(ctl_r)
         j.close()
         logf.close()
         oom_adj = getattr(self.args, "oom_score_adj", 0)
         if oom_adj != 0:
             set_oom_score_adj(proc.pid, oom_adj, getattr(self, "proc_root", "/proc"))
         g.start(proc, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
-        g.jail, g.ctl_w = j, ctl_w
         self.thread_sampler.watch(g)
         self.write_pidfile()
         self.save_failures(key)  # the launch is pending
@@ -1316,22 +1302,10 @@ class Supervisor:
 
     # ── signals to the game in its jail ──
     def to_game(self, game, sig):
-        """sig to the game in its jail:
-        SIGUSR1/SIGUSR2 are the shim's pause and resume (the control pipe);
-        SIGTERM is the game's, with a Q so a paused one lets go; SIGKILL
-        is the jail's first process, which takes every process in it;
-        SIGSTOP and SIGCONT go to bwrap's process group, which the game is
-        in. Nothing before bwrap has started, nor once it has exited: its
-        pids are reaped, and may be anyone's by now."""
+        """Send SIGTERM to the game, SIGKILL to the jail's reaper, and
+        no-scope pause/resume signals to the process group."""
         if game.proc is None or game.exited.is_set():
             return
-        if sig in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGTERM) and game.ctl_w is not None:
-            try:
-                os.write(game.ctl_w, {signal.SIGUSR1: b"S", signal.SIGUSR2: b"R", signal.SIGTERM: b"Q"}[sig])
-            except OSError:
-                pass
-            if sig != signal.SIGTERM:
-                return
         if sig in (signal.SIGSTOP, signal.SIGCONT):
             try:
                 os.killpg(game.pid, sig)
@@ -1716,15 +1690,6 @@ class Supervisor:
             except Exception as exc:
                 log_err(phase, exc)
 
-        def close_ctl():
-            with self.lock:
-                ctl_w, game.ctl_w = getattr(game, "ctl_w", None), None
-            if ctl_w is not None:
-                try:
-                    os.close(ctl_w)
-                except OSError:
-                    pass
-
         rc = None
         jail_released = False
         try:
@@ -1748,11 +1713,6 @@ class Supervisor:
                     game.jail.release()  # its Wayland socket goes with it
                 except Exception as exc:
                     log_err("jail_release", exc)
-            # The control pipe: to_game and close_window write it under the
-            # lock, so it's taken from them under the lock, and closed after.
-            # Closed while one of them had it, the S, R or Q would go to a
-            # closed fd, or to whatever reused its number.
-            step("close_ctl", close_ctl)
             # Its playtime ends with it, not after the sync below.
             def _add_pt():
                 with self.lock:
@@ -1783,8 +1743,7 @@ class Supervisor:
             step("read_mem_peak", lambda: self.read_mem_peak(game))
             step("read_tasks", lambda: self.read_tasks(game, ended=True))
             def _symbolize():
-                if (getattr(self.args, "dev_backtraces", False) and (game.game_id or "").startswith("dev:")
-                        and not game.kill_reason and cartjail.exit_reason(rc)[0]):
+                if game.dev_trace and not game.kill_reason and cartjail.exit_reason(rc)[0]:
                     game.crash_frames = symbolize_crash(game, self.args.bwrap)
             step("symbolize_crash", _symbolize)
         finally:
@@ -1796,7 +1755,6 @@ class Supervisor:
                     game.jail.release()
                 except Exception as exc:
                     log_err("jail_release", exc)
-            step("close_ctl", close_ctl)
             try:
                 self.finish_game_scope(game, rc)
             except Exception as exc:
@@ -2178,22 +2136,9 @@ class Supervisor:
         return {"diagnostics": captured}
 
     def close_window(self, game):
-        """A quit (Close game, a cancel) for a game with no
-        SIGTERM handler, which SIGTERM kills on the spot, saving nothing:
-        GLFW has none, so Defold's engine and many a port's die so. It's
-        asked to close its window instead, as a player closing it would,
-        which such a game ends on in order (Defold's final()): the
-        compositor sends its toplevel xdg_toplevel.close (wlrctl, the
-        foreign-toplevel protocol; the shim gives every window the game's
-        app id). A Q follows a close that went, so a paused one lets go
-        and sees the close at once, its sound left silent (the shim's quit
-        resume); a Q first would let it play its frames out loud behind
-        the Home menu while wlrctl ran. It has --quit-grace to go, as a
-        SIGTERMed game has; then SIGKILL, still a quit (_quit_timeout). A
-        game that handles SIGTERM (SDL's: SDL_QUIT) gets SIGTERM as
-        before, and so does one with no window to close (not yet drawn,
-        say), or whose close didn't go (to_game writes the Q then). Under
-        the lock. -> whether the close went."""
+        """Ask the compositor to close a window whose game has no SIGTERM
+        handler, so the game can save before exiting. The proxy gives every
+        game window the same app ID. A failed close falls back to SIGTERM."""
         if self.args.focus != "wlrctl" or not game.game_pid or catches_sigterm(game.game_pid) is not False:
             return False
         t0 = time.monotonic()
@@ -2206,11 +2151,6 @@ class Supervisor:
         self.events.write("close", cart=game.cart, game=game.game_id, ok=ok, took=time.monotonic() - t0)
         if ok:
             game.closed = True
-            if game.ctl_w is not None:
-                try:
-                    os.write(game.ctl_w, b"Q")
-                except OSError:
-                    pass
         return ok
 
     def notify_proxy(self, game, frozen):
@@ -2578,8 +2518,7 @@ class Supervisor:
                 else:
                     raise ProcessLookupError
 
-            # The game saves on SIGTERM (a paused one too: the shim lets
-            # it go on SDL's quit); bwrap alone would just die.
+            # A thawed game can handle SIGTERM and finish its last save.
             if game_ok or (not game_pid and pgrp_ok):
                 try:
                     to_game(signal.SIGTERM)

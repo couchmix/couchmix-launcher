@@ -181,11 +181,6 @@ class Supervisor:
         self.dirs = {key: os.path.join(root, key) for key in ("dev", "results", "saves", "run")}
         for directory in self.dirs.values():
             os.makedirs(directory, exist_ok=True)
-        if runner != "bwrap":
-            # The fake records the shim bind but never loads it.
-            shim = Path(self.dirs["run"], "couchmix-shim.so")
-            shim.touch()
-            self.env["COUCHMIX_SHIM"] = str(shim)
         self.sock = os.path.join(self.dirs["run"], "s.sock")
         entry = SUPERVISOR if runner == "bwrap" else __file__
         self.cmd = [sys.executable, "-B", entry, "--scope" if scope else "--no-scope", "--focus", "none",
@@ -376,14 +371,14 @@ def read_counter(save_dir):
 def jail_works():
     """Whether the real jail can run here: bwrap able to make its
     namespaces and its own /proc (the sim with user namespaces, as
-    run-library-tests.sh starts it), python3-seccomp, the shim, and cc
+    run-library-tests.sh starts it), python3-seccomp, and cc
     with SDL2 for the counter. And an aarch64 machine: the counter is built
     here, and the validator takes only aarch64 programs."""
     ok = False
     try:
         from runner import jail
         if (platform.machine() in ("aarch64", "arm64") and shutil.which("bwrap") and shutil.which("cc")
-                and jail.seccomp is not None and jail.find_shim()
+                and jail.seccomp is not None
                 and subprocess.run(["pkg-config", "--exists", "sdl2"]).returncode == 0):
             r = subprocess.run(["bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/",
                                 "--proc", "/proc", "--dev", "/dev", "true"], capture_output=True)

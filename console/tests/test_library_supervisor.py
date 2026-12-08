@@ -1213,8 +1213,7 @@ class GameStorage(Base):
 
 
 class Launch(Base):
-    """A game in its jail, with the fake bwrap: what it's given, the shim's
-    lines, the save watcher, and how it ends."""
+    """Game launch, window mapping, save watching and exit through fake bwrap."""
 
     def test_launch_by_id_runs_the_tree_in_its_jail(self):
         gid = self.install()
@@ -1233,7 +1232,7 @@ class Launch(Base):
         self.assertEqual((env["HOME"], env["COUCHMIX_SAVE_DIR"]), ("/save", "/save"))
         self.assertNotIn("COUCHMIX_SAVE_MAX", env)
         self.assertNotIn("COUCHMIX_HEARTBEAT_FD", env)
-        self.assertIn("COUCHMIX_CONTROL_FD", env)
+        self.assertNotIn("COUCHMIX_CONTROL_FD", env)
         self.assertEqual(env["SDL_AUDIODRIVER"], "dummy")  # --game-env
         # The compositor observed a mapped window, so the launcher can clear its tile.
         loaded = self.c.events("loaded", m, game=gid)
@@ -2734,7 +2733,7 @@ class RealJail(Base):
         with open(f"/proc/{p['game']}/environ", "rb") as f:
             env = dict(kv.split(b"=", 1) for kv in f.read().split(b"\0") if b"=" in kv)
         self.assertEqual((env[b"HOME"], env[b"COUCHMIX_SAVE_DIR"]), (b"/save", b"/save"))
-        self.assertTrue(env[b"LD_PRELOAD"].endswith(b"couchmix-shim.so"), env)
+        self.assertNotIn(b"LD_PRELOAD", env)
         self.c.call("quit")
         self.assertEqual(self.ended(m)["reason"], "quit")
         deadline = time.monotonic() + 3
