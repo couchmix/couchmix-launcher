@@ -284,6 +284,10 @@ def run(args, command, pair_key):
         raise Fail(f"run {command} flash as the user who will pair the console; the writer requests its own elevation")
     if args.no_prepare and (args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin):
         raise Fail("--no-prepare cannot be combined with Wi-Fi or system provisioning")
+    path = flash_image.resolve(args.image, args.board) if args.image else None
+    image_board = flash_image.file_board(path.name) if path else None
+    if image_board:
+        require_board(args.board, image_board)
     wifi = card.requested_wifi(args)
     recovery, disk = choose_target(args)
     board = args.board or (recovery.board if recovery else None)
@@ -292,7 +296,8 @@ def run(args, command, pair_key):
             board = input("Board for this drive (pi5 or rock5c): ").strip()
         if board not in flash_image.BOARDS:
             raise Fail("specify --board pi5 or --board rock5c for an external drive, or supply --image PATH")
-    path = flash_image.resolve(args.image, board)
+    if path is None:
+        path = flash_image.resolve(None, board)
     rock = recovery is not None and recovery.board == "rock5c"
     say(f"Checking {clean_text(path.name, 255)} …")
     with tempfile.TemporaryDirectory(prefix="couchmix-flash-") as tmp, ExitStack() as stack:
