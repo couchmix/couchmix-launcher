@@ -163,6 +163,7 @@ class DirectoryGame(unittest.TestCase):
         self.assertEqual((game.name, game.description, game.players), ("Blocks", "", 1))
         self.assertEqual((game.exec, game.host_exec()), (["bin/blocks"], ["/app/bin/blocks"]))
         self.assertEqual((game.env, game.hardware), ({}, None))
+        self.assertFalse(game.static_elf)
         self.assertEqual((game.internet, game.native_scale, game.cover), (False, False, None))
         self.assertEqual(manifest.load_tree(self.root, title="Repo name").name, "Repo name")
         for cover in ("cover.jpeg", "cover.jpg", "cover.png"):
@@ -181,12 +182,17 @@ class DirectoryGame(unittest.TestCase):
         self.assertEqual((game.exec, game.host_exec()), (argv, ["/app/scripts/go", "--level", "two words"]))
         self.assertEqual((game.env, game.hardware), ({"MODE": "ranked"}, hardware))
         self.assertTrue(game.internet and game.native_scale)
+        self.assertFalse(game.static_elf)
 
     def test_static_program_detected_and_selected_explicitly(self):
         self.file("game", elf(interp=False, needed=(), elf_type=2), 0o755)
-        self.assertEqual(manifest.load_tree(self.root).program, "game")
+        game = manifest.load_tree(self.root)
+        self.assertEqual(game.program, "game")
+        self.assertTrue(game.static_elf)
         self.configure(exec=["game", "--play"])
-        self.assertEqual(manifest.load_tree(self.root).host_exec(), ["/app/game", "--play"])
+        game = manifest.load_tree(self.root)
+        self.assertEqual(game.host_exec(), ["/app/game", "--play"])
+        self.assertTrue(game.static_elf)
 
     def test_discovery_selects_only_compatible_executables(self):
         self.configure(title="Blocks 2")

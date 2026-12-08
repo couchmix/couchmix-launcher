@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -128,18 +129,25 @@ static void stop_proxy(void)
     assert(!unlink(client_addr.sun_path) && !unlink(server_addr.sun_path));
 }
 
-static void send_fd(int socket_fd, const void *bytes, size_t size, int fd)
+static void send_fds(int socket_fd, const void *bytes, size_t size, int fd, unsigned count)
 {
     struct iovec iov = {(void *)bytes, size};
-    union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(fd))]; } ancillary;
-    struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1,
-                         .msg_control = &ancillary, .msg_controllen = sizeof(ancillary)};
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(253 * sizeof(int))]; } ancillary = {.bytes = {0}};
+    assert(count && count <= 253);
+    struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = &ancillary,
+                         .msg_controllen = CMSG_SPACE(count * sizeof(int))};
     struct cmsghdr *hdr = CMSG_FIRSTHDR(&msg);
     hdr->cmsg_level = SOL_SOCKET;
     hdr->cmsg_type = SCM_RIGHTS;
-    hdr->cmsg_len = CMSG_LEN(sizeof(fd));
-    memcpy(CMSG_DATA(hdr), &fd, sizeof(fd));
+    hdr->cmsg_len = CMSG_LEN(count * sizeof(int));
+    int *fds = (void *)CMSG_DATA(hdr);
+    for (unsigned i = 0; i < count; i++) fds[i] = fd;
     assert(sendmsg(socket_fd, &msg, 0) == (ssize_t)size);
+}
+
+static void send_fd(int socket_fd, const void *bytes, size_t size, int fd)
+{
+    send_fds(socket_fd, bytes, size, fd, 1);
 }
 
 static void fd_roundtrip(int src, int dst)
@@ -153,7 +161,7 @@ static void fd_roundtrip(int src, int dst)
     write_all(src, (const char *)message + 3, sizeof(message) - 3);
     uint32_t actual[3];
     struct iovec iov = {actual, sizeof(actual)};
-    union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } ancillary;
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } ancillary = {.bytes = {0}};
     struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = &ancillary,
                          .msg_controllen = sizeof(ancillary)};
     assert(recvmsg(dst, &msg, MSG_WAITALL) == sizeof(actual));
@@ -337,6 +345,110 @@ static void policy_test(const char *proxy, int native)
     stop_proxy();
 }
 
+static void retired_shell_test(const char *proxy)
+{
+    start(proxy, 1);
+    int client, server;
+    pair(&client, &server);
+    registry(client, server);
+    bind_global(client, server, 9, "xdg_wm_base", 1);
+
+    TRANSMIT(server, client, 4, HEADER(0, 3), 123);
+    TRANSMIT(client, server, 4, HEADER(0, 2)); /* destroy with a ping pending */
+    write_all(control_fd, "F", 1);
+    EMIT(server, 4, HEADER(0, 3), 124); /* ping crossed destroy in flight */
+    EMIT(server, 9, HEADER(0, 3), 125);
+    expect(server, (uint32_t[]){9, HEADER(3, 3), 125}, 12);
+    EMIT(server, 1, HEADER(1, 3), 4);
+    write_all(control_fd, "T", 1);
+    expect(client, (uint32_t[]){1, HEADER(1, 3), 4}, 12);
+
+    bind_global(client, server, 4, "xdg_wm_base", 1);
+    EMIT(client, 4, HEADER(3, 3), 123); /* stale pong on a recycled ID */
+    TRANSMIT(client, server, 1, HEADER(0, 3), 10); /* barrier after the stale pong */
+    TRANSMIT(server, client, 4, HEADER(0, 3), 123);
+    TRANSMIT(client, server, 4, HEADER(3, 3), 123);
+    TRANSMIT(server, client, 4, HEADER(0, 3), 126);
+    TRANSMIT(server, client, 1, HEADER(1, 3), 4);
+    bind_global(client, server, 4, "wl_seat", 7);
+    write_all(control_fd, "F", 1);
+    EMIT(server, 9, HEADER(0, 3), 127);
+    expect(server, (uint32_t[]){9, HEADER(3, 3), 127}, 12);
+    close(client);
+    close(server);
+    stop_proxy();
+}
+
+static void frozen_queue_test(const char *proxy)
+{
+    start(proxy, 1);
+    int client, server, other, other_server;
+    pair(&client, &server);
+    pair(&other, &other_server);
+    registry(client, server);
+    registry(other, other_server);
+    TRANSMIT(server, client, 4, HEADER(0, 3), 21);
+    write_all(control_fd, "F", 1);
+    expect(server, (uint32_t[]){4, HEADER(3, 3), 21}, 12);
+
+    /* Beyond the active-client backpressure threshold the proxy must still
+     * reach pings. Preserve every queued message, in order, across thaw. */
+    uint32_t event[16383] = {99, HEADER(1, 16383)};
+    for (unsigned i = 0; i < 40; i++) {
+        event[2] = i;
+        write_all(server, event, sizeof(event));
+    }
+    EMIT(server, 4, HEADER(0, 3), 22);
+    expect(server, (uint32_t[]){4, HEADER(3, 3), 22}, 12);
+    quiet(client);
+    write_all(control_fd, "T", 1);
+    for (unsigned i = 0; i < 40; i++) {
+        event[2] = i;
+        expect(client, event, sizeof(event));
+    }
+
+    TRANSMIT(server, client, 4, HEADER(0, 3), 23);
+    write_all(control_fd, "F", 1);
+    expect(server, (uint32_t[]){4, HEADER(3, 3), 23}, 12);
+    /* The 64th maximum-sized event and its metadata exceed 4 MiB. The
+     * socket closes, without waiting for thaw, and the proxy keeps serving
+     * other connections. Queued rights are released along with the bytes. */
+    int pipefd[2];
+    assert(!pipe(pipefd));
+    const uint32_t small[] = {99, HEADER(1, 2)};
+    send_fd(server, small, sizeof(small), pipefd[1]);
+    close(pipefd[1]);
+    for (unsigned i = 0; i < 64; i++) write_all(server, event, sizeof(event));
+    char byte;
+    assert(read(client, &byte, 1) == 0 && read(pipefd[0], &byte, 1) == 0);
+    close(pipefd[0]);
+    close(client);
+    close(server);
+    EMIT(other_server, 4, HEADER(0, 3), 24);
+    expect(other_server, (uint32_t[]){4, HEADER(3, 3), 24}, 12);
+
+    /* Even when a descriptor is attached to very few bytes, a frozen client
+     * cannot retain unbounded kernel resources. Stay below the test process's
+     * own OS limit so it is the proxy queue limit we exercise. */
+    struct rlimit limit;
+    assert(!getrlimit(RLIMIT_NOFILE, &limit));
+    if (limit.rlim_cur >= 600) {
+        assert(!pipe(pipefd));
+        for (unsigned i = 0; i < 2; i++) {
+            send_fds(other_server, small, sizeof(small), pipefd[1], 253);
+            EMIT(other_server, 4, HEADER(0, 3), 25 + i);
+            expect(other_server, (uint32_t[]){4, HEADER(3, 3), 25 + i}, 12);
+        }
+        send_fd(other_server, small, sizeof(small), pipefd[1]);
+        close(pipefd[1]);
+        assert(read(other, &byte, 1) == 0 && read(pipefd[0], &byte, 1) == 0);
+        close(pipefd[0]);
+    }
+    close(other);
+    close(other_server);
+    stop_proxy();
+}
+
 int main(int argc, char **argv)
 {
     const char *proxy = argc >= 2 ? argv[1] : "./couchmix-wlproxy";
@@ -376,6 +488,8 @@ int main(int argc, char **argv)
     stop_proxy();
     policy_test(proxy, 0);
     policy_test(proxy, 1);
+    retired_shell_test(proxy);
+    frozen_queue_test(proxy);
     assert(!rmdir(dir));
     puts("Wayland proxy tests passed");
 }

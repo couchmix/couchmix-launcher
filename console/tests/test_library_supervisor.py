@@ -554,6 +554,46 @@ class CatchesSigterm(unittest.TestCase):
 
 
 class SaveWorkerObservations(unittest.TestCase):
+    def test_cache_failure_keeps_save_notification_and_cache_checks_remain_bounded(self):
+        mod = load_supervisor()
+        game = mock.Mock(cart="dev:game", game_id="dev:game", cache_path="/cache")
+        game.exited = threading.Event()
+        game.save_scan.is_set.return_value = False
+        game.proc.poll.return_value = None
+        game.saves.total = 7
+        game.initial_cache = types.SimpleNamespace(entries=3, bytes=10, allocated=512)
+        changed_cache = types.SimpleNamespace(entries=3, bytes=10, allocated=1024)
+        sup = mock.Mock(lock=threading.RLock())
+        tick = 0
+        scanned = []
+
+        def advance(_delay):
+            nonlocal tick
+            tick += 1
+            if tick == mod.PRESSURE_SCAN_INTERVAL + 2:
+                game.exited.set()
+
+        def scan_cache(path, entries):
+            self.assertEqual((path, entries), (game.cache_path, game.initial_cache.entries))
+            scanned.append(tick)
+            if len(scanned) == 1:
+                sup.broadcast.assert_called_once_with({"event": "saved", "cart": game.cart, "game": game.game_id})
+                game.sync_wanted.set.assert_called_once_with()
+                raise OSError("cache unavailable")
+            return changed_cache
+
+        game.save_scan.wait.side_effect = advance
+        game.saves.poll.side_effect = lambda final: (tick == 1, None)
+        with (mock.patch.object(mod.time, "monotonic", side_effect=lambda: tick),
+              mock.patch("os.statvfs", return_value=types.SimpleNamespace(f_bavail=0, f_frsize=4096)),
+              mock.patch.object(mod, "cache_usage", side_effect=scan_cache),
+              mock.patch.object(mod, "cache_over", return_value=None)):
+            mod.Supervisor._watch_saves(sup, game)
+        self.assertEqual(scanned, [1, 1 + mod.PRESSURE_SCAN_INTERVAL, tick])
+        sup.events.write.assert_any_call("cache_scan_failed", cart=game.cart, game=game.game_id,
+                                         error="cache unavailable")
+        sup.enforce_quota.assert_any_call(game, "disk_full", "its shader cache grew with less than 256.0 MiB free", False)
+
     def test_sync_phases_are_launch_scoped_and_do_not_take_the_control_lock(self):
         mod = load_supervisor()
         with tempfile.TemporaryDirectory() as root:

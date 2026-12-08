@@ -255,6 +255,8 @@ class Jail:
         # game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
         self.extra_env.pop("LD_PRELOAD", None)
+        if man.static_elf:
+            self.extra_env.pop("COUCHMIX_DEV_TRACE", None)
         self.shim = None
         if self.extra_env.get("COUCHMIX_DEV_TRACE") == "1":
             self.shim = shim or find_shim(self.environ)

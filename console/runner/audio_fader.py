@@ -28,12 +28,14 @@ class GameAudioFader:
         if not self.helper:
             return False
         try:
-            if not self.proc or self.proc.poll() is not None:
+            starting = not self.proc or self.proc.poll() is not None
+            if starting:
                 self.close()
                 self.proc = subprocess.Popen([self.helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                              stderr=subprocess.DEVNULL, bufsize=0)
             self.proc.stdin.write(f"{operation} {ms}\n".encode("ascii"))
-            if select.select([self.proc.stdout], [], [], 0.15)[0]:
+            # A fresh helper must load PipeWire, connect and discover the game bus.
+            if select.select([self.proc.stdout], [], [], 0.5 if starting else 0.15)[0]:
                 result = self.proc.stdout.read(1)
                 if result:
                     return result == b"1"

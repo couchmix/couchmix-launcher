@@ -140,6 +140,7 @@ static void attach_buffer(void)
 int main(void)
 {
     assert(!getenv("LD_PRELOAD") && access("/run/couchmix/couchmix-shim.so", F_OK) != 0);
+    assert(!getenv("COUCHMIX_DEV_TRACE"));
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     const char *name = getenv("WAYLAND_DISPLAY");
     assert(name);

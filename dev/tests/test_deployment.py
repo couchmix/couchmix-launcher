@@ -265,6 +265,15 @@ class ResourceStats(unittest.TestCase):
         (scope / "cpu.stat").write_text("usage_usec 1200000\n")
         self.assertEqual(self.guest["scope_cpu"](42, proc, str(cg)), 1.2)
 
+    def test_gpu_stats_include_gibibytes_and_count_duplicate_fds_once(self):
+        directory = self.root / "42/fdinfo"
+        directory.mkdir(parents=True)
+        for name, driver in (("3", " panthor"), ("4", "\tpanthor ")):
+            (directory / name).write_text(
+                f"drm-driver:{driver}\ndrm-client-id: 7\npanthor-resident-memory: 2 GiB\n")
+        (directory / "5").write_text("drm-driver: panthor\ndrm-client-id: 8\ndrm-resident-system: 64 MiB\n")
+        self.assertEqual(self.guest["game_gpu_memory"](42, self.root), (2 << 30) + (64 << 20))
+
     def test_memory_from_the_scope_or_the_resident_set(self):
         game_memory = self.guest["game_memory"]
         proc, cg = os.path.join(str(self.root), "proc"), os.path.join(str(self.root), "cg")

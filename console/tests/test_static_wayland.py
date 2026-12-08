@@ -99,7 +99,7 @@ class StaticWayland(unittest.TestCase):
         env = dict(self.env)
         env.setdefault("XDG_RUNTIME_DIR", str(self.root))
         sup = Supervisor(str(self.root), scope=scope, env=env,
-                         extra=("--focus", "wlrctl", "--fullscreen", "--allow-software-gpu"))
+                         extra=("--focus", "wlrctl", "--fullscreen", "--allow-software-gpu", "--dev-backtraces"))
         self.addCleanup(sup.cleanup)
         client = sup.start()
         stage_game(sup.dirs["dev"], "static", {"exec": ["bin/game"]}, self.binary.read_bytes())

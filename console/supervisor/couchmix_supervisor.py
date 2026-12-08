@@ -28,8 +28,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library.registry import parts
 from supervisor.library_service import LibraryService, LIBRARY_COMMANDS  # noqa: E402
 from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
-from runner.saves import (SaveWatch, below_reserve, cache_over, cache_usage, data_over, data_usage,  # noqa: E402
-                          growth_over_reserve)
+from runner.saves import (PRESSURE_SCAN_INTERVAL, SaveWatch, below_reserve, cache_over, cache_usage,  # noqa: E402
+                          data_over, data_usage, growth_over_reserve)
 from runner.audio_fader import GameAudioFader
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
@@ -463,7 +463,6 @@ class Game:
         self.paused_at = None
         self.sigstop_fallback = False
         self.cgroup_frozen = False
-        self.cgroup_freeze_failed = False
         self.rumble_muted = False
         self.dev_trace = False
         self.log_lock = threading.Lock()
@@ -998,7 +997,8 @@ class Supervisor:
             k, _, v = kv.partition("=")
             extra_env[k] = v
         trace_requested = extra_env.pop("COUCHMIX_DEV_TRACE", None) == "1"
-        g.dev_trace = (gid or "").startswith("dev:") and (trace_requested or getattr(self.args, "dev_backtraces", False))
+        g.dev_trace = ((gid or "").startswith("dev:") and not man.static_elf
+                       and (trace_requested or getattr(self.args, "dev_backtraces", False)))
         if g.dev_trace:
             extra_env["COUCHMIX_DEV_TRACE"] = "1"
         if getattr(self, "vram_budget", 0) > 0:
@@ -1233,6 +1233,7 @@ class Supervisor:
 
     def _watch_saves(self, game):
         delay = 0.5
+        next_cache_scan = 0
         next_sync = 0
         pending_sync = False
         while True:
@@ -1245,9 +1246,6 @@ class Supervisor:
             started = time.monotonic()
             try:
                 saved, over = game.saves.poll(final=gone or flush)
-                if not over and game.cache_path and game.initial_cache and below_reserve(game.cache_path):
-                    usage = cache_usage(game.cache_path)
-                    over = growth_over_reserve(game.cache_path, usage, game.initial_cache, "shader cache")
             except OSError as e:
                 self.events.write("save_scan_failed", cart=game.cart, game=game.game_id, error=str(e))
                 saved, over = False, None
@@ -1262,9 +1260,24 @@ class Supervisor:
                 game.sync_wanted.set()
                 pending_sync = False
                 next_sync = now + 5
+            if game.cache_path and game.initial_cache and not over and (gone or now >= next_cache_scan):
+                try:
+                    if below_reserve(game.cache_path):
+                        usage = cache_usage(game.cache_path, game.initial_cache.entries)
+                        detail = growth_over_reserve(game.cache_path, usage, game.initial_cache, "shader cache")
+                        if detail:
+                            with self.lock:
+                                self.enforce_quota(game, "disk_full", detail, gone)
+                except OSError as e:
+                    self.events.write("cache_scan_failed", cart=game.cart, game=game.game_id, error=str(e))
+                next_cache_scan = time.monotonic() + PRESSURE_SCAN_INTERVAL
             if gone:
                 if game.cache_path:
-                    excess = cache_over(game.cache_path, cartjail.CACHE_CAP)
+                    try:
+                        excess = cache_over(game.cache_path, cartjail.CACHE_CAP)
+                    except OSError as e:
+                        self.events.write("cache_scan_failed", cart=game.cart, game=game.game_id, error=str(e))
+                        return
                     if excess:
                         # A long final scan can outlive wait_game's sync deadline.
                         # Never evict a cache that the next launch is already using.
@@ -2804,9 +2817,9 @@ def arg_parser():
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--runtime-dir", default=rt)
     p.add_argument("--home", default=os.path.expanduser("~/couchmix"), help="Couchmix data directory")
-    p.add_argument("--results", help="event and frame logs (default: HOME/results)")
+    p.add_argument("--results", help="supervisor events and game logs (default: HOME/results)")
     p.add_argument("--bwrap", default="bwrap", help="bubblewrap, which builds each game's jail")
-    p.add_argument("--fullscreen", action="store_true", help="make SDL game windows fullscreen")
+    p.add_argument("--fullscreen", action="store_true", help="make game windows fullscreen")
     p.add_argument("--dev-backtraces", action="store_true",
                    help="symbolize local developer games' crashes for couchmix dev")
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")

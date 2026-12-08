@@ -185,6 +185,7 @@ class Manifest:
         if not path_inside(exe[0]):
             raise Refused("bad_exec", f"the program {exe[0][:200]!r} must be a relative path inside the game directory")
         self.exec = list(exe)
+        self.static_elf = False  # Set by load_tree after inspecting the entry point.
 
         env = obj.get("env", {})
         if not isinstance(env, dict):
@@ -351,8 +352,8 @@ def _elf_reader(stream):
     return read
 
 
-def _check_program(path, rel, *, detect):
-    """Return False for ordinary data when detecting, or explain a broken program."""
+def _program_kind(path, rel, *, detect):
+    """Classify a launch entry or return None for unrelated files during discovery."""
     with _regular_file(path) as stream:
         head = stream.read(4)
         if head.startswith(b"#!"):
@@ -362,16 +363,18 @@ def _check_program(path, rel, *, detect):
             if (not interpreter or not interpreter[0].startswith(b"/") or b"\x00" in line
                     or b"\r" in line or (len(line) == 256 and not line.endswith(b"\n"))):
                 raise Refused("bad_exec", f"{rel} needs an absolute #! interpreter and a short Unix-style first line")
+            return "script"
         elif head == b"\x7fELF":
             what = f"the program {rel}"
             info = elf_info(_elf_reader(stream), os.fstat(stream.fileno()).st_size, what)
             if info["interp"] is not None:
                 check_interp(info, what)
+                return "dynamic"
+            return "static"
         elif detect:
-            return False
+            return None
         else:
             raise Refused("bad_exec", f"{rel} must be an aarch64 ELF executable or a script starting with #!")
-    return True
 
 
 def _executable(mode):
@@ -387,21 +390,22 @@ def _source_files(root, selection):
         if not path_inside(rel) or not path.is_relative_to(root) or not path.is_file():
             raise Refused("bad_tree", f"{rel} must be a file inside the project")
         # The sender restores executable mode for ELF and shebang files, including
-        # Windows checkouts. _check_program below tests the contents of each candidate.
+        # Windows checkouts. _program_kind tests the contents of each candidate.
         files[rel] = (path, True)
     return files
 
 
 def _detect(files):
-    found = []
+    found = {}
     first_error = None
     for rel, (path, executable) in sorted(files.items()):
         parent, _, name = rel.rpartition("/")
         if parent not in ("", "bin") or not executable or name.endswith(".so") or ".so." in name:
             continue
         try:
-            if _check_program(path, rel, detect=True):
-                found.append(rel)
+            kind = _program_kind(path, rel, detect=True)
+            if kind is not None:
+                found[rel] = kind
         except Refused as error:
             # A multi-platform build may ship programs for other systems.
             if first_error is None:
@@ -412,9 +416,9 @@ def _detect(files):
         raise Refused("bad_exec", "place one executable aarch64 program or #! script in the root or bin/, "
                                   "mark it executable, or set exec in couchmix.json")
     if len(found) > 1:
-        choices = ", ".join(found[:4])
+        choices = ", ".join(list(found)[:4])
         raise Refused("bad_exec", f"multiple launch programs ({choices}); choose one with exec in couchmix.json")
-    return found[0]
+    return next(iter(found.items()))
 
 
 def load_tree(path, *, title=None, source_files=None) -> Manifest:
@@ -434,7 +438,8 @@ def load_tree(path, *, title=None, source_files=None) -> Manifest:
                 obj = loads(stream.read(MANIFEST_MAX + 1))
         explicit = "exec" in obj
         if not explicit:
-            obj["exec"] = [_detect(files)]
+            program, kind = _detect(files)
+            obj["exec"] = [program]
         cover = next((name for name in COVERS if name in files), None)
         man = Manifest(obj, title=title or root.name or "Untitled game", cover=cover)
         if explicit:
@@ -443,7 +448,8 @@ def load_tree(path, *, title=None, source_files=None) -> Manifest:
             entry, executable = files[man.program]
             if not executable:
                 raise Refused("bad_exec", f"mark {man.program!r} executable (chmod +x)")
-            _check_program(entry, man.program, detect=False)
+            kind = _program_kind(entry, man.program, detect=False)
+        man.static_elf = kind == "static"
         for rel, (entry, _) in files.items():
             if rel != man.program and is_bundled_lib(rel):
                 with _regular_file(entry) as stream:
