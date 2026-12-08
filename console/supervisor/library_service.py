@@ -1,5 +1,6 @@
 """The supervisor's library socket commands. Network I/O runs off its control loop."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import sqlite3
@@ -36,8 +37,18 @@ class LibraryService:
     def changed(self):
         self.sup.broadcast({"event": "library_changed"})
 
+    @contextmanager
+    def write_run_state(self):
+        # Heartbeat, wait and startup threads live for one game. Release their
+        # thread-local SQLite handles after each infrequent history write.
+        try:
+            with self.store.db as db:
+                yield db
+        finally:
+            self.store.close()
+
     def set_failures(self, gid, count, pending):
-        with self.store.db as db:
+        with self.write_run_state() as db:
             if count or pending:
                 db.execute("INSERT OR REPLACE INTO launch_failures VALUES (?,?,?)", (gid, count, pending))
             else:
@@ -58,8 +69,13 @@ class LibraryService:
         chmod_dirs_nofollow(path)
         shutil.rmtree(path)
 
+    def mark_started(self, gid, profile):
+        with self.write_run_state():
+            self.store.played(gid, started=True, profile=profile)
+
     def add_playtime(self, gid, seconds, profile):
-        self.store.played(gid, seconds=seconds, profile=profile)
+        with self.write_run_state():
+            self.store.played(gid, seconds=seconds, profile=profile)
 
     def command(self, cmd, msg, conn):
         gid = msg.get("id")

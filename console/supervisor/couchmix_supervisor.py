@@ -1667,7 +1667,7 @@ class Supervisor:
                             if game.publication is not None:
                                 game.publication.close()
                                 game.publication = None
-                            self.library.store.played(game.game_id, started=True)
+                            self.library.mark_started(game.game_id, game.profile)
                             hold = game.raise_pending = self.raise_hold
                             self.set_state("running")
                             self.front(game)
