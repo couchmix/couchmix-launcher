@@ -32,6 +32,7 @@ class Release(unittest.TestCase):
         self.interrupt = False
         self.repo = release.REPO
         self.visibility = "public"
+        self.asset_files = {}
         self.public_get = self.enter_patch(mock.patch.object(release.urllib.request, "urlopen",
                                              side_effect=self.anonymous_get))
 
@@ -39,7 +40,9 @@ class Release(unittest.TestCase):
         self.assertFalse(self.remote["isDraft"])
         base = f"https://github.com/{self.repo}/releases/download/{TAG}/"
         self.assertTrue(url.startswith(base))
-        return io.BytesIO((self.dist / url[len(base):]).read_bytes())
+        name = url[len(base):]
+        path = self.asset_files.get(name, self.dist / name)
+        return io.BytesIO(path.read_bytes())
 
     def enter_patch(self, patcher):
         self.addCleanup(patcher.stop)
@@ -151,4 +154,47 @@ class Release(unittest.TestCase):
             candidate.writestr("kit/version.txt", "1.2.2")
         with self.assertRaisesRegex(ValueError, "version does not match release tag"):
             release.publish(TAG, self.dist)
+        remote.assert_not_called()
+
+    def test_release_publishes_cli_and_board_images_together(self):
+        sha = "cd" * 20
+        release.build(TAG, self.dist)
+        images_dir = self.root / "images"
+        images_dir.mkdir()
+        expected_images = []
+        for board in ("pi5", "rock5c"):
+            folder = images_dir / f"couchmix-image-{board}"
+            folder.mkdir()
+            img = folder / f"couchmix-launcher-{board}-20261208-{TAG}.img.xz"
+            img.write_bytes(f"verified {board} image".encode())
+            digest = release.sha256(img)
+            sidecar = folder / (img.name + ".sha256")
+            sidecar.write_bytes(f"{digest}  {img.name}\n".encode())
+            self.asset_files[img.name] = img
+            self.asset_files[sidecar.name] = sidecar
+            expected_images.append(img.name)
+
+        self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
+        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
+        with mock.patch.object(subprocess, "check_output", return_value=sha + "\n"):
+            release.publish(TAG, self.dist, images_dir=images_dir, sha=sha)
+            # Retrying an already published release with identical assets is a no-op.
+            release.publish(TAG, self.dist, images_dir=images_dir, sha=sha)
+
+        self.assertEqual(self.writes, ["create", "upload", "edit"])
+        uploaded_names = {a["name"] for a in self.remote["assets"]}
+        self.assertEqual(uploaded_names, {"couchmix.pyz", "install.sh", "install.ps1", *self.asset_files})
+        for img_name in expected_images:
+            self.assertIn(img_name, self.remote["body"])
+
+    def test_release_rejects_invalid_sha_or_incomplete_board_images(self):
+        release.build(TAG, self.dist)
+        images_dir = self.root / "images"
+        images_dir.mkdir()
+        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
+        remote = self.enter_patch(mock.patch.object(distribution, "_release"))
+        with self.assertRaisesRegex(ValueError, "40-character commit SHA"):
+            release.publish(TAG, self.dist, images_dir=images_dir, sha="short")
+        with self.assertRaisesRegex(ValueError, "board artifacts"):
+            release.publish(TAG, self.dist, images_dir=images_dir, sha="ef" * 20)
         remote.assert_not_called()

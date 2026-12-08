@@ -2,6 +2,7 @@
 """Pin or publish the exact native artifacts that passed the six-platform build."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -13,18 +14,24 @@ sys.path.insert(0, str(DEV))
 from distribution import _gh, _release, _sha, _verified_assets
 from kit.flash_tools_pins import RELEASE, SHA256
 
-REPO = "couchmix/couchmix-launcher"
+SOURCE_REPO = "couchmix/couchmix-launcher"
+REPO = "couchmix/flash-tools"
 TARGETS = ("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64")
 
 
+def _source_gh(*args, **kwargs):
+    token = os.environ.get("COUCHMIX_SOURCE_GH_TOKEN")
+    return _gh(*args, **kwargs, **({"token": token} if token else {}))
+
+
 def collect(run, folder):
-    record = json.loads(_gh("api", f"repos/{REPO}/actions/runs/{run}"))
+    record = json.loads(_source_gh("api", f"repos/{SOURCE_REPO}/actions/runs/{run}"))
     if (record["path"] != ".github/workflows/flash-tools.yml" or record["conclusion"] != "success"
-            or record["head_repository"]["full_name"] != REPO
+            or record["head_repository"]["full_name"] != SOURCE_REPO
             or record["head_branch"] not in ("main", "verify/flash-tools-candidate")):
         raise ValueError("expected a successful native flash-tools candidate from the official repository")
     build = folder / "input"
-    _gh("run", "download", str(run), "-R", REPO, "--pattern", "flash-tools-*", "--dir", str(build))
+    _source_gh("run", "download", str(run), "-R", SOURCE_REPO, "--pattern", "flash-tools-*", "--dir", str(build))
     common = ["pi5-boot.img", "pi5-bootfiles.bin", "pi5-config.txt", "rk3588_spl_loader_v1.22.114.bin",
               "rpiboot-winusb.cat", "rpiboot-winusb.inf", "LICENSES.txt", "firmware-sources.txt", "flash-tools-source.tar.gz"]
     expected = {f"flash-tools-common/{name}" for name in common}
@@ -54,15 +61,18 @@ def emit_pins(tag, hashes):
 def publish(folder, sha, hashes):
     if hashes != SHA256:
         raise ValueError("flash tool candidate differs from the pins in this checkout")
+    if _gh("api", f"repos/{REPO}", "--jq", ".visibility") != "public":
+        raise ValueError(f"{REPO} must be public for anonymous flash-tool downloads")
     sums = folder / "SHA256SUMS"
     sums.write_bytes("".join(f"{digest}  {name}\n" for name, digest in hashes.items()).encode("ascii"))
     expected = {name: "sha256:" + digest for name, digest in {**hashes, sums.name: _sha(sums)}.items()}
     notes = (f"Native USB flashing tools and firmware for Couchmix.\n\n"
              f"Build commit: {sha}\n\nManifest SHA-256: {_sha(sums)}")
+    # couchmix/flash-tools tags its own default branch; the source commit SHA
+    # lives in couchmix/couchmix-launcher and is recorded in the release notes.
     release = _release(REPO, RELEASE)
     if release is None:
-        _gh("release", "create", RELEASE, "-R", REPO, "--target", sha, "--draft", "--prerelease",
-            "--latest=false", "--title", RELEASE, "--notes", notes)
+        _gh("release", "create", RELEASE, "-R", REPO, "--draft", "--title", RELEASE, "--notes", notes)
         release = _release(REPO, RELEASE)
     if release["body"].strip() != notes or release["tagName"] != RELEASE:
         raise ValueError(f"{RELEASE} already belongs to a different build")
@@ -74,7 +84,7 @@ def publish(folder, sha, hashes):
     if _verified_assets(REPO, _release(REPO, RELEASE), expected) != expected.keys():
         raise ValueError("release asset verification failed")
     if release["isDraft"]:
-        _gh("release", "edit", RELEASE, "-R", REPO, "--draft=false", "--prerelease", "--latest=false")
+        _gh("release", "edit", RELEASE, "-R", REPO, "--draft=false")
 
 
 if __name__ == "__main__":

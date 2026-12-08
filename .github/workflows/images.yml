@@ -1,6 +1,36 @@
 name: Couchmix SD card images
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - image/**
+      - console/**
+      - launcher/**
+      - system/**
+      - .github/workflows/images.yml
+      - '!**/*.md'
+      - '!console/tests/**'
+      - '!console/bench/**'
+      - '!console/carts/**'
+      - '!console/sim/**'
+      - '!launcher/tests/**'
+      - '!system/tests/**'
+      - '!system/sim/**'
+  # Debian trixie's point releases and security updates reach new images
+  # through apt; rebuild weekly on main and prune old prerelease snapshots.
+  schedule:
+    - cron: '47 5 * * 1'
+  workflow_call:
+    inputs:
+      board:
+        description: Board profile to build and verify
+        type: string
+        default: all
+      run_firstboot:
+        description: Run container first-boot and developer mode verification (image/test-firstboot.sh)
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       board:
@@ -25,14 +55,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: images-${{ github.event_name }}-${{ github.ref }}-${{ inputs.board || 'all' }}-${{ inputs.publish || false }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
 jobs:
   build-and-verify:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        board: ${{ inputs.board == 'all' && fromJSON('["pi5", "rock5c"]') || fromJSON(format('["{0}"]', inputs.board)) }}
+        board: ${{ (inputs.board == '' || inputs.board == 'all') && fromJSON('["pi5", "rock5c"]') || fromJSON(format('["{0}"]', inputs.board)) }}
     env:
       BOARD: ${{ matrix.board }}
     steps:
@@ -81,7 +117,7 @@ jobs:
           image/check-rootfs.sh "$IMG"
 
       - name: Verify first boot and developer mode
-        if: inputs.run_firstboot
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || inputs.run_firstboot }}
         run: image/test-firstboot.sh "$IMG"
 
       - name: Write build and check summary
@@ -119,7 +155,7 @@ jobs:
 
   publish:
     needs: build-and-verify
-    if: inputs.publish && inputs.run_firstboot && github.ref == 'refs/heads/main'
+    if: ${{ github.repository == 'couchmix/couchmix-launcher' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.run_firstboot)) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -132,8 +168,8 @@ jobs:
         with:
           pattern: couchmix-image-*
           path: images
-      - name: Verify artifact checksums and publish the complete draft
+      - name: Verify artifact checksums, publish the complete draft, and prune old snapshots
         env:
           GH_TOKEN: ${{ github.token }}
-          BOARD: ${{ inputs.board }}
-        run: python3 image/publish.py images --board "$BOARD"
+          BOARD: ${{ inputs.board || 'all' }}
+        run: python3 image/publish.py images --board "$BOARD" --keep 3

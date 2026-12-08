@@ -135,6 +135,9 @@ jobs:
           persist-credentials: false
       - name: Publish the tested artifacts matching the checked-in hashes
         env:
-          GH_TOKEN: ${{ github.token }}
+          # Publishing releases to couchmix/flash-tools needs a token with
+          # contents:write on that repo; reading build artifacts uses github.token.
+          COUCHMIX_SOURCE_GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.COUCHMIX_FLASH_TOOLS_TOKEN || secrets.COUCHMIX_RELEASE_TOKEN || github.token }}
           BUILD_RUN: ${{ inputs.publish_run }}
         run: python3 dev/flash-tools/release.py --run "$BUILD_RUN" --publish

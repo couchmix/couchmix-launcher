@@ -106,3 +106,111 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different commit"):
             self.publish()
         self.assertEqual(self.mutations, [])
+
+
+class PruneTests(unittest.TestCase):
+    @staticmethod
+    def _release(tag, published_at, *, prerelease=True, draft=False, boards=publish.BOARDS):
+        assets = []
+        for board in boards:
+            name = f"couchmix-launcher-{board}-20261208-abc123.img.xz"
+            assets.extend([{"name": name}, {"name": name + ".sha256"}])
+        return {"tag_name": tag, "published_at": published_at, "prerelease": prerelease,
+                "draft": draft, "assets": assets}
+
+    def test_prune_keeps_newest_images_prereleases_and_ignores_other_releases(self):
+        releases = [
+            self._release("v0.1.0", "2026-12-01T00:00:00Z", prerelease=False),
+            self._release("v0.2.0-beta.1", "2026-12-02T00:00:00Z", prerelease=True),
+            self._release("flash-tools-v1", "2026-12-01T00:00:00Z", prerelease=True, boards=()),
+            self._release("images-10-1", "2026-12-01T00:00:00Z", draft=True),
+            self._release("images-100-1", "2026-12-01T00:00:00Z"),
+            self._release("images-200-1", "2026-12-02T00:00:00Z"),
+            self._release("images-300-1", "2026-12-03T00:00:00Z"),
+            self._release("images-400-1", "2026-12-04T00:00:00Z"),
+            self._release("images-500-1", "2026-12-05T00:00:00Z"),
+        ]
+        deleted = []
+
+        def fake_gh(*args, missing_ok=False):
+            if args[:3] == ("api", "--paginate", "--slurp"):
+                return json.dumps([releases[:4], releases[4:]])
+            self.assertEqual(args[:2], ("release", "delete"))
+            self.assertEqual(args[3:], ("-R", "owner/repo", "--yes", "--cleanup-tag"))
+            deleted.append(args[2])
+            return ""
+
+        with mock.patch.object(publish, "_gh", side_effect=fake_gh):
+            got = publish.prune("owner/repo", keep=3, keep_tag="images-500-1")
+        self.assertEqual(got, ["images-200-1", "images-100-1"])
+        self.assertEqual(deleted, ["images-200-1", "images-100-1"])
+
+    def test_prune_preserves_last_release_covering_missing_board(self):
+        releases = [
+            self._release("images-400-1", "2026-12-04T00:00:00Z", boards=("pi5",)),
+            self._release("images-300-1", "2026-12-03T00:00:00Z", boards=("pi5",)),
+            self._release("images-200-1", "2026-12-02T00:00:00Z", boards=("pi5", "rock5c")),
+            self._release("images-100-1", "2026-12-01T00:00:00Z", boards=("pi5", "rock5c")),
+        ]
+        deleted = []
+
+        def fake_gh(*args, missing_ok=False):
+            if args[0] == "api":
+                return json.dumps([releases])
+            deleted.append(args[2])
+            return ""
+
+        with mock.patch.object(publish, "_gh", side_effect=fake_gh):
+            got = publish.prune("owner/repo", keep=2, keep_tag="images-400-1")
+        # images-200-1 is kept to preserve rock5c coverage; only images-100-1 is pruned.
+        self.assertEqual(got, ["images-100-1"])
+        self.assertEqual(deleted, ["images-100-1"])
+
+    def test_publish_with_keep_prunes_only_after_successful_publish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sha = "ab" * 20
+            for board in publish.BOARDS:
+                folder = root / ("couchmix-image-" + board)
+                folder.mkdir()
+                image = folder / f"couchmix-launcher-{board}-20261208-{sha[:12]}.img.xz"
+                image.write_bytes(board.encode())
+                digest = hashlib.sha256(image.read_bytes()).hexdigest()
+                (folder / (image.name + ".sha256")).write_bytes(f"{digest}  {image.name}\n".encode())
+            record = None
+            uploaded = {}
+            events = []
+
+            def fake_gh(*args, missing_ok=False):
+                nonlocal record
+                if args[0] == "api" and args[1] == "--paginate":
+                    events.append("prune-list")
+                    return json.dumps([[
+                        self._release("images-999-1", "2026-12-08T00:00:00Z"),
+                        self._release("images-888-1", "2026-12-07T00:00:00Z"),
+                    ]])
+                if args[0] == "api":
+                    return None
+                cmd = args[1]
+                events.append(cmd)
+                if cmd == "view":
+                    return None if record is None else json.dumps(dict(record, assets=list(uploaded.values())))
+                if cmd == "create":
+                    record = {"tagName": args[2], "targetCommitish": args[args.index("--target") + 1],
+                              "body": args[args.index("--notes") + 1], "isDraft": True, "isPrerelease": True}
+                elif cmd == "upload":
+                    for filename in args[5:]:
+                        p = Path(filename)
+                        uploaded[p.name] = {"name": p.name, "state": "uploaded",
+                                            "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()}
+                elif cmd == "edit":
+                    record["isDraft"] = False
+                elif cmd == "delete":
+                    pass
+                return ""
+
+            with mock.patch.object(publish.subprocess, "check_output", return_value=sha + "\n"), \
+                 mock.patch.object(publish, "_gh", side_effect=fake_gh):
+                publish.publish(root, publish.BOARDS, "owner/repo", sha, "images-999-1", keep=1)
+            self.assertLess(events.index("edit"), events.index("prune-list"))
+            self.assertEqual(events[-1], "delete")

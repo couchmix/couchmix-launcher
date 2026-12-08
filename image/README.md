@@ -29,11 +29,15 @@ engine capable of running privileged Linux ARM64 containers with loop devices.
 The builder image supplies the filesystem tools. Keep room for the compressed
 base and output, plus a scratch volume holding the expanded root filesystem.
 
-To build and verify `pi5` and `rock5c` images on native arm64 runners (`ubuntu-24.04-arm`) without a local Linux/Mac arm64 host, run the `.github/workflows/images.yml` workflow via `workflow_dispatch`:
+To build and verify `pi5` and `rock5c` images on native arm64 runners (`ubuntu-24.04-arm`) without a local Linux/Mac arm64 host, `.github/workflows/images.yml` runs automatically and on demand:
 
-- `board`: `all` (default), `pi5`, or `rock5c`
-- `publish`: publish images and their SHA-256 files for `couchmix flash` (requires `main` and first-boot verification)
-- `run_firstboot`: `true` (default) to run `image/test-firstboot.sh` after `image/check-rootfs.sh`
+- **Version tags (`v*`)**: called by `.github/workflows/release.yml` so every tagged release ships verified `pi5` and `rock5c` images alongside the development kit.
+- **Pushes to `main`**: path-filtered build, rootfs check, and first-boot verification (no publish) when image or console code changes.
+- **Weekly schedule**: rebuilds and publishes a fresh `images-*` prerelease from `main` to pick up Debian trixie security updates, pruning older `images-*` prereleases down to the latest 3.
+- **Manual `workflow_dispatch`**:
+  - `board`: `all` (default), `pi5`, or `rock5c`
+  - `publish`: publish images and their SHA-256 files for `couchmix flash` (requires `main` and first-boot verification)
+  - `run_firstboot`: `true` (default) to run `image/test-firstboot.sh` after `image/check-rootfs.sh`
 
 The workflow caches `image/cache` per board config, writes `.info` and `.check.txt` to the job summary, and uploads `image/out/` as `couchmix-image-<board>` artifacts (retained for 14 days).
 

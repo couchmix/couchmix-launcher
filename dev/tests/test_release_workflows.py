@@ -18,6 +18,8 @@ except ImportError:  # CI's Debian image runs without PyYAML.
 
 ROOT = Path(__file__).resolve().parents[2]
 KIT_WORKFLOW = ROOT / ".github/workflows/release.yml"
+IMAGES_WORKFLOW = ROOT / ".github/workflows/images.yml"
+FLASH_TOOLS_WORKFLOW = ROOT / ".github/workflows/flash-tools.yml"
 SDK_WORKFLOW = ROOT / ".github/workflows/sdk-image.yml"
 STARTER_WORKFLOW = ROOT / "dev/kit/starter/.github/workflows/release.yml"
 DOCKERFILE = ROOT / "dev/sdk/Dockerfile"
@@ -130,6 +132,46 @@ class WorkflowShapes(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", publish["if"])
         self.assertIn("github.event_name != 'pull_request'", publish["if"])
         self.assertEqual(publish["permissions"]["packages"], "write")
+
+    def test_images_workflow_triggers_verify_and_pruning(self):
+        workflow = load_yaml(IMAGES_WORKFLOW)
+        on = workflow["on"]
+        self.assertEqual(on["push"]["branches"], ["main"])
+        paths = on["push"]["paths"]
+        for expected in ("image/**", "console/**", "launcher/**", "system/**", ".github/workflows/images.yml"):
+            self.assertIn(expected, paths)
+        self.assertTrue(matches(paths, "console/runner/jail.py"))
+        self.assertTrue(matches(paths, "image/boards/pi5.conf"))
+        self.assertFalse(matches(paths, "README.md"))
+        self.assertFalse(matches(paths, "console/tests/test_github.py"))
+        self.assertTrue(on["schedule"])
+        self.assertIn("workflow_call", on)
+        self.assertIn("workflow_dispatch", on)
+        publish = workflow["jobs"]["publish"]
+        self.assertIn("github.event_name == 'schedule'", publish["if"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", publish["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", publish["if"])
+        self.assertNotIn("github.event_name == 'push'", publish["if"])
+        self.assertIn("--keep 3", publish["steps"][-1]["run"])
+
+    def test_kit_release_workflow_builds_and_publishes_board_images_on_tags(self):
+        workflow = load_yaml(KIT_WORKFLOW)
+        jobs = workflow["jobs"]
+        images = jobs["board-images"]
+        self.assertEqual(images["uses"], "./.github/workflows/images.yml")
+        self.assertEqual(images["with"], {"board": "all", "run_firstboot": True})
+        self.assertIn("github.ref_type == 'tag'", images["if"])
+        publish = jobs["publish"]
+        self.assertIn("board-images", publish["needs"])
+        self.assertIn("needs.board-images.result == 'success'", publish["if"])
+        self.assertIn("--images-dir images", publish["steps"][-1]["run"])
+        self.assertIn('--sha "$GITHUB_SHA"', publish["steps"][-1]["run"])
+
+    def test_flash_tools_workflow_separates_source_and_release_tokens(self):
+        workflow = load_yaml(FLASH_TOOLS_WORKFLOW)
+        step = workflow["jobs"]["publish"]["steps"][-1]
+        self.assertEqual(step["env"]["COUCHMIX_SOURCE_GH_TOKEN"], "${{ github.token }}")
+        self.assertIn("COUCHMIX_FLASH_TOOLS_TOKEN", step["env"]["GH_TOKEN"])
 
 
 class SdkImage(unittest.TestCase):

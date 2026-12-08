@@ -31,12 +31,15 @@ class FlashToolTests(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"COUCHMIX_FLASH_USE_PATH": "", "COUCHMIX_FLASH_TOOLS_DIR": ""}))
 
     def test_install_and_verify_cached_tool(self):
+        self.assertEqual(ft.REPO, "couchmix/flash-tools")
         payload = b"binary"
         asset = "rpiboot-linux-x64"
         path = self.cache / "rpiboot"
         self.enterContext(mock.patch.dict(ft.SHA256, {asset: hashlib.sha256(payload).hexdigest()}))
         with mock.patch.object(ft, "_release_stream", side_effect=lambda url: io.BytesIO(payload)) as fetch:
             self.assertEqual(ft._install(asset, path, executable=True), path)
+            self.assertEqual(fetch.call_args.args[0],
+                             f"https://github.com/couchmix/flash-tools/releases/download/{ft.RELEASE}/{asset}")
             ft._install(asset, path, executable=True)
             self.assertEqual(fetch.call_count, 1)
             self.assertEqual(path.read_bytes(), payload)
@@ -131,3 +134,50 @@ class FlashToolTests(unittest.TestCase):
                                             ("linux", "aarch64", "linux-arm64")]:
             with mock.patch.object(sys, "platform", platform), mock.patch.object(ft.platform, "machine", return_value=machine):
                 self.assertEqual(ft._target(), expected)
+
+    def test_flash_tools_release_targets_dedicated_repo(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "flash_tools_release", Path(__file__).resolve().parents[1] / "flash-tools/release.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.SOURCE_REPO, "couchmix/couchmix-launcher")
+        self.assertEqual(mod.REPO, "couchmix/flash-tools")
+
+        hashes = {"tool-a": hashlib.sha256(b"payload-a").hexdigest()}
+        folder = self.root / "release-in"
+        folder.mkdir()
+        (folder / "tool-a").write_bytes(b"payload-a")
+        calls = []
+        remote = None
+
+        def fake_gh(*args, missing_ok=False, token=None):
+            nonlocal remote
+            calls.append(args)
+            if args == ("api", "repos/couchmix/flash-tools", "--jq", ".visibility"):
+                return "public"
+            if args[:2] == ("release", "create"):
+                self.assertIn("-R", args)
+                self.assertEqual(args[args.index("-R") + 1], "couchmix/flash-tools")
+                self.assertNotIn("--target", args)
+                self.assertNotIn("--prerelease", args)
+                remote = {"tagName": args[2], "isDraft": True, "body": args[args.index("--notes") + 1], "assets": []}
+                return ""
+            if args[:2] == ("release", "upload"):
+                for path_str in args[5:]:
+                    p = Path(path_str)
+                    remote["assets"].append({"name": p.name, "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()})
+                return ""
+            if args[:2] == ("release", "edit"):
+                self.assertIn("--draft=false", args)
+                self.assertNotIn("--prerelease", args)
+                remote["isDraft"] = False
+                return ""
+            raise AssertionError(args)
+
+        with mock.patch.object(mod, "SHA256", hashes), \
+             mock.patch.object(mod, "_gh", side_effect=fake_gh), \
+             mock.patch.object(mod, "_release", side_effect=lambda repo, tag: None if remote is None else dict(remote)):
+            mod.publish(folder, "ab" * 20, hashes)
+        self.assertFalse(remote["isDraft"])
+        self.assertIn("Build commit: " + "ab" * 20, remote["body"])

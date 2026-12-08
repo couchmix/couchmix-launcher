@@ -1,6 +1,7 @@
 """GitHub asset verification shared by the CLI release builder."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -15,9 +16,11 @@ def _sha(path):
     return h.hexdigest()
 
 
-def _gh(*args, missing_ok=False):
+def _gh(*args, missing_ok=False, token=None):
     cmd = ["gh", *args]
-    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    env = None if token is None else {**os.environ, "GH_TOKEN": token}
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", env=env)
     if proc.returncode:
         if missing_ok and ("release not found" in proc.stderr.lower() or "HTTP 404" in proc.stderr):
             return None

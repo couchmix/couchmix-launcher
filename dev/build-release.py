@@ -2,6 +2,7 @@
 """Build the versioned development kit or publish a verified, complete kit from CI."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,13 @@ from kit_source import DEFAULT_REPOSITORY as REPO, INSTALLERS, installer_bytes, 
 DEV = Path(__file__).resolve().parent
 STARTER = {f"kit/starter/{name}" for name in ("couchmix.json", "bin/game", "cover.png",
                                                ".github/workflows/release.yml", "build.py", "src/main.c")}
+
+
+def _load_image_publish():
+    spec = importlib.util.spec_from_file_location("couchmix_image_publish", DEV.parent / "image/publish.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def version(tag):
@@ -41,15 +49,15 @@ def build(tag, dist, repository=REPO):
                     "--repository", repository], check=True)
 
 
-def publish(tag, dist, repository=REPO):
+def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None):
     from distribution import _gh, _release, _verified_assets
     repository = repository_name(repository)
     if _gh("api", f"repos/{repository}", "--jq", ".visibility") != "public":
         raise ValueError(f"{repository} must be public for anonymous installer downloads")
-    names = {*INSTALLERS, "couchmix.pyz"}
-    if set(path.name for path in dist.iterdir()) != names:
+    kit_names = {*INSTALLERS, "couchmix.pyz"}
+    if set(path.name for path in dist.iterdir()) != kit_names:
         raise ValueError("release artifact set is incomplete or contains unexpected files")
-    hashes = {name: sha256(dist / name) for name in sorted(names)}
+    kit_hashes = {name: sha256(dist / name) for name in sorted(kit_names)}
     with zipfile.ZipFile(dist / "couchmix.pyz") as app:
         if ("kit/version.txt" not in app.namelist()
                 or app.read("kit/version.txt").decode("utf-8").strip() != version(tag)):
@@ -60,10 +68,25 @@ def publish(tag, dist, repository=REPO):
         if not STARTER <= set(app.namelist()):
             raise ValueError("CLI is missing couchmix new's starter project")
     for name in INSTALLERS:
-        if (dist / name).read_bytes() != installer_bytes(name, tag, hashes["couchmix.pyz"], repository):
+        if (dist / name).read_bytes() != installer_bytes(name, tag, kit_hashes["couchmix.pyz"], repository):
             raise ValueError(f"{name} does not install the verified CLI")
-    identity = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+    files = {name: dist / name for name in kit_names}
+    hashes = dict(kit_hashes)
+    identity = hashlib.sha256(json.dumps(kit_hashes, sort_keys=True).encode()).hexdigest()
     notes = f"Couchmix development kit {tag}\n\nKit SHA-256: {identity}"
+    if images_dir is not None:
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("a 40-character commit SHA is required when publishing board images")
+        image_publish = _load_image_publish()
+        image_paths, image_digests = image_publish.candidates(images_dir, image_publish.BOARDS, sha)
+        if files.keys() & image_paths.keys():
+            raise ValueError("board image artifact collides with development kit assets")
+        for name, path in image_paths.items():
+            files[name] = Path(path)
+            hashes[name] = image_digests[name].removeprefix("sha256:")
+        image_lines = [f"{name}  {image_digests[name]}" for name in sorted(image_digests) if name.endswith(".img.xz")]
+        notes += "\n\nBoard images (verified by rootfs and first-boot checks):\n" + "\n".join(image_lines)
+    names = set(files)
     # The source repository already has the triggering git tag. A dedicated
     # artifacts repository gets its release tag on its own default branch.
     verify_tag = ["--verify-tag"] if repository.lower() == REPO.lower() else []
@@ -89,7 +112,7 @@ def publish(tag, dist, repository=REPO):
             raise ValueError("published release is incomplete")
         if release["isDraft"]:
             if missing:
-                _gh("release", "upload", tag, "-R", repository, *(str(dist / name) for name in sorted(missing)))
+                _gh("release", "upload", tag, "-R", repository, *(str(files[name]) for name in sorted(missing)))
             if verified(_release(repository, tag)) != names:
                 raise ValueError("not all release assets have verified SHA-256 digests")
             _gh("release", "edit", tag, "-R", repository, *verify_tag, "--draft=false")
@@ -113,11 +136,13 @@ if __name__ == "__main__":
     parser.add_argument("--tag", required=True)
     parser.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
+    parser.add_argument("--images-dir", type=Path, default=None, help="verified board image artifacts directory to include in the release")
+    parser.add_argument("--sha", default=None, help="commit SHA that produced the board images (required with --images-dir)")
     parser.add_argument("--repository", default=os.environ.get("COUCHMIX_RELEASE_REPOSITORY") or REPO, help="public GitHub OWNER/REPO for the versioned release assets")
     args = parser.parse_args()
     try:
         if args.publish:
-            publish(args.tag, args.dist_dir, args.repository)
+            publish(args.tag, args.dist_dir, args.repository, images_dir=args.images_dir, sha=args.sha)
         else:
             build(args.tag, args.dist_dir, args.repository)
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:

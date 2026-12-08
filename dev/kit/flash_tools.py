@@ -14,7 +14,7 @@ from cli_common import Fail, say
 from .artifacts import _release_stream, cache_root
 from .flash_tools_pins import RELEASE, SHA256
 
-REPO = "couchmix/couchmix-launcher"
+REPO = "couchmix/flash-tools"
 LOADER = "rk3588_spl_loader_v1.22.114.bin"
 PI_FILES = ("boot.img", "bootfiles.bin", "config.txt")
 
