@@ -161,6 +161,47 @@ class Saves(unittest.TestCase):
                 self.assertEqual(watch.sync(), (0, 1))
                 self.assertEqual(watch.sync(), (0, 0))
 
+    def test_large_save_walks_once_under_disk_pressure_and_sees_allocated_growth(self):
+        path = os.path.join(self.save, "sparse")
+        with open(path, "wb") as stream:
+            stream.truncate(1 << 20)
+        self.write("slot")
+        space = mock.Mock(f_bavail=1000, f_frsize=4096)
+        with (mock.patch.object(saves, "SAVE_SCAN_GUARD", 1),
+              mock.patch("os.statvfs", return_value=space),
+              mock.patch.object(time, "monotonic", return_value=100.0) as clock):
+            watch = saves.SaveWatch(self.save)
+            with mock.patch.object(saves, "_measure", wraps=saves._measure) as measure:
+                clock.return_value += saves.PRESSURE_SCAN_INTERVAL + 1
+                self.assertEqual(watch.poll(), (False, None))
+                measure.assert_not_called()
+
+                with open(path, "r+b") as stream:
+                    stream.write(b"x" * 4096)
+                space.f_bavail -= 1
+                self.assertIn("grew", watch.poll()[1])
+                measure.assert_called_once_with(self.save, float("inf"), fingerprint=False, digest=True)
+
+                measure.reset_mock()
+                clock.return_value += saves.PRESSURE_SCAN_INTERVAL + 1
+                self.assertEqual(watch.poll(), (False, None))
+                measure.assert_not_called()
+                clock.return_value += saves.LARGE_SAVE_SCAN_INTERVAL
+                self.assertTrue(watch.poll()[0])
+                self.assertEqual(measure.call_count, 1, "the periodic scan must skip file records")
+                self.write("slot", b"replaced")
+                self.assertTrue(watch.poll(final=True)[0], "pause and exit bypass the scan interval")
+
+    def test_live_cache_scan_stops_once_the_entry_count_proves_growth(self):
+        self.write("level1")
+        initial = saves.cache_usage(self.save)
+        for level in range(2, 8):
+            self.write(f"level{level}")
+        usage = saves.cache_usage(self.save, initial.entries)
+        self.assertEqual(usage.entries, initial.entries + 1)
+        with mock.patch.object(saves, "below_reserve", return_value=True):
+            self.assertIn("shader cache grew", saves.growth_over_reserve(self.save, usage, initial, "shader cache"))
+
     def test_downloaded_data_quota_and_low_space_only_after_growth(self):
         self.write("levels", b"")
         self.write("dlc/receipt", b"paid")
