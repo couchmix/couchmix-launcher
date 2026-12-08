@@ -51,6 +51,7 @@ class Store:
         self.locks = self.meta / "dev-locks"
         self.downloads = GameData(self.root / "data")
         self.local = threading.local()
+        self.stage_cleanup = threading.RLock()
         self.transfer = threading.Lock()  # one writer consumes the disk space budget at a time
         for path in (self.dev, self.meta, self.saves, self.github, self.locks, self.meta / "github-locks"):
             path.mkdir(parents=True, exist_ok=True)
@@ -205,11 +206,17 @@ class Store:
             return self.locks / (slug + ".lock")
         return self.meta / "github-locks" / (slug.replace("/", ":") + ".lock")
 
+    def _lock_publication(self, handle, mode):
+        # Only the supervisor's own short cleanup rename may delay a user operation.
+        # A launch or a deployment in a separate SSH process still reports busy immediately.
+        with self.stage_cleanup:
+            fcntl.flock(handle, mode | fcntl.LOCK_NB)
+
     @contextmanager
     def _publication(self, gid):
         with self._lock_path(gid).open("a") as handle:
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self._lock_publication(handle, fcntl.LOCK_EX)
             except BlockingIOError as exc:
                 raise ValueError("This game is being launched or updated. Try again shortly.") from exc
             yield
@@ -217,7 +224,7 @@ class Store:
     def hold_launch(self, gid):
         handle = self._lock_path(gid).open("a")
         try:
-            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            self._lock_publication(handle, fcntl.LOCK_SH)
             path = self.game(gid)["install_dir"]
             directory = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
             try:
@@ -231,7 +238,7 @@ class Store:
         return handle, directory
 
     @staticmethod
-    def _retire(path):
+    def _retire(path, *, detach=False):
         # A running process may still have this tree bound as its /app.
         fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         try:
@@ -239,6 +246,10 @@ class Store:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return
+            if detach:
+                retired = path.with_name(".removed-" + secrets.token_hex(12))
+                path.rename(retired)
+                return retired
             remove_tree(path)
         finally:
             os.close(fd)
@@ -250,12 +261,24 @@ class Store:
 
     def collect_dev_stages(self, gid):
         _, slug = parts(gid)
+        candidates = list(self.dev.glob("." + slug + ".stage-*"))
+        if not candidates:
+            return
+        retired = []
         try:
-            with self._publication(gid):
-                self._clear_dev_stages(slug)
+            with self.stage_cleanup, self._publication(gid):
+                for path in candidates:
+                    if path.is_dir() and not path.is_symlink():
+                        detached = self._retire(path, detach=True)
+                        if detached:
+                            retired.append(detached)
         except ValueError:
-            # The publisher owns any stages until it has finished or rolled back.
-            pass
+            # The SSH publisher owns its stage until it has finished or rolled back.
+            return
+        finally:
+            for path in retired:
+                # Once renamed, nobody can publish this tree. Delete it off the user path.
+                self._retire(path)
 
     def _cleanup(self, gid):
         _, repo = parts(gid)

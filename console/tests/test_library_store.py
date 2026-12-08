@@ -1,10 +1,12 @@
 """Directory installs, crash recovery and per-profile save/data ownership."""
 
+import fcntl
 import json
 import os
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library import github
-from library.store import MissingGame, Store, fsync_dir
+from library.store import MissingGame, Store, fsync_dir, remove_tree
 from test_github import GID, META, REPO, Network, asset, zip_game
 
 
@@ -155,6 +157,56 @@ class DirectoryGames(unittest.TestCase):
         self.assertFalse(staged.exists())
         staged.mkdir()
         self.store.remove("dev:demo")
+        self.assertFalse(staged.exists())
+
+    def test_quit_without_replaced_build_never_takes_the_publication_lock(self):
+        with patch.object(self.store, "_publication") as lock:
+            self.store.collect_dev_stages("dev:counter")
+            lock.assert_not_called()
+
+    def test_slow_stale_tree_deletion_does_not_block_immediate_uninstall(self):
+        path = self.store.dev / "counter"
+        path.mkdir()
+        (path / "play").write_text("#!/bin/sh\nexit 0\n")
+        (path / "play").chmod(0o755)
+        gid = self.store.register("counter")
+        staged = self.store.dev / ".counter.stage-old"
+        staged.mkdir()
+        (staged / "slow-delete").touch()
+        deleting = threading.Event()
+        resume = threading.Event()
+
+        def slow_remove(tree):
+            if (tree / "slow-delete").exists():
+                deleting.set()
+                self.assertTrue(resume.wait(5))
+            remove_tree(tree)
+
+        with patch("library.store.remove_tree", side_effect=slow_remove), ThreadPoolExecutor(1) as pool:
+            cleanup = pool.submit(self.store.collect_dev_stages, gid)
+            try:
+                self.assertTrue(deleting.wait(5))
+                self.assertEqual(self.store.remove(gid)["id"], gid)
+            finally:
+                resume.set()
+            cleanup.result(5)
+        self.assertEqual(list(self.store.dev.iterdir()), [])
+
+    def test_collector_preserves_a_publisher_stage_and_a_running_build(self):
+        gid = "dev:counter"
+        staged = self.store.dev / ".counter.stage-pending"
+        staged.mkdir()
+        with self.store._publication(gid):
+            self.store.collect_dev_stages(gid)
+            self.assertTrue(staged.exists())
+        fd = os.open(staged, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            self.store.collect_dev_stages(gid)
+            self.assertTrue(staged.exists())
+        finally:
+            os.close(fd)
+        self.store.collect_dev_stages(gid)
         self.assertFalse(staged.exists())
 
     def test_mixed_case_uses_one_history_setting_and_install_key(self):
