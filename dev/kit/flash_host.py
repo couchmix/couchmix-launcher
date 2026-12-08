@@ -290,7 +290,11 @@ def wait_pi_disk(before, timeout=60, location=None):
     candidate = None
     since = 0
     while time.monotonic() < deadline:
-        disks = [d for d in list_disks() if d.path not in existing and d.gadget
+        try:
+            snapshot = list_disks()
+        except DiscoveryPending:
+            snapshot = []  # Restart stability timing when a USB tree is incomplete.
+        disks = [d for d in snapshot if d.path not in existing and d.gadget
                  and (location is None or d.location == location)]
         if len(disks) > 1:
             raise Fail("The Pi exported several disks. Select one with --board pi5 --device PATH: "

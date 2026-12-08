@@ -89,6 +89,15 @@ class RecoveryTests(unittest.TestCase):
         with mock.patch.object(host, "_mac_plist", return_value=tree), self.assertRaises(host.DiscoveryPending):
             host._mac_usb_tree()
 
+    def test_gadget_poll_recovers_from_a_partial_usb_tree(self):
+        disk = host.Disk("/dev/disk9", 8192, "Pi", "id", "port", True)
+        with (mock.patch.object(host, "list_disks", side_effect=[
+                [disk], host.DiscoveryPending("USB tree"), [disk], [disk]]) as disks,
+              mock.patch.object(host.time, "monotonic", side_effect=range(100)),
+              mock.patch.object(host.time, "sleep")):
+            self.assertEqual(host.wait_pi_disk([], location="port"), disk)
+            self.assertEqual(disks.call_count, 4)
+
     @unittest.skipUnless(os.name == "posix", "uses POSIX disk file descriptors")
     def test_flush_failures_abort_and_eject_failure_preserves_success(self):
         with tempfile.TemporaryDirectory() as tmp:
