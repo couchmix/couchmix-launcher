@@ -91,6 +91,9 @@ class Fake:
         self.args = args
         self.lock = threading.RLock()
         self.clients = []
+        self.done = threading.Event()
+        self.server_thread = None
+        self.workers = []
         self.games = seed(args.seed)
         self.kept_saves = {}  # id -> save, for games removed from the library
         self.cancels = {}  # id -> Event, for downloads in progress
@@ -117,7 +120,8 @@ class Fake:
         for gid, g in self.games.items():
             if g["state"] == "downloading":
                 self.start_download(gid)
-        threading.Thread(target=self.ticker, daemon=True).start()
+        self.ticker_thread = threading.Thread(target=self.ticker, daemon=True)
+        self.ticker_thread.start()
 
     # ── client I/O ──
     def broadcast(self, msg):
@@ -189,14 +193,20 @@ class Fake:
         self.games[gid]["state"] = "downloading"
         self.games[gid].pop("error", None)
         self.games[gid].pop("unplayable", None)
-        threading.Thread(target=self.download, args=(gid, cancel, False), daemon=True).start()
+        self.run_download(gid, cancel, False)
 
     def start_update(self, gid):
         cancel = threading.Event()
         self.cancels[gid] = cancel
         prev = self.games[gid].get("update") if isinstance(self.games[gid].get("update"), dict) else {}
         self.games[gid]["update"] = {**prev, "state": "downloading", "phase": "download", "error": None}
-        threading.Thread(target=self.download, args=(gid, cancel, True), daemon=True).start()
+        self.run_download(gid, cancel, True)
+
+    def run_download(self, gid, cancel, updating):
+        self.workers = [worker for worker in self.workers if worker.is_alive()]
+        worker = threading.Thread(target=self.download, args=(gid, cancel, updating), daemon=True)
+        self.workers.append(worker)
+        worker.start()
 
     def download(self, gid, cancel, updating=False):
         g = self.games[gid]
@@ -318,8 +328,7 @@ class Fake:
         self.broadcast({"event": "state", "state": state, "game": gid})
 
     def ticker(self):
-        while True:
-            time.sleep(0.1)
+        while not self.done.wait(0.1):
             with self.lock:
                 if not self.running:
                     continue
@@ -637,6 +646,21 @@ class Fake:
             self.changed()
         return out
 
+    def start(self):
+        self.server_thread = threading.Thread(target=self.serve, daemon=True)
+        self.server_thread.start()
+
+    def close(self):
+        self.done.set()
+        if self.server_thread:
+            self.server_thread.join()
+        with self.lock:
+            for cancel in list(self.cancels.values()):
+                cancel.set()
+        for worker in self.workers:
+            worker.join()
+        self.ticker_thread.join()
+
     def serve(self):
         path = self.args.socket
         if os.path.exists(path):
@@ -648,8 +672,8 @@ class Fake:
         sel.register(srv, selectors.EVENT_READ)
         bufs = {}
         print(f"fake-library-supervisor: listening on {path}", flush=True)
-        while True:
-            for key, _ in sel.select(timeout=1.0):
+        while not self.done.is_set():
+            for key, _ in sel.select(timeout=0.05):
                 if key.fileobj is srv:
                     conn, _ = srv.accept()
                     sel.register(conn, selectors.EVENT_READ)
@@ -686,6 +710,15 @@ class Fake:
                             conn.sendall((json.dumps(resp) + "\n").encode())
                         except OSError:
                             pass
+
+
+        with self.lock:
+            self.clients.clear()
+        for conn in bufs:
+            conn.close()
+        srv.close()
+        sel.close()
+        os.unlink(path)
 
 
 def main():
