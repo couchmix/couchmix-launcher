@@ -276,8 +276,8 @@ class Headless(Driver, unittest.TestCase):
         self.tap("up", 2)
         self.tap("a")  # Restart
         self.assertEqual(self.backend.views["dialog"]["body"],
-                         "The game is saved and closed first. starfield-racer stops downloading; "
-                         "Resume picks it up later. It comes back on by itself.")
+                         "The game is saved and closed first. Starfield Racer stops downloading. "
+                         "It comes back on by itself.")
         self.shot("power-restart-confirm-over-game")
         self.tap("left")  # off Cancel
         self.tap("a")
@@ -302,7 +302,7 @@ class Headless(Driver, unittest.TestCase):
     def test_low_storage(self):
         la = self.ready(system=False)
         self.sup_msg({"reply_to": "storage", "ok": True, "free": 700_000_000, "total": 30_000_000_000,
-                      "reserve": 256 << 20, "carts_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
+                      "reserve": 256 << 20, "games_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
         self.assertTrue(self.pump(lambda: (self.backend.views.get("toast") or "").startswith("Storage is almost")))
         self.shot("home-low-storage")
         self.tap("up")
@@ -312,7 +312,7 @@ class Headless(Driver, unittest.TestCase):
         # Settings asked the (fake) supervisor again, and it has room: low again.
         self.pump(timeout=0.2)
         self.sup_msg({"reply_to": "storage", "ok": True, "free": 700_000_000, "total": 30_000_000_000,
-                      "reserve": 256 << 20, "carts_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
+                      "reserve": 256 << 20, "games_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
         self.shot("settings-storage-low")
         self.assertEqual(la.settings_view()["groups"][0]["note"],
                          "Storage is almost full. Delete a game to make room.")

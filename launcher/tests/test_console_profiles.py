@@ -562,9 +562,9 @@ class NameKeyboard(unittest.TestCase):
         kb.type_text("Mary\tAnn\n")
         self.assertEqual((kb.text, kb.value()), ("Mary Ann ", "Mary Ann"))
 
-    def test_url_keyboard_unchanged(self):
+    def test_search_keyboard_starts_empty(self):
         kb = osk.Keyboard()
-        self.assertEqual((kb.text, kb.shift, kb.max_len), ("https://", False, osk.MAX_LEN))
+        self.assertEqual((kb.text, kb.shift, kb.max_len), ("", False, osk.MAX_LEN))
 
 
 if __name__ == "__main__":

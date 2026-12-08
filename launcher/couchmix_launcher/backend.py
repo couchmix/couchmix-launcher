@@ -144,8 +144,6 @@ class Backend(QObject):
     pformChanged, pform = view_property("pform", "QVariantMap")
     pageChanged, page = view_property("page", "QVariantMap")
     pageStatusChanged, pageStatus = view_property("pageStatus", "QVariantMap")
-    catalogChanged, catalog = view_property("catalog", "QVariantMap")
-    kbChanged, kb = view_property("kb", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     orderChanged, order = view_property("order", "QVariantMap")
     padtestChanged, padtest = view_property("padtest", "QVariantMap")
@@ -178,8 +176,6 @@ class Backend(QObject):
         "pform": LauncherMenus.pform_view,
         "page": LauncherMenus.page_view,
         "pageStatus": LauncherMenus.page_status_view,
-        "kb": LauncherMenus.kb_view,
-        "catalog": LauncherMenus.catalog_view,
         "pairing": LauncherMenus.pairing_view,
         "order": LauncherMenus.order_view,
         "padtest": LauncherMenus.padtest_view,

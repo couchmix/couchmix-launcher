@@ -138,21 +138,6 @@ class Driver:
         for _ in range(n):
             self.button(action)
 
-    def choose_game_link(self):
-        """Choose the game URL keyboard after the QR server reports its state."""
-        self.assertTrue(self.pump(lambda: not self.la.linkdrop_state["starting"]))
-        buttons = [key for key, _ in self.la.linkdrop_buttons()]
-        self.tap("down", buttons.index("osk"))
-        self.tap("a")
-        self.assertFalse(self.la.typing_catalog)
-
-    def type_with_pad(self, url):
-        """Type url on the on-screen keyboard and submit it, with the
-        presses plan_url() works out."""
-        self.assertEqual(self.la.screen, "add")
-        for name in plan_url(url):
-            self.tap(name)
-
     def tap_to(self, label):
         """Move along Game info's buttons to label (up or down: they don't
         wrap)."""

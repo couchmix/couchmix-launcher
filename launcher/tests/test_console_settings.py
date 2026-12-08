@@ -247,7 +247,7 @@ class SettingsScreen(SystemBase):
         self.to("storage")
         self.assertEqual(c.settings_view()["groups"][0]["note"], "The console hasn't said yet.")
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
-                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288})
+                  "reserve": 256 << 20, "games_bytes": 1_300_000_000, "saves_bytes": 12_288})
         self.assertEqual(self.rows(), {"41.2 GB free": "of 63.0 GB", "Games": "1.3 GB", "Saves": "12 KB",
                                        "Kept free": "268.4 MB, for saves and logs"})
         g = c.settings_view()["groups"][0]
@@ -256,12 +256,12 @@ class SettingsScreen(SystemBase):
         # Downloads that stopped part way, kept to resume: with big games,
         # gigabytes, so they're shown when there are any.
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
-                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288,
+                  "reserve": 256 << 20, "games_bytes": 1_300_000_000, "saves_bytes": 12_288,
                   "downloads_bytes": 9_800_000_000})
         self.assertEqual(list(self.rows().items())[3], ("Unfinished downloads", "9.8 GB"))
         # The games' shader caches, when there are any.
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
-                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288,
+                  "reserve": 256 << 20, "games_bytes": 1_300_000_000, "saves_bytes": 12_288,
                   "caches_bytes": 21_000_000})
         self.assertEqual(list(self.rows().items())[3], ("Game caches", "21.0 MB"))
 
@@ -679,7 +679,7 @@ class Restarting(SystemBase):
         self.to("power", "Restart")
         self.press("confirm")
         self.assertEqual(c.dialog_view()["body"],
-                         "Gamma stops downloading; Resume picks it up later. It comes back on by itself.")
+                         "Gamma stops downloading. It comes back on by itself.")
         self.press("back")
         c.on_sup({"event": "download", "id": "c3", "state": "installed"})
         self.press("confirm")

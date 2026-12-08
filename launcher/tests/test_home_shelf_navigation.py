@@ -33,24 +33,12 @@ class HomeShelfNavigation(Base, unittest.TestCase):
     def test_an_empty_library_says_how_to_get_a_game_on(self):
         la = self.start_empty()
         browse = la.home_view()["browse"]
-        self.assertEqual([r["title"] for r in browse["rows"]], ["Get started"])
-        self.assertEqual([c["kind"] for c in browse["rows"][0]["cards"]], ["add", "devmode"])
-        self.assertIn("developer mode", browse["hint"])
-        self.draw()
-        feed = self.item("homeShelfFeed")
-        hint = next(child for row in feed.childItems() for child in row.childItems()
-                    if child.objectName() == "homeEmptyHint")
-        self.assertTrue(hint.isVisible())
-        self.assertEqual(hint.property("text"), browse["hint"])
-        self.assertTrue(hint.property("lineCount") <= 3, hint.property("lineCount"))
-        # Add a game opens Add a game; B comes back to Home.
+        self.assertEqual([r["title"] for r in browse["rows"]], ["Get started", "Discover"])
+        self.assertEqual([c["kind"] for c in browse["rows"][0]["cards"]], ["search", "repo", "devmode"])
         self.tap("a")
-        self.assertEqual(la.screen, "add")
+        self.assertEqual(la.screen, "search")
         self.tap("home")
-        self.assertEqual(la.screen, "home")
-        # Developer mode opens its screen, and B goes back Home, not to
-        # Settings.
-        self.tap("right")
+        self.tap("right", 2)
         self.tap("a")
         self.assertEqual(la.screen, "devmode")
         self.tap("b")
@@ -58,7 +46,6 @@ class HomeShelfNavigation(Base, unittest.TestCase):
 
     def test_a_library_with_games_has_no_hint(self):
         la = self.start(seed="design")
-        self.assertEqual(la.home_view()["browse"]["hint"], "")
         self.assertNotIn("Get started", [r["title"] for r in la.home_view()["browse"]["rows"]])
 
     def test_library_and_search_from_the_home_header(self):
@@ -81,7 +68,7 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         self.assertTrue(la.editing_search)
         self.backend.wrap(la.type_text)("plan")
         self.tap("start")
-        self.assertEqual([card["name"] for card in la.home_view()["browse"]["cards"]], ["Planetoid"])
+        self.assertEqual(la.search_query, "plan")
 
     def test_game_options_keep_only_the_selected_cover_bright(self):
         self.start(seed="design")

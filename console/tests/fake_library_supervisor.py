@@ -76,6 +76,8 @@ def seed(kind):
         if slug in ("probe", "hello-gl", "lantern-keep"):
             g.update(last_played=now-(i+1)*3600, playtime_s=12030)
             g["save"] = {"state": "saved", "last_saved": now-1200, "bytes": 4096}
+        if slug == "probe":
+            g["internet"] = True
         if slug == "starfield":
             g["_plan"] = {"speed": 250_000, "total": 48_000_000, "got": 16_800_000}
         if slug == "savehog":
@@ -244,6 +246,8 @@ class Fake:
             g.pop("_upd_got", None)
         else:
             g.setdefault("version", "1.0.0")
+        g["tag"] = g["latest_tag"] = g["version"]
+        g["update_needed"] = False
         g.setdefault("players", 1)
         g.pop("_got", None)
         g["partial"] = None
@@ -364,7 +368,7 @@ class Fake:
             # ends it. Not unplayable: the next launch may save less.
             reason = "save_too_large"
             detail = "its saves take 20.0 MiB, more than the 16.0 MiB its manifest asks for"
-        self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
+        self.broadcast({"event": "terminated", "game": gid, 
                         "reason": reason, "detail": detail})
         self.running = None
         self.quit_at = None
@@ -396,11 +400,12 @@ class Fake:
         gid = msg.get("id")
         g = self.games.get(gid)
         if cmd == "github_search":
-            query = msg.get("query", "").strip().lower()
+            query = msg.get("query", "").strip()
+            term = query.lower()
             if "/" in query:
-                rows = [tile(query)] if re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", query) else []
+                rows = [tile(term)] if re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", term) else []
             else:
-                rows = [row for row in seed("demo").values() if query in row["name"].lower()]
+                rows = [row for row in seed("demo").values() if term in row["name"].lower()]
             return {"ok": True, "query": query, "games": [self.summary(self.games.get(r["id"]) or r) for r in rows]}
         if not g and cmd in ("game", "download") and isinstance(gid, str) and gid.startswith("github:"):
             g = tile(gid[7:])
@@ -427,10 +432,10 @@ class Fake:
             # The real one's fields (library/store.py's cmd_storage).
             used = sum(x.get("size") or 0 for x in self.games.values() if x.get("has_cart"))
             return {"ok": True, "free": 41_200_000_000, "total": 63_000_000_000, "reserve": 256 << 20,
-                    "carts_bytes": used, "saves_bytes": 3 * 4096, "downloads_bytes": 0,
+                    "games_bytes": used, "saves_bytes": 3 * 4096, "downloads_bytes": 0,
                     "caches_bytes": 0, "data_bytes": sum(x.get("data_bytes", 0) for x in self.games.values()),
                     "games": len(self.games)}
-        if cmd in ("game", "download", "cancel_download", "discard_download", "check_update",
+        if cmd in ("game", "download", "check_update",
                    "update", "remove", "clear_save", "set_internet", "clear_data") and not g:
             return {"ok": False, "id": gid, "error": "no_such_game", "detail": "That game isn't in the library."}
         busy = self.running and self.running[0] == gid
@@ -457,10 +462,12 @@ class Fake:
                 g["update"] = {"state": "available", "version": next_ver,
                                "size": g.get("size") or 2_000_000, "checked_at": time.time(),
                                "error": None, "partial": prev_partial}
+            g["latest_tag"] = g["update"].get("version", g.get("version"))
+            g["update_needed"] = g["update"]["state"] == "available"
             self.broadcast({"event": "update_check", "id": gid, "state": g["update"]["state"],
                             "update": g["update"]})
             self.changed()
-            return {"ok": True}
+            return {"ok": True, "id": gid, "game": self.full(g)}
         if cmd == "update":
             if busy:
                 return {"ok": False, "error": "running", "detail": "Quit the game first."}
@@ -471,34 +478,6 @@ class Fake:
             self.start_update(gid)
             self.changed()
             return {"ok": True}
-        if cmd == "cancel_download":
-            ev = self.cancels.get(gid)
-            if not ev:
-                return {"ok": False, "error": "not_downloading", "detail": "It isn't downloading."}
-            ev.set()
-            return {"ok": True}
-        if cmd == "discard_download":
-            if gid in self.cancels:
-                return {"ok": False, "error": "downloading", "detail": "cancel the download first"}
-            upd = g.get("update") if isinstance(g.get("update"), dict) else None
-            if g["state"] == "installed":
-                if not (upd and upd.get("partial")):
-                    return {"ok": False, "error": "installed"}
-                freed = upd["partial"].get("got") or 0
-                g.pop("_upd_got", None)
-                if upd.get("version"):
-                    g["update"] = {**upd, "state": "available", "error": None, "partial": None}
-                else:
-                    g["update"] = None
-                self.changed()
-                return {"ok": True, "freed": freed}
-            freed = (g.get("partial") or {}).get("got") or 0
-            g.pop("_got", None)
-            g["partial"] = None
-            if (g.get("error") or {}).get("kind") == "interrupted":
-                g.update(state="not_installed", error=None)
-            self.changed()
-            return {"ok": True, "freed": freed}
         if cmd in ("clear_save", "remove", "set_internet", "clear_data") and busy:
             return {"ok": False, "error": "running", "detail": "Quit the game first."}
         if cmd == "set_internet":
@@ -701,6 +680,8 @@ class Fake:
                     with self.lock:
                         resp = self.handle(msg)
                         resp["reply_to"] = msg.get("cmd")
+                        if "id" in msg:
+                            resp.setdefault("id", msg["id"])
                         try:
                             conn.sendall((json.dumps(resp) + "\n").encode())
                         except OSError:

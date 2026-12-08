@@ -8,16 +8,16 @@ image in this repository. See the [repository overview](../README.md).
 | Path | What |
 |---|---|
 | `couchmix_launcher/console.py` | The logic, without Qt: every screen's state, what each press does, what goes to the supervisor, couchmix-input and couchmix-bt. |
-| `couchmix_launcher/navigation.py` | `LauncherMenus`: Home shelves (`BrowseShelves.qml`), Library filters/sorting, header tab navigation, and local library search. |
+| `couchmix_launcher/navigation.py` | `LauncherMenus`: Home shelves (`BrowseShelves.qml`), Library filters/sorting, header tab navigation, and public GitHub search. |
 | `couchmix_launcher/backend.py` | Feeds `LauncherMenus` socket messages, presses and keys, and hands QML whatever changed. |
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records used by the soak, the hardware checks and the launcher tests. |
 | `couchmix_launcher/app.py`, `sockets.py`, `power.py`, `log.py` | The native Wayland fullscreen window (`couchmix-launcher`), reconnecting JSON-line Unix sockets, physical power-button watcher (`pwr_button` / `rk805 pwrkey`), and non-blocking rotating JSONL log. |
-| `couchmix_launcher/osk.py`, `library_ui.py`, `profiles.py`, `qr.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password), every sentence/badge the library UI says, profile avatars (`GRID_COLUMNS = 4`), and pure-Python ISO/IEC 18004 QR encoding. |
+| `couchmix_launcher/osk.py`, `library_ui.py`, `profiles.py`, `qr.py` | The on-screen keyboards (a repository search, a profile's name, a Wi-Fi password), every sentence/badge the library UI says, profile avatars (`GRID_COLUMNS = 4`), and pure-Python ISO/IEC 18004 QR encoding. |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup, with automatic/manual Wi-Fi country selection, mixed into the Console. |
 | `couchmix_launcher/devmode.py` | Developer mode: Settings > About's row, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | Light and dark graphite palettes, room themes, and deterministic procedural game covers. |
-| `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game (QR link input + on-screen keyboard fallback), Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
+| `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info with repository QR codes, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
 | `systemd/couchmix-launcher.service` | The user unit started by `couchmix.target`. |
 | `tests/` | Unit tests for `Console`/`LauncherMenus`, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
@@ -27,7 +27,7 @@ The room behind setup, Home shelves, Library, Search, Game details, and the laun
 ## Tests
 
 Run the launcher suites from the repository root. Discovery includes the
-controller logic, QR link entry (`test_linkdrop.py`), QML, and socket tests.
+controller logic, GitHub discovery and release details, QML, and socket tests.
 The UI tests use Qt's offscreen platform and skip if PySide6 is unavailable.
 
 ```sh
@@ -68,7 +68,7 @@ on yours.
 For development: arrows, Enter (A), Escape (B), Backspace (X), Page Up and
 Down (LB, RB), F1 or Home (Home), F2 (Y), F3 or the Menu key (Start, the
 Options button), and the power key (the power menu, as the Pi 5's `pwr_button`
-or ROCK 5C's `rk805 pwrkey` physical power button). On Add a game, typing and
+or ROCK 5C's `rk805 pwrkey` physical power button). On Search, typing and
 Ctrl+V go into the field and Home and End move the caret.
 
 ## Pane layouts
@@ -77,7 +77,7 @@ Reuse these layouts for new screens. Add a standard layout when an interaction n
 
 | Layout | Use it for | Examples |
 | --- | --- | --- |
-| `WidePane` | A single workspace that needs the whole width, such as a grid or keyboard. Supply its content bounds in page coordinates. | Library, Add a game, profile editor, Search |
+| `WidePane` | A single workspace that needs the whole width, such as a grid or keyboard. Supply its content bounds in page coordinates. | Library, profile editor, Search |
 | `SplitPane` | A leading column for navigation or identity and a wider detail column. Supply a Column in each slot. | Settings, Profile |
 | `TaskPane` | A centered stack for one task. Add its title, instructions, and controls in reading order. The panel sizes to its contents. | Pair a controller, Wi-Fi setup, TV setup |
 
@@ -85,38 +85,20 @@ The top-level pages share one header row. The pane title aligns with the leading
 
 ## Home and the buttons
 
-Home opens on Continue Playing, with a suspended game first. Down moves through Library and Couch Co-op. Focus moves between fully visible shelves before the pane scrolls. A on a game starts it (or
-downloads it, or opens Game info when it can't be played). Options (+ on a
-Nintendo pad, Menu on Xbox, Options on PlayStation, Start on any other)
-opens its menu: Game info, Download when it isn't installed, and Delete,
-which takes the game and its cart and keeps its save, so adding it again
-brings the progress back; on the suspended game, only Close game and Game info
-(the supervisor refuses the rest while it runs). Home during a game
-suspends it and shows home, the game first; A on it, or Home again,
-resumes. Once Close game is chosen its tile says Closing... and nothing
-resumes it until it's gone.
+A fresh console offers **Search GitHub**, **Add owner/repo**, and **Pair a laptop**.
+Continue Playing lists recently played games, with a suspended game first. Library
+lists installed games. Discover shows public GitHub repositories tagged
+`couchmix-game`. Local Dev appears when a laptop pushes a game over SSH.
 
-Couch Co-op shows local games that support two or more players.
+Search accepts keywords or a public `owner/repo`. Submit a query with Start or
+the keyboard's Search button. Open a result to see the game, its release and
+the **View on GitHub** QR code. Install downloads the compatible native ARM64
+release. The game page also shows updates, internet access, saved games and
+downloaded data. Uninstall preserves the profile's save.
 
-Library shows six games per row, with Add your own games at the end. X cycles
-between All games and Installed. Y cycles through Recently played,
-A–Z, and Most played. The selected filter and sort appear above the grid.
-Game info uses the Settings layout and shows the game's actions on the left.
-
-From **Add your own games**, scan the QR code or choose **Type a catalog link**.
-Enter a catalog URL or a public GitHub `owner/repo`. The catalog appears as a
-tile in Library. Left and Right move between games in the publisher's order,
-and the shoulder buttons move six at a time. Select a game to add it or open
-its Game info. Down focuses **Refresh catalog** and **Unfollow**. Games you
-install from a catalog stay in Library when you unfollow it.
-
-A game's tile, its Game info and its starting screen show the cart's cover
-art (the manifest's `cover`, which the supervisor hands over as a file:
-`cover_file` in a library game's record, the list's `covers` for a dev
-cart), or the generated cover when it has none.
-
-Search finds games by name as you type; with nothing typed it shows them
-all.
+A on an installed Home or Library tile starts the game. Options (+, Menu,
+Options or Start on the controller) opens Game info. Home suspends a game and
+returns to the launcher. A or Home resumes it, and Options offers Close game.
 
 Up from Continue Playing focuses Home. Up from the first Library row focuses Library. Left and Right move between Home, Library, Search, Profile, and Settings. The focused icon expands into a labeled pill in the room’s accent color. The page heading identifies the open section. Press A
 to open the focused tab, Down to return to the visible page, or B to return

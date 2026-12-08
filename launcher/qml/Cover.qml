@@ -7,16 +7,26 @@ Canvas {
     property real detailOpacity: 1
     readonly property url texture: spec.image ? Qt.resolvedUrl(spec.image) : ""
     readonly property color paper: Theme.ground
+    readonly property url alternate: spec.fallback ? Qt.resolvedUrl(spec.fallback) : ""
+    property url loadedAlternate
     property url loadedTexture
     antialiasing: true
 
     onTextureChanged: {
         if (loadedTexture.toString()) unloadImage(loadedTexture)
+        if (loadedAlternate.toString()) unloadImage(loadedAlternate)
+        loadedAlternate = ""
         loadedTexture = texture
         if (texture.toString()) loadImage(texture)
         requestPaint()
     }
-    onImageLoaded: requestPaint()
+    onImageLoaded: {
+        if (texture.toString() && isImageError(texture) && alternate.toString() && alternate !== loadedAlternate) {
+            loadedAlternate = alternate
+            loadImage(alternate)
+        }
+        requestPaint()
+    }
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
     onSpecChanged: requestPaint()
@@ -56,8 +66,10 @@ Canvas {
         if (!width || !height) return
         ctx.fillStyle = spec.bg || paper
         ctx.fillRect(0, 0, width, height)
-        if (texture.toString() && isImageLoaded(texture)) {
-            ctx.drawImage(texture, 0, 0, width, height)
+        const image = texture.toString() && isImageLoaded(texture) ? texture :
+                      loadedAlternate.toString() && isImageLoaded(loadedAlternate) ? loadedAlternate : ""
+        if (image) {
+            ctx.drawImage(image, 0, 0, width, height)
         } else {
             ctx.save()
             ctx.scale(width / 400, height / 400)
@@ -65,7 +77,7 @@ Canvas {
             ctx.restore()
         }
         ctx.globalAlpha = detailOpacity
-        if (texture.toString() && shadeTitle && detailOpacity > 0) {
+        if (image && shadeTitle && detailOpacity > 0) {
             const shade = ctx.createLinearGradient(0, 0, 0, height)
             shade.addColorStop(.48, "rgba(16,17,24,0)")
             shade.addColorStop(.83, "rgba(16,17,24,0.68)")

@@ -365,11 +365,11 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.bt.sent("answer")))
         # Delete, from a tile's Options: on Cancel.
         self.tap("start")
-        self.assertEqual(self.backend.views["options"]["items"][1], "Delete")
+        self.assertEqual(self.backend.views["options"]["items"][1], "Uninstall")
         self.tap("down")
         self.tap("a")
         self.assertEqual((self.backend.views["dialog"]["title"], self.backend.views["dialog"]["focus"]),
-                         ("Delete Breakout?", "no"))
+                         ("Uninstall Breakout?", "no"))
         self.both("dialog-delete", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
         self.tap("b")
         # Another game while one is suspended.

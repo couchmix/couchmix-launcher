@@ -1,12 +1,3 @@
-// Game info, laid out as Settings is. At the top, the game's cover (its tile, without the name),
-// its name (an add-on's, then the game it's for), and the state it's in
-// with the icon its tile's badge has.
-// Under that, at left, its buttons as Settings' rows, 480 px wide: what A
-// on its tile does first (Resume, Play, Play anyway, Download, Pause
-// download), then the game's add-ons, internet and storage controls
-// (console.page_actions). At
-// right, from 720 px, the facts the record has (none it doesn't), then any
-// notes.
 import QtQuick
 
 Fader {
@@ -70,7 +61,6 @@ Fader {
             TextMetrics { id: nameMetrics; font: gameName.font; text: gameName.text }
         }
 
-        // An add-on's: the game it's for ("Add-on for Blocks").
         Text {
             objectName: "pageSubtitle"
             width: parent.width
@@ -199,9 +189,22 @@ Fader {
         objectName: "details"
         x: 720 * page.u
         y: page.below + 22 * page.u  // the first line level with the first button's words
-        width: page.width - x - page.edge
+        width: page.width - x - page.edge - (repoQr.visible ? repoQr.width + 48 * page.u : 0)
         spacing: 14 * page.u
         readonly property real room: page.floor - y
+
+        Text {
+            width: parent.width
+            visible: text !== ""
+            textFormat: Text.PlainText
+            text: page.info.description || ""
+            color: Theme.text
+            font.family: Theme.sans
+            font.pixelSize: 28 * page.u
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+        }
 
         Text {
             objectName: "hardwareNote"
@@ -269,6 +272,26 @@ Fader {
                 maximumLineCount: 3
                 elide: Text.ElideRight
             }
+        }
+    }
+    Column {
+        id: repoQr
+        objectName: "repoQr"
+        visible: (page.info.qr || {}).size > 0
+        width: 256 * page.u
+        x: page.width - page.edge - width
+        y: page.below + 22 * page.u
+        spacing: 14 * page.u
+        QrCode { width: parent.width; height: width; qrData: page.info.qr || ({}) }
+        Text {
+            width: parent.width
+            text: "View on GitHub"
+            textFormat: Text.PlainText
+            color: Theme.text
+            font.family: Theme.sans
+            font.weight: Theme.semibold
+            font.pixelSize: 28 * page.u
+            horizontalAlignment: Text.AlignHCenter
         }
     }
 }

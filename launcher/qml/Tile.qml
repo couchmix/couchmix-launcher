@@ -26,7 +26,7 @@ Item {
     property real detailOpacity: 1
     property bool ring: false
     readonly property real u: root.u
-    readonly property bool art: kind === "game" || kind === "cart"
+    readonly property bool art: kind === "game"
     readonly property real s: size / u  // the side in 1080p pixels
     readonly property real t: target / u
     readonly property real radius: size * 0.08
@@ -71,7 +71,7 @@ Item {
         height: width
         scale: tile.k
         transformOrigin: Item.TopLeft
-        path: tile.kind === "add" ? Theme.icons.add : tile.kind === "catalog" ? Theme.icons.all : ""
+        path: tile.kind === "repo" ? Theme.icons.add : ""
         color: Theme.text
         stroke: 1.6
     }

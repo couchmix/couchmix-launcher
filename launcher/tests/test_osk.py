@@ -40,15 +40,9 @@ def type_on_grid(kb, text):
 class Layout(unittest.TestCase):
     def test_every_url_character_is_on_the_grid(self):
         labels = {k.label for row in osk.LAYOUT for k in row}
-        for ch in "abcdefghijklmnopqrstuvwxyz0123456789-_.~/:?=&%#+@":
+        for ch in "abcdefghijklmnopqrstuvwxyz0123456789-_./":
             self.assertIn(ch, labels)
 
-    def test_shortcuts_and_actions(self):
-        labels = {k.label for k in osk.layout_keys(osk.LAYOUT)}
-        for s in ("github.com/", "/releases/download/", "/raw/", ".cmx", ".com", ".io"):
-            self.assertIn(s, labels)
-        actions = {k.action for k in osk.layout_keys(osk.LAYOUT) if k.action}
-        self.assertEqual(actions, {osk.SHIFT, osk.DELETE, osk.CLEAR, osk.DONE, osk.CARET_LEFT, osk.CARET_RIGHT})
 
     def test_rows_fill_the_columns(self):
         for layout in (osk.LAYOUT, osk.NAMES, osk.PASSWORD, osk.PASSWORD_SYMBOLS):
@@ -58,24 +52,7 @@ class Layout(unittest.TestCase):
 
 
 class Editing(unittest.TestCase):
-    def test_prefilled(self):
-        kb = Keyboard()
-        self.assertEqual(kb.text, "https://")
-        self.assertEqual(kb.cursor, len("https://"))
-        self.assertFalse(kb.ready())
 
-    def test_type_a_url_on_the_grid(self):
-        kb = Keyboard()
-        focus_label(kb, "github.com/")
-        kb.press()
-        type_on_grid(kb, "me/Game")
-        focus_label(kb, "/releases/download/")
-        kb.press()
-        type_on_grid(kb, "v1/Game")
-        focus_label(kb, ".cmx")
-        kb.press()
-        self.assertEqual(kb.value(), "https://github.com/me/Game/releases/download/v1/Game.cmx")
-        self.assertTrue(kb.ready())
 
     def test_shift_only_capitalizes_letters(self):
         # One-shot Shift auto-releases after a single character.
@@ -92,10 +69,10 @@ class Editing(unittest.TestCase):
         kb.toggle_shift()
         kb.toggle_shift()
         self.assertEqual(kb.shift_mode, osk.SHIFT_LOCK)
-        for label in ("a", "1", "-", "github.com/"):
+        for label in ("a", "1", "-", "/"):
             focus_label(kb, label)
             kb.press()
-        self.assertEqual(kb.text, "A1-github.com/")
+        self.assertEqual(kb.text, "A1-/")
         self.assertEqual(kb.shift_mode, osk.SHIFT_LOCK, "caps lock stays on until toggled off")
         kb.toggle_shift()
         self.assertEqual((kb.shift_mode, kb.shift), (osk.SHIFT_OFF, False))
@@ -167,38 +144,25 @@ class Editing(unittest.TestCase):
         self.assertEqual((kb.text, kb.cursor), ("https://abc", 10))
 
     def test_clear_goes_back_to_the_prefill(self):
-        kb = Keyboard("https://example.com/x.cmx")
+        kb = Keyboard("example.com/x.cmx")
         focus_label(kb, "Clear")
         kb.press()
-        self.assertEqual((kb.text, kb.cursor), ("https://", 8))
+        self.assertEqual((kb.text, kb.cursor), ("", 0))
 
-    def test_shortcuts_dont_double_slashes_or_dots(self):
-        kb = Keyboard("https://github.com/")
-        focus_label(kb, "/raw/")
-        kb.press()
-        self.assertEqual(kb.text, "https://github.com/raw/")
-        kb = Keyboard("https://example.")
-        focus_label(kb, ".com")
-        kb.press()
-        self.assertEqual(kb.text, "https://example.com")
-        kb = Keyboard("https://github.com/me/repo")
-        focus_label(kb, "/releases/download/")
-        kb.press()
-        self.assertEqual(kb.text, "https://github.com/me/repo/releases/download/")
 
     def test_single_keys_always_type(self):
         kb = Keyboard("")
-        for label in ("f", "t", "p", ":", "/", "/", ".", "."):
+        for label in ("f", "t", "p", "/", "/", ".", "."):
             focus_label(kb, label)
             kb.press()
-        self.assertEqual(kb.text, "ftp://..")
+        self.assertEqual(kb.text, "ftp//..")
 
     def test_length_cap(self):
         kb = Keyboard("https://" + "a" * (osk.MAX_LEN - 9))
         kb.type_text("bcd")
         self.assertEqual(len(kb.text), osk.MAX_LEN)
         self.assertTrue(kb.text.endswith("ab"))
-        focus_label(kb, "/releases/download/")
+        focus_label(kb, "/")
         kb.press()
         self.assertEqual(len(kb.text), osk.MAX_LEN)
 
@@ -207,49 +171,22 @@ class RealKeyboard(unittest.TestCase):
     def test_typed_text_goes_in_at_the_caret(self):
         kb = Keyboard()
         self.assertEqual(kb.type_text("example.com/x.cmx"), 17)
-        self.assertEqual(kb.value(), "https://example.com/x.cmx")
+        self.assertEqual(kb.value(), "example.com/x.cmx")
         self.assertEqual(kb.typed, 17)
 
-    def test_typing_a_whole_url_over_the_prefill(self):
-        # A key at a time, as TEXTINPUT delivers it.
-        kb = Keyboard()
-        for ch in "https://example.com/a.cmx":
-            kb.type_text(ch)
-        self.assertEqual(kb.value(), "https://example.com/a.cmx")
-        kb = Keyboard()
-        for ch in "http://lan:8000/a.cmx":
-            kb.type_text(ch)
-        self.assertEqual(kb.value(), "http://lan:8000/a.cmx")
-
-    def test_paste_over_the_prefill(self):
-        kb = Keyboard()
-        kb.type_text("  https://github.com/me/g/releases/download/v1/g.cmx\n", paste=True)
-        self.assertEqual(kb.value(), "https://github.com/me/g/releases/download/v1/g.cmx")
-        self.assertEqual(kb.cursor, len(kb.text))
-        self.assertEqual(kb.pasted, len(kb.text))
-
-    def test_paste_of_another_scheme_replaces_the_prefill(self):
-        # So the supervisor can refuse it with a clear reason.
-        kb = Keyboard()
-        kb.type_text("ftp://example.com/x.cmx", paste=True)
-        self.assertEqual(kb.value(), "ftp://example.com/x.cmx")
 
     def test_whitespace_and_control_characters_are_dropped(self):
         kb = Keyboard()
         kb.type_text("exa mple.com/\tx\r\n.cm\x00x\x7f", paste=True)
-        self.assertEqual(kb.value(), "https://example.com/x.cmx")
-        self.assertEqual(kb.type_text(" "), 0)
+        self.assertEqual(kb.value(), "exa mple.com/ x  .cmx")
+        self.assertEqual(kb.type_text(" "), 1)
         self.assertEqual(kb.type_text("\x16"), 0)  # Ctrl+V as text
 
     def test_non_ascii_is_kept(self):
         kb = Keyboard()
         kb.type_text("bücher.example/ü.cmx")
-        self.assertEqual(kb.value(), "https://bücher.example/ü.cmx")
+        self.assertEqual(kb.value(), "bücher.example/ü.cmx")
 
-    def test_url_in_the_query_doesnt_drop_the_prefill(self):
-        kb = Keyboard()
-        kb.type_text("example.com/x.cmx?from=https://other")
-        self.assertTrue(kb.value().startswith("https://example.com/"))
 
     def test_a_huge_paste_is_cut_before_its_cleaned(self):
         """A clipboard can hold megabytes; cleaning all of it, a character at
@@ -259,7 +196,7 @@ class RealKeyboard(unittest.TestCase):
         t0 = time.monotonic()
         n = kb.type_text("a" * 50_000_000, paste=True)
         self.assertLess(time.monotonic() - t0, 0.5)
-        self.assertEqual((len(kb.text), n), (osk.MAX_LEN, osk.MAX_LEN - len(osk.PREFILL)))
+        self.assertEqual((len(kb.text), n), (osk.MAX_LEN, osk.MAX_LEN))
 
 
 class Focus(unittest.TestCase):
@@ -289,32 +226,11 @@ class Focus(unittest.TestCase):
     def test_columns_hold_across_wide_keys(self):
         kb = Keyboard()
         focus_label(kb, "e")  # column 2 (row 1)
-        kb.move(0, 4)  # down to bottom shortcut row (row 5): /releases/download/ spans cols 2–4
-        self.assertEqual(kb.focused().label, "/releases/download/")
-        kb.move(0, -4)
+        kb.move(0, 3)  # move down to Space in the last row
+        self.assertEqual(kb.focused().label, "Space")
+        kb.move(0, -3)
         self.assertEqual(kb.focused().label, "e")
 
-    def test_moving_along_a_wide_row_then_up_and_tall_keys(self):
-        kb = Keyboard()
-        focus_label(kb, "github.com/")
-        kb.move(1, 0)
-        self.assertEqual(kb.focused().label, "/releases/download/")  # cols 2–4, middle col 3
-        kb.move(0, -1)
-        self.assertEqual(kb.focused().label, "?")  # row 4, col 3
-        kb.move(0, -1)
-        self.assertEqual(kb.focused().label, "c")  # row 3, col 3
-        # Tall right-rail keys skip their duplicate row on vertical navigation.
-        focus_label(kb, "Add game")  # col 10
-        kb.move(0, -1)
-        self.assertEqual(kb.focused().action, osk.CARET_LEFT)
-        kb.move(0, 1)
-        self.assertEqual(kb.focused().action, osk.DONE)
-        kb.move(0, 1)
-        self.assertEqual(kb.row, FIELD)
-        kb.move(0, 1)
-        self.assertEqual(kb.focused().action, osk.DELETE)
-        kb.move(0, 1)
-        self.assertEqual(kb.focused().action, osk.CLEAR)
 
     def test_left_right_on_the_field_move_the_caret(self):
         kb = Keyboard("https://ab")
@@ -332,7 +248,7 @@ class Focus(unittest.TestCase):
 
     def test_add_game_key_submits(self):
         kb = Keyboard()
-        focus_label(kb, "Add game")
+        focus_label(kb, "Search")
         self.assertEqual(kb.press(), "submit")
 
     def test_inputs_are_counted(self):
@@ -343,13 +259,6 @@ class Focus(unittest.TestCase):
         kb.toggle_shift()
         kb.caret(-1)
         self.assertEqual(kb.inputs, 5)
-
-
-class Ready(unittest.TestCase):
-    def test_ready(self):
-        for text, ok in [("", False), ("https://", False), ("http://", False), ("  https://  ", False),
-                         ("https://a", True), ("example.com/x.cmx", True), ("ftp://x", True)]:
-            self.assertEqual(Keyboard(text).ready(), ok, text)
 
 
 def drive(actions):
@@ -367,35 +276,6 @@ def drive(actions):
             {"y": kb.toggle_shift, "x": kb.backspace,
              "lb": lambda: kb.caret(-1), "rb": lambda: kb.caret(1)}[a]()
     return None, kb
-
-
-class Plan(unittest.TestCase):
-    URLS = [
-        "https://github.com/me/Space-Demo/releases/download/v1.2.0/Space_Demo.cmx",
-        "https://raw.githubusercontent.com/me/carts/main/out/probe.cmx",
-        "https://github.com/me/carts/raw/main/probe.cmx",
-        "http://192.168.1.20:8000/knights.cmx",
-        "https://example.io/a~b/c%20d.cmx?x=1&y=2#top",
-        "https://me@example.com/+x.cmx",
-        "ftp://example.com/x.cmx",
-    ]
-
-    def test_plans_type_the_url(self):
-        for url in self.URLS:
-            got, kb = drive(plan_url(url))
-            self.assertEqual(got, url)
-            self.assertEqual(kb.inputs, len(plan_url(url)) - 1, "start isn't counted")
-
-    def test_shortcuts_save_presses(self):
-        url = self.URLS[0]
-        actions = plan_url(url)
-        self.assertLess(actions.count("confirm"), len(url) - len("https://"))
-        # Roughly a minute of pressing at three presses a second.
-        self.assertLess(len(actions), 200)
-
-    def test_off_grid_characters_are_refused(self):
-        with self.assertRaises(ValueError):
-            plan_url("https://example.com/é.cmx")
 
 
 class Password(unittest.TestCase):
