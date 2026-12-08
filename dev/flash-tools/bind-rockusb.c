@@ -8,6 +8,7 @@
 #include <setupapi.h>
 #include <newdev.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
 
 static const wchar_t rock_prefix[] = L"USB\\VID_2207&PID_350B\\";
