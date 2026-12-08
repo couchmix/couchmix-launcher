@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-from library.github import ReleaseError
+from library.github import CHANNELS, ReleaseError
 from library.registry import parts
 from library.store import MissingGame, ProgramChoiceRequired, Store
 from runner.manifest import Refused
@@ -18,8 +18,31 @@ PROFILE_COMMANDS = {"profiles", "add_profile", "edit_profile", "set_profile", "d
 LIBRARY_COMMANDS = PROFILE_COMMANDS | {
     "library", "game", "github_search", "github_cover", "dev_register", "download", "update", "check_update",
     "select_program", "cancel_program", "set_program", "remove", "set_internet", "clear_save", "clear_data", "storage",
+    "set_channel", "set_default_channel",
 }
+# Commands that name no game, or validate their own.
+UNSCOPED = PROFILE_COMMANDS | {"library", "storage", "github_search", "dev_register", "set_default_channel"}
 ERRORS = (ValueError, OSError, sqlite3.Error, Refused)
+
+
+def release_tag(tag):
+    """A GitHub release tag the player picked: None for the channel's own."""
+    if tag is None:
+        return None
+    if (
+        not isinstance(tag, str)
+        or not 0 < len(tag) <= 256
+        or not tag.isprintable()
+        or any(c.isspace() for c in tag)
+        or "\\" in tag
+        or any(part in ("", ".", "..") for part in tag.split("/"))
+    ):
+        raise ValueError("Invalid release tag.")
+    return tag
+
+
+def bad_request(detail, gid=None):
+    return {"ok": False, "error": "bad_request", "detail": detail, "id": gid}
 
 
 class LibraryService:
@@ -102,7 +125,7 @@ class LibraryService:
 
     def command(self, cmd, msg, conn):
         gid = msg.get("id")
-        if cmd not in PROFILE_COMMANDS | {"library", "storage", "github_search", "dev_register"}:
+        if cmd not in UNSCOPED:
             try:
                 gid = ":".join(parts(gid))
             except ValueError as exc:
@@ -136,7 +159,24 @@ class LibraryService:
                     row["download"] = status
                 downloads = {**self.failed_downloads, **pending_summaries, **self.installing}
                 return {"ok": True, "games": list(games.values()), "failures": dict(self.sup.failures),
-                        "profile": self.store.active, "downloads": downloads}
+                        "profile": self.store.active, "downloads": downloads,
+                        "default_channel": self.store.default_channel()}
+            if cmd == "set_default_channel":
+                if msg.get("channel") not in CHANNELS:
+                    return bad_request("The release channel must be stable or prerelease.")
+                result = self.store.set_default_channel(msg["channel"])
+                self.changed()
+                return {"ok": True, **result}
+            if cmd == "set_channel":
+                # Only a preference: allowed before install, while playing or downloading.
+                channel = msg.get("channel")
+                if "channel" not in msg or (channel is not None and channel not in CHANNELS):
+                    return bad_request("The release channel must be stable, prerelease or null.", gid)
+                if not gid.startswith("github:"):
+                    return bad_request("Only GitHub games have release channels.", gid)
+                result = self.store.set_channel(gid, channel)
+                self.changed()
+                return {"ok": True, **result}
             if cmd == "dev_register":
                 key = self.store.register(msg.get("slug"), msg.get("title"), msg.get("pinned", False),
                                           generation=msg.get("generation"))
@@ -156,6 +196,10 @@ class LibraryService:
             if cmd in ("download", "update"):
                 if not gid.startswith("github:"):
                     raise ValueError("Only GitHub games have release downloads.")
+                try:
+                    release_tag(msg.get("tag"))
+                except ValueError as exc:
+                    return bad_request(str(exc), gid)
                 if cmd == "update":
                     self.store.game(gid)
                 return self.submit(cmd, msg, conn)
@@ -243,7 +287,7 @@ class LibraryService:
             return {"ok": True, "id": msg["id"]}
         return None
 
-    def install(self, cmd, gid):
+    def install(self, cmd, gid, tag=None):
         started = time.monotonic()
         last = 0
 
@@ -259,7 +303,7 @@ class LibraryService:
                 self.installing[gid] = event
                 self.sup.broadcast(event, droppable=state == "downloading")
 
-        return self.store.install(gid, progress=progress)
+        return self.store.install(gid, progress=progress, tag=tag)
 
     def worker(self, cmd, msg, conn, slots):
         gid = msg.get("id")
@@ -281,7 +325,8 @@ class LibraryService:
                 pending = msg["_pending"]
                 try:
                     game = self.store.complete_pending(
-                        gid, pending["pending_dir"], pending["tag"], pending["asset_id"], msg.get("program")
+                        gid, pending["pending_dir"], pending["tag"], pending["asset_id"], msg.get("program"),
+                        prerelease=pending.get("prerelease", False), opt_in=pending.get("opt_in", False),
                     )
                 except Exception:
                     retired = self.store.detach_pending(gid, pending["pending_dir"])
@@ -290,7 +335,7 @@ class LibraryService:
                     raise
                 payload = {"game": game}
             elif install:
-                payload = {"game": self.install(cmd, gid)}
+                payload = {"game": self.install(cmd, gid, release_tag(msg.get("tag")))}
             else:
                 try:
                     rec = self.store.preview(gid, refresh=(cmd == "check_update"))
@@ -305,7 +350,9 @@ class LibraryService:
                         raise exc
                 if rec.get("repo") and rec.get("state") == "installed" and rec.get("update_needed") is not None:
                     rec["update"] = {"state": "available" if rec["update_needed"] else "up_to_date",
-                                     "version": rec.get("latest_tag")}
+                                     "version": rec.get("latest_tag"),
+                                     "prerelease": bool(rec.get("latest_prerelease")),
+                                     "downgrade": bool(rec.get("downgrade"))}
                 payload = {"game": rec}
             result = {"ok": True, **payload}
         except ProgramChoiceRequired as exc:
@@ -334,6 +381,8 @@ class LibraryService:
                     "pending_dir": choice_required.pending_dir,
                     "tag": choice_required.tag,
                     "asset_id": choice_required.asset_id,
+                    "prerelease": choice_required.prerelease,
+                    "opt_in": choice_required.opt_in,
                     "candidates": list(choice_required.candidates),
                     "updating": updating,
                     "event": event,

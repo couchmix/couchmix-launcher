@@ -311,13 +311,19 @@ class Headless(Driver, unittest.TestCase):
         self.tap("right", 4)
         self.tap("a")
         self.to("storage")
-        # Settings asked the (fake) supervisor again, and it has room: low again.
+        # Settings asked the (fake) supervisor again, and it has room: low
+        # again, with every row Storage can show, and Pre-releases under
+        # them still on screen.
         self.pump(timeout=0.2)
         self.sup_msg({"reply_to": "storage", "ok": True, "free": 700_000_000, "total": 30_000_000_000,
-                      "reserve": 256 << 20, "games_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
+                      "reserve": 256 << 20, "games_bytes": 28_000_000_000, "saves_bytes": 40_000_000,
+                      "data_bytes": 900_000_000, "downloads_bytes": 300_000_000, "caches_bytes": 21_000_000})
+        self.pump(timeout=0.1)
         self.shot("settings-storage-low")
         self.assertEqual(la.settings_view()["groups"][0]["note"],
                          "Storage is almost full. Delete a game to make room.")
+        self.assertEqual(len(la.settings_view()["groups"][0]["rows"]), 7)
+        self.on_screen("setPane")
 
     def test_without_couchmix_system(self):
         la = self.ready(system=False)

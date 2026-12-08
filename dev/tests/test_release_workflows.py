@@ -1,0 +1,245 @@
+"""The kit's release trigger, the starter's release workflow, the SDK image
+and the starter's build."""
+import importlib.util
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+try:
+    import yaml
+except ImportError:  # CI's Debian image runs without PyYAML.
+    yaml = None
+
+ROOT = Path(__file__).resolve().parents[2]
+KIT_WORKFLOW = ROOT / ".github/workflows/release.yml"
+SDK_WORKFLOW = ROOT / ".github/workflows/sdk-image.yml"
+STARTER_WORKFLOW = ROOT / "dev/kit/starter/.github/workflows/release.yml"
+DOCKERFILE = ROOT / "dev/sdk/Dockerfile"
+PACKAGES = ROOT / "console/pi/steps/packages.sh"
+
+
+def github_filter(pattern):
+    """A regex for a GitHub Actions branch/tag filter pattern: * is any run
+    without /, ** any run at all, ? and + make the character or [class]
+    before them optional or repeated, and \\ escapes."""
+    out, i = [], 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\" and i + 1 < len(pattern):
+            out.append(re.escape(pattern[i + 1]))
+            i += 2
+            continue
+        if pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+            continue
+        if c == "*":
+            out.append("[^/]*")
+        elif c == "[":
+            end = pattern.index("]", i)
+            out.append(pattern[i:end + 1])
+            i = end + 1
+            continue
+        elif c in "?+":
+            out.append(c)
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def matches(patterns, ref):
+    """GitHub's rule: the last pattern that matches decides; ! excludes."""
+    result = False
+    for pattern in patterns:
+        negate = pattern.startswith("!")
+        if github_filter(pattern[1:] if negate else pattern).match(ref):
+            result = not negate
+    return result
+
+
+def load_yaml(path):
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # YAML 1.1 reads a bare `on` as true.
+    if True in data:
+        data["on"] = data.pop(True)
+    return data
+
+
+def kit_tag_patterns():
+    text = KIT_WORKFLOW.read_text(encoding="utf-8")
+    line = re.search(r"^\s+tags:\s*\[(.*)\]\s*$", text, re.M)
+    return [p.strip().strip("'\"") for p in line.group(1).split(",")]
+
+
+class Triggers(unittest.TestCase):
+    def test_filter_semantics(self):
+        self.assertTrue(matches(["v*"], "v1"))
+        self.assertFalse(matches(["v*"], "v1/x"))
+        self.assertTrue(matches(["v**"], "v1/x"))
+        self.assertTrue(matches(["v[12].[0-9]+.[0-9]+"], "v2.10.3"))
+        self.assertFalse(matches(["v[12].[0-9]+.[0-9]+"], "v3.1.0"))
+        self.assertFalse(matches(["v[12].[0-9]+.[0-9]+"], "v1x2.3"))
+        self.assertFalse(matches(["*", "!v1"], "v1"))
+
+    def test_kit_release_takes_versions_not_moving_major_tags(self):
+        patterns = kit_tag_patterns()
+        for tag in ("v0.1.0", "v1.2.3", "v0.2.0-beta.1", "v10.20.30-rc.1"):
+            self.assertTrue(matches(patterns, tag), tag)
+        for tag in ("v1", "v2", "v1.2", "latest", "release-1.0.0"):
+            self.assertFalse(matches(patterns, tag), tag)
+
+    def test_starter_releases_on_any_v_tag(self):
+        text = STARTER_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("tags: ['v*']", text)
+        self.assertIn("uses: couchmix/release-action@v1", text)
+        self.assertIn("run: python3 build.py --force --with native", text)
+
+
+@unittest.skipIf(yaml is None, "PyYAML is not installed")
+class WorkflowShapes(unittest.TestCase):
+    def test_starter_workflow_builds_in_the_sdk_and_releases_with_the_action(self):
+        workflow = load_yaml(STARTER_WORKFLOW)
+        self.assertEqual(workflow["on"], {"push": {"tags": ["v*"]}})
+        self.assertEqual(workflow["permissions"], {"contents": "write"})
+        job = workflow["jobs"]["release"]
+        self.assertEqual((job["runs-on"], job["container"]), ("ubuntu-24.04-arm", "ghcr.io/couchmix/sdk:trixie"))
+        steps = job["steps"]
+        self.assertEqual(steps[0]["uses"], "actions/checkout@v4")
+        self.assertEqual(steps[1]["run"], "python3 build.py --force --with native")
+        self.assertEqual(steps[-1], {"uses": "couchmix/release-action@v1"})
+
+    def test_sdk_image_workflow(self):
+        workflow = load_yaml(SDK_WORKFLOW)
+        for event in ("push", "pull_request"):
+            paths = workflow["on"][event]["paths"]
+            for path in ("console/pi/steps/packages.sh", "dev/sdk/**", "dev/couchmix-dev", "dev/kit/**",
+                         "console/runner/manifest.py", ".github/workflows/sdk-image.yml"):
+                self.assertIn(path, paths)
+        self.assertEqual(workflow["on"]["push"]["branches"], ["main"])
+        builds = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
+        self.assertEqual({(b["platform"], b["runner"], b["way"]) for b in builds}, {
+            ("linux/arm64", "ubuntu-24.04-arm", "native"), ("linux/amd64", "ubuntu-24.04", "cross")})
+        publish = workflow["jobs"]["publish"]
+        self.assertIn("github.ref == 'refs/heads/main'", publish["if"])
+        self.assertIn("github.event_name != 'pull_request'", publish["if"])
+        self.assertEqual(publish["permissions"]["packages"], "write")
+
+
+class SdkImage(unittest.TestCase):
+    # Each couchmix-1 runtime library and the -dev package a game builds
+    # against (None: a driver or a loader's backend, with nothing to link).
+    DEV_PACKAGES = {
+        "libsdl2-2.0-0": "libsdl2-dev", "libsdl2-image-2.0-0": "libsdl2-image-dev",
+        "libsdl2-mixer-2.0-0": "libsdl2-mixer-dev", "libsdl2-ttf-2.0-0": "libsdl2-ttf-dev",
+        "libsdl2-net-2.0-0": "libsdl2-net-dev", "libsdl3-0": "libsdl3-dev", "libsdl3-image0": "libsdl3-image-dev",
+        "libsdl3-ttf0": "libsdl3-ttf-dev", "libegl1": "libegl-dev", "libgles2": "libgles-dev",
+        "libegl-mesa0": None, "libgl1-mesa-dri": None, "libgbm1": "libgbm-dev", "libvulkan1": "libvulkan-dev",
+        "mesa-vulkan-drivers": None, "libgl1": "libgl-dev", "libopengl0": "libopengl-dev",
+        "libglu1-mesa": "libglu1-mesa-dev", "libopenal1": "libopenal-dev",
+        "libpipewire-0.3-0t64": "libpipewire-0.3-dev", "libdecor-0-0": "libdecor-0-dev",
+        "libwayland-egl1": "libwayland-dev", "libasound2t64": "libasound2-dev", "libpulse0": "libpulse-dev",
+        "libxkbcommon0": "libxkbcommon-dev", "libx11-6": "libx11-dev", "libxext6": "libxext-dev",
+        "libxi6": "libxi-dev", "libgles1": "libgles-dev",
+    }
+
+    def test_development_files_follow_the_console_runtime(self):
+        text = PACKAGES.read_text(encoding="utf-8")
+        block = re.search(r"^PKGS_RUNTIME=\((.*?)^\)", text, re.S | re.M).group(1)
+        runtime = {word for line in block.splitlines() for word in line.split("#", 1)[0].split()}
+        self.assertEqual(runtime, set(self.DEV_PACKAGES),
+                         "PKGS_RUNTIME changed: add its -dev package to dev/sdk/Dockerfile and to this table")
+        docker = DOCKERFILE.read_text(encoding="utf-8")
+        dev = set(re.search(r'dev="([^"]*)"', docker).group(1).replace("\\", " ").split())
+        self.assertLessEqual({p for p in self.DEV_PACKAGES.values() if p}, dev)
+
+    def test_image_ships_the_cli_from_this_checkout_without_an_entrypoint(self):
+        docker = DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn("python3 dev/build-zipapp.py", docker)
+        self.assertIn("COPY --from=cli /couchmix /usr/local/bin/couchmix", docker)
+        self.assertNotRegex(docker, r"(?m)^\s*(ENTRYPOINT|USER)\b")
+        self.assertIn("APT::Sandbox::User=root", docker)
+        self.assertIn("max-page-size=16384", docker)
+
+
+class StarterContainerImage(unittest.TestCase):
+    """build.py compiles in the SDK image, pulled once, else in its own small one."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("starter_build", ROOT / "dev/kit/starter/build.py")
+        self.build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.build)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.marker = Path(tmp.name) / "build/.sdk-pull-failed"
+        patcher = patch.object(self.build, "PULL_FAILED", self.marker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.images = set()
+        self.pull = 1
+        self.commands = []
+
+    def run_fake(self, command, **options):
+        self.commands.append(command)
+        if command[1:3] == ["image", "inspect"]:
+            return SimpleNamespace(returncode=0 if command[3] in self.images else 1)
+        if command[1] == "pull":
+            if self.pull == "timeout":
+                raise subprocess.TimeoutExpired(command, options["timeout"])
+            if self.pull == 0:
+                self.images.add(command[2])
+            return SimpleNamespace(returncode=self.pull)
+        if command[1] == "build":
+            self.assertEqual(options["input"], self.build.DOCKERFILE.encode())
+            self.images.add(command[3])
+            return SimpleNamespace(returncode=0)
+        raise AssertionError(command)
+
+    def image(self):
+        self.commands.clear()
+        with patch.object(self.build, "run", self.run_fake), patch("builtins.print"):
+            return self.build.build_image("podman")
+
+    def verbs(self):
+        return [c[1] for c in self.commands if c[1] != "image"]
+
+    def test_uses_the_sdk_when_it_is_here(self):
+        self.images.add(self.build.SDK_IMAGE)
+        self.assertEqual(self.image(), self.build.SDK_IMAGE)
+        self.assertEqual(self.verbs(), [])
+
+    def test_pulls_the_sdk_once(self):
+        self.pull = 0
+        self.assertEqual(self.image(), self.build.SDK_IMAGE)
+        self.assertEqual(self.verbs(), ["pull"])
+        self.assertEqual(self.image(), self.build.SDK_IMAGE)
+        self.assertEqual(self.verbs(), [])
+
+    def test_offline_falls_back_to_the_small_image_and_waits_a_day_to_pull_again(self):
+        self.assertEqual(self.image(), self.build.IMAGE)
+        self.assertEqual(self.verbs(), ["pull", "build"])
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.image(), self.build.IMAGE)
+        self.assertEqual(self.verbs(), [])
+        day_ago = time.time() - self.build.PULL_RETRY - 60
+        os.utime(self.marker, (day_ago, day_ago))
+        self.pull = 0
+        self.assertEqual(self.image(), self.build.SDK_IMAGE)
+        self.assertFalse(self.marker.exists())
+
+    def test_a_stalled_pull_is_given_up(self):
+        self.pull = "timeout"
+        self.assertEqual(self.image(), self.build.IMAGE)
+        self.assertEqual(self.verbs(), ["pull", "build"])
+        pull = next(c for c in self.commands if c[1] == "pull")
+        self.assertEqual(pull[2], "ghcr.io/couchmix/sdk:trixie")
+
+
+if __name__ == "__main__":
+    unittest.main()

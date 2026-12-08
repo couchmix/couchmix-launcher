@@ -9,8 +9,11 @@ build for aarch64 Linux with SDL3:
   - on Linux: an aarch64 cross compiler and SDL3 for arm64 (on Debian:
     dpkg --add-architecture arm64, then apt install gcc-aarch64-linux-gnu
     libsdl3-dev:arm64 pkgconf);
-  - Docker or Podman: the first time, it makes a small Debian image with
-    the compiler and SDL3 (a minute or two), then compiles in it.
+  - Docker or Podman: it compiles in the Couchmix SDK image
+    (ghcr.io/couchmix/sdk:trixie, what the release workflow on GitHub
+    builds in), pulled the first time. When that can't be pulled
+    (offline, say), it makes a small Debian image with the compiler and
+    SDL3 instead (a minute or two, once).
 
 With none of them, the game still plays as it came: the starter has it built
 already, and .build-stamp says from which sources. A build only has to
@@ -33,6 +36,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
@@ -47,9 +51,16 @@ CFLAGS = ["-O2", "-g", "-Wall", "-Wextra",
 LDFLAGS = ["-Wl,-z,max-page-size=16384"]
 LIBS = ["-lm"]
 
+# The Couchmix SDK: the console's libraries and both toolchains, native
+# on an arm64 computer (an Apple Silicon Mac, say), cross anywhere else.
+SDK_IMAGE = "ghcr.io/couchmix/sdk:trixie"
+PULL_TIMEOUT = 1800  # seconds: it's big, and a stalled pull mustn't hang a build
+# A failed pull isn't tried again for a day while the small image is here.
+PULL_FAILED = ROOT / "build" / ".sdk-pull-failed"
+PULL_RETRY = 24 * 3600
+# The small image made when the SDK can't be pulled: the same choice of
+# compiler, SDL3 only. The APT option lets it build in rootless containers too.
 IMAGE = "couchmix-sdl3-build:1"
-# Native on an arm64 computer (an Apple Silicon Mac, say), a cross compiler
-# anywhere else. The APT option lets it build in rootless containers too.
 DOCKERFILE = """\
 FROM docker.io/library/debian:trixie-slim
 RUN set -eu; apt="apt-get -o APT::Sandbox::User=root"; \\
@@ -154,24 +165,61 @@ def engine():
     return installed[0] if installed else None
 
 
+def have_image(tool, image):
+    return run([tool, "image", "inspect", image], capture_output=True).returncode == 0
+
+
+def pull_sdk(tool):
+    """Pull the SDK image; False when it can't be had now (offline, say)."""
+    try:
+        if time.time() - PULL_FAILED.stat().st_mtime < PULL_RETRY and have_image(tool, IMAGE):
+            return False
+    except OSError:
+        pass
+    print(f"Pulling {SDK_IMAGE} with {tool} (just once)", flush=True)
+    try:
+        pulled = run([tool, "pull", SDK_IMAGE], timeout=PULL_TIMEOUT).returncode == 0
+    except subprocess.TimeoutExpired:
+        pulled = False
+    if pulled:
+        PULL_FAILED.unlink(missing_ok=True)
+        return True
+    print(f"Couldn't pull {SDK_IMAGE}; building in a small local image instead", flush=True)
+    try:
+        PULL_FAILED.parent.mkdir(parents=True, exist_ok=True)
+        PULL_FAILED.touch()
+    except OSError:
+        pass
+    return False
+
+
+def build_image(tool):
+    """The image to compile in: the SDK when it's here or can be pulled,
+    else the small one, made from DOCKERFILE the first time."""
+    if have_image(tool, SDK_IMAGE) or pull_sdk(tool):
+        return SDK_IMAGE
+    if not have_image(tool, IMAGE):
+        print(f"Making the {IMAGE} build image with {tool} (just once: a minute or two)", flush=True)
+        with tempfile.TemporaryDirectory() as empty:
+            r = run([tool, "build", "-t", IMAGE, "-f", "-", empty], input=DOCKERFILE.encode())
+        if r.returncode != 0:
+            raise Failed(f"{tool} couldn't make the build image (is {tool} running?)")
+    return IMAGE
+
+
 def container():
     tool = engine()
     if not tool:
         return None
 
     def build(out):
-        if run([tool, "image", "inspect", IMAGE], capture_output=True).returncode != 0:
-            print(f"Making the {IMAGE} build image with {tool} (just once: a minute or two)", flush=True)
-            with tempfile.TemporaryDirectory() as empty:
-                r = run([tool, "build", "-t", IMAGE, "-f", "-", empty], input=DOCKERFILE.encode())
-            if r.returncode != 0:
-                raise Failed(f"{tool} couldn't make the build image (is {tool} running?)")
+        image = build_image(tool)
         tar = io.BytesIO()
         with tarfile.open(fileobj=tar, mode="w") as archive:
             for name in sources():
                 archive.add(ROOT / name, name, recursive=False)
-        print(f"{tool} run {IMAGE}: cc {' '.join(compile_args('/tmp/game'))}", flush=True)
-        r = run([tool, "run", "--rm", "-i", IMAGE, "sh", "-c", CONTAINER_SCRIPT, "sh",
+        print(f"{tool} run {image}: cc {' '.join(compile_args('/tmp/game'))}", flush=True)
+        r = run([tool, "run", "--rm", "-i", image, "sh", "-c", CONTAINER_SCRIPT, "sh",
                  *compile_args("/tmp/game"), *LIBS], input=tar.getvalue(), stdout=subprocess.PIPE)
         if r.returncode != 0 or not r.stdout.startswith(b"\x7fELF"):
             raise Failed(f"the build in {tool} failed (exit {r.returncode})")

@@ -84,11 +84,11 @@ class NativeLibrary(Base, unittest.TestCase):
         payload = bundle.getvalue()
         responses = {
             api_repo: {"full_name": repo, "name": "multi-bin"},
-            api_repo + "/releases/latest": {
+            api_repo + "/releases?per_page=20": [{
                 "tag_name": "v1",
                 "assets": [{"id": "v1", "name": "multi-bin-linux-arm64.zip",
                             "browser_download_url": asset_url, "size": len(payload)}],
-            },
+            }],
             asset_url: payload,
         }
 

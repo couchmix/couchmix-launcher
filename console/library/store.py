@@ -20,7 +20,7 @@ from runner.saves import DISK_RESERVE
 
 from . import archives
 from .game_data import GameData, remove_tree
-from .github import GitHub, ReleaseError
+from .github import CHANNELS, GitHub, ReleaseError, newer
 from .registry import MultiplePrograms, SLUG, canonical_id, directory_record, parts, repository, tree_size
 
 HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS history (
@@ -37,13 +37,15 @@ class MissingGame(ValueError):
 class ProgramChoiceRequired(Exception):
     """An unpacked release has multiple launch programs and needs a user choice."""
 
-    def __init__(self, *, gid, candidates, pending_dir, tag, asset_id):
+    def __init__(self, *, gid, candidates, pending_dir, tag, asset_id, prerelease=False, opt_in=False):
         super().__init__(f"Choose a launch program for {gid}.")
         self.gid = gid
         self.candidates = tuple(candidates)
         self.pending_dir = Path(pending_dir)
         self.tag = tag
         self.asset_id = asset_id
+        self.prerelease = bool(prerelease)
+        self.opt_in = bool(opt_in)
 
 
 def fsync_dir(path):
@@ -83,6 +85,8 @@ class Store:
                 CREATE TABLE IF NOT EXISTS current (slot INTEGER PRIMARY KEY CHECK(slot=1), profile TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_settings (game TEXT PRIMARY KEY, internet INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_programs (game TEXT PRIMARY KEY, program TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS game_channels (game TEXT PRIMARY KEY, channel TEXT NOT NULL);
             """)
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
@@ -104,6 +108,7 @@ class Store:
                     ("default_internet", "INTEGER NOT NULL DEFAULT 0"),
                     ("program", "TEXT"),
                     ("candidates", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("prerelease", "INTEGER NOT NULL DEFAULT 0"),
                 ):
                     if field not in columns:
                         self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {decl}")
@@ -443,6 +448,7 @@ class Store:
             last_played=game.get("last_played"),
             pinned=bool(game["pinned"]),
             program=game.get("program"),
+            prerelease=bool(game.get("prerelease")),
         )
         return game
 
@@ -468,6 +474,9 @@ class Store:
                 has_save=has_save,
                 save={"bytes": saved, "state": "saved" if has_save else "none"},
             )
+            if game["source"] == "github":
+                # Known offline: the channel this game follows and the installed kind.
+                game.update(self.channel_info(gid))
         return game
 
     def search(self, query=""):
@@ -481,35 +490,99 @@ class Store:
             return self.game(gid)["cover"]
         return self.client.tile_cover(repo, ref)
 
+    # ── release channels: a console-wide default and each GitHub game's own choice ──
+    def default_channel(self):
+        row = self.db.execute("SELECT value FROM library_settings WHERE key='default_channel'").fetchone()
+        return row[0] if row and row[0] in CHANNELS else "stable"
+
+    def set_default_channel(self, channel):
+        if channel not in CHANNELS:
+            raise ValueError("The release channel must be stable or prerelease.")
+        with self.db:
+            self.db.execute(
+                "INSERT INTO library_settings(key,value) VALUES ('default_channel',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (channel,),
+            )
+        return {"default_channel": channel}
+
+    @staticmethod
+    def _github_id(gid):
+        source, repo = parts(gid)
+        if source != "github":
+            raise ValueError("Only GitHub games have release channels.")
+        return "github:" + repo
+
+    def channel_override(self, gid):
+        row = self.db.execute("SELECT channel FROM game_channels WHERE game=?", (self._github_id(gid),)).fetchone()
+        return row[0] if row and row[0] in CHANNELS else None
+
+    def effective_channel(self, gid):
+        return self.channel_override(gid) or self.default_channel()
+
+    def channel_info(self, gid):
+        override, default = self.channel_override(gid), self.default_channel()
+        return {"channel": override or default, "channel_override": override, "default_channel": default}
+
+    def set_channel(self, gid, channel):
+        """Follow a channel for one game, installed or not; None follows the default again."""
+        gid = self._github_id(gid)
+        if channel is not None and channel not in CHANNELS:
+            raise ValueError("The release channel must be stable, prerelease or the console default.")
+        with self.db:
+            if channel is None:
+                self.db.execute("DELETE FROM game_channels WHERE game=?", (gid,))
+            else:
+                self.db.execute(
+                    "INSERT INTO game_channels(game,channel) VALUES (?,?) "
+                    "ON CONFLICT(game) DO UPDATE SET channel=excluded.channel",
+                    (gid, channel),
+                )
+        return {"id": gid, **self.channel_info(gid)}
+
     def preview(self, gid, refresh=False):
         source, slug = parts(gid)
         if source != "github":
             return self.summary(self.game(gid), detail=True)
-        remote = self.client.preview(slug, refresh=refresh)
+        channel = self.channel_info("github:" + slug)
+        remote = {**self.client.preview(slug, channel=channel["channel"], refresh=refresh), **channel}
         try:
             local = self.game(remote["id"])
         except MissingGame:
             return remote
         latest = remote["latest_tag"]
+        update_needed = bool(
+            remote["installable"] and (latest != local["tag"] or remote["asset_id"] != local["asset_id"])
+        )
         return {
             **self.summary(local, detail=True),
-            "installable": remote["installable"],
-            "latest_tag": latest,
-            "download_total": remote["download_total"],
-            "update_needed": bool(
-                remote["installable"] and (latest != local["tag"] or remote["asset_id"] != local["asset_id"])
-            ),
+            **{
+                key: remote[key]
+                for key in (
+                    "installable",
+                    "latest_tag",
+                    "latest_prerelease",
+                    "latest_prerelease_tag",
+                    "has_prereleases",
+                    "releases",
+                    "download_total",
+                )
+            },
+            **channel,
+            "update_needed": update_needed,
+            # Following Stable again from a newer pre-release installs an older version.
+            "downgrade": bool(update_needed and newer(local["tag"], latest)),
         }
 
-    def install(self, gid, progress=None):
+    def install(self, gid, progress=None, *, tag=None):
         try:
-            return self._install(gid, progress)
+            return self._install(gid, progress, tag)
         except OSError as exc:
             if exc.errno in (errno.ENOSPC, errno.EDQUOT):
                 raise ReleaseError("no_space", "Insufficient space for this release.") from exc
             raise
 
-    def _install(self, gid, progress):
+    def _install(self, gid, progress, wanted=None):
         source, repo = parts(gid)
         if source != "github":
             raise ValueError("Select a public GitHub release to install.")
@@ -517,15 +590,34 @@ class Store:
         parent = self.github / repo
         parent.mkdir(parents=True, exist_ok=True)
         with self.transfer, self._publication(gid):
-            tag, asset = self.client.release(repo, refresh=True)
-            if not asset or not tag:
+            channel = self.effective_channel(gid)
+            found = self.client.releases(repo, channel=channel, tag=wanted, refresh=True)
+            chosen = found["selected"]
+            if not chosen:
+                if wanted is not None:
+                    raise ReleaseError(
+                        "not_found", f"GitHub Release {wanted} has no native Linux ARM64 .tar.gz or .zip asset."
+                    )
+                if channel == "stable" and found["has_prereleases"]:
+                    raise ReleaseError(
+                        "no_release",
+                        "Only a pre-release is available. Switch this game to pre-releases to install it.",
+                    )
                 raise ReleaseError(
                     "not_found", "No native Linux ARM64 .tar.gz or .zip asset in the latest GitHub Release."
                 )
+            tag, asset, prerelease = chosen["tag"], chosen["asset"], chosen["prerelease"]
+            # Choosing a pre-release by hand opts this game in, so the page
+            # doesn't offer to go straight back to the stable release.
+            opt_in = wanted is not None and prerelease and channel == "stable"
             self._cleanup(gid)
             fingerprint = self.client.fingerprint(asset)
             prior = self.db.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
             if prior and prior["asset_id"] == fingerprint and prior["tag"] == tag:
+                with self.db:
+                    self.db.execute("UPDATE games SET prerelease=? WHERE id=?", (prerelease, gid))
+                    if opt_in:
+                        self._opt_in(gid)
                 return self.summary(self.game(gid), detail=True)
             preferred = self.program(gid)
             chosen_override = None
@@ -545,10 +637,11 @@ class Store:
                     if len(children) == 1 and children[0].is_dir() and children[0].name != "bin":
                         tree = children[0]
                     try:
-                        record = directory_record(gid, tree, tag=tag, asset_id=fingerprint)
+                        record = directory_record(gid, tree, tag=tag, asset_id=fingerprint, prerelease=prerelease)
                     except MultiplePrograms as exc:
                         if preferred and preferred in exc.candidates:
-                            record = directory_record(gid, tree, tag=tag, asset_id=fingerprint, program=preferred)
+                            record = directory_record(gid, tree, tag=tag, asset_id=fingerprint, program=preferred,
+                                                      prerelease=prerelease)
                             chosen_override = preferred
                         else:
                             pending = parent / (".pending-" + secrets.token_hex(12))
@@ -562,6 +655,8 @@ class Store:
                                 pending_dir=pending,
                                 tag=tag,
                                 asset_id=fingerprint,
+                                prerelease=prerelease,
+                                opt_in=opt_in,
                             ) from exc
                 except (
                     EOFError,
@@ -591,8 +686,17 @@ class Store:
                         )
                     else:
                         self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
+                    if opt_in:
+                        self._opt_in(gid)
             self._cleanup(gid)
             return self.summary(self.game(gid), detail=True)
+
+    def _opt_in(self, gid):
+        self.db.execute(
+            "INSERT INTO game_channels(game,channel) VALUES (?, 'prerelease') "
+            "ON CONFLICT(game) DO UPDATE SET channel=excluded.channel",
+            (gid,),
+        )
 
     def _validate_pending_path(self, gid, pending_dir):
         source, repo = parts(gid)
@@ -604,13 +708,14 @@ class Store:
             raise ValueError("The staged release is no longer available.")
         return parent, pending
 
-    def complete_pending(self, gid, pending_dir, tag, asset_id, program):
+    def complete_pending(self, gid, pending_dir, tag, asset_id, program, *, prerelease=False, opt_in=False):
         gid = canonical_id(gid)
         if not isinstance(program, str) or not program:
             raise ValueError("Choose a launch program.")
         with self.transfer, self._publication(gid):
             parent, pending = self._validate_pending_path(gid, pending_dir)
-            record = directory_record(gid, pending, tag=tag, asset_id=asset_id, program=program)
+            record = directory_record(gid, pending, tag=tag, asset_id=asset_id, program=program,
+                                      prerelease=prerelease)
             dest = parent / ("release-" + secrets.token_hex(12))
             cover = str(dest / Path(record.cover).relative_to(pending)) if record.cover else None
             pending.rename(dest)
@@ -626,6 +731,8 @@ class Store:
                     )
                 else:
                     self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
+                if opt_in:
+                    self._opt_in(gid)
             self._cleanup(gid)
             return self.summary(self.game(gid), detail=True)
 
@@ -755,6 +862,7 @@ class Store:
                 self.db.execute("DELETE FROM games WHERE id=?", (gid,))
                 self.db.execute("DELETE FROM game_settings WHERE game=?", (gid,))
                 self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
+                self.db.execute("DELETE FROM game_channels WHERE game=?", (gid,))
             if source == "github":
                 self._cleanup(gid)
             else:

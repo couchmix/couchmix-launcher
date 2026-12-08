@@ -186,6 +186,7 @@ SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Control
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
 PICKER_CANCEL = ("cancel",)  # sentinel row id that can never collide with a game binary path
+GAME_PICKERS = ("channel", "version")  # the lists over Game info
 PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
 POWER_CANCEL = 2  # the menu opens on Cancel
@@ -546,10 +547,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.test = None
         # A list over Settings while it's up: {"kind", "idx", "first"}, kind
         # "modes" (the TV's), "screen_off" (Screen off after) or "pad" (a
-        # pad's Test and Forget, with its "address" and "key"). Over Game
-
+        # pad's Test and Forget, with its "address" and "key"),
+        # "channel_default" (Storage's Pre-releases). Over Game info, with
+        # the game's "id": "channel" (its release channel) or "version"
+        # (a release to install).
         self.picker = None
         self.want_program_picker = None
+        # The library's default release channel, "stable" or "prerelease":
+        # a game follows it unless its page chose for itself.
+        self.default_channel = "stable"
         # Toasts: one on screen at a time, the rest wait their turn.
         self.toast = None
         self.toast_queue = []
@@ -1285,9 +1291,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                         "paused": self.title_of({"game": self.game})}
         self.log("confirm_open", cmd="switch", id=play[1])
 
-    def download(self, gid):
-        self.log("download_press", id=gid, state=(self.game_rec(gid) or {}).get("state"))
-        if self.send_game_cmd("download", gid):
+    def download(self, gid, tag=None):
+        self.log("download_press", id=gid, state=(self.game_rec(gid) or {}).get("state"), tag=tag)
+        if self.send_game_cmd("download", gid, **({"tag": tag} if tag else {})):
             self.downloads.pop(gid, None)  # the last attempt's result is stale now
         else:
             self.say(NOT_ANSWERING)
@@ -1297,12 +1303,45 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not self.send_game_cmd("check_update", gid):
             self.say(NOT_ANSWERING)
 
-    def update_game(self, gid):
-        self.log("update_press", id=gid)
-        if self.send_game_cmd("update", gid):
+    def update_game(self, gid, tag=None):
+        self.log("update_press", id=gid, tag=tag)
+        if self.send_game_cmd("update", gid, **({"tag": tag} if tag else {})):
             self.downloads.pop(gid, None)
         else:
             self.say(NOT_ANSWERING)
+
+    # ── release channels and versions ──
+    def set_channel(self, gid, channel):
+        """The game's own channel, or None to follow the console's."""
+        self.log("channel_press", id=gid, channel=channel)
+        if not self.send_game_cmd("set_channel", gid, channel=channel):
+            self.say(NOT_ANSWERING)
+
+    def set_default_channel(self, channel):
+        self.log("default_channel_press", channel=channel)
+        if not self.sup.send(cmd="set_default_channel", channel=channel):
+            self.say(NOT_ANSWERING)
+
+    def choose_version(self, gid, tag):
+        """Install the release tagged tag: the game's first install, or in
+        place of the installed one (newer or older)."""
+        rec = self.page_rec if self.page == gid and self.page_rec else (self.game_rec(gid) or {})
+        if tag == lib.installed_tag(rec):
+            return
+        if lib.state_of(rec, self.downloads.get(gid)) == "installed":
+            self.update_game(gid, tag)
+        else:
+            self.download(gid, tag)
+
+    def on_default_channel(self, msg):
+        if not msg.get("ok"):
+            self.say(safe(lib.command_error(msg), 200))
+            self.log("command_refused", cmd="set_default_channel", error=msg.get("error"),
+                     detail=msg.get("detail"))
+            return
+        if msg.get("default_channel") in lib.CHANNELS:
+            self.default_channel = msg["default_channel"]
+        self.refresh_library()
 
     # ── the Options menu ──
     def option_items(self, key):
@@ -1481,7 +1520,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.log("game_open", id=gid, state=rec.get("state"))
 
     def close_game(self):
-        if self.picker and self.picker.get("kind") in ("choose_program", "game_program"):
+        if self.picker and self.picker.get("kind") in ("choose_program", "game_program", *GAME_PICKERS):
             self.picker = None
         self.want_program_picker = None
         self.confirm = self.page = self.page_rec = None
@@ -1537,6 +1576,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.check_update(gid)
         elif cmd == "update":
             self.update_game(gid)
+        elif cmd in ("channel", "version"):
+            self.open_picker(cmd, id=gid)
         elif cmd == "set_internet":
             if not self.send_game_cmd(cmd, gid, enabled=not self.page_rec["internet"]):
                 self.say(NOT_ANSWERING)
@@ -2832,8 +2873,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.storage = msg
                 self.check_storage()
         elif rt in ("download", "remove", "clear_save", "clear_data", "set_internet",
-                    "check_update", "update", "select_program", "cancel_program", "set_program"):
+                    "check_update", "update", "select_program", "cancel_program", "set_program", "set_channel"):
             self.on_done(msg)
+        elif rt == "set_default_channel":
+            self.on_default_channel(msg)
         elif rt == "hold_raise":
             self.raise_held = bool(msg.get("ok")) and self.state == "launching"
             if not msg.get("ok"):
@@ -2888,6 +2931,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         first = not self.has_library
         self.has_library = True
+        if msg.get("default_channel") in lib.CHANNELS:
+            self.default_channel = msg["default_channel"]
         if first:
             self.refresh_details()
         games = msg.get("games")
@@ -2947,6 +2992,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not gid:
             return
         self.sync_download(rec)
+        if rec.get("default_channel") in lib.CHANNELS:
+            self.default_channel = rec["default_channel"]
         if gid == self.page:
             self.page_rec = rec
             if self.want_program_picker == gid:
@@ -3021,6 +3068,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif cmd == "clear_data":
             self.update_game_fields(gid, data_bytes=0, has_data=False)
             self.say("Downloaded data cleared.")
+        elif cmd == "set_channel" and gid:
+            fields = {k: msg[k] for k in ("channel", "channel_override", "default_channel")
+                      if k in msg and (msg[k] in lib.CHANNELS or k == "channel_override" and msg[k] is None)}
+            self.update_game_fields(gid, **fields)
+            if fields.get("default_channel"):
+                self.default_channel = fields["default_channel"]
+            if gid == self.page:
+                # On to what the new channel offers, once the page has it:
+                # its Install or Update, if there's one.
+                installed = lib.state_of(self.page_rec or {}, self.downloads.get(gid)) == "installed"
+                self.page_sel = "update" if installed else "download"
         self.refresh_library()
 
     def on_download(self, msg):
@@ -3263,7 +3321,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         repo = self.page.removeprefix("github:") if self.page.startswith("github:") else ""
         installed = (rec.get("tag") or rec.get("version")) if rec.get("state") == "installed" else None
         latest = rec.get("latest_tag") or rec.get("release_tag")
-        facts = [("Installed release", installed), ("Latest release", latest if latest != installed else None),
+        pre = " (Pre-release)"
+        facts = [("Installed release", f"{installed}{pre}" if installed and rec.get("prerelease") is True else installed),
+                 ("Latest release", None if latest == installed else
+                  f"{latest}{pre}" if latest and rec.get("latest_prerelease") is True else latest),
+                 ("Pre-release available", lib.prerelease_available(rec)),
+                 ("Release channel", lib.channel_text(rec)),
                  ("Size", lib.size_text(rec, dl)), ("Players", lib.players_text(rec)),
                  ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Save data", lib.save_fact(rec))]
@@ -3938,7 +4001,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def setting_do(self, act):
         what = act[0]
-        if what in ("modes", "screen_off", "background"):
+        if what in ("modes", "screen_off", "background", "channel_default"):
             self.open_picker(what)
         elif what == "padmenu":
             self.open_picker("pad", address=act[1], key=act[2])
@@ -3981,6 +4044,21 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "channel_default":
+            return [("stable", "Stable only", ""), ("prerelease", "Include pre-releases", lib.PRERELEASE_NOTE)]
+        if kind == "channel":
+            rec = self.picker_game() or {}
+            default = rec.get("default_channel")
+            default = default if default in lib.CHANNELS else self.default_channel
+            return [("default", f"Console default ({lib.CHANNEL_WORDS[default]})", ""),
+                    ("stable", lib.CHANNEL_WORDS["stable"], ""),
+                    ("prerelease", lib.CHANNEL_WORDS["prerelease"], lib.PRERELEASE_NOTE)]
+        if kind == "version":
+            out = []
+            for r in lib.releases(self.picker_game() or {}):
+                words = (["Pre-release"] if r["prerelease"] else []) + ([lib.fmt_size(r["size"])] if r["size"] else [])
+                out.append((r["tag"], r["tag"], " · ".join(words)))
+            return out
         if kind == "background":
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
@@ -4012,6 +4090,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The id ticked: the mode in use, or Screen off after's setting;
         a pad's list has none."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "channel_default":
+            return self.default_channel
+        if kind == "channel":
+            return lib.channel_override(self.picker_game() or {}) or "default"
+        if kind == "version":
+            return lib.installed_tag(self.picker_game() or {})
         if kind == "background":
             return self.background
         if kind == "screen_off":
@@ -4025,6 +4109,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.tz_chosen(kind)
         o = self.output() or {}
         return (o.get("override") or {}).get("id") or "auto"
+
+    def picker_game(self):
+        """The game a picker over Game info is for: its page's record, while
+        that page is up."""
+        gid = (self.picker or {}).get("id")
+        return self.page_rec if gid and gid == self.page and self.screen == "game" else None
 
     def open_picker(self, kind="modes", focus=None, **more):
         """The list for kind, on the one chosen, or on focus."""
@@ -4067,11 +4157,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.picker = None
             self.log("picker_close", why="back")
         elif action == "confirm":
+            ticked = self.picker_chosen()
             p, self.picker = self.picker, None
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"],
                      chosen="cancel" if chosen == PICKER_CANCEL else chosen)
-            if p["kind"] == "background":
+            if p["kind"] == "channel_default":
+                if chosen != self.default_channel:
+                    self.set_default_channel(chosen)
+            elif p["kind"] == "channel":
+                if chosen != ticked:
+                    self.set_channel(p["id"], None if chosen == "default" else chosen)
+            elif p["kind"] == "version":
+                self.choose_version(p["id"], chosen)
+            elif p["kind"] == "background":
                 self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
@@ -4121,6 +4220,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return "Choose launch program"
         if p.get("kind") == "game_program":
             return "Launch program"
+        if p.get("kind") == "channel_default":
+            return "Pre-releases"
+        if p.get("kind") == "channel":
+            return "Release channel"
+        if p.get("kind") == "version":
+            return "Choose a version"
         return "TV mode"
 
     def picker_subtitle(self):
@@ -4133,6 +4238,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return ""
 
     def picker_on_screen(self):
+        """Settings' lists over Settings (and the first-time TV setup);
+        a game's over its own Game info, and only while it's up."""
         p = self.picker or {}
         if p.get("kind") == "choose_program":
             return (self.screen == "game" and self.page == p.get("id")
@@ -4140,6 +4247,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if p.get("kind") == "game_program":
             return (self.screen == "game" and self.page == p.get("id")
                     and (self.page_rec or {}).get("state") == "installed")
+        if p.get("kind") in GAME_PICKERS:
+            return self.picker_game() is not None
         return self.screen in ("settings", "setuptv")
 
     def picker_view(self):
@@ -4295,7 +4404,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         st = self.storage or {}
         free, total = number(st.get("free")), number(st.get("total"))
         if free is None:
-            return [G(note="The console hasn't said yet." if self.sup.up else "Waiting for the console...")]
+            return [G(note="The console hasn't said yet." if self.sup.up else "Waiting for the console..."),
+                    self.prerelease_group()]
         low = self.storage_low()
         size = lib.fmt_size
         reserve = size(st.get("reserve"))
@@ -4320,7 +4430,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         rows.append(R("info", "Kept free", f"{reserve}, for saves and logs" if reserve else "Not known",
                       tone="" if reserve else "muted"))
         return [G(rows=rows, note="Storage is almost full. Delete a game to make room." if low else "",
-                  tone="bad")]
+                  tone="bad"), self.prerelease_group()]
+
+    def prerelease_group(self):
+        """Storage's Pre-releases: the release channel games follow unless
+        their own page chooses. The library's, as the rest of Storage is
+        (the supervisor's, not couchmix-system's). About has no room for it
+        under its facts."""
+        R, G = self.setting_row, self.setting_group
+        on = self.default_channel == "prerelease"
+        return G(rows=[R("picker", "Pre-releases", "Included" if on else "Stable only", act=("channel_default",))],
+                 note="Include pre-release game versions by default. "
+                      "Individual games can override this on their game page.")
 
     def about_groups(self):
         R, G = self.setting_row, self.setting_group

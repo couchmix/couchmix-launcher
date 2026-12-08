@@ -228,7 +228,7 @@ Fader {
                 opacity: y + height <= details.room ? 1 : 0
                 Text {
                     id: label
-                    width: 200 * page.u
+                    width: 320 * page.u  // "Pre-release available" in full
                     textFormat: Text.PlainText
                     text: parent.modelData.label
                     color: Theme.text
@@ -239,7 +239,7 @@ Fader {
                 }
                 Text {
                     id: value
-                    x: 220 * page.u
+                    x: 340 * page.u
                     width: parent.width - x
                     textFormat: Text.PlainText
                     text: parent.modelData.value

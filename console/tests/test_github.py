@@ -51,6 +51,8 @@ class Network:
 REPO = "sample/game"
 GID = "github:" + REPO
 META = {"full_name": REPO, "name": "Game", "description": "From GitHub", "default_branch": "main"}
+RELEASES = github.API + f"/repos/{REPO}/releases?per_page={github.RELEASE_PAGE}"
+LATEST = github.API + f"/repos/{REPO}/releases/latest"
 
 
 def zip_game(body=b"#!/bin/sh\nexit 0\n", name="bin/game"):
@@ -64,7 +66,7 @@ def zip_game(body=b"#!/bin/sh\nexit 0\n", name="bin/game"):
 
 def asset(data, name="game-linux-arm64.zip", tag="v1"):
     return {
-        "id": 1,
+        "id": int(hashlib.sha256(f"{tag}/{name}".encode()).hexdigest()[:8], 16),
         "name": name,
         "state": "uploaded",
         "size": len(data),
@@ -106,8 +108,8 @@ class Discovery(unittest.TestCase):
         self.assertEqual(self.network.calls.count(url), 2)
 
     def test_preview_uses_release_tag_and_optional_raw_metadata(self):
-        url = github.API + f"/repos/{REPO}/releases/latest"
-        self.network.routes[url] = {"tag_name": "v2", "assets": [asset(b"fake")]}
+        url = RELEASES
+        self.network.routes[url] = [{"tag_name": "v2", "assets": [asset(b"fake")]}]
         self.network.routes[github.RAW + f"/{REPO}/v2/couchmix.json"] = {"title": "Game Night", "players": 3}
         self.network.routes[github.RAW + f"/{REPO}/v2/cover.jpg"] = b"\xff\xd8\xffcover"
         result = self.client.preview(REPO)
@@ -158,7 +160,7 @@ class Discovery(unittest.TestCase):
 
     def test_preview_uses_slash_tags_and_only_supported_players(self):
         base = github.RAW + "/" + REPO + "/releases/v2"
-        self.network.routes[github.API + "/repos/" + REPO + "/releases/latest"] = {"tag_name": "releases/v2"}
+        self.network.routes[RELEASES] = [{"tag_name": "releases/v2"}]
         self.network.routes[base + "/couchmix.json"] = {"players": 9, "title": "Night"}
         game = self.client.preview(REPO)
         self.assertEqual(game["title"], "Night")
@@ -184,7 +186,7 @@ class Discovery(unittest.TestCase):
 
     def test_large_release_keeps_its_published_download_size(self):
         artifact = {**asset(b"x"), "size": (1 << 30) + 1}
-        self.network.routes[github.API + f"/repos/{REPO}/releases/latest"] = {"tag_name": "v1", "assets": [artifact]}
+        self.network.routes[RELEASES] = [{"tag_name": "v1", "assets": [artifact]}]
         game = self.client.preview(REPO)
         self.assertTrue(game["installable"])
         self.assertEqual(game["download_total"], artifact["size"])
@@ -205,6 +207,194 @@ class Discovery(unittest.TestCase):
             self.client.download(artifact, path)
         self.assertEqual(exc.exception.kind, "no_space")
         self.assertEqual(path.stat().st_size, chunk)
+
+
+def release(tag, *, prerelease=False, draft=False, published="2026-01-01T00:00:00Z", assets=None, data=b"game"):
+    """A GitHub release as the API lists it, with a native build unless assets says otherwise."""
+    return {
+        "tag_name": tag,
+        "prerelease": prerelease,
+        "draft": draft,
+        "published_at": published,
+        "body": "notes " * 50,
+        "assets": [asset(data, tag=tag)] if assets is None else assets,
+    }
+
+
+class Channels(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.network = Network()
+        self.client = github.GitHub(self.tmp.name, self.network.open)
+        self.network.routes[github.API + "/repos/" + REPO] = META
+
+    def tags(self, found):
+        return [e["tag"] for e in found["entries"]]
+
+    def forget(self):
+        """What a later visit sees: refresh reuses answers under ten seconds old."""
+        with closing(sqlite3.connect(self.client.database)) as db, db:
+            db.execute("DELETE FROM responses")
+
+    def test_semver_precedence(self):
+        ordered = ["v0.1.1", "v0.2.0-beta.1", "1.0.0-alpha", "v1.0.0-alpha.1", "v1.0.0-alpha.beta",
+                   "v1.0.0-beta", "v1.0.0-beta.2", "v1.0.0-beta.11", "v1.0.0-rc.1", "V1.0.0+build.7", "v1.0.1"]
+        self.assertEqual(sorted(reversed(ordered), key=github.semver_key), ordered)
+        self.assertTrue(github.newer("v1.0.0", "v1.0.0-beta.2"))
+        self.assertTrue(github.newer("v0.2.0-beta.1", "v0.1.1"))
+        self.assertFalse(github.newer("v1.0.0+a", "v1.0.0+b"))
+        for tag in ("nightly", "v1.2", "v01.2.3", "1.2.3-", "1.2.3-beta..1", "1.2.3-01", None, 3):
+            self.assertIsNone(github.semver_key(tag), tag)
+        self.assertIsNone(github.newer("nightly", "v1.0.0"))
+
+    def test_one_cached_request_serves_both_channels_and_the_page(self):
+        self.network.routes[RELEASES] = [
+            release("v0.2.0-beta.1", prerelease=True, published="2026-03-01T00:00:00Z"),
+            release("v0.1.0", published="2026-02-01T00:00:00Z"),
+            release("v0.3.0", draft=True, published="2026-04-01T00:00:00Z"),
+            release("v0.0.9", published="2026-01-01T00:00:00Z", assets=[asset(b"x", "game-windows-x64.zip")]),
+        ]
+        stable = self.client.preview(REPO)
+        self.assertEqual((stable["latest_tag"], stable["latest_prerelease"]), ("v0.1.0", False))
+        self.assertEqual((stable["latest_prerelease_tag"], stable["has_prereleases"]), ("v0.2.0-beta.1", True))
+        self.assertEqual([r["tag"] for r in stable["releases"]], ["v0.2.0-beta.1", "v0.1.0"])
+        self.assertEqual(stable["releases"][0], {"tag": "v0.2.0-beta.1", "prerelease": True, "size": 4,
+                                                 "published_at": "2026-03-01T00:00:00Z"})
+        beta = self.client.preview(REPO, channel="prerelease")
+        self.assertEqual((beta["latest_tag"], beta["latest_prerelease"], beta["latest_prerelease_tag"]),
+                         ("v0.2.0-beta.1", True, None))
+        self.assertEqual(self.client.release(REPO, channel="prerelease")["tag"], "v0.2.0-beta.1")
+        self.assertEqual(self.network.calls.count(RELEASES), 1)
+        self.assertNotIn(LATEST, self.network.calls)
+        with closing(sqlite3.connect(self.client.database)) as db:
+            cached = json.loads(db.execute("SELECT body FROM responses WHERE url=?", (RELEASES,)).fetchone()[0])
+        self.assertNotIn("body", cached[0])
+        with self.assertRaises(ValueError):
+            self.client.preview(REPO, channel="nightly")
+
+    def test_graduation_and_hotfix_order_by_semver(self):
+        self.network.routes[RELEASES] = [
+            release("v0.1.1", published="2026-05-01T00:00:00Z"),  # a backported hotfix, published last
+            release("v1.0.0", published="2026-04-01T00:00:00Z"),
+            release("v1.0.0-beta.2", prerelease=True, published="2026-04-02T00:00:00Z"),
+            release("v0.2.0-beta.1", prerelease=True, published="2026-03-01T00:00:00Z"),
+        ]
+        found = self.client.releases(REPO, channel="prerelease")
+        self.assertEqual(self.tags(found), ["v1.0.0", "v1.0.0-beta.2", "v0.2.0-beta.1", "v0.1.1"])
+        self.assertEqual(found["selected"]["tag"], "v1.0.0")
+        stable = self.client.releases(REPO)
+        self.assertEqual(stable["selected"]["tag"], "v1.0.0")
+        self.assertIsNone(stable["latest_prerelease_tag"])  # v1.0.0-beta.2 is older than v1.0.0
+        self.network.routes[RELEASES] = [
+            release("v0.1.1", published="2026-05-01T00:00:00Z"),
+            release("v0.2.0-beta.1", prerelease=True, published="2026-03-01T00:00:00Z"),
+            release("v0.1.0", published="2026-02-01T00:00:00Z"),
+        ]
+        self.forget()
+        found = self.client.releases(REPO, channel="prerelease")
+        self.assertEqual(found["selected"]["tag"], "v0.2.0-beta.1")
+        stable = self.client.releases(REPO)
+        self.assertEqual((stable["selected"]["tag"], stable["latest_prerelease_tag"]), ("v0.1.1", "v0.2.0-beta.1"))
+
+    def test_other_tags_fall_back_to_publication_order(self):
+        self.network.routes[RELEASES] = [
+            release("build-41", published="2026-01-03T00:00:00Z"),
+            release("nightly-7", prerelease=True, published="2026-01-05T00:00:00Z"),
+            release("v2.0.0", published="2026-01-01T00:00:00Z"),
+            release("build-40", published="2026-01-03T00:00:00Z"),
+        ]
+        found = self.client.releases(REPO, channel="prerelease")
+        self.assertEqual(self.tags(found), ["nightly-7", "build-41", "build-40", "v2.0.0"])
+        stable = self.client.releases(REPO)
+        self.assertEqual((stable["selected"]["tag"], stable["latest_prerelease_tag"]), ("build-41", "nightly-7"))
+
+    def test_mixed_tags_pick_the_same_stable_release_on_either_channel(self):
+        self.network.routes[RELEASES] = [
+            release("v1.5.0", published="2026-03-01T00:00:00Z"),  # a backport, published last
+            release("nightly-2", prerelease=True, published="2025-12-01T00:00:00Z"),
+            release("v2.0.0", published="2026-01-01T00:00:00Z"),
+        ]
+        self.assertEqual(self.client.releases(REPO)["selected"]["tag"], "v2.0.0")
+        found = self.client.releases(REPO, channel="prerelease")
+        self.assertEqual(found["selected"]["tag"], "v2.0.0")  # not v1.5.0, the newest by date
+        self.network.routes[RELEASES][1] = release("nightly-3", prerelease=True, published="2026-02-01T00:00:00Z")
+        self.forget()
+        self.assertEqual(self.client.releases(REPO, channel="prerelease")["selected"]["tag"], "nightly-3")
+        stable = self.client.releases(REPO)
+        self.assertEqual((stable["selected"]["tag"], stable["latest_prerelease_tag"]), ("v2.0.0", "nightly-3"))
+
+    def test_artwork_for_a_tag_raw_urls_cannot_name_comes_from_the_default_branch(self):
+        self.network.routes[RELEASES] = [release("v1/../x")]
+        base = github.RAW + f"/{REPO}/HEAD"
+        self.network.routes[base + "/couchmix.json"] = {"title": "Head Title"}
+        self.network.routes[base + "/cover.png"] = b"\x89PNG\r\n\x1a\nart"
+        preview = self.client.preview(REPO)
+        self.assertEqual((preview["latest_tag"], preview["installable"]), ("v1/../x", True))
+        self.assertEqual(preview["title"], "Head Title")
+        self.assertTrue(Path(preview["cover_file"]).is_file())
+
+    def test_full_page_of_prereleases_falls_back_to_the_latest_stable(self):
+        page = [release(f"v2.0.0-rc.{n}", prerelease=True) for n in range(github.RELEASE_PAGE, 0, -1)]
+        self.network.routes[RELEASES] = page
+        self.network.routes[LATEST] = release("v1.4.0")
+        stable = self.client.releases(REPO)
+        self.assertEqual(stable["selected"]["tag"], "v1.4.0")
+        self.assertEqual(stable["latest_prerelease_tag"], f"v2.0.0-rc.{github.RELEASE_PAGE}")
+        self.assertEqual(self.client.releases(REPO, channel="prerelease")["selected"]["tag"],
+                         f"v2.0.0-rc.{github.RELEASE_PAGE}")
+        self.assertEqual(self.network.calls.count(LATEST), 1)
+        # A short page has no older stable release to look for.
+        self.network.routes[RELEASES] = page[:5]
+        self.forget()
+        self.client.releases(REPO)
+        self.assertEqual(self.network.calls.count(LATEST), 1)
+
+    def test_prerelease_only_repository_still_previews(self):
+        self.network.routes[RELEASES] = [release("v0.1.0-alpha.1", prerelease=True)]
+        base = github.RAW + f"/{REPO}/v0.1.0-alpha.1"
+        self.network.routes[base + "/couchmix.json"] = {"title": "Early Bird", "description": "Alpha", "players": 2}
+        self.network.routes[base + "/cover.png"] = b"\x89PNG\r\n\x1a\nart"
+        stable = self.client.preview(REPO)
+        self.assertEqual((stable["installable"], stable["latest_tag"], stable["latest_prerelease_tag"]),
+                         (False, None, "v0.1.0-alpha.1"))
+        self.assertEqual((stable["title"], stable["description"], stable["players"]), ("Early Bird", "Alpha", 2))
+        self.assertTrue(Path(stable["cover_file"]).is_file())
+        beta = self.client.preview(REPO, channel="prerelease")
+        self.assertEqual((beta["installable"], beta["latest_tag"], beta["latest_prerelease"]),
+                         (True, "v0.1.0-alpha.1", True))
+        self.assertEqual(beta["download_total"], 4)
+
+    def test_explicit_tags_from_the_page_or_their_own_request(self):
+        self.network.routes[RELEASES] = [release("v0.3.0"), release("v0.2.0", assets=[])]
+        self.assertEqual(self.client.release(REPO, tag="v0.3.0")["tag"], "v0.3.0")
+        self.assertIsNone(self.client.release(REPO, tag="v0.2.0"))  # listed, without a native build
+        old = github.API + f"/repos/{REPO}/releases/tags/v0.1.0"
+        self.network.routes[old] = release("v0.1.0-beta.1", prerelease=True)
+        self.assertIsNone(self.client.release(REPO, tag="v0.1.0"))  # a different tag answered
+        self.network.routes[old] = release("v0.1.0")
+        self.forget()
+        self.assertEqual(self.client.release(REPO, tag="v0.1.0")["tag"], "v0.1.0")
+        slashed = github.API + f"/repos/{REPO}/releases/tags/releases%2Fv0"
+        self.network.routes[slashed] = release("releases/v0", draft=True)
+        self.assertIsNone(self.client.release(REPO, tag="releases/v0"))
+        self.assertIn(slashed, self.network.calls)
+        self.assertEqual(sum(u.startswith(github.API + f"/repos/{REPO}/releases/tags/") for u in self.network.calls), 3)
+
+    def test_drafts_and_unpublished_assets_are_never_installable(self):
+        self.assertIsNone(github.asset_for(release("v1", draft=True), REPO, allow_prerelease=True))
+        self.assertIsNone(github.asset_for(release("v1", prerelease=True), REPO))
+        self.assertIsNotNone(github.asset_for(release("v1", prerelease=True), REPO, allow_prerelease=True))
+        self.network.routes[RELEASES] = [release("v2.0.0", draft=True), release("v1.0.0")]
+        found = self.client.releases(REPO, channel="prerelease")
+        self.assertEqual(self.tags(found), ["v1.0.0"])
+        self.assertFalse(found["has_prereleases"])
+
+    def test_no_releases_at_all(self):
+        found = self.client.releases(REPO)
+        self.assertEqual((found["selected"], found["entries"], found["latest_prerelease_tag"]), (None, [], None))
+        preview = self.client.preview(REPO)
+        self.assertEqual((preview["installable"], preview["releases"], preview["has_prereleases"]), (False, [], False))
 
 
 class Archives(unittest.TestCase):

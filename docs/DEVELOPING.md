@@ -62,26 +62,131 @@ defaults to the repository or local folder name.
 
 ## Publish on GitHub
 
-1. Create a public repository. Add the `couchmix-game` topic for Discover.
-   Keep the optional cover and `couchmix.json` at the repository root for
-   previews.
-2. Build a release for Linux aarch64 against Debian trixie's runtime.
-   Package the **contents** of the playable folder. For example, with
-   the finished build under `dist/game/`, use the following command.
+A game is published as a GitHub Release with a Linux ARM64 asset, such as
+`my-game-linux-arm64.tar.gz`, in a public repository. The development kit
+sets this up for you:
 
-   ```sh
-   tar -czf dist/my-game-linux-arm64.tar.gz -C dist/game .
-   ```
+1. Run `couchmix init` in the game's repository. It detects the kind of
+   project and writes what's missing, without replacing existing files:
+   `couchmix.json` (title, players, launch program) and a release workflow
+   in `.github/workflows/release.yml`. `couchmix new` projects already have
+   both.
 
-3. Attach `my-game-linux-arm64.tar.gz` or `my-game-linux-arm64.zip` as
-   an asset on a published GitHub Release. Use the release workflow in
-   a new starter project to automate the build. Preserve Unix executable
-   permissions in the release.
-4. On the TV, open Search and enter the repository's `owner/repo`.
-   Open its game page, install the release, and play. Keyword search and
-   Discover use the anonymous GitHub API. Players can update from the same
-   game page when a newer release is available. Profile saves and shared
-   data stay with the repository across releases.
+   | Detected by | Project | The release workflow |
+   |---|---|---|
+   | `build.py` | Couchmix starter | Runs `build.py` in the Couchmix SDK container |
+   | `CMakeLists.txt` | CMake (C/C++: SDL, raylib, SFML, ...) | CMake and Ninja in the SDK container |
+   | `Makefile` | Make (C/C++) | `make` in the SDK container |
+   | `Cargo.toml` | Rust (Bevy, macroquad, SDL, ...) | `cargo build --release` on an ARM64 runner |
+   | `go.mod` | Go (Ebitengine, raylib-go, ...) | `go build` with cgo on an ARM64 runner |
+   | `build.zig` | Zig | `zig build -Dtarget=aarch64-linux-gnu` |
+   | `project.godot` | Godot 4 | A headless export with the `Linux ARM64` preset |
+   | `game.project` | Defold | `bob.jar --platform arm64-linux` |
+   | `*.csproj` | .NET (MonoGame, FNA, Raylib-cs) | `dotnet publish -r linux-arm64 --self-contained` |
+   | anything else | A ready-to-run folder, LÖVE, scripts | Releases the folder as it is, or after `couchmix-dev.json`'s build |
+
+   Choose one with `--template`. Every workflow links native code with
+   `-Wl,-z,max-page-size=16384` where it controls the linker. A Godot
+   project needs an export preset for Linux with Architecture `arm64`,
+   named `Linux ARM64`. Unity and GameMaker have no Linux ARM64 player.
+   Unreal Engine is too large for GitHub's free runners, so export locally
+   and run `couchmix release --upload --dir` with the packaged folder.
+2. Commit, push, and make the repository public. Add the `couchmix-game`
+   topic so the TV's Search and Discover find it.
+   `couchmix release --add-topic` adds it for you.
+3. Run `couchmix release v0.1.0`. It checks that the work is committed,
+   tags the commit, and pushes the tag. The workflow then builds the
+   game on GitHub's ARM64 runners, checks it as the console does, and
+   publishes the release. Without a release workflow, or with
+   `--upload`, the kit builds and uploads from your computer with the
+   [GitHub CLI](https://cli.github.com). `--dry-run` shows what would
+   happen.
+4. On the TV, open Search and enter the repository's `owner/repo`, or
+   find it by keyword. Open its game page, install the release, and play.
+   Players update from the same page when a newer release is available.
+
+`couchmix pack` builds the same asset locally without publishing it.
+Use `--dir dist` when the build leaves the game in another folder. The
+root's `couchmix.json` and cover are added when that folder has none.
+Packing refuses a build the console would refuse, such as one for the
+wrong architecture, a program not aligned for 16 KiB pages, or a link
+outside the game. It warns when several programs could start the game
+and `couchmix.json` doesn't set `exec`, since players then have to
+choose one. It writes a reproducible `.tar.gz` that keeps
+executable permissions, including from Windows. Keep `couchmix.json`
+and `cover.png` at the repository root as well: the TV reads them from
+there for its store preview before installing.
+
+### Release workflows
+
+Each workflow `couchmix init` writes is an ordinary GitHub Actions job
+that builds the game and ends with the Couchmix release action,
+`couchmix/release-action@v1`:
+
+```yaml
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04-arm
+    container: ghcr.io/couchmix/sdk:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          install -D -m 755 build/my-game dist/bin/my-game
+      - uses: couchmix/release-action@v1
+        with:
+          dir: dist
+```
+
+The action checks the game as the console does, packs it, and publishes
+it on the tag's GitHub Release. It's a Docker action that runs in the
+Couchmix SDK image, so it follows any Linux job, whatever built the game.
+Its inputs are `dir` (the built game; the repository root by default),
+`asset-name` (a `.tar.gz` name that says `linux-arm64` or `aarch64`),
+`tag` (the pushed tag by default), `prerelease` (`auto`, `true`, or
+`false`), `generate-notes`, and `token`. Its outputs are `tag`,
+`prerelease`, `url`, `asset`, and `sha256`. Re-running a failed job
+finishes the same release.
+
+The Couchmix SDK image, `ghcr.io/couchmix/sdk:trixie`, holds Debian
+trixie's development files for every library the console provides, a C
+and C++ toolchain, CMake, Ninja, and the `couchmix` CLI. Its
+`linux/arm64` variant builds natively. Its `linux/amd64` variant
+cross-compiles with `aarch64-linux-gnu-gcc`, `aarch64-linux-gnu-g++`, and
+`aarch64-linux-gnu-pkg-config`, the same names the arm64 variant
+answers to. CMake picks up a toolchain file from the image that links
+for 16 KiB pages. Jobs run as root in it, so a build that needs another
+Debian trixie package can `apt-get install` it in a step first. The
+starter's `build.py` compiles in this image when Docker or Podman is
+installed.
+
+### Pre-releases
+
+A tag with a hyphen, such as `v0.2.0-beta.1` or `v1.0.0-rc.1`, publishes
+a GitHub pre-release. To choose otherwise, upload from your computer
+with `couchmix release --upload --prerelease` (or `--no-prerelease`).
+When a release workflow builds the tag, the hyphen decides. Players on
+the Stable channel
+keep getting stable releases. Their game page notes a newer pre-release
+quietly, without offering it as an update. A player opts in for every
+game in Settings › Storage › Pre-releases, or for one game with Release
+channel on its game page. Switch version on the game page installs any
+of the recent releases, including an older one. A game whose only
+release is a pre-release can still be found and installed this way.
+
+Couchmix orders releases by [Semantic Versioning](https://semver.org).
+`v1.0.0` follows `v1.0.0-rc.2`, and a later `v0.1.1` hotfix doesn't
+outrank `v0.2.0-beta.1`. Use SemVer tags. Other tags fall back to their
+publication order. Each game has one installed version. Saves and shared
+data are kept across versions and channels, so a pre-release that changes
+the save format should still read older saves.
 
 The console needs room for both the downloaded archive and the unpacked
 game, plus 256 MiB of free space. During an update, the installed version

@@ -124,6 +124,8 @@ def introspect_parser(parser, commands, input_actions):
 
     spec = ParserSpec(parser.prog, options(parser))
     for name, subparser in commands.subparsers.choices.items():
+        if name not in commands.descriptions:  # left out of the help, as github-action is
+            continue
         positionals = [_positional_spec(action, input_actions) for action in subparser._actions
                        if not action.option_strings and action.help != argparse.SUPPRESS]
         spec.commands.append(CommandSpec(name, commands.descriptions.get(name, ""),

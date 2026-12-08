@@ -17,7 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library import github
 from library.store import MissingGame, ProgramChoiceRequired, Store, fsync_dir, remove_tree
-from test_github import GID, META, REPO, Network, asset, zip_game
+from test_github import GID, META, RELEASES, REPO, Network, asset, zip_game
 
 
 class DirectoryGames(unittest.TestCase):
@@ -32,16 +32,21 @@ class DirectoryGames(unittest.TestCase):
         self.network.routes[github.API + "/repos/" + REPO] = META
 
     def release(self, tag, data=None):
-        data = zip_game() if data is None else data
-        artifact = asset(data, tag=tag)
-        self.network.routes[github.API + f"/repos/{REPO}/releases/latest"] = {
-            "tag_name": tag,
-            "assets": [artifact],
-        }
-        self.network.routes[artifact["browser_download_url"]] = data
+        return self.publish((tag, False, data))[0]
+
+    def publish(self, *releases):
+        """GitHub's release list, newest first: (tag, prerelease, archive or None)."""
+        listed, artifacts = [], []
+        for tag, prerelease, data in releases:
+            data = zip_game() if data is None else data
+            artifact = asset(data, tag=tag)
+            listed.append({"tag_name": tag, "prerelease": prerelease, "assets": [artifact]})
+            self.network.routes[artifact["browser_download_url"]] = data
+            artifacts.append(artifact)
+        self.network.routes[RELEASES] = listed
         with closing(sqlite3.connect(self.store.client.database)) as db, db:
             db.execute("DELETE FROM responses")
-        return artifact
+        return artifacts
 
     def test_install_update_and_remove_preserve_save_and_internet_settings(self):
         self.release("v1")
@@ -262,6 +267,101 @@ class DirectoryGames(unittest.TestCase):
         row = self.store.game("dev:client")
         self.assertEqual((row["asset_id"], row["title"], row["pinned"]), (gen, "Client", True))
 
+    def test_channels_are_kept_per_console_and_per_game_before_install(self):
+        self.assertEqual(self.store.default_channel(), "stable")
+        self.assertEqual(self.store.channel_info(GID),
+                         {"channel": "stable", "channel_override": None, "default_channel": "stable"})
+        self.assertEqual(self.store.set_default_channel("prerelease"), {"default_channel": "prerelease"})
+        self.assertEqual(self.store.effective_channel(GID), "prerelease")
+        result = self.store.set_channel("github:SamPle/Game", "stable")
+        self.assertEqual(result, {"id": GID, "channel": "stable", "channel_override": "stable",
+                                  "default_channel": "prerelease"})
+        self.assertEqual(self.store.channel_override(GID), "stable")
+        self.publish(("v0.2.0-beta.1", True, None), ("v0.1.0", False, None))
+        preview = self.store.preview(GID)
+        self.assertEqual((preview["state"], preview["channel"], preview["latest_tag"], preview["latest_prerelease_tag"]),
+                         ("not_installed", "stable", "v0.1.0", "v0.2.0-beta.1"))
+        self.assertEqual(self.store.set_channel(GID, None)["channel"], "prerelease")
+        self.assertIsNone(self.store.channel_override(GID))
+        with closing(sqlite3.connect(self.store.client.database)) as db, db:
+            db.execute("DELETE FROM responses")
+        self.assertEqual(self.store.preview(GID)["latest_tag"], "v0.2.0-beta.1")
+        for bad in (lambda: self.store.set_default_channel("beta"), lambda: self.store.set_channel(GID, "nightly"),
+                    lambda: self.store.set_channel("dev:local", "stable")):
+            with self.assertRaises(ValueError):
+                bad()
+        reopened = Store(self.home)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.default_channel(), "prerelease")
+
+    def test_switching_versions_keeps_one_install_and_the_shared_save(self):
+        self.publish(("v0.2.0-beta.1", True, None), ("v0.1.0", False, None))
+        stable = self.store.install(GID)
+        self.assertEqual((stable["tag"], stable["prerelease"], stable["channel"]), ("v0.1.0", False, "stable"))
+        save = self.store.save_dir(GID)
+        save.mkdir(parents=True)
+        (save / "slot").write_bytes(b"level 3")
+        page = self.store.preview(GID)
+        self.assertEqual((page["update_needed"], page["latest_prerelease_tag"], page["has_prereleases"]),
+                         (False, "v0.2.0-beta.1", True))
+        self.assertEqual([r["tag"] for r in page["releases"]], ["v0.2.0-beta.1", "v0.1.0"])
+        # Picking the beta by hand opts this game in to pre-releases.
+        beta = self.store.install(GID, tag="v0.2.0-beta.1")
+        self.assertEqual((beta["tag"], beta["prerelease"], beta["channel_override"]),
+                         ("v0.2.0-beta.1", True, "prerelease"))
+        self.assertFalse(Path(stable["install_dir"]).exists())
+        self.assertEqual(len(list((self.home / "github" / REPO).iterdir())), 1)
+        page = self.store.preview(GID)
+        self.assertEqual((page["update_needed"], page["latest_prerelease"], page["latest_prerelease_tag"]),
+                         (False, True, None))
+        # Back on Stable, the stable release is an older version.
+        self.store.set_channel(GID, "stable")
+        page = self.store.preview(GID)
+        self.assertEqual((page["latest_tag"], page["update_needed"], page["downgrade"], page["prerelease"]),
+                         ("v0.1.0", True, True, True))
+        rolled = self.store.install(GID, tag="v0.1.0")
+        self.assertEqual((rolled["tag"], rolled["prerelease"], rolled["channel"]), ("v0.1.0", False, "stable"))
+        self.assertEqual((save / "slot").read_bytes(), b"level 3")
+        self.assertEqual(rolled["save_path"], str(save))
+        # The same build again is a no-op.
+        self.assertEqual(self.store.install(GID, tag="v0.1.0")["install_dir"], rolled["install_dir"])
+        with self.assertRaises(github.ReleaseError) as missing:
+            self.store.install(GID, tag="v9.9.9")
+        self.assertEqual(missing.exception.kind, "not_found")
+        self.store.remove(GID)
+        self.assertIsNone(self.store.channel_override(GID))
+        self.assertEqual((save / "slot").read_bytes(), b"level 3")
+
+    def test_stable_channel_explains_a_prerelease_only_repository(self):
+        self.publish(("v0.1.0-alpha.1", True, None))
+        with self.assertRaises(github.ReleaseError) as only:
+            self.store.install(GID)
+        self.assertEqual(only.exception.kind, "no_release")
+        self.assertIn("pre-release", str(only.exception))
+        self.store.set_channel(GID, "prerelease")
+        game = self.store.install(GID)
+        self.assertEqual((game["tag"], game["prerelease"]), ("v0.1.0-alpha.1", True))
+
+    def test_prerelease_flag_survives_offline_and_older_libraries(self):
+        self.publish(("v0.2.0-beta.1", True, None))
+        self.store.set_channel(GID, "prerelease")
+        self.store.install(GID)
+        self.network.routes.clear()  # GitHub is unreachable now
+        offline = self.store.summary(self.store.game(GID), detail=True)
+        self.assertEqual((offline["prerelease"], offline["channel"], offline["channel_override"],
+                          offline["default_channel"]), (True, "prerelease", "prerelease", "stable"))
+        self.assertIs(self.store.games()[0]["prerelease"], True)
+        # A library from before channels: no prerelease column or channel tables.
+        self.store.close()
+        with closing(sqlite3.connect(self.home / "meta/library.sqlite3")) as db, db:
+            db.execute("ALTER TABLE games DROP COLUMN prerelease")
+            db.execute("DROP TABLE game_channels")
+            db.execute("DROP TABLE library_settings")
+        reopened = Store(self.home)
+        self.addCleanup(reopened.close)
+        old = reopened.summary(reopened.game(GID), detail=True)
+        self.assertEqual((old["tag"], old["prerelease"], old["channel"]), ("v0.2.0-beta.1", False, "stable"))
+
     def test_no_release_does_not_install_source_code(self):
         with self.assertRaisesRegex(ValueError, "latest GitHub Release"):
             self.store.install(GID)
@@ -281,6 +381,20 @@ class DirectoryGames(unittest.TestCase):
             if manifest_obj is not None:
                 z.writestr("couchmix.json", json.dumps(manifest_obj))
         return out.getvalue()
+
+    def test_a_pre_release_that_waits_for_a_program_keeps_its_channel(self):
+        multi = self.multi_zip({"bin/editor": b"#!/bin/sh\nexit 1\n", "bin/play": b"#!/bin/sh\nexit 0\n"})
+        self.publish(("v0.2.0-beta.1", True, multi), ("v0.1.0", False, None))
+        # Picked by hand from Switch version while the game follows stable.
+        with self.assertRaises(ProgramChoiceRequired) as needed:
+            self.store.install(GID, tag="v0.2.0-beta.1")
+        pending = needed.exception
+        self.assertEqual((pending.tag, pending.prerelease, pending.opt_in), ("v0.2.0-beta.1", True, True))
+        self.assertIsNone(self.store.channel_override(GID))
+        game = self.store.complete_pending(GID, pending.pending_dir, pending.tag, pending.asset_id, "bin/play",
+                                           prerelease=pending.prerelease, opt_in=pending.opt_in)
+        self.assertEqual((game["tag"], game["prerelease"], game["program"]), ("v0.2.0-beta.1", True, "bin/play"))
+        self.assertEqual((game["channel"], game["channel_override"]), ("prerelease", "prerelease"))
 
     def test_multi_executable_install_cancel_complete_switch_and_updates(self):
         # Initial install with two ARM64 candidates stages a pending tree and does not commit.

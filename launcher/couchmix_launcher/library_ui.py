@@ -367,6 +367,94 @@ def is_updatable(rec):
     return rec.get("source") == "github" or str(rec.get("id", "")).startswith("github:")
 
 
+# ── release channels and versions ──
+
+CHANNELS = ("stable", "prerelease")
+CHANNEL_WORDS = {"stable": "Stable", "prerelease": "Pre-releases"}
+PRERELEASE_NOTE = "May have bugs"
+
+
+def channel_of(rec):
+    """The channel this game follows (its own, or the console's), or None
+    when the supervisor doesn't say."""
+    c = rec.get("channel")
+    return c if c in CHANNELS else None
+
+
+def channel_override(rec):
+    c = rec.get("channel_override")
+    return c if c in CHANNELS else None
+
+
+def installed_tag(rec):
+    if rec.get("state") != "installed":
+        return None
+    tag = rec.get("tag")
+    return tag if isinstance(tag, str) and tag else None
+
+
+def releases(rec):
+    """The installable releases the supervisor listed, newest first:
+    [{tag, prerelease, size}], each tag once."""
+    out, seen = [], set()
+    for r in rec.get("releases") if isinstance(rec.get("releases"), list) else []:
+        tag = r.get("tag") if isinstance(r, dict) else None
+        if isinstance(tag, str) and tag.strip() and tag not in seen:
+            seen.add(tag)
+            size = r.get("size")
+            out.append({"tag": tag, "prerelease": r.get("prerelease") is True,
+                        "size": size if isinstance(size, int) and not isinstance(size, bool) else None})
+    return out
+
+
+def shows_channel(rec):
+    """Whether this game's page offers Release channel: a GitHub game with
+    pre-releases, or one already off the plain stable default. A game with
+    stable releases only is left as it was."""
+    return is_updatable(rec) and (rec.get("has_prereleases") is True or channel_of(rec) == "prerelease"
+                                  or channel_override(rec) is not None)
+
+
+def can_switch_version(rec):
+    """Switch version: another release than the installed one to install.
+    Before the first install, only once there's a choice (two releases),
+    or when Install can't take the only one (a pre-release on Stable)."""
+    if not is_updatable(rec):
+        return False
+    rels = releases(rec)
+    mine = installed_tag(rec)
+    if rec.get("state") == "installed":
+        return any(r["tag"] != mine for r in rels)
+    return len(rels) >= 2 or (len(rels) == 1 and not rec.get("installable"))
+
+
+def channel_text(rec):
+    """Game info's Release channel: Stable or Pre-releases, and whether
+    that's the console's default. None when it's not worth saying."""
+    c = channel_of(rec)
+    if c is None or not shows_channel(rec):
+        return None
+    return CHANNEL_WORDS[c] + ("" if channel_override(rec) else " (console default)")
+
+
+def prerelease_available(rec):
+    """Game info's Pre-release available: a newer pre-release a game on
+    Stable could have (the supervisor names it only on Stable)."""
+    tag = rec.get("latest_prerelease_tag")
+    if not isinstance(tag, str) or not tag or channel_of(rec) == "prerelease":
+        return None
+    return tag if tag != installed_tag(rec) else None
+
+
+def release_actions(rec):
+    out = []
+    if shows_channel(rec):
+        out.append(("Release channel", "channel"))
+    if can_switch_version(rec):
+        out.append(("Switch version", "version"))
+    return out
+
+
 def is_updating(dl):
     return bool(dl and dl.get("updating"))
 
@@ -469,7 +557,13 @@ def status(rec, dl=None):
             return "busy", "Checking for updates...", None, -1.0
         if ust == "available":
             ver = upd.get("version")
-            sentence = f"Update available ({ver})." if ver else "Update available."
+            older = downgrade_words(rec, upd)
+            if older:
+                return "accent", older[0], older[1], None
+            if ver and upd.get("prerelease"):
+                sentence = f"Update available ({ver} · Pre-release)."
+            else:
+                sentence = f"Update available ({ver})." if ver else "Update available."
             return "accent", sentence, fmt_size(upd.get("size")), None
         if ust == "up_to_date":
             return "ok", f"{ready}. Up to date.", None, None
@@ -493,10 +587,26 @@ def status(rec, dl=None):
     if rec.get("preview_error"):
         return "bad", "Couldn't load game details.", rec["preview_error"], None
     if rec.get("installable") is False:
+        tag = rec.get("latest_prerelease_tag")
+        if isinstance(tag, str) and tag:
+            return ("dim", f"Only a pre-release ({tag}) is available.",
+                    "Choose Release channel or Switch version to install it.", None)
         return "dim", "No compatible Linux ARM64 release.", None, None
     if has_save(rec):
         return "dim", "Not installed. Its save data is kept.", None, None
     return "dim", "Not installed.", None, None
+
+
+def downgrade_words(rec, update):
+    """(sentence, detail, button) when the release on offer is older than the
+    installed one, else None."""
+    ver = update.get("version")
+    if not (update.get("downgrade") and ver):
+        return None
+    if rec.get("prerelease") and not update.get("prerelease"):
+        return (f"Stable release {ver} is available.", "It's older than the installed pre-release.",
+                "Install stable release")
+    return f"Release {ver} is available.", "It's older than the installed release.", "Install older release"
 
 
 def actions(rec, dl=None):
@@ -512,9 +622,11 @@ def actions(rec, dl=None):
         if is_updatable(rec):
             update = update_info(rec)
             if failed_update(dl) or rec.get("update_needed") or update.get("state") == "available":
-                out.append(("Update", "update"))
+                older = None if failed_update(dl) else downgrade_words(rec, update)
+                out.append((older[2] if older else "Update", "update"))
             else:
                 out.append(("Check for update", "check_update"))
+            out += release_actions(rec)
         if isinstance(rec.get("internet"), bool):
             out.append(("Block internet" if rec["internet"] else "Allow internet", "set_internet"))
         candidates = rec.get("candidates")
@@ -527,9 +639,10 @@ def actions(rec, dl=None):
         return out + [("Uninstall", "remove")]
     if state == "unplayable":
         return [("Uninstall", "remove")]
+    out = []
     if is_updatable(rec) and (rec.get("installable") or state == "failed" and rec.get("installable") is not False):
-        return [("Install", "download")]
-    return []
+        out.append(("Install", "download"))
+    return out + release_actions(rec)
 
 
 def sort_games(games):

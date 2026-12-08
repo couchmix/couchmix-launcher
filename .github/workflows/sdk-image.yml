@@ -1,0 +1,153 @@
+name: Couchmix SDK image
+
+# ghcr.io/couchmix/sdk:trixie, the container game release workflows build
+# games in and the couchmix/release-action Docker action runs: linux/arm64
+# with a native toolchain, linux/amd64 with a cross one. Each architecture
+# is built on its own runner (no emulation) and smoke-tested; main
+# publishes both under one tag.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - dev/sdk/**
+      - console/pi/steps/packages.sh
+      - console/runner/__init__.py
+      - console/runner/manifest.py
+      - dev/couchmix-dev
+      - dev/*.py
+      - dev/kit/**
+      - .github/workflows/sdk-image.yml
+  pull_request:
+    paths:
+      - dev/sdk/**
+      - console/pi/steps/packages.sh
+      - console/runner/__init__.py
+      - console/runner/manifest.py
+      - dev/couchmix-dev
+      - dev/*.py
+      - dev/kit/**
+      - .github/workflows/sdk-image.yml
+  # Debian trixie's point releases and security updates reach the console
+  # through apt; rebuild weekly to keep building against the same.
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-image-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/couchmix/sdk
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'couchmix/couchmix-launcher' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04-arm, platform: linux/arm64, arch: arm64, way: native}
+          - {runner: ubuntu-24.04, platform: linux/amd64, arch: amd64, way: cross}
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: dev/sdk/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: COUCHMIX_VERSION=sdk-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          load: true
+          tags: couchmix-sdk:smoke
+          cache-from: type=gha,scope=sdk-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=sdk-${{ matrix.arch }}
+      - name: Build, check and pack the starter game in it
+        env:
+          WAY: ${{ matrix.way }}
+        run: docker run --rm -v "$PWD":/src:ro couchmix-sdk:smoke bash /src/dev/sdk/smoke.sh "$WAY"
+      - name: Sign in to GitHub Packages
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The same build again, from the cache, pushed by digest: the publish
+      # job joins the two architectures under one tag.
+      - name: Push by digest
+        id: push
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: dev/sdk/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: COUCHMIX_VERSION=sdk-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=sdk-${{ matrix.arch }}
+      - name: Keep the digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v4
+        if: env.PUBLISH == 'true'
+        with:
+          name: sdk-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish ghcr.io/couchmix/sdk:trixie
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'couchmix/couchmix-launcher'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: sdk-digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag both architectures as trixie
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          refs=()
+          for digest in *; do refs+=("$IMAGE@sha256:$digest"); done
+          [ "${#refs[@]}" -eq 2 ] || { echo "expected 2 digests, got ${#refs[@]}" >&2; exit 1; }
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "index:org.opencontainers.image.description=Build, check and release native Linux aarch64 games for Couchmix (Debian trixie)" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t "$IMAGE:trixie" -t "$IMAGE:trixie-${GITHUB_SHA::12}" "${refs[@]}"
+          docker buildx imagetools inspect "$IMAGE:trixie"

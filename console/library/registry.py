@@ -75,9 +75,11 @@ class Record:
     asset_id: str | None
     program: str | None = None
     candidates: str = "[]"
+    prerelease: bool = False
 
 
-def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, program=None):
+def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, program=None,
+                     prerelease=False):
     source, slug = parts(gid)
     if path.is_symlink() or not path.is_dir():
         raise ValueError("The game directory is missing.")
@@ -104,4 +106,5 @@ def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=N
         asset_id,
         game.program,
         candidates,
+        bool(prerelease),
     )

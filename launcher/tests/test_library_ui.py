@@ -184,3 +184,103 @@ class ExecutablePicker(unittest.TestCase):
         self.assertIn(("Change launch program", "change_program"), lib.actions(installed))
         single = {**installed, "candidates": []}
         self.assertNotIn(("Change launch program", "change_program"), lib.actions(single))
+
+
+class Channels(unittest.TestCase):
+    """Release channels and versions on Game info: what it says, and
+    which buttons it has."""
+
+    RELEASES = [{"tag": "v1.1.0-beta.1", "prerelease": True, "size": 5_200_000},
+                {"tag": "v1.0.0", "prerelease": False, "size": 5_000_000}]
+
+    def rec(self, **kw):
+        return {"id": "github:example/comet", "source": "github", "channel": "stable", "channel_override": None,
+                "default_channel": "stable", **kw}
+
+    def test_a_stable_only_game_stays_uncluttered(self):
+        rec = self.rec(state="installed", tag="v1", has_prereleases=False,
+                       releases=[{"tag": "v1", "prerelease": False, "size": 10}],
+                       update={"state": "up_to_date", "version": "v1"})
+        self.assertEqual(lib.actions(rec), [("Play", "play"), ("Check for update", "check_update"),
+                                            ("Uninstall", "remove")])
+        self.assertIsNone(lib.channel_text(rec))
+        fresh = self.rec(state="not_installed", installable=True, releases=[{"tag": "v1", "prerelease": False}])
+        self.assertEqual(lib.actions(fresh), [("Install", "download")])
+
+    def test_stable_player_sees_a_newer_pre_release_without_being_nagged(self):
+        rec = self.rec(state="installed", tag="v1.0.0", prerelease=False, has_prereleases=True,
+                       latest_tag="v1.0.0", latest_prerelease_tag="v1.1.0-beta.1", releases=self.RELEASES,
+                       update={"state": "up_to_date", "version": "v1.0.0", "prerelease": False})
+        self.assertEqual(lib.status(rec)[:2], ("ok", "Ready to play. Up to date."))
+        self.assertEqual(lib.prerelease_available(rec), "v1.1.0-beta.1")
+        self.assertEqual(lib.channel_text(rec), "Stable (console default)")
+        self.assertEqual([c for _, c in lib.actions(rec)],
+                         ["play", "check_update", "channel", "version", "remove"])
+        # On Pre-releases it's an update, and says what kind.
+        on = dict(rec, channel="prerelease", channel_override="prerelease", latest_tag="v1.1.0-beta.1",
+                  latest_prerelease=True, latest_prerelease_tag=None,
+                  update={"state": "available", "version": "v1.1.0-beta.1", "prerelease": True})
+        self.assertEqual(lib.status(on)[:2], ("accent", "Update available (v1.1.0-beta.1 · Pre-release)."))
+        self.assertIsNone(lib.prerelease_available(on))
+        self.assertEqual(lib.channel_text(on), "Pre-releases")
+        self.assertEqual(lib.actions(on)[1], ("Update", "update"))
+
+    def test_back_to_stable_offers_the_older_stable_release(self):
+        rec = self.rec(state="installed", tag="v1.1.0-beta.1", prerelease=True, has_prereleases=True,
+                       channel_override="stable", latest_tag="v1.0.0", releases=self.RELEASES,
+                       update={"state": "available", "version": "v1.0.0", "prerelease": False, "downgrade": True})
+        self.assertEqual(lib.status(rec)[:3], ("accent", "Stable release v1.0.0 is available.",
+                                               "It's older than the installed pre-release."))
+        self.assertEqual(lib.actions(rec)[1], ("Install stable release", "update"))
+        self.assertEqual(lib.channel_text(rec), "Stable")
+        self.assertIsNone(lib.prerelease_available(rec), "it's the one installed")
+        # A failed attempt is still an Update to retry.
+        self.assertEqual(lib.actions(rec, {"state": "failed", "updating": True})[1], ("Update", "update"))
+
+    def test_an_older_release_that_isnt_stable_over_a_pre_release_says_so_plainly(self):
+        for installed, offered in ((("v1.1.0", False), ("v1.0.0", False)),
+                                   (("v2.0.0-beta.1", True), ("v1.9.0-rc.1", True)),
+                                   (("v1.1.0", False), ("v1.0.0-rc.1", True))):
+            with self.subTest(installed=installed, offered=offered):
+                rec = self.rec(state="installed", tag=installed[0], prerelease=installed[1],
+                               latest_tag=offered[0], releases=self.RELEASES,
+                               update={"state": "available", "version": offered[0], "prerelease": offered[1],
+                                       "downgrade": True})
+                self.assertEqual(lib.status(rec)[1:3], (f"Release {offered[0]} is available.",
+                                                        "It's older than the installed release."))
+                self.assertEqual(lib.actions(rec)[1], ("Install older release", "update"))
+
+    def test_a_pre_release_only_game_says_so_and_is_two_presses_from_installing(self):
+        rec = self.rec(state="not_installed", installable=False, has_prereleases=True, latest_tag=None,
+                       latest_prerelease_tag="v0.1.0-alpha.1",
+                       releases=[{"tag": "v0.1.0-alpha.1", "prerelease": True, "size": 3_000_000}])
+        tone, text, detail, _ = lib.status(rec)
+        self.assertEqual((tone, text), ("dim", "Only a pre-release (v0.1.0-alpha.1) is available."))
+        self.assertIn("Release channel", detail)
+        self.assertEqual(lib.actions(rec), [("Release channel", "channel"), ("Switch version", "version")])
+        on = dict(rec, channel="prerelease", channel_override="prerelease", installable=True,
+                  latest_tag="v0.1.0-alpha.1", latest_prerelease=True, latest_prerelease_tag=None)
+        self.assertEqual(lib.actions(on), [("Install", "download"), ("Release channel", "channel")])
+        self.assertEqual(lib.status(on)[1], "Not installed.")
+        # Without the supervisor's channel fields it's as before.
+        self.assertEqual(lib.status({"state": "not_installed", "installable": False})[1],
+                         "No compatible Linux ARM64 release.")
+
+    def test_switch_version_needs_another_release(self):
+        one = [{"tag": "v1", "prerelease": False}]
+        self.assertFalse(lib.can_switch_version(self.rec(state="installed", tag="v1", releases=one)))
+        self.assertTrue(lib.can_switch_version(self.rec(state="installed", tag="v0", releases=one)))
+        self.assertFalse(lib.can_switch_version(self.rec(state="not_installed", installable=True, releases=one)))
+        self.assertTrue(lib.can_switch_version(self.rec(state="not_installed", installable=True,
+                                                        releases=one + [{"tag": "v0"}])))
+        self.assertFalse(lib.can_switch_version({"id": "dev:x", "state": "installed", "releases": one + one}))
+        # Junk in the list is left out; each tag once.
+        self.assertEqual([r["tag"] for r in lib.releases({"releases": [{"tag": "v2"}, {"tag": ""}, "v1", {"tag": 3},
+                                                                       {"tag": "v2"}, {"tag": "v1", "size": True}]})],
+                         ["v2", "v1"])
+
+    def test_a_game_off_the_default_keeps_its_channel_button(self):
+        rec = self.rec(state="installed", tag="v1", channel="prerelease", channel_override="prerelease",
+                       has_prereleases=False, releases=[{"tag": "v1"}])
+        self.assertIn(("Release channel", "channel"), lib.actions(rec))
+        self.assertEqual(lib.channel_text(rec), "Pre-releases")

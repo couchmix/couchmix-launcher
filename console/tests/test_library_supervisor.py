@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -201,7 +202,8 @@ class GitHubReleases(unittest.TestCase):
         response.headers = {}
         return response
 
-    def release(self, tag, platform="linux-arm64"):
+    def release(self, tag, platform="linux-arm64", prerelease=False, keep=False):
+        """Publish tag as GitHub's newest release; keep lists the earlier ones under it."""
         name = f"moon-race-{platform}.zip"
         asset_url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
         manifest = {"title": "Moon Race", "description": f"Build {tag}", "players": 2}
@@ -213,18 +215,19 @@ class GitHubReleases(unittest.TestCase):
             archive.writestr("couchmix.json", json.dumps(manifest))
         content = bundle.getvalue()
         self.responses[asset_url] = content
-        self.responses[self.api_repo + "/releases/latest"] = {
-            "tag_name": tag, "assets": [{"id": tag, "name": name, "browser_download_url": asset_url,
-                                         "size": len(content)}],
-        }
+        listed = self.responses.get(self.api_repo + "/releases?per_page=20", []) if keep else []
+        self.responses[self.api_repo + "/releases?per_page=20"] = [{
+            "tag_name": tag, "prerelease": prerelease,
+            "assets": [{"id": tag, "name": name, "browser_download_url": asset_url, "size": len(content)}],
+        }, *listed]
         raw = f"https://raw.githubusercontent.com/{self.repo}/{tag}"
         self.responses[raw + "/couchmix.json"] = manifest
         self.responses[raw + "/cover.png"] = b"\x89PNG\r\n\x1a\n" + bytes(24)
         return asset_url
 
-    def install_release(self, cmd, expected):
+    def install_release(self, cmd, expected, **kw):
         mark = self.c.mark()
-        reply = self.c.call(cmd, id=self.gid)
+        reply = self.c.call(cmd, id=self.gid, **kw)
         self.assertTrue(reply["ok"], reply)
         end = self.c.wait(lambda event: event.get("event") == "download" and event.get("id") == self.gid
                           and event.get("state") in ("installed", "failed"), since=mark)
@@ -275,6 +278,74 @@ class GitHubReleases(unittest.TestCase):
         self.assertTrue(self.c.call("remove", id=self.gid)["ok"])
         self.assertEqual(self.c.call("library")["games"], [])
         self.assertEqual(save.read_bytes(), b"progress")
+
+    def test_release_channels_and_version_switching(self):
+        self.release("v1.0.0")
+        self.release("v2.0.0-beta.1", prerelease=True, keep=True)
+        self.assertEqual(self.c.call("library")["default_channel"], "stable")
+        page = self.c.call("game", id=self.gid)["game"]
+        self.assertEqual((page["channel"], page["channel_override"], page["latest_tag"], page["latest_prerelease"],
+                          page["latest_prerelease_tag"], page["has_prereleases"]),
+                         ("stable", None, "v1.0.0", False, "v2.0.0-beta.1", True))
+        self.assertEqual([(r["tag"], r["prerelease"]) for r in page["releases"]],
+                         [("v2.0.0-beta.1", True), ("v1.0.0", False)])
+        # A preference, set before the game is installed.
+        mark = self.c.mark()
+        reply = self.c.call("set_channel", id="github:Studio/Moon-Race", channel="prerelease")
+        self.assertEqual({k: reply.get(k) for k in ("ok", "id", "channel", "channel_override", "default_channel")},
+                         {"ok": True, "id": self.gid, "channel": "prerelease", "channel_override": "prerelease",
+                          "default_channel": "stable"})
+        self.assertIsNotNone(self.c.wait_event("library_changed", mark, 5))
+        page = self.c.call("game", id=self.gid)["game"]
+        self.assertEqual((page["latest_tag"], page["latest_prerelease"], page["latest_prerelease_tag"]),
+                         ("v2.0.0-beta.1", True, None))
+        self.assertEqual(self.c.call("set_channel", id=self.gid, channel=None)["channel"], "stable")
+        for bad in ({"channel": "beta"}, {}, {"channel": 1}):
+            refused = self.c.call("set_channel", id=self.gid, **bad)
+            self.assertEqual(refused["error"], "bad_request", refused)
+        self.assertEqual(self.c.call("set_channel", id="dev:local", channel="stable")["error"], "bad_request")
+        self.assertEqual(self.c.call("set_default_channel", channel="nightly")["error"], "bad_request")
+        self.assertEqual(self.c.call("set_default_channel", channel="prerelease")["default_channel"], "prerelease")
+        self.assertEqual(self.c.call("library")["default_channel"], "prerelease")
+        for tag in ("", "../v1", "v1 0", "a\\b", "v1/../x", 7, "x" * 257, "v1\n"):
+            refused = self.c.call("download", id=self.gid, tag=tag)
+            self.assertEqual(refused["error"], "bad_request", (tag, refused))
+        self.assertNotIn(self.gid, self.c.call("library")["downloads"])
+
+        # Roll back to the stable release by hand: the default channel still says pre-releases.
+        self.install_release("download", "installed", tag="v1.0.0")
+        page = self.c.call("check_update", id=self.gid)["game"]
+        self.assertEqual((page["tag"], page["prerelease"], page["channel"]), ("v1.0.0", False, "prerelease"))
+        self.assertEqual(page["update"], {"state": "available", "version": "v2.0.0-beta.1", "prerelease": True,
+                                          "downgrade": False})
+        save = Path(page["save_path"], "slot")
+        save.parent.mkdir(parents=True, exist_ok=True)
+        save.write_bytes(b"progress")
+        self.install_release("update", "installed")
+        page = self.c.call("game", id=self.gid)["game"]
+        self.assertEqual((page["tag"], page["prerelease"], page["update"]["state"]), ("v2.0.0-beta.1", True, "up_to_date"))
+        # Following Stable again offers the older stable build, as a downgrade.
+        self.assertTrue(self.c.call("set_channel", id=self.gid, channel="stable")["ok"])
+        page = self.c.call("check_update", id=self.gid)["game"]
+        self.assertEqual(page["update"], {"state": "available", "version": "v1.0.0", "prerelease": False,
+                                          "downgrade": True})
+        self.install_release("update", "installed", tag="v1.0.0")
+        page = self.c.call("game", id=self.gid)["game"]
+        self.assertEqual((page["tag"], page["prerelease"], page["update"]["state"]), ("v1.0.0", False, "up_to_date"))
+        self.assertEqual(save.read_bytes(), b"progress")
+        # Offline, the page still knows the installed kind and the channel.
+        def unreachable(request, timeout):
+            raise ConnectionResetError("no network")
+
+        client = self.sup.library.store.client
+        client.open = unreachable
+        with sqlite3.connect(client.database) as db:
+            db.execute("DELETE FROM responses")
+        db.close()
+        offline = self.c.call("game", id=self.gid)["game"]
+        self.assertNotIn("update", offline)  # the installed record, without GitHub's answer
+        self.assertEqual((offline["tag"], offline["prerelease"], offline["channel"], offline["channel_override"]),
+                         ("v1.0.0", False, "stable", "stable"))
 
     def test_can_cancel_while_validating_the_installed_directory(self):
         self.release("v1")
@@ -334,10 +405,10 @@ class GitHubReleases(unittest.TestCase):
                 archive.writestr("couchmix.json", json.dumps(manifest))
         content = bundle.getvalue()
         self.responses[asset_url] = content
-        self.responses[self.api_repo + "/releases/latest"] = {
+        self.responses[self.api_repo + "/releases?per_page=20"] = [{
             "tag_name": tag, "assets": [{"id": tag, "name": name, "browser_download_url": asset_url,
                                          "size": len(content)}],
-        }
+        }]
         raw = f"https://raw.githubusercontent.com/{self.repo}/{tag}"
         if manifest is not None:
             self.responses[raw + "/couchmix.json"] = manifest

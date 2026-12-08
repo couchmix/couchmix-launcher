@@ -3,7 +3,9 @@ name: Couchmix development kit
 on:
   push:
     branches: ['verify/release-candidate']
-    tags: ['v*']
+    # Versions only (v0.1.0, v0.2.0-beta.1): the moving major tags the game
+    # release action and workflow are used at (v1) aren't kit releases.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
   workflow_dispatch:
     inputs:
       tag:

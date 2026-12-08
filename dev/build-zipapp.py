@@ -2,6 +2,7 @@
 """Build the standalone Couchmix CLI with the running Python's standard library."""
 import argparse
 import io
+import os
 from pathlib import Path
 import zipapp
 import zipfile
@@ -42,6 +43,8 @@ def build(output, version="development", repository=DEFAULT_REPOSITORY):
             archive.writestr(entry, data)
     stream.seek(0)
     zipapp.create_archive(stream, str(output), interpreter="/usr/bin/env python3")
+    # create_archive makes it executable by its owner only; anyone may run it.
+    os.chmod(output, 0o755)
 
 
 if __name__ == "__main__":

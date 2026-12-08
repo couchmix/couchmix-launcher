@@ -47,7 +47,7 @@ couchmix check
 couchmix dev
 ```
 
-The starter includes a prebuilt ARM64 SDL3 game. Each player can move with the left stick or D-pad, hop with A, and change color with B. Editing `src/main.c` triggers a rebuild on the laptop. Push the project to GitHub and tag it (for example, `v0.1.0`) to build and publish its `game-linux-arm64.tar.gz` Release asset. Set the repository topic to `couchmix-game` for discovery on TV.
+The starter includes a prebuilt ARM64 SDL3 game. Each player can move with the left stick or D-pad, hop with A, and change color with B. Editing `src/main.c` triggers a rebuild on the laptop. To publish it, push the project to a public GitHub repository and run `couchmix release v0.1.0`. The included workflow builds the game and publishes its `<repo>-linux-arm64.tar.gz` Release asset. Set the repository topic to `couchmix-game` for discovery on TV.
 
 For an existing game, put the ARM64 executable and its assets in a folder. A single executable or script under the root or `bin/` is detected automatically. With multiple programs, specify the game’s entry point and any arguments in `couchmix.json`.
 
@@ -59,7 +59,7 @@ For an existing game, put the ARM64 executable and its assets in a folder. A sin
 }
 ```
 
-Place `cover.png` or `cover.jpg` at the root. Optional laptop configuration goes in `couchmix-dev.json`, which `couchmix init` can create.
+Place `cover.png` or `cover.jpg` at the root. Run `couchmix init` to set up an existing project. It detects a starter, CMake, Make, Rust, Go, Zig, Godot 4, Defold, or .NET project, or a plain game folder. It then writes any missing `couchmix-dev.json`, `couchmix.json`, and `.github/workflows/release.yml`. Existing files are kept unless you pass `--force`. Use `--template` to override detection, and `--no-workflow` or `--no-manifest` to skip a file. Optional laptop configuration goes in `couchmix-dev.json`.
 
 ```json
 {
@@ -85,6 +85,23 @@ The build runs on your laptop. Include its output in the game folder and keep th
 | `couchmix stats --once --json` | Report frame times, memory, and display information. |
 
 Use `couchmix use` to choose among paired TVs and `couchmix forget` to remove a local pairing. `couchmix upgrade` updates the installed kit and `couchmix uninstall` removes it.
+
+## Publish a release
+
+| Command | Result |
+| --- | --- |
+| `couchmix release v0.1.0` | Tag the committed project and push the tag. The release workflow builds the game and publishes it. |
+| `couchmix release v0.2.0-beta.1` | The same, as a pre-release. Only players who opt in to pre-releases get it. |
+| `couchmix release v0.1.0 --upload` | Build, pack, and publish from this computer with the GitHub CLI (`gh`). This is the default without a release workflow. |
+| `couchmix pack --json` | Build, validate, and write the release asset locally in `build/`. Add `--dir dist` for a build output folder. |
+
+`release` warns when the repository is private, lacks the `couchmix-game` topic, or has no `couchmix.json` or cover at its root. `--add-topic` adds the topic. `--dry-run` shows the plan without changing anything. `--notes` and `--notes-file` replace GitHub's generated release notes. In GitHub Actions, `couchmix release --upload --json` publishes an already-pushed tag and reports the result as JSON (the release action does this for you). The [game guide](../docs/DEVELOPING.md#publish-on-github) covers the release workflows, the SDK container, and pre-releases.
+
+### Maintaining the release action
+
+Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:trixie`. `dev/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
+
+`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. Change the action's inputs or outputs in both places: `action.yml` in `couchmix/release-action`, then a new `v1.x.y` tag there with `v1` moved to it (`git tag -f v1 'v1.x.y^{}' && git push -f origin v1`). A change that breaks `v1` workflows needs `v2`.
 
 ## Verify the kit
 

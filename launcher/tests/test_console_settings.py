@@ -248,7 +248,7 @@ class SettingsScreen(SystemBase):
         self.assertEqual(c.settings_view()["groups"][0]["note"], "The console hasn't said yet.")
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
                   "reserve": 256 << 20, "games_bytes": 1_300_000_000, "saves_bytes": 12_288})
-        self.assertEqual(self.rows(), {"41.2 GB free": "of 63.0 GB", "Games": "1.3 GB", "Saves": "12 KB",
+        self.assertEqual(self.rows(0), {"41.2 GB free": "of 63.0 GB", "Games": "1.3 GB", "Saves": "12 KB",
                                        "Kept free": "268.4 MB, for saves and logs"})
         g = c.settings_view()["groups"][0]
         self.assertAlmostEqual(g["rows"][0]["level"], 1 - 41.2 / 63)
@@ -258,12 +258,15 @@ class SettingsScreen(SystemBase):
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
                   "reserve": 256 << 20, "games_bytes": 1_300_000_000, "saves_bytes": 12_288,
                   "downloads_bytes": 9_800_000_000})
-        self.assertEqual(list(self.rows().items())[3], ("Unfinished downloads", "9.8 GB"))
+        self.assertEqual(list(self.rows(0).items())[3], ("Unfinished downloads", "9.8 GB"))
         # The games' shader caches, when there are any.
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
                   "reserve": 256 << 20, "games_bytes": 1_300_000_000, "saves_bytes": 12_288,
                   "caches_bytes": 21_000_000})
-        self.assertEqual(list(self.rows().items())[3], ("Game caches", "21.0 MB"))
+        self.assertEqual(list(self.rows(0).items())[3], ("Game caches", "21.0 MB"))
+        # And under the space, the games' release channel
+        # (test_console_channels).
+        self.assertEqual(self.rows(1), {"Pre-releases": "Stable only"})
 
     def test_power(self):
         c = self.settings()

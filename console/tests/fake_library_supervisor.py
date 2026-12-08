@@ -16,10 +16,29 @@ DETAILS = {"offline": "No network route", "interrupted": "Connection closed earl
 SPEED = 2_000_000
 
 
+# Repositories with GitHub pre-releases: their releases newest first, as
+# (tag, pre-release, size). The rest have one stable release, "1.0".
+RELEASES = {
+    "example/comet": [("v1.1.0-beta.1", True, 5_200_000), ("v1.0.0", False, 5_000_000),
+                      ("v0.9.0", False, 4_800_000)],
+    "example/sprout": [("v0.1.0-alpha.1", True, 3_000_000)],
+}
+CHANNELS = ("stable", "prerelease")
+
+
+def releases_for(repo):
+    now = time.time()
+    return [{"tag": tag, "prerelease": pre, "size": size, "published_at": now - 86400 * (i + 1)}
+            for i, (tag, pre, size) in enumerate(RELEASES.get(repo, ()))]
+
+
 def tile(repo, state="not_installed"):
-    return {"id": "github:" + repo, "source": "github", "repo": repo, "url": "https://github.com/" + repo,
-            "name": repo.split("/")[-1].replace("-", " ").title(), "version": "1.0", "latest_tag": "1.0",
-            "players": 1, "installable": True, "state": state}
+    g = {"id": "github:" + repo, "source": "github", "repo": repo, "url": "https://github.com/" + repo,
+         "name": repo.split("/")[-1].replace("-", " ").title(), "version": "1.0", "latest_tag": "1.0",
+         "players": 1, "installable": True, "state": state}
+    if repo in RELEASES:
+        g["_releases"] = releases_for(repo)
+    return g
 
 
 # The design-seed test library, recently played first. A game's id is its
@@ -59,8 +78,10 @@ def seed(kind):
     now = time.time()
     if kind == "design":
         return design_seed(now)
-    if kind != "demo":
+    if kind not in ("demo", "channels"):
         return {}
+    # "channels": the demo games and two with GitHub pre-releases.
+    extra = [("comet", "Comet Dash", "installed"), ("sprout", "Sprout", "not_installed")] if kind == "channels" else []
     out = {}
     for i, (slug, name, state) in enumerate([
         ("probe", "Probe", "installed"), ("blocks", "Blocks Party", "installed"),
@@ -69,7 +90,7 @@ def seed(kind):
         ("neon", "Neon Drift", "unplayable"),
         ("knights", "The Extraordinarily Long-Named Adventure of the Couch Potato Knights", "installed"),
         ("savehog", "Save Hog", "installed"),
-    ]):
+    ] + extra):  # comet: a stable release with a newer beta; sprout: only an alpha
         g = tile("example/" + slug, state)
         g.update(name=name, size=(i+1)*1_000_000, added=now-86400*(i+1),
                  players=4 if slug == "blocks" else 1)
@@ -82,6 +103,8 @@ def seed(kind):
             g["_plan"] = {"speed": 250_000, "total": 48_000_000, "got": 16_800_000}
         if slug == "savehog":
             g["_launch"] = "disk_full"
+        if slug == "comet":
+            g.update(version="v1.0.0", tag="v1.0.0", latest_tag="v1.0.0", prerelease=False)
         out[g["id"]] = g
     return out
 
@@ -115,6 +138,10 @@ class Fake:
         # profile's are in each game's "_by", so its recent order and saves
         # are its own.
         self.profiles = [{"id": "default", "name": "Player 1", "avatar": secrets.randbelow(32)}]
+        # Release channels, as the store keeps them: the library's default,
+        # and each game's own choice (by id, installed or not).
+        self.default_channel = "stable"
+        self.channels = {}
         self.active = "default"
         self.profile_seq = 0
         for gid, g in self.games.items():
@@ -148,6 +175,7 @@ class Fake:
         keep = ("id", "url", "repo", "source", "installable", "name", "version", "state", "size", "added", "players", "error", "unplayable",
                 "partial", "update", "cover_file")
         out = {k: g[k] for k in keep if k in g}
+        out.update({k: v for k, v in self.channel_fields(g).items() if k not in ("update", "update_needed", "releases")})
         p = self.mine(g)
         out.update({k: p[k] for k in ("last_played", "playtime_s") if k in p})
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"
@@ -157,6 +185,7 @@ class Fake:
 
     def full(self, g):
         out = {k: v for k, v in g.items() if not k.startswith("_")}
+        out.update(self.channel_fields(g))
         p = self.mine(g)
         for k in ("last_played", "playtime_s", "save"):
             out.pop(k, None)
@@ -171,6 +200,96 @@ class Fake:
         if g["id"] in self.progress and (g["state"] == "downloading" or self.progress[g["id"]].get("updating")):
             out["download"] = self.progress[g["id"]]
         return out
+
+    # ── release channels ──
+    def channel_of(self, gid):
+        return self.channels.get(gid) or self.default_channel
+
+    @staticmethod
+    def pick(g, channel, tag=None):
+        """The release the store would install: tag's, or the newest on the
+        channel (Pre-releases takes stable releases too). None if none."""
+        rels = g.get("_releases") or []
+        if tag is not None:
+            return next((r for r in rels if r["tag"] == tag), None)
+        return next((r for r in rels if channel == "prerelease" or not r["prerelease"]), None)
+
+    def channel_fields(self, g):
+        """What the store adds to a GitHub game's record for its channel:
+        the channel, the releases, and for an installed game its update."""
+        if g.get("source") != "github":
+            return {}
+        override = self.channels.get(g["id"])
+        channel = override or self.default_channel
+        out = {"channel": channel, "channel_override": override, "default_channel": self.default_channel}
+        rels = g.get("_releases")
+        if rels is None:
+            return {**out, "has_prereleases": False}
+        pick = self.pick(g, channel)
+        pre = next((r for r in rels if r["prerelease"]), None)
+        newer = channel == "stable" and pre and (pick is None or rels.index(pre) < rels.index(pick))
+        out.update(has_prereleases=pre is not None, releases=[dict(r) for r in rels],
+                   latest_tag=pick["tag"] if pick else None, latest_prerelease=bool(pick and pick["prerelease"]),
+                   latest_prerelease_tag=pre["tag"] if newer else None,
+                   download_total=pick["size"] if pick else 0)
+        if g["state"] != "installed":
+            out["installable"] = pick is not None
+            return out
+        upd = g.get("update")
+        if isinstance(upd, dict) and upd.get("state") not in ("available", "up_to_date"):
+            return out  # an update under way, or failed: its own
+        mine = g.get("tag")
+        tags = [r["tag"] for r in rels]
+        if pick and pick["tag"] != mine:
+            downgrade = mine in tags and tags.index(pick["tag"]) > tags.index(mine)
+            out["update"] = {"state": "available", "version": pick["tag"], "prerelease": pick["prerelease"],
+                             "downgrade": downgrade, "size": pick["size"]}
+        else:
+            out["update"] = {"state": "up_to_date", "version": mine, "prerelease": bool(g.get("prerelease")),
+                             "downgrade": False}
+        out["update_needed"] = out["update"]["state"] == "available"
+        return out
+
+    def want(self, gid, g, tag):
+        """Before a download or update of a game with releases: the release
+        it installs, or an error reply. An explicit pre-release moves a game
+        on Stable to Pre-releases, as the store does."""
+        if tag is not None and (not isinstance(tag, str) or not tag.strip()):
+            return {"ok": False, "error": "bad_request", "detail": "tag must be a release tag."}
+        if g.get("_releases") is None:
+            if tag is not None and tag != g.get("latest_tag"):
+                return {"ok": False, "error": "not_found", "detail": "That release isn't on GitHub."}
+            return None
+        r = self.pick(g, self.channel_of(gid), tag)
+        if r is None:
+            if tag is not None:
+                return {"ok": False, "error": "not_found", "detail": "That release isn't on GitHub."}
+            return {"ok": False, "error": "no_release",
+                    "detail": "No release on this channel has a Linux ARM64 build."}
+        if tag is not None and r["prerelease"] and self.channel_of(gid) == "stable":
+            self.channels[gid] = "prerelease"
+        g["_want"] = r
+        return None
+
+    def set_channel(self, gid, channel):
+        if channel is not None and channel not in CHANNELS:
+            return {"ok": False, "error": "bad_request", "detail": "channel must be stable, prerelease or null."}
+        if not isinstance(gid, str) or not (gid.startswith("github:") or (self.games.get(gid) or {}).get("source") == "github"):
+            return {"ok": False, "error": "library_error", "detail": "Only GitHub games have release channels."}
+        if channel is None:
+            self.channels.pop(gid, None)
+        else:
+            self.channels[gid] = channel
+        self.changed()
+        return {"ok": True, "id": gid, "channel": self.channel_of(gid), "channel_override": self.channels.get(gid),
+                "default_channel": self.default_channel}
+
+    def set_default_channel(self, channel):
+        if channel not in CHANNELS:
+            return {"ok": False, "error": "bad_request", "detail": "channel must be stable or prerelease."}
+        self.default_channel = channel
+        self.changed()
+        return {"ok": True, "default_channel": channel}
 
     # ── downloads ──
     def plan(self, g, updating=False):
@@ -248,14 +367,18 @@ class Fake:
                 self.keep_part(g, got, total, updating=updating)
                 return self.finish(gid, "cancelled", updating=updating)
         g.update(state="installed", size=got)
+        want = g.pop("_want", None)
         if updating:
             upd = g.get("update") if isinstance(g.get("update"), dict) else {}
-            next_ver = upd.get("version") or self._next_version(g.get("version"))
+            next_ver = (want or {}).get("tag") or upd.get("version") or self._next_version(g.get("version"))
             g["version"] = next_ver
             g["update"] = None
             g.pop("_upd_got", None)
+        elif want:
+            g["version"] = want["tag"]
         else:
             g.setdefault("version", "1.0.0")
+        g["prerelease"] = bool(want and want["prerelease"])
         g["tag"] = g["latest_tag"] = g["version"]
         g["update_needed"] = False
         g.setdefault("players", 1)
@@ -434,7 +557,14 @@ class Fake:
             # pads, and nothing here waits for them.
             return {"ok": True, "waited": False}
         if cmd == "library":
-            return {"ok": True, "games": [self.summary(x) for x in self.games.values()]}
+            return {"ok": True, "games": [self.summary(x) for x in self.games.values()],
+                    "default_channel": self.default_channel}
+        if cmd == "set_default_channel":
+            return self.set_default_channel(msg.get("channel"))
+        if cmd == "set_channel":
+            if "channel" not in msg:
+                return {"ok": False, "error": "bad_request", "detail": "channel is required."}
+            return self.set_channel(gid, msg.get("channel"))
         if cmd == "storage":
             # The real one's fields (library/store.py's cmd_storage).
             used = sum(x.get("size") or 0 for x in self.games.values() if x["state"] == "installed")
@@ -453,6 +583,9 @@ class Fake:
                 return {"ok": True, "already": True}
             if g["state"] == "installed":
                 return {"ok": False, "error": "already_installed"}
+            refused = self.want(gid, g, msg.get("tag"))
+            if refused:
+                return refused
             self.start_download(gid)
             self.changed()
             return {"ok": True}
@@ -461,6 +594,13 @@ class Fake:
                 return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
             if gid in self.cancels:
                 return {"ok": False, "error": "downloading", "detail": "This game is currently downloading."}
+            if g.get("_releases") is not None:
+                g["update"] = None
+                rec = self.full(g)
+                self.broadcast({"event": "update_check", "id": gid, "state": rec["update"]["state"],
+                                "update": rec["update"]})
+                self.changed()
+                return {"ok": True, "id": gid, "game": rec}
             prev_partial = (g.get("update") or {}).get("partial") if isinstance(g.get("update"), dict) else None
             if g.get("_up_to_date"):
                 g["update"] = {"state": "up_to_date", "checked_at": time.time(), "error": None, "partial": None}
@@ -482,6 +622,9 @@ class Fake:
                 return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
             if gid in self.cancels:
                 return {"ok": True, "already": True}
+            refused = self.want(gid, g, msg.get("tag"))
+            if refused:
+                return refused
             self.start_update(gid)
             self.changed()
             return {"ok": True}
@@ -504,6 +647,7 @@ class Fake:
             if saved:
                 self.kept_saves[gid] = g["save"]
             del self.games[gid]
+            self.channels.pop(gid, None)
             self.changed()
             return {"ok": True, "save_kept": saved}
         if cmd == "clear_save":
@@ -567,6 +711,7 @@ class Fake:
                 for ev in list(self.cancels.values()):
                     ev.set()
                 self.games = seed(msg.get("seed") or "demo")
+                self.channels.clear()
                 for x in list(self.games):
                     if self.games[x]["state"] == "downloading":
                         self.start_download(x)
@@ -722,7 +867,7 @@ def main():
     rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
-    p.add_argument("--seed", choices=["demo", "empty", "design"], default="demo")
+    p.add_argument("--seed", choices=["demo", "channels", "empty", "design"], default="demo")
     p.add_argument("--play-seconds", type=float, default=2.0)
     p.add_argument("--launch-seconds", type=float, default=0.5, help="from launch to the first frame")
     Fake(p.parse_args()).serve()

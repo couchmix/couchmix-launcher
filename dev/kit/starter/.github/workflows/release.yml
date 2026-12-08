@@ -1,41 +1,24 @@
-name: Release the ARM64 game
+# Publishes this game for Couchmix when you push a version tag:
+#   couchmix release v0.1.0   (or: git tag v0.1.0 && git push origin v0.1.0)
+# It builds on GitHub's ARM64 runners in the Couchmix SDK container (the
+# console's own libraries), checks the game as the console would, and
+# publishes it on the tag's GitHub Release. A tag with a dash, like
+# v0.2.0-beta.1, publishes a pre-release, which players get only when
+# they opt in to pre-releases.
+name: Release
 on:
   push:
     tags: ['v*']
-
 permissions:
   contents: write
-
 jobs:
   release:
     runs-on: ubuntu-24.04-arm
-    container: debian:trixie
+    container: ghcr.io/couchmix/sdk:trixie
     steps:
-      - name: Install the ARM64 build tools
-        run: |
-          apt-get update
-          apt-get install --no-install-recommends -y ca-certificates gh git gcc libc6-dev libsdl3-dev pkgconf python3
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build and package the native game
-        run: |
-          python3 build.py --force --with native
-          mkdir -p assets
-          tar -czf /tmp/game-linux-arm64.tar.gz bin assets couchmix.json cover.png
-      - name: Publish the tagged build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          asset=/tmp/game-linux-arm64.tar.gz
-          if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
-            gh release create "$tag" --draft --verify-tag --generate-notes
-          fi
-          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ]; then
-            gh release upload "$tag" "$asset" --clobber
-            gh release edit "$tag" --draft=false
-          elif ! gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fxq game-linux-arm64.tar.gz; then
-            gh release upload "$tag" "$asset"
-          fi
+      - name: Build
+        run: python3 build.py --force --with native
+      - uses: couchmix/release-action@v1

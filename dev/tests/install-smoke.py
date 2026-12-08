@@ -148,6 +148,13 @@ def verify(kit, arch):
         if not report["ok"] or report["path"] != "bin/game" or report["runtime"] != "native":
             raise RuntimeError(f"Invalid ARM64 starter project: {report}")
         receipt["native_check"] = report
+        packed = json.loads(cli("-C", str(project), "pack", "--no-build", "--json", capture=True).stdout)
+        archive = Path(packed["path"])
+        if (not packed["ok"] or packed["exec"] != ["bin/game"] or archive.name != packed["asset"]
+                or not archive.name.endswith("-linux-arm64.tar.gz") or archive.stat().st_size != packed["size"]
+                or hashlib.sha256(archive.read_bytes()).hexdigest() != packed["sha256"]):
+            raise RuntimeError(f"couchmix pack made an unexpected release archive: {packed}")
+        receipt["pack"] = {key: packed[key] for key in ("asset", "size", "sha256", "files", "exec")}
         cli("-C", str(project), "init", "--agents")
         if not (project / "AGENTS.md").is_file():
             raise RuntimeError("couchmix init --agents did not write AGENTS.md")

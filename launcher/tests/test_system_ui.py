@@ -204,8 +204,9 @@ class Screens(Driver, unittest.TestCase):
         self.tap("b")
         self.to_section("storage")
         self.both("settings-storage", lambda m: self.on_screen("setPane"))
-        self.tap("a")
-        self.assertFalse(la.pane)
+        self.tap("a")  # Pre-releases, the one row that takes the focus
+        self.assertEqual((la.pane, la.pane_key), (True, ("channel_default",)))
+        self.tap("b")
         self.to_section("about")
         self.assertTrue(self.pump(lambda: la.sys_info))
         facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][1]["rows"]}
