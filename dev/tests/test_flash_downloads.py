@@ -79,7 +79,8 @@ class WindowsDriverStatus(unittest.TestCase):
         for code in (259, 3010):
             with self.subTest(code=code):
                 self.run.return_value = subprocess.CompletedProcess([], code)
-                self.snapshot.side_effect = [[self.unbound], [self.unbound], [self.bound]]
+                self.snapshot.side_effect = [[self.unbound], [self.unbound],
+                                             flash_host.DiscoveryPending("enumerating"), [self.bound]]
                 flash_tools.ensure_windows_driver("pi5")
                 self.snapshot.side_effect = None
                 self.snapshot.return_value = [self.unbound]

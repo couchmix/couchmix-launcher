@@ -151,7 +151,7 @@ def _install_windows_driver(command):
 def ensure_windows_driver(board):
     if sys.platform != "win32":
         return
-    from .flash_host import recovery_devices
+    from .flash_host import DiscoveryPending, recovery_devices
     devices = recovery_devices()
     if len(devices) != 1 or devices[0].board != board:
         raise Fail(f"connect exactly one {board} recovery device before installing the USB driver")
@@ -164,7 +164,10 @@ def ensure_windows_driver(board):
     say(f"Windows needs its WinUSB driver for {board}. Approve the driver installation prompt.")
     code = _install_windows_driver(command)
     for _ in range(20):
-        found = recovery_devices()
+        try:
+            found = recovery_devices()
+        except DiscoveryPending:
+            found = []  # The OS is still re-enumerating after the driver change.
         if found and (len(found) != 1 or (found[0].board, found[0].location) != (board, device.location)):
             raise Fail("USB recovery device changed during driver installation")
         if found and not found[0].needs_driver:
