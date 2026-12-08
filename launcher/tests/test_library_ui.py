@@ -82,12 +82,12 @@ class States(unittest.TestCase):
         self.assertEqual(lib.transfer_detail({"rate": 0, "total": 100}), "0 bytes/s  ·  Waiting for data")
         self.assertEqual(lib.transfer_detail({"rate": 2_000_000}), "2.0 MB/s")
         self.assertEqual(lib.status({"state": "downloading"}, {"state": "connecting"})[3], -1.0)
-        # Checking a big cart is minutes on the Pi: how far it's got.
+        # Checking a big release is minutes on the Pi: how far it's got.
         tone, text, _, frac = lib.status({"state": "downloading"},
                                          {"state": "verifying", "checked": 1 << 30, "to_check": 4 << 30})
-        self.assertEqual((tone, text, frac), ("busy", "Checking the cartridge... 25%", 0.25))
+        self.assertEqual((tone, text, frac), ("busy", "Checking the release... 25%", 0.25))
         self.assertEqual(lib.status({"state": "downloading"}, {"state": "verifying"})[1:4:2],
-                         ("Checking the cartridge...", 1.0), "a worker that doesn't say")
+                         ("Checking the release...", 1.0), "a worker that doesn't say")
         self.assertIn("save data is kept", lib.status({"state": "not_installed", "has_save": True})[1])
         self.assertEqual(lib.status({"state": "unplayable", "error": {"kind": "runtime_unsupported"}})[1],
                          lib.UNPLAYABLE["runtime_unsupported"])
@@ -117,14 +117,14 @@ class NoSpace(unittest.TestCase):
 
 class Facts(unittest.TestCase):
     def test_unknown_until_downloaded(self):
-        rec = {"state": "downloading", "url": "https://x.example/g.cmx"}
+        rec = {"state": "downloading", "id": "github:example/game"}
         for f in (lib.version_text, lib.players_text, lib.size_text):
             self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
         self.assertEqual(lib.size_text(rec, {"total": 2_500_000}), "2.5 MB")
 
     def test_players(self):
         for p, want in [(1, "1 player"), (2, "Up to 2 players"), (4, "Up to 4 players"),
-                        (0, lib.NOT_PROVIDED), (5, lib.NOT_PROVIDED), (1.5, lib.NOT_PROVIDED),
+                        (0, lib.NOT_PROVIDED), (64, "Up to 64 players"), (65, lib.NOT_PROVIDED), (1.5, lib.NOT_PROVIDED),
                         (True, lib.NOT_PROVIDED), ("2", lib.NOT_PROVIDED), (None, lib.NOT_PROVIDED)]:
             self.assertEqual(lib.players_text({"validation": {}, "players": p}), want, p)
 
@@ -155,5 +155,3 @@ class Facts(unittest.TestCase):
         self.assertTrue(lib.fmt_ago(NOW - 30 * 86400, NOW).startswith("on "))
         self.assertEqual(lib.to_epoch(60), 60.0)
         self.assertIsNone(lib.to_epoch("yesterday"))
-
-

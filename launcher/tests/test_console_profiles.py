@@ -273,7 +273,7 @@ class Menu(ProfileBase):
     def test_closes_when_a_game_takes_the_screen(self):
         c = self.join()
         self.press(*TO_AVATAR, "confirm")
-        c.on_sup({"event": "state", "state": "launching", "cart": "x.cmx"})
+        c.on_sup({"event": "state", "state": "launching", "game": "dev:x"})
         self.assertIsNone(c.pmenu)
 
 

@@ -63,9 +63,9 @@ class Headless(Driver, unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.qml_warnings(), [])
 
-    def start_fake(self, play_seconds=0.6, seed="demo", carts=None):
+    def start_fake(self, play_seconds=0.6, seed="demo"):
         import fake_library_supervisor as fls
-        args = types.SimpleNamespace(socket=self.sock, carts=carts, seed=seed, play_seconds=play_seconds,
+        args = types.SimpleNamespace(socket=self.sock, seed=seed, play_seconds=play_seconds,
                                      launch_seconds=0.5)
         self.fake = fls.Fake(args)
         threading.Thread(target=self.fake.serve, daemon=True).start()
@@ -335,7 +335,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.logged("launch_shown") and la.raise_held))
         # The game's first frame, as the supervisor would say it, and no
         # clear frame drawn yet.
-        self.sup_msg({"event": "state", "state": "running", "game": gid, "cart": None})
+        self.sup_msg({"event": "state", "state": "running", "game": gid})
         self.assertEqual(self.backend.look_, "clear")
         self.assertFalse(self.backend.frozen_)
         self.assertTrue(self.backend.freeze_timer.isActive())
@@ -421,7 +421,7 @@ class Headless(Driver, unittest.TestCase):
             la.sup.send = lambda **m: True
             self.input({"event": "press", "action": "confirm", "slot": 0, "key": "test-pad"})
             self.assertEqual(b.look_, "clear")
-            self.sup_msg({"event": "state", "state": "running", "game": game, "cart": None})
+            self.sup_msg({"event": "state", "state": "running", "game": game})
             self.assertFalse(b.frozen_, "no clear frame yet")
             la.sup.send = send
             self.fake_call({"cmd": "resume"})
@@ -437,8 +437,8 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(resets, [])
 
     def test_home_over_a_game_off_the_row_rebuilds_nothing(self):
-        """Suspending an off-shelf cart brings it to the front of Continue
-        Playing, reusing the visible delegates. Closing restores the shelf."""
+        """An off-shelf game leads Continue Playing when suspended and after it closes.
+        The visible shelf delegates keep their identity."""
         self.start_fake()
         with self.fake.lock:
             for i in range(20):
@@ -462,8 +462,8 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(before, after, "the visible shelf slots keep their delegates")
         self.shot("home-suspended-off-the-row")
         self.fake_call({"cmd": "quit"})
-        self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
-        self.assertEqual([r["key"] for r in self.shelf_cards()], [":".join(k) for k in on_row[:6]])
+        self.assertTrue(self.pump(lambda: la.state == "idle" and la.games[0]["id"] == off[1]))
+        self.assertEqual([r["key"] for r in self.shelf_cards()], [":".join(k) for k in [off, *on_row[:5]]])
 
     def test_toasts_come_and_go(self):
         self.ready()
@@ -529,9 +529,9 @@ class Headless(Driver, unittest.TestCase):
     def test_repeats_and_the_players_line(self):
         la = self.ready()
         self.tap("right")
-        for _ in range(3):
+        for _ in range(2):
             self.button("right", repeat=True)
-        self.assertEqual(la.row_index(), 4)
+        self.assertEqual(la.row_index(), 3)
         self.input({"event": "pads", "pads": [
             dict(self.PAD, battery="80%"), dict(self.PAD, key="p2", slot=1, name="DualSense", silent=True),
             dict(self.PAD, key="p3", slot=None, name="Unnumbered")]})
@@ -934,7 +934,7 @@ class Headless(Driver, unittest.TestCase):
         self.start_fake(play_seconds=30)
         self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
         time.sleep(0.8)
-        running = {"reply_to": "status", "ok": True, "state": "running", "game": None, "cart": None,
+        running = {"reply_to": "status", "ok": True, "state": "running", "game": None,
                    "pid": None, "slots": {}}
         held = []
 
@@ -1151,7 +1151,7 @@ class Design(Driver, unittest.TestCase):
 
     def test_home_suspended_and_options_in_both_modes(self):
         import fake_library_supervisor as fls
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
                                                    launch_seconds=0.2))
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):

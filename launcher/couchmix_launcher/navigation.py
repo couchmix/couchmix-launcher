@@ -55,7 +55,12 @@ class LauncherMenus(Console):
             if not isinstance(query, str) or query not in self.search_pending:
                 return
             self.search_pending.remove(query)
-            rows = [g for g in dicts(msg.get("games")) if isinstance(g.get("id"), str) and g["id"].startswith("github:")]
+            rows = []
+            for result in dicts(msg.get("games")):
+                gid = result.get("id")
+                if isinstance(gid, str) and gid.startswith("github:"):
+                    # Whether a search result is installed comes from the live library.
+                    rows.append({**result, "state": "not_installed", "tag": None})
             status = "" if rows else "No matching games."
             if not msg.get("ok"):
                 status = self.safe_text(msg.get("detail") or "GitHub search is unavailable. Try again later.", 200)
@@ -126,7 +131,9 @@ class LauncherMenus(Console):
     def collections(self):
         games = self.game_items()
         recent = any(g.get("last_played") or key == self.paused_key() for key, g in games)
-        first = "Get started" if self.empty_library() else "Continue Playing" if recent else "Library"
+        first = "Continue Playing" if recent else "Library"
+        if self.empty_library():
+            first = "Get started"
         rows = [(first, self.row_items())]
         if games and recent:
             rows.append(("Library", games))
@@ -176,7 +183,8 @@ class LauncherMenus(Console):
         kb = self.search_keys
         return {"browse": dict(title=title, cards=self.cards(entries[first:first + 6]), index=self.item_index - first,
                                count=len(entries), query=kb.text, status=status,
-                               placeholder="Enter owner/repo" if self.repo_search else "Search GitHub", field=self.search_field, editing=self.editing_search,
+                               placeholder="Enter owner/repo" if self.repo_search else "Search GitHub",
+                               field=self.search_field, editing=self.editing_search,
                                keyRow=kb.row, keyCol=kb.focused().col if kb.focused() else -1, shift=kb.shift)}
 
     def press_home(self, action):
@@ -212,7 +220,13 @@ class LauncherMenus(Console):
             self.item_index = max(0, min(len(items) - 1, self.item_index + (1 if action == "right" else -1)))
         elif action == "confirm" and items:
             key, _ = items[min(self.item_index, len(items) - 1)]
-            self.select_entry(key)
+            if self.screen == "shelves" and self.collections()[self.shelf][0] != "Discover":
+                self.choose(key)
+            else:
+                self.open_game(key[1])
+        elif action == "start" and items:
+            key, _ = items[min(self.item_index, len(items) - 1)]
+            self.open_game(key[1])
         elif search and action == "up":
             self.search_field = True
         elif search and action == "back" and self.search_keys.text:
@@ -225,11 +239,6 @@ class LauncherMenus(Console):
             self.item_index = self.shelf_positions.get(self.shelf, 0)
             if not self.shelf:
                 self.set_screen("home")
-
-    def select_entry(self, key):
-        kind = key[0]
-        if kind == "game":
-            self.open_game(key[1])
 
     def typing(self):
         if self.screen == "search" and self.search_field and not self.browsing_tabs:

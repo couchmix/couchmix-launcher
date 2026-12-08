@@ -22,7 +22,6 @@ sys.path.insert(0, LAUNCHER)
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["QT_QUICK_BACKEND"] = "software"
 
-from keyboard_driver import plan_url
 
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, Qt, QtMsgType, qInstallMessageHandler
@@ -133,7 +132,7 @@ class Driver:
         self.backend.wrap(self.la.set_background)(scene)
 
     def tap(self, name, n=1):
-        """A button by name; "confirm" is A, as plan_url() says it."""
+        """A button by name. The A button confirms."""
         action = {"a": "confirm", "b": "back"}.get(name, name)
         for _ in range(n):
             self.button(action)

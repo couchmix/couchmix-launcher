@@ -42,11 +42,10 @@ class Base(Driver):
     def tearDown(self):
         self.assertEqual(self.qml_warnings(), [])
 
-    def start(self, seed="demo", layout="nintendo", carts=None):
-        """The fake library supervisor with seed (and the dev carts in
-        carts), and the launcher on a pad of layout."""
+    def start(self, seed="demo", layout="nintendo"):
+        """Start the seeded library fixture and connect a controller."""
         import fake_library_supervisor as fls
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=carts, seed=seed, play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed=seed, play_seconds=600,
                                                    launch_seconds=0.2))
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):

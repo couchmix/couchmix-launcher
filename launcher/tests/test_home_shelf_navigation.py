@@ -18,7 +18,7 @@ class HomeShelfNavigation(Base, unittest.TestCase):
     def start_empty(self):
         """The launcher on a library with nothing in it: no game, no dev cart."""
         import fake_library_supervisor as fls
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="empty", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="empty", play_seconds=600,
                                                    launch_seconds=0.2))
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):

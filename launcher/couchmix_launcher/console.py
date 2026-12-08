@@ -745,7 +745,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return bool(string(gid) and self.game_rec(gid))
 
     def other_game(self, gid):
-        """The name of the game (or add-on) that's in the way (the one
+        """The name of the game that's in the way (the one
         downloading)."""
         return self.name_of(gid) if self.known(gid) else "Another game"
 
@@ -2820,7 +2820,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 # and that says it better than the bare detail would.
                 self.log("launch_refused", reason=msg.get("reason"), detail=msg.get("detail"))
             else:
-                # A download in the way (the game's, or one of its add-ons').
                 detail = string(msg.get("detail"))
                 self.say(safe(lib.sentence(detail) if detail else msg.get("error") or "That game didn't start.", 200))
         elif rt and not msg.get("ok") and rt not in ("library", "reset_failures", "refocus"):
@@ -2867,10 +2866,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if not cur or cur.get("state") not in lib.ACTIVE:
                 self.downloads[gid] = clean_download(dl, gid)
 
-    def on_game(self, msg, consume=True):
+    def on_game(self, msg):
         rec = msg.get("game")
         gid = string(msg.get("id")) or (string(rec.get("id")) if isinstance(rec, dict) else None)
-        asked = self.replied("game", gid) if consume else gid
+        asked = self.replied("game", gid)
         if not msg.get("ok"):
             gone = asked
             if self.page and gone == self.page and self.screen == "game":
@@ -2883,6 +2882,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         if not isinstance(rec, dict):
             return
+        self.apply_game(rec)
+
+    def apply_game(self, rec):
         gid = string(rec.get("id"))
         if not gid:
             return
@@ -2923,7 +2925,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if cmd in ("download", "update"):
             return  # The download events carry the outcome.
         if cmd == "check_update" and isinstance(msg.get("game"), dict):
-            self.on_game({**msg, "reply_to": "game"}, consume=False)
+            self.apply_game(msg["game"])
             return
         rec = self.game_rec(gid) if gid else None
         name = lib.display_name(rec) if rec else "the game"
@@ -3174,7 +3176,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         dl = self.downloads.get(self.page)
         missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
         repo = self.page.removeprefix("github:") if self.page.startswith("github:") else ""
-        installed = rec.get("tag") or rec.get("version") if rec.get("state") == "installed" else None
+        installed = (rec.get("tag") or rec.get("version")) if rec.get("state") == "installed" else None
         latest = rec.get("latest_tag") or rec.get("release_tag")
         facts = [("Installed release", installed), ("Latest release", latest if latest != installed else None),
                  ("Size", lib.size_text(rec, dl)), ("Players", lib.players_text(rec)),
@@ -3188,7 +3190,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         page_notes = [safe(n, 300) for n in lib.notes(rec, include_hardware=False)]
         return {
             "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec.get("cover_file")),
-            "subtitle": safe(repo or "Local Dev", 200), "qr": repo_qr(repo) if repo and len(repo) <= 140 else {},
+            "subtitle": safe(repo or "Local Dev", 200), "qr": repo_qr(repo) if repo and repo.isascii() and len(repo) <= 140 else {},
             "description": safe(rec.get("description") or "", 300),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": page_notes, "hardwareNote": safe(" ".join(lib.hardware_warnings(rec)), 300),

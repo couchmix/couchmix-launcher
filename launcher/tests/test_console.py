@@ -99,10 +99,9 @@ class Base(unittest.TestCase):
     def kinds(self, kind):
         return [r for r in self.logged if r["kind"] == kind]
 
-    def connect(self, games=GAMES, carts=(), state="idle"):
+    def connect(self, games=GAMES, state="idle"):
         c = self.c
         c.on_sup_up()
-        c.on_sup({"reply_to": "list", "ok": True, "carts": list(carts)})
         c.on_sup({"reply_to": "status", "ok": True, "state": state})
         c.on_sup({"reply_to": "library", "ok": True, "games": [dict(g) for g in games]})
         c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
@@ -280,6 +279,23 @@ class Home(Base):
         self.assertEqual(self.connect().header_view(), {"initial": "C"})
 
 
+class GitHubSearch(Base):
+    def test_only_the_current_query_changes_results(self):
+        c = self.connect(games=[])
+        c.start_search()
+        for query in ("puzzle", "platform"):
+            c.search_keys.text = query
+            c.submit_search()
+        c.on_sup({"reply_to": "github_search", "query": "platform", "ok": True,
+                  "games": [{"id": "github:dev/stairs"}]})
+        c.on_sup({"reply_to": "github_search", "query": "puzzle", "ok": True,
+                  "games": [{"id": "github:dev/blocks"}]})
+        self.assertEqual([row["id"] for row in c.search_results], ["github:dev/stairs"])
+        c.on_sup({"reply_to": "github_search", "query": "", "ok": False, "detail": "GitHub is offline."})
+        self.assertEqual(c.discover_status, "GitHub is offline.")
+        self.assertEqual(c.search_status, "")
+
+
 class APlays(Base):
     """A on a game: installed, it starts; not installed, it downloads; can't
     be played (or downloading), Game info."""
@@ -315,7 +331,7 @@ class APlays(Base):
         c = self.at("b2")
         self.press("confirm")
         c.on_sup({"reply_to": "download", "ok": False, "error": "busy", "busy": "c3"})
-        self.assertEqual(c.toasts_said[-1], "Gamma is downloading. Wait for it to finish, or cancel it first.")
+        self.assertEqual(c.toasts_said[-1], "Gamma is downloading. Wait for it to finish.")
 
     def test_cant_be_played_opens_game_info(self):
         c = self.at("u6", games=GAMES + [game("u6", "Upsilon", state="unplayable", last_played=NOW,
@@ -557,6 +573,25 @@ class GameInfo(Base):
         self.assertEqual((c.screen, c.page), ("game", gid))
         self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": gid})
         return c
+
+    def test_out_of_order_game_replies_only_update_the_requested_page(self):
+        c = self.open("a1")
+        c.close_game()
+        c.open_game("b2")
+        c.on_sup({"reply_to": "game", "id": "b2", "ok": True, "game": dict(GAMES[1])})
+        c.on_sup({"reply_to": "game", "id": "a1", "ok": False, "error": "no_such_game"})
+        self.assertEqual((c.screen, c.page), ("game", "b2"))
+        self.assertEqual(c.pending["game"], [])
+
+    def test_in_progress_install_survives_interim_library_replies(self):
+        c = self.open("b2")
+        c.on_sup({"event": "download", "id": "b2", "state": "downloading"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": GAMES})
+        c.on_sup({"reply_to": "game", "id": "b2", "ok": True, "game": dict(GAMES[1])})
+        self.assertEqual(c.page_actions(), [])
+        c.on_sup({"event": "download", "id": "b2", "state": "failed",
+                  "error": {"detail": "Release download failed."}})
+        self.assertEqual(c.toasts_said[-1], "Release download failed.")
 
     def labels(self):
         return [a[0] for a in self.c.page_actions()]
@@ -984,9 +1019,7 @@ class Launching(Base):
 
 
 class CoverArt(Base):
-    """A cart's own cover: a library game's cover_file, a dev cart's entry
-    in the list's covers. Tiles, Game info and the starting screen show it
-    as an image while the file is there, else the generated cover."""
+    """Local artwork for GitHub releases and games pushed from a laptop."""
 
     console_class = LauncherMenus
 
@@ -1007,10 +1040,7 @@ class CoverArt(Base):
         games = [dict(GAMES[0], cover_file=self.art)] + GAMES[1:]
         games.append(game("dev:probe", "Probe", cover_file=self.probe_art, last_played=NOW-500))
         games.append(game("dev:walls", "Walls", last_played=NOW-600))
-        c = self.connect(games=games)
-        c.on_sup({"reply_to": "list", "ok": True, "carts": ["probe.cmx", "walls"],
-                  "covers": {"probe.cmx": self.probe_art}})
-        return c
+        return self.connect(games=games)
 
     def test_a_file_is_an_image_and_anything_else_the_generated_cover(self):
         from couchmix_launcher.console import cover_view
@@ -1065,11 +1095,11 @@ class Suspend(Base):
     another game's A asks to close it first."""
     ECHO = game("e5", "Echo", last_played=NOW - 1000)
 
-    def suspended(self, gid="e5", carts=(), cart=None):
-        c = self.connect(games=GAMES + [self.ECHO], carts=carts, state="running")
-        c.on_sup({"event": "state", "state": "running", "game": gid, "cart": cart or gid})
+    def suspended(self, gid="e5"):
+        c = self.connect(games=GAMES + [self.ECHO], state="running")
+        c.on_sup({"event": "state", "state": "running", "game": gid})
         self.press("right", "right")  # the game owns the pad
-        c.on_sup({"event": "state", "state": "paused", "game": gid, "cart": cart or gid})
+        c.on_sup({"event": "state", "state": "paused", "game": gid})
         return c
 
     def test_home_shows_the_suspended_game_first(self):
@@ -2629,7 +2659,7 @@ class Robustness(Base):
                     c.on_input({"event": "pads", "pads": rnd.choice([[], [{"key": "k", "slot": 0,
                                                                          "layout": any_(), "silent": any_()}]])})
                 for view in (c.all_tiles, c.home_view, c.all_view, c.options_view, c.theme_view,
-                             c.header_view, c.settings_view, c.page_status_view, c.page_view, 
+                             c.header_view, c.settings_view, c.page_status_view, c.page_view,
                              c.pairing_view, c.dialog_view,
                              c.power_view):
                     json.dumps(view())

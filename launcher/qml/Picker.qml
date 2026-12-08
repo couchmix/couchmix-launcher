@@ -1,6 +1,5 @@
-// A list to pick from: the TV's modes, over Settings (and the like), or a
-// game's add-ons over Game info. The TV's: A on
-// Display's TV mode opens it. Drawn as the power menu is (Power.qml): the
+// A list of available choices in Settings, opened with A.
+// For example, TV mode lists the display modes. Drawn as the power menu is (Power.qml): the
 // screen under the ground's scrim, a raised panel in the middle under its
 // title, 84 px rows, the focused one enlarged. Automatic first, saying what
 // it would pick; the mode in use ticked. A TV can offer 44, so seven show
@@ -92,7 +91,7 @@ Item {
                         font.weight: Theme.semibold
                         font.pixelSize: 30 * pick.u
                     }
-                    // Automatic's: the mode it would pick; an add-on's: version, size and state.
+                    // The display mode Automatic would select.
                     Text {
                         id: detail
                         visible: text !== ""

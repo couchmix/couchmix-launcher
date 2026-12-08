@@ -123,19 +123,10 @@ def key_at(row, col, layout=LAYOUT):
     return layout[row][-1]
 
 
-def clean(s, spaces=False):
-    """What a real keyboard or a paste may put in a URL: no whitespace or
-    control characters (a URL wrapped over two lines pastes whole). In a
-    name, whitespace is one space."""
-    if spaces:
-        return "".join(" " if ch.isspace() else ch for ch in s if ch.isprintable() or ch.isspace())
-    return "".join(ch for ch in s if not ch.isspace() and ch.isprintable())
-
-
 class Keyboard:
     def __init__(self, text="", names=False, password=False):
         # names: a profile's name (NAMES); password: a Wi-Fi password
-        # (PASSWORD + PASSWORD_SYMBOLS), hidden until shown; else a URL (LAYOUT).
+        # (PASSWORD + PASSWORD_SYMBOLS), hidden until shown; else a GitHub search (LAYOUT).
         self.names = names
         self.password = password
         self.base_layout = NAMES if names else PASSWORD if password else LAYOUT
@@ -150,7 +141,7 @@ class Keyboard:
         self.shift_mode = SHIFT_OFF
         self.row = 0
         self.goal = 0
-        # For "how long does typing a URL take": controller inputs, and
+        # Count the controller inputs and
         # characters that came from a real keyboard or a paste.
         self.inputs = 0
         self.typed = 0
@@ -322,7 +313,8 @@ class Keyboard:
 
     def type_text(self, s, paste=False):
         """Text from a real keyboard (TEXTINPUT) or the clipboard."""
-        s = clean(s[:4 * self.max_len], spaces=True)  # a clipboard can hold megabytes
+        s = "".join(" " if ch.isspace() else ch for ch in s[:4 * self.max_len]
+                    if ch.isprintable() or ch.isspace())
         if self.password:
             s = "".join(c for c in s if " " <= c <= "~")  # a WPA passphrase is printable ASCII
         if not s:

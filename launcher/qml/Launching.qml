@@ -1,12 +1,12 @@
 // A game that's slow to start: on the ground, the game's tile (its cover
 // and name, 400 px), "Starting <name>..." under it and a bar whose block
-// sweeps, the download bar's colours. Most carts are in front within a
+// sweeps, the download bar's colours. Most games are in front within a
 // second on the Pi, which this waits out (console.py, LAUNCH_SHOW_S); a
 // slow one takes 9 s. It stays until the game's first frame, the game's
 // window held below ours, and goes with a clear frame before the
 // supervisor raises the game: the frame left here is what a later Home
 // raises (backend.py). Without that hold, it goes when the runner says it
-// has loaded the cart.
+// has loaded the game.
 import QtQuick
 
 Item {

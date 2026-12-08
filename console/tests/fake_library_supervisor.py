@@ -46,10 +46,10 @@ def design_seed(now):
         gid = re.sub(r"\s+", "-", name.lower())
         url = f"https://github.com/design/{gid}"
         g = dict(id=gid, url=url, repo=f"design/{gid}", source="github", installable=True, name=name, version="1.0", size=4_000_000,
-                 players=players, state="installed", has_cart=True,
+                 players=players, state="installed",
                  added=now - 30 * 86400, last_played=now - 60 * (i + 1))
         if name == "Snowline":
-            g.update(state="downloading", has_cart=False,
+            g.update(state="downloading",
                      _plan={"speed": 0, "total": 20_000_000, "got": 7_000_000})
         out[gid] = g
     return out
@@ -72,7 +72,7 @@ def seed(kind):
     ]):
         g = tile("example/" + slug, state)
         g.update(name=name, size=(i+1)*1_000_000, added=now-86400*(i+1),
-                 has_cart=state == "installed", players=4 if slug == "blocks" else 1)
+                 players=4 if slug == "blocks" else 1)
         if slug in ("probe", "hello-gl", "lantern-keep"):
             g.update(last_played=now-(i+1)*3600, playtime_s=12030)
             g["save"] = {"state": "saved", "last_saved": now-1200, "bytes": 4096}
@@ -96,9 +96,9 @@ class Fake:
         self.cancels = {}  # id -> Event, for downloads in progress
         self.progress = {}  # id -> the last download event
         self.state = "idle"
-        self.running = None  # (id or None, cart or None, deadline)
+        self.running = None  # (game ID, deadline)
         self.loaded = False  # said "loaded" for the game launching
-        self.launches = []  # game ids or carts, for tests
+        self.launches = []  # game IDs, for tests
         self.slots = {}
         self.raise_hold = False  # hold_raise for the game launching
         self.raise_pending = False  # first frame out, waiting for "cleared"
@@ -237,7 +237,7 @@ class Fake:
             if cancel.wait(0.27):
                 self.keep_part(g, got, total, updating=updating)
                 return self.finish(gid, "cancelled", updating=updating)
-        g.update(state="installed", size=got, has_cart=True)
+        g.update(state="installed", size=got)
         if updating:
             upd = g.get("update") if isinstance(g.get("update"), dict) else {}
             next_ver = upd.get("version") or self._next_version(g.get("version"))
@@ -302,7 +302,7 @@ class Fake:
                 g["state"] = "failed"
                 g["error"] = error
             elif state == "cancelled":
-                g["state"] = "installed" if g.get("has_cart") else "not_installed"
+                g["state"] = "not_installed"
         self.emit(gid, state, total or 0, total, None, error, updating=updating)
         with self.lock:
             self.progress.pop(gid, None)
@@ -314,8 +314,8 @@ class Fake:
             self.raise_hold = False
         self.add_playtime(state)
         self.state = state
-        gid, cart, _ = self.running or (None, None, 0)
-        self.broadcast({"event": "state", "state": state, "cart": cart, "game": gid})
+        gid, _ = self.running or (None, 0)
+        self.broadcast({"event": "state", "state": state, "game": gid})
 
     def ticker(self):
         while True:
@@ -323,7 +323,7 @@ class Fake:
             with self.lock:
                 if not self.running:
                     continue
-                gid, cart, deadline = self.running
+                gid, deadline = self.running
                 start = deadline - self.args.play_seconds
                 if self.quit_at is not None:
                     if time.monotonic() > self.quit_at:
@@ -331,14 +331,14 @@ class Fake:
                     continue
                 if self.state == "launching" and not self.loaded and time.monotonic() > start - 0.05:
                     self.loaded = True  # the shim's I line, just before its first frame
-                    self.broadcast({"event": "loaded", "game": gid, "cart": cart or gid})
+                    self.broadcast({"event": "loaded", "game": gid})
                 if self.state == "launching" and time.monotonic() > start:
                     self.raise_pending = self.raise_hold
                     if not self.raise_pending:
                         self.raises.append("first_frame")
                     self.set_state("running")
                 elif self.state == "paused":
-                    self.running = (gid, cart, deadline + 0.1)
+                    self.running = (gid, deadline + 0.1)
                 elif self.state == "running" and time.monotonic() > deadline:
                     self.end_game("exited")
 
@@ -353,7 +353,7 @@ class Fake:
         self.front_since = now if state == "running" else None
 
     def end_game(self, reason):
-        gid, cart, _ = self.running
+        gid, _ = self.running
         g = self.games.get(gid) if gid else None
         self.add_playtime("idle")
         if reason == "cancelled":
@@ -361,14 +361,14 @@ class Fake:
         if g:
             self.mine(g)["last_played"] = time.time()
             self.mine(g)["save"] = {"state": "saved", "last_saved": time.time(), "bytes": 4096}
-            self.broadcast({"event": "saved", "game": gid, "cart": gid})
+            self.broadcast({"event": "saved", "game": gid})
         detail = None
         if g and g.get("_launch") == "save_too_large":
             # Its saves outgrew its manifest's save space: the supervisor
             # ends it. Not unplayable: the next launch may save less.
             reason = "save_too_large"
             detail = "its saves take 20.0 MiB, more than the 16.0 MiB its manifest asks for"
-        self.broadcast({"event": "terminated", "game": gid, 
+        self.broadcast({"event": "terminated", "game": gid,
                         "reason": reason, "detail": detail})
         self.running = None
         self.quit_at = None
@@ -378,7 +378,7 @@ class Fake:
     def launch(self, msg):
         if self.running:
             return {"ok": False, "error": "a game is already running"}
-        gid, cart = msg.get("game"), msg.get("cart")
+        gid = msg.get("game")
         if gid:
             g = self.games.get(gid)
             if not g:
@@ -387,10 +387,10 @@ class Fake:
                 self.broadcast({"event": "rejected", "game": gid, "reason": "not_installed", "detail": None})
                 return {"ok": False, "reason": "not_installed", "detail": "The game isn't installed."}
         else:
-            return {"ok": False, "error": f"no such cart: {cart}"}
-        self.launches.append(gid or cart)
+            return {"ok": False, "error": "A game ID is required."}
+        self.launches.append(gid)
         delay = getattr(self.args, "launch_seconds", 0.5) if not (gid and self.games[gid].get("_launch")) else 0.2
-        self.running = (gid, cart, time.monotonic() + delay + self.args.play_seconds)
+        self.running = (gid, time.monotonic() + delay + self.args.play_seconds)
         self.loaded = False
         self.set_state("launching")
         return {"ok": True, "pid": 0}
@@ -412,8 +412,8 @@ class Fake:
             if cmd == "download":
                 self.games[gid] = g
         if cmd == "status":
-            r = self.running or (None, None, 0)
-            return {"ok": True, "state": self.state, "game": r[0], "cart": r[1], "pid": None,
+            r = self.running or (None, 0)
+            return {"ok": True, "state": self.state, "game": r[0], "pid": None,
                     "slots": self.slots, "profile": self.active}
         if cmd in ("profiles", "add_profile", "edit_profile", "set_profile", "delete_profile"):
             return self.profile_cmd(cmd, msg)
@@ -430,7 +430,7 @@ class Fake:
             return {"ok": True, "games": [self.summary(x) for x in self.games.values()]}
         if cmd == "storage":
             # The real one's fields (library/store.py's cmd_storage).
-            used = sum(x.get("size") or 0 for x in self.games.values() if x.get("has_cart"))
+            used = sum(x.get("size") or 0 for x in self.games.values() if x["state"] == "installed")
             return {"ok": True, "free": 41_200_000_000, "total": 63_000_000_000, "reserve": 256 << 20,
                     "games_bytes": used, "saves_bytes": 3 * 4096, "downloads_bytes": 0,
                     "caches_bytes": 0, "data_bytes": sum(x.get("data_bytes", 0) for x in self.games.values()),

@@ -111,7 +111,7 @@ class TimeZone(Driver, unittest.TestCase):
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
         self.addCleanup(self.bt.close)
         self.bt.paired[PRO] = {"name": "Pro Controller", "connected": True}
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
                                                    launch_seconds=0.2))
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):

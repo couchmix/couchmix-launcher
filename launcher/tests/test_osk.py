@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from keyboard_driver import plan_password, plan_url
+from keyboard_driver import plan_password
 
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher.osk import FIELD, Keyboard  # noqa: E402
@@ -38,7 +38,7 @@ def type_on_grid(kb, text):
 
 
 class Layout(unittest.TestCase):
-    def test_every_url_character_is_on_the_grid(self):
+    def test_repository_names_fit_the_grid(self):
         labels = {k.label for row in osk.LAYOUT for k in row}
         for ch in "abcdefghijklmnopqrstuvwxyz0123456789-_./":
             self.assertIn(ch, labels)
@@ -144,7 +144,7 @@ class Editing(unittest.TestCase):
         self.assertEqual((kb.text, kb.cursor), ("https://abc", 10))
 
     def test_clear_goes_back_to_the_prefill(self):
-        kb = Keyboard("example.com/x.cmx")
+        kb = Keyboard("example/starlight")
         focus_label(kb, "Clear")
         kb.press()
         self.assertEqual((kb.text, kb.cursor), ("", 0))
@@ -170,22 +170,22 @@ class Editing(unittest.TestCase):
 class RealKeyboard(unittest.TestCase):
     def test_typed_text_goes_in_at_the_caret(self):
         kb = Keyboard()
-        self.assertEqual(kb.type_text("example.com/x.cmx"), 17)
-        self.assertEqual(kb.value(), "example.com/x.cmx")
+        self.assertEqual(kb.type_text("example/starlight"), 17)
+        self.assertEqual(kb.value(), "example/starlight")
         self.assertEqual(kb.typed, 17)
 
 
-    def test_whitespace_and_control_characters_are_dropped(self):
+    def test_whitespace_becomes_spaces_and_control_characters_are_dropped(self):
         kb = Keyboard()
-        kb.type_text("exa mple.com/\tx\r\n.cm\x00x\x7f", paste=True)
-        self.assertEqual(kb.value(), "exa mple.com/ x  .cmx")
+        kb.type_text("space\tgame\r\narc\x00ade\x7f", paste=True)
+        self.assertEqual(kb.value(), "space game  arcade")
         self.assertEqual(kb.type_text(" "), 1)
         self.assertEqual(kb.type_text("\x16"), 0)  # Ctrl+V as text
 
     def test_non_ascii_is_kept(self):
         kb = Keyboard()
-        kb.type_text("bücher.example/ü.cmx")
-        self.assertEqual(kb.value(), "bücher.example/ü.cmx")
+        kb.type_text("bücher.example/ü.lua")
+        self.assertEqual(kb.value(), "bücher.example/ü.lua")
 
 
     def test_a_huge_paste_is_cut_before_its_cleaned(self):
@@ -242,7 +242,7 @@ class Focus(unittest.TestCase):
         self.assertEqual(kb.cursor, 10)
 
     def test_a_on_the_field_submits(self):
-        kb = Keyboard("https://a.example/x.cmx")
+        kb = Keyboard("studio/game")
         kb.focus_field()
         self.assertEqual(kb.press(), "submit")
 

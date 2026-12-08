@@ -95,7 +95,7 @@ class Headless(Driver, unittest.TestCase):
 
     def start_fake(self, play_seconds=0.6):
         import fake_library_supervisor as fls
-        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds)
+        args = types.SimpleNamespace(socket=self.sock, seed="demo", play_seconds=play_seconds)
         self.fake = fls.Fake(args)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):

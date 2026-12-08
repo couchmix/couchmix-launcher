@@ -178,9 +178,9 @@ def players_text(rec):
     if not known(rec):
         return NOT_KNOWN
     # The supervisor's reading: absent already became 1, and None means
-    # the manifest says something other than 1 to 4.
+    # the manifest omitted it or supplied an unsupported count.
     p = rec.get("players")
-    if isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 4:
+    if isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 64:
         return NOT_PROVIDED
     return "1 player" if p == 1 else f"Up to {p} players"
 
@@ -286,8 +286,7 @@ def error_of(rec, dl=None):
 
 
 def _codes(e):
-    """An error's reason, then its kind: the store's invalid_cart says
-    which rule refused the cart in reason."""
+    """Return the specific reason followed by its broader error kind."""
     if isinstance(e, dict):
         return [k for k in (e.get("reason"), e.get("kind")) if isinstance(k, str)]
     return [e] if isinstance(e, str) else []
@@ -304,8 +303,6 @@ def _space(e):
 def error_sentence(e):
     """For a failed download: e is the error, or just its kind."""
     codes = _codes(e)
-    if codes and codes[-1] == "invalid_cart" and codes[0] in UNPLAYABLE:
-        return UNPLAYABLE[codes[0]]
     space = _space(e)
     if space:
         return f"Not enough free space: it needs {space[0]}, and {space[1]} is free. Delete a game to make room."
