@@ -1,360 +1,9 @@
 #!/usr/bin/env python3
-"""couchmix-supervisor: the game process and the cart library.
+"""Run native Couchmix games and serve the RoomGlass control socket.
 
-Owns the game process and the cart library. Talks to the launcher (and test
-harness) over a Unix socket using one JSON object per line.
-
-Commands (client -> supervisor):
-  {"cmd": "list"}                      dev carts in --carts -> carts, failures,
-                                       covers ({cart: path}: the cover images
-                                       of those that have one, see dev_covers)
-  {"cmd": "carts_changed"}             someone put a cart in --carts (couchmix-dev
-                                       push): tells every client, so the launcher
-                                       lists them again
-  {"cmd": "prepare_dev_cart", "cart": "x.cmx", "staged"?: ".push-...tmp",
-      "staged_manifest"?: ".push-...tmp",
-      "expected_sha256"?: ..., "expected_size"?: ...}
-                                       validate and durably install a dev cart off
-                                       the control loop without launching it; with
-                                       staged, atomically promotes the staged file
-                                       only after durable publication so a failed
-                                       update leaves any prior version playable.
-  A prepare_dev_cart probe with want_delta can return need_upload and
-  delta_v1. Upload files.json (path -> {sha256, size, mode}) and manifest.json
-  (the exact .cmx.json bytes) to a unique .push-<16 hex>.delta.tmp directory.
-  Pass its basename as delta_plan for the missing SHA-256s, put each blob there
-  under its SHA-256, then pass the basename as staged_delta. Both prepares
-  require the expected combined archive and manifest SHA-256.
-  {"cmd": "launch", "game": id}        start a game from the library (never an
-                                       add-on: bad_addon; refused "downloading"
-                                       while it or one of its add-ons downloads).
-                                       Its installed add-ons are at /addons
-                                       (game_addons)
-  {"cmd": "launch", "cart": "x.cmx"}   start a dev archive from --carts.
-                                       Returns {preparing: true, pid: null,
-                                       prepare_within_s: 120}. State and
-                                       rejected events report its outcome.
-  {"cmd": "pads_ready", "pads": [{"slot": n, "node": path}, ...]}
-                                       couchmix-input has made the launching
-                                       game's pads, in slot order: its jail
-                                       finds them at these paths
-  {"cmd": "pad_lost", "key": ..., "why": "silent|removed", "slot": n}
-                                       a pad in a slot dropped mid-game; the
-                                       game is paused. slot is the game's
-                                       (couchmix-input's): a pad that came
-                                       mid-game took one the slots here
-                                       never had
-  {"cmd": "set_pads", "pads": {"0": key, ...}}  the launcher's player slots;
-                                       handed to the next game, and back to
-                                       a restarted launcher in "status";
-                                       refused while there's a game, and
-                                       clears an order kept for later
-  {"cmd": "set_pads", "pads": {...}, "later": true}
-                                       with a game launching, running or
-                                       paused: the order for after it. When
-                                       it ends and the state goes idle, these
-                                       become the slots, and until then
-                                       "status" says them as later_slots
-                                       (null without one). With no game it's
-                                       a plain set_pads.
-  {"cmd": "home", "t": <monotonic>}    pause the game and raise the launcher
-  {"cmd": "resume", "t": <monotonic>}  raise the game and continue it
-  {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
-                                       after --quit-grace, or later for a load
-                                       under way (see Hangs) -> {within_s: the
-                                       longest that can take, to terminated,
-                                       with the wait for its last save's
-                                       sync (--save-sync-wait)}. A game that
-                                       doesn't handle SIGTERM has its window
-                                       closed instead (see Quit without
-                                       SIGTERM). While it's launching
-                                       and has had no first frame, it's a cancel
-                                       (B on the starting screen): the same, with
-                                       reason "cancelled", -> {cancelled: true}.
-                                       A cancelled launch is neither a failure
-                                       nor a play: its count, last_played and
-                                       play_count stay as they were, and it's
-                                       never raised, even if its first frame
-                                       comes after
-  {"cmd": "hold_raise"}                while a game launches: when it has its
-                                       first frame, leave the launcher on top
-                                       until it says "cleared" (or
-                                       --raise-hold seconds pass); the game's
-                                       window maps below it (the labwc rule)
-  {"cmd": "cleared"}                   the launcher's window is clear: raise
-                                       the game now
-  {"cmd": "refocus"}                   a launcher (re)started under a running
-                                       game took the focus as its window
-                                       mapped: give the game the focus back,
-                                       if it's still in front -> {focused}
-  {"cmd": "status"}                    -> state, cart, game, pid,
-                                       slots, later_slots, profile (the active
-                                       one's id), drawn ([w, h] of the game's
-                                       buffers, or null). "makes_pads": true
-                                       says this client is couchmix-input,
-                                       which makes a game's pads and says
-                                       pads_ready
-  {"cmd": "reset_failures", "cart": "x.cmx"} or {"game": id}
-  {"cmd": "add", "url": ..., "parent"?: id}
-                                       -> {id, duplicate}; starts the game download.
-                                       An add-on attaches to the installed game
-                                       its manifest names (store.py, "Add-ons");
-                                       parent pins it to that game, for a client
-                                       that picks one (the launcher doesn't yet).
-                                       Pinning an add-on already here that isn't
-                                       attached starts its download again
-                                       or follows a catalog.json URL / org/repo
-  {"cmd": "follow_catalog", "url": ...} -> {id, catalog, duplicate}; asynchronous
-  {"cmd": "catalogs"}                  subscription summaries, including counts
-  {"cmd": "catalog", "id": ..., "offset"?: ..., "limit"?: 1-24}
-                                       -> {id, offset, catalog, games}; visible
-                                       entries with manifest, note, id and metadata
-  {"cmd": "refresh_catalog", "id": ...} recheck while retaining cached entries
-  {"cmd": "unfollow_catalog", "id": ...} remove the subscription and its snapshot
-  {"cmd": "library"}                   every game: id, name, state, size,
-                                       has_save, last_played, playtime_s,
-                                       play_count (the active profile's), kind
-                                       ("game", or "addon" for an add-on that
-                                       couldn't attach), the active profile's
-                                       last played first. Attached add-ons
-                                       aren't listed: they're on their game's page
-  {"cmd": "game", "id": ...}           the full record, for the game page; the
-                                       save and history at the top are the
-                                       active profile's, played has everyone's.
-                                       kind, manifest_id, parent, parent_name,
-                                       addon_for, parent_running, and a game's
-                                       addons: [{id, manifest_id, name, version,
-                                       release, state, size, update, download,
-                                       error, partial, cover_file, ...}]
-  {"cmd": "download", "id": ...}       download, retry or resume
-  {"cmd": "check_update", "id": ...}   check an installed game for updates
-  {"cmd": "update", "id": ...}         download and apply an update in place (keeps saves)
-  {"cmd": "cancel_download", "id": ...}   stops it; what it got is kept, to resume
-  {"cmd": "discard_download", "id": ...}  deletes what a stopped download kept
-                                       -> {freed}; refused while it downloads
-  {"cmd": "remove", "id": ...}         removes the record too; keeps the saves
-                                       (save_kept: any profile has one). A
-                                       game's add-ons go with it (addons_removed);
-                                       an add-on, update or discard of one, is
-                                       refused ("running") while its game runs
-  {"cmd": "clear_save", "id": ...}     moves the active profile's save aside,
-                                       never deletes it
-  {"cmd": "clear_data", "id": ...}     clears downloaded data for all profiles
-  {"cmd": "set_internet", "id": ..., "enabled": true|false}
-                                       sets public internet access for the next launch
-  {"cmd": "sync"}                      replies once every library write and
-                                       every event logged before it are on
-                                       disk (tests, tools)
-  {"cmd": "sync_log"}                  replies once every event logged before
-                                       it is in events.jsonl (tests, tools)
-
-Profile commands (see library/store.py). Errors are
-{"ok": false, "error": code, "detail": words}:
-  {"cmd": "profiles"}                  -> profiles [{id, name, avatar}], active,
-                                       max (8)
-  {"cmd": "add_profile", "name": ..., "avatar"?: 0-31}
-                                       -> {id}; doesn't switch. Errors bad_name
-                                       (1-16 printable characters), name_taken
-                                       (case aside), bad_avatar (0-31), too_many
-  {"cmd": "edit_profile", "id": ..., "name"?: ..., "avatar"?: 0-31}
-                                       errors no_such_profile, bad_name,
-                                       name_taken, bad_avatar
-  {"cmd": "set_profile", "id": ...}    -> {active, changed}; launches, saves and
-                                       the library's history are its from now.
-                                       Refused ("game") while there's a game,
-                                       launching, running or paused: a game's
-                                       save is the profile's that launched it
-  {"cmd": "delete_profile", "id": ...} -> {active, saves_removed}: the profile,
-                                       its saves and its history. Refused
-                                       for the last one ("last_profile"), and
-                                       ("game") for the one whose game there
-                                       is. Deleting the active one makes the
-                                       first left active
-
-Library records reach the disk on the store's writer thread, not the loop
-(see store.Writer): replies come from memory and the files follow.
-
-Events (supervisor -> every client):
-  {"event": "state", "state": "idle|launching|running|paused", "cart": ..., "game": ...}
-  {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...,
-   "launch_id": ..., "memory_peak": ...}  scope high-water bytes, or null without a scope
-  {"event": "rejected", "cart": ..., "game": ..., "reason": ..., "detail": ...}
-  {"event": "loaded", "cart": ..., "game": ...}   the runner has loaded the cart
-      (its I line); its window maps with its first frame, which can be
-      moments or seconds later (a big engine loading its data)
-  {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
-  {"event": "download", "id", "state", "got", "total", "rate", "error", "updating", "parent"}
-      parent: an add-on's game, once it has one;
-      state: connecting, downloading, verifying, installed, up_to_date, failed,
-      cancelled or interrupted; error: {kind, retryable, detail}; ~4/s at most
-  {"event": "update_check", "id", "state", "update"}
-      state: checking, available, up_to_date, unknown or failed
-  {"event": "library_changed", "id": ...}
-      id null: every game may be different (another active profile)
-  {"event": "catalogs_changed", "id": ...}   read the subscription or shelf again
-  {"event": "catalog_metadata_changed", "manifest": ...}   preview metadata changed
-  {"event": "profiles", "profiles": [...], "active": ...}
-      after add_profile, edit_profile, set_profile and delete_profile
-  {"event": "carts_changed"}           the dev carts may be different: "list" again
-  {"event": "dev_install", "cart": ..., "launch_id": ..., ...}
-                                       dev-cart validation/unpacking progress
-  {"event": "display_loss_pause", "cart": ..., "game": ..., "disconnected_s": ...}
-                                       running game auto-paused on DRM display loss
-  {"event": "saved", "game": ..., "cart": ...}   a change in the
-      game's save directory has settled
-  {"event": "game_pid", "cart": ..., "pid": ..., "unit": ..., ...}
-                                       the game's pids, once it has started
-  {"event": "kill", "cart": ..., "reason": ..., "detail": ..., "sig": ...}
-                                       a game was sent a signal to end it
-  {"event": "scope_cleanup_failed", "cart": ..., "unit": ..., "detail": ...}
-
-"cart" in game events is the dev cart's file name, or the game's id.
-terminated's reason is "cancelled" for a launch cancelled by quit.
-
-Playtime: a library game's record keeps playtime_s, its
-time in front all told, for each profile: while the state
-is running for it, from its first frame or a resume to a pause or its
-end. Not while it launches, nor paused or suspended; dev carts get
-none. It's added to the record at each of those, and while the game runs
-each time the total passes a whole minute (--playtime-step), so a
-supervisor that dies loses less than a minute: the record's whole minutes
-are right.
-
-Profiles: a game is launched for the active profile and
-stays that profile's (Game.profile) until it ends: its
-save, playtime, last played and play count are that profile's.
-A game's saves are a directory, <saves>/<profile>/<id>/ (a dev cart's
-dev-<name>/), bound into its jail as /save, so they live outside the
-library. Downloaded content is shared across profiles in the game's /data.
-Games run in a private network namespace with filtered public internet by default.
-
-Durable saves: games don't fsync their saves (SDL leaves
-it to the game; Defold's sys.save renames a file it never synced). Each save the save
-watcher sees settle is synced, file by file and then its directories, by
-a thread beside it (sync_loop; save_synced in events.jsonl), so the game
-never waits for the card, and the watcher (the save and cache caps) never
-waits for a sync; what a game saves as it quits is synced before
-terminated goes out, or --save-sync-wait seconds after it exits if the
-card is slower (save_sync_late), and the sync goes on. A game that has
-exited is left alone while it waits (game.exited): no watchdog, no
-quit timer, no kill, so a Close game it obeyed isn't a quit_timeout.
-
-Pads before the game: a game's pads are couchmix-input's
-clones, which it makes when the state goes to launching, and a game that
-looks for pads only as it starts (Neverball opens one right after
-SDL_Init and no later) found none when bwrap started at once: in the sim
-its SDL looked 16 ms after the launch, and the first clone came at 23 ms.
-So while couchmix-input is connected (it says makes_pads in its status)
-and has pads in the slots, a launch says launching first and starts bwrap
-once couchmix-input says pads_ready and the nodes it names are there, or
---pads-wait seconds after the launch, whichever is first: a slow or stuck
-couchmix-input costs that much and no more. The wait is on a thread of
-its own, not under the lock. A quit meanwhile cancels the launch with
-nothing started.
-
-Quit without SIGTERM: a quit and a cancel
-tell a game to save and go with SIGTERM, which SDL turns into SDL_QUIT. A
-game with no handler of its own dies of it on the spot and saves nothing:
-GLFW has none, so Defold's engine and many a port die so. For a game
-whose /proc status says it doesn't catch SIGTERM, the compositor is asked
-to close its window, as a player closing it would (wlrctl toplevel close,
-by the app id the shim gives every window the game makes), then a Q goes
-so a paused one lets go, its sound still silent; it ends as it would on
-any close, in order, and saves. The kill event's sig is then "close". It
-has --quit-grace to go, as a SIGTERMed game has (a load's moving bytes
-put that off alike); still there, it gets SIGKILL, and that's still a
-quit, "did not close within ...": a game may take no notice of a close.
-A game with no window yet (one that hasn't drawn), or under --focus
-none, or whose close wlrctl couldn't send, gets SIGTERM as before.
-
-TasksMax: each game's scope has --tasks-max, and the
-watchdog reads the scope's pids.events. Once the kernel has refused the
-game a thread, it ends the game (SIGTERM, then SIGKILL after --quit-grace)
-with reason tasks_max: the runner hangs when it's refused most of its
-threads, and plays on without others. A runner that died of a refusal
-before the watchdog looked is still counted, in the scope's parent cgroup
-(where the count takes in its scopes', on kernels with pids.events.local),
-and its crash, hang or exit becomes tasks_max with what happened in the
-detail. terminated carries tasks_peak (the scope's pids.peak) and
-tasks_refused; a game's record keeps tasks_peak_max.
-
-Hangs and pause fallback: once a game has drawn its first frame, the
-supervisor never kills it merely for going quiet or loading for a long time;
-the player owns recovery via Home -> Close game. On Home,
-the shim is asked to pause cooperatively (fading audio and
-replying S); if S has not arrived within --coop-pause-fallback seconds (a
-shader compile, blocking load, or main-thread hang), the watchdog escalates
-the pause to SIGSTOP, mutes pad rumble, and logs pause_fallback so Home stays
-trustworthy while responsive games keep smooth audio fade. During launch (and
-during a quit, cancel, or tasks_max), a game that loads without
-presenting may send
-"A <load> <us> <done> <total>" about four times a second instead of
-frames, and a line counts only when its bytes have moved on from the last
-(more of the same load, or a new load with some in). The
-progress goes to events.jsonl as "loading" (load, done, total, runner_us),
-at most once a second, and the end of a load whose start was logged. A
-quit (or cancel, tasks_max) waits for a load as the runner does:
---quit-grace runs from the SIGTERM or the load's last progress, whichever
-is later. The shim's "D <w> <h> <us>", the size the game's buffers are
-(1920x1080 on a 4K TV: couchmix-system's scale, the shim's
-COUCHMIX_HIDE_SCALE), isn't life: it goes into status, and to
-events.jsonl as "drawn" (width, height, runner_us) when it changes, once
-a second at most; a change inside the second is written at the
-heartbeat's first line after it, or its end.
-
-Moving loads extend launches and quits only so far: --load-deadline (30 s) is
-the longest a launch or quit waits without a frame while loads move, counted
-from its last frame (or other line from between frames, or its start). Past it
-a launch is a launch_timeout and a quit is a quit_timeout. 30 s is about
-1.9 GiB at the Pi's cold rate, twice a game's memory. Time stopped under a
-SIGSTOP fallback doesn't count. A launch whose loads move (including startup
-asset loads before the first frame) may go past --launch-deadline up to
---load-deadline from its start. The run's log is cut (--run-log-max) during loads as during frames.
-
-Display loss: when --drm has non-Writeback card*-*/status files and none read
-"connected" (a TV turned off, an HDMI input switch, or an AVR ALLM resync),
-launch timeouts are held off, with a full deadline's grace once a connector
-comes back; a running game with no display for --display-loss-pause seconds is
-paused (display_loss_pause in events.jsonl), escalating via
---coop-pause-fallback if blocked waiting on a Wayland output.
-
-Repeated failures: --max-failures abnormal exits in a row (a crash, OOM
-kill, tasks_max, save_too_large, cache_too_large or launch timeout;
-not the runner's refusals, which make a game unplayable, nor jail_failed,
-bwrap unable to build the jail, which is the console's trouble and not the
-game's) and the game or dev cart is
-refused until reset_failures, the launcher's Play anyway. A launch that
-works clears the count: one that has run --launched-after seconds past its
-first frame, or that quit or exited cleanly after one; a cancel leaves it
-as it was, and isn't pending any more. The count is on
-disk, through the store's writer: a game's in its record,
-a dev cart's in <results>/dev-failures.json. So is a launch under way,
-until it works or ends, and a supervisor that finds one at start counts it
-as a failure: the last supervisor, or the whole console, went down while
-that game started. A dev cart's count is its build's: a new file under its
-name (another size or mtime) starts from 0, and the count of one that's
-gone is dropped.
-
-Every command and event is also appended to <results>/events.jsonl with a
-CLOCK_MONOTONIC timestamp, which is the same clock the runner's heartbeat
-uses, so latencies can be computed across processes. The appends are a
-thread's of their own (see JsonLog): a line is in the file a moment after
-the reply or event it goes with, and a reader that needs it there asks
-sync_log first.
-
-Logs stay bounded on the console's card:
-  - events.jsonl becomes events.jsonl.1 past --log-max, and a new one
-    starts (every service's log does the same);
-  - each launch writes <results>/runs/<n>-<id or cart>.log (the runner's
-    output) and .frames (a line per frame). n carries on from the highest
-    in runs/, so a restart or reboot doesn't overwrite the last session's
-    logs. A .frames past --frames-max becomes .frames.1; a .log past
-    --run-log-max is cut back to its first 64 KiB, which hold the load;
-  - only the newest --runs-keep runs are kept, and no more than
-    --runs-max-bytes of them; never the running game's.
-With the defaults that's at most about 80 MB for the five services' logs,
-100 MB of old runs and 48 MB for the running game's: inside the 256 MiB
-a download must leave free (--download-reserve).
+One JSON command per line. Library and GitHub commands are implemented in
+library_service. A launch identifies its installation by dev:slug or
+github:owner/repo. The process, pad, save and watchdog lifecycle lives here.
 """
 
 import argparse
@@ -373,29 +22,17 @@ import sys
 import threading
 import time
 import traceback
-import zipfile
-import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import dev_archive, dev_delta, dev_install, store, validate  # noqa: E402
+from library.registry import parts
+from supervisor.library_service import LibraryService, LIBRARY_COMMANDS  # noqa: E402
 from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import SaveWatch, cache_over, chmod_dirs_nofollow, data_over, data_usage  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
-CATALOG_COMMANDS = ("follow_catalog", "catalogs", "catalog", "refresh_catalog", "unfollow_catalog")
-LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "update",
-                    "cancel_download", "discard_download", "remove", "clear_save", "clear_data",
-                    "set_internet", "storage", "profiles", "add_profile", "edit_profile", "set_profile", "delete_profile",
-                    "link_drop_start", "link_drop_stop", "link_drop_status") + CATALOG_COMMANDS
-
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
-DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
 SCOPE_QUERY_SECONDS = 1.0
 AUDIO_FADE_GRACE = 0.15  # time after shim S heartbeat so audio_pause(1, 0) finishes fading before freeze
-
-
-class PreparationStopped(Exception):
-    """A cancelled dev preparation; only its private staging tree remains."""
 
 
 # Client output backlogs: past LAGGING, download progress is skipped for
@@ -412,88 +49,11 @@ HEARTBEAT_LINE_MAX = 4096  # longer is junk: skipped as it's read (heartbeat_lin
 
 # ─── Small helpers ────────────────────────────────────────────────────────
 
-# A dev cart's refusals that say what kind of program it is, kept as the
-# validator gives them; any other is "malformed".
-DEV_REASONS = ("format_unsupported", "runtime_unsupported",
-               "save_too_large", "bad_addon", "hardware_memory", "hardware_graphics")
-
 # Lines in a run's log that say why a game never started: the dynamic
 # loader's, and bwrap's own (the jail couldn't be built).
 MISSING_LIBRARY = re.compile(r"error while loading shared libraries: ([^:\n]+)")
 JAIL_FAILED = re.compile(r"^bwrap: (.*)$", re.M)
 DRM_CONNECTOR = re.compile(r"^card\d+-(.+)$")
-
-def tree_manifest(tree):
-    """A cart tree's manifest.json as a dict, read without following a symlink
-    to the tree or the file, or cartmanifest.Refused.
-
-    Installed games keep their manifest beside the root directory.
-    """
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    dir_flags = flags | getattr(os, "O_DIRECTORY", 0)
-    parent, name = os.path.split(os.path.abspath(tree))
-    pfd = os.open(parent, dir_flags)
-    try:
-        tfd = os.open(name, dir_flags, dir_fd=pfd)
-        os.close(tfd)
-        mfd = os.open("manifest.json", flags, dir_fd=pfd)
-    finally:
-        os.close(pfd)
-    try:
-        st = os.fstat(mfd)
-        if not stat.S_ISREG(st.st_mode):
-            raise cartmanifest.Refused("bad_tree", "manifest.json isn't a regular file")
-        raw = os.pread(mfd, cartmanifest.MANIFEST_MAX + 1, 0)
-    finally:
-        os.close(mfd)
-    return cartmanifest.loads(raw)
-
-
-# Anything wrong with a dev cart's cover is no cover.
-COVER_TROUBLE = (OSError, KeyError, ValueError, EOFError, RuntimeError, NotImplementedError,
-                 zipfile.BadZipFile, zlib.error, cartmanifest.Refused)
-
-
-def _local_cover_under(base_dir, cover_rel):
-    """Verify cover_rel is a regular PNG/JPEG file inside base_dir (no symlinks)."""
-    if not cartmanifest.path_inside(cover_rel):
-        return None
-    path = os.path.abspath(os.path.join(base_dir, *cover_rel.split("/")))
-    if not os.path.realpath(path).startswith(os.path.realpath(base_dir) + os.sep):
-        return None
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0))
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > validate.COVER_MAX:
-            return None
-        head = os.pread(fd, 8, 0)
-    finally:
-        os.close(fd)
-    return path if head.startswith(validate.IMAGE_MAGIC) else None
-
-
-def cmx_cover(path):
-    """A dev .cmx's cover: read from its sibling .cmx.json manifest.
-    Checks the per-cart cover in .covers/<cart>.{png,jpg} first (so two dev
-    carts that both name cover.png don't overwrite each other), then falls back
-    to the relative cover path beside the .cmx."""
-    abs_path = os.path.abspath(path)
-    base_dir = os.path.dirname(abs_path)
-    mpath = cartmanifest.sidecar_path(abs_path)
-    obj = cartmanifest.read_file(mpath, label=os.path.basename(mpath))
-    cover_rel = obj.get("cover")
-    if not isinstance(cover_rel, str) or not cover_rel.strip():
-        return None
-    name = os.path.basename(abs_path)
-    for ext in (".png", ".jpg"):
-        try:
-            per_cart = _local_cover_under(base_dir, f".covers/{name}{ext}")
-        except OSError:
-            per_cart = None
-        if per_cart is not None:
-            return per_cart
-    return _local_cover_under(base_dir, cover_rel)
-
 
 def has_connected_display(drm_root="/sys/class/drm"):
     """Whether at least one real DRM connector in drm_root is connected, or True
@@ -864,17 +424,13 @@ class Game:
         self.data_thread = None
         self.internet = True
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
-        self.addons = []  # what's at its /addons (Supervisor.game_addons)
+        self.publication = self.directory_fd = None
         self.stem = stem  # its run's files in runs/, <stem>.log and .frames
         self.started_wall = time.time()
         self.launch_id = f"{stem or 'launch'}-{time.monotonic_ns()}"
         self.mem_peak = None        # the scope's memory.peak, when there's a scope
         self.gpu_check_at = 0.0     # when the watchdog next reads its GPU driver memory
         self.proc = None
-        self.preparing = False
-        self.prepare_cancel = threading.Event()
-        self.prepare_thread = None
-        self.prepare_deadline = None
         self.pid = None             # bwrap's
         self.hb = None
         self.hb_thread = None       # read_heartbeat's
@@ -994,6 +550,7 @@ class Client:
 class Supervisor:
     def __init__(self, args):
         self.args = args
+        args.results = args.results or os.path.join(args.home, "results")
         self.events = EventLog(os.path.join(args.results, "events.jsonl"), parse_bytes(args.log_max))
         self.run_dir = os.path.join(args.results, "runs")
         self.frames_max = parse_bytes(args.frames_max)
@@ -1021,9 +578,6 @@ class Supervisor:
         # Cart or game id -> consecutive abnormal exits, never 0. On disk
         # (save_failures), and read back at start (load_failures).
         self.failures = {}
-        self.dev_failures_path = os.path.join(args.results, "dev-failures.json")
-        self.dev_failures_data = None  # what was last read or queued for it
-        self.dev_builds = {}  # dev cart -> [size, mtime_ns] of the file last launched (dev_build)
         self.launch_seq = self.last_run()
         self.proc_root = "/proc"
         self.mem_max = resolve_memory_max(args.memory_max)
@@ -1050,17 +604,7 @@ class Supervisor:
         self.vram_budget = resolve_vram_budget(getattr(args, "vram_budget", "auto"), self.mem_max)
         if self.thread_sampler.identity.get("gpu_render_error"):
             self.events.write("gpu_render_error", detail=self.thread_sampler.identity["gpu_render_error"])
-        max_entry = parse_bytes(args.max_entry_bytes) if args.max_entry_bytes else validate.CAPS["entry_bytes"]
-        # One set of caps for every check of a cart: the download's, a cart
-        # adopted after a crash, a dev cart.
-        self.caps = {**validate.CAPS, "entry_bytes": max_entry}
-        args.download_reserve = (parse_bytes(args.download_reserve)
-                                 if isinstance(args.download_reserve, str) else args.download_reserve)
-        self.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
-        self.library = store.Library(self)
-        self.dev_prepares = {}  # dev cart name -> active background prepare_dev_cart state
-        dev_install.set_retirement(self.dev_trees, self.retire_dev_install,
-                                   lambda **fields: self.events.write("dev_install_retirement", **fields))
+        self.library = LibraryService(self, args.home)
         # Wakes the serve loop when a client has output waiting.
         self.stopping = False
         self.wake_r, self.wake_w = os.pipe()
@@ -1094,7 +638,6 @@ class Supervisor:
                     if self.stopping:
                         return
                     self.hardware_profile = profile
-                    self.library.recheck_hardware()
                     self.events.write("hardware_probe_recovered")
                     self.broadcast({"event": "hardware_changed"})
                 return
@@ -1156,10 +699,6 @@ class Supervisor:
         if c in self.clients:
             self.clients.remove(c)
         c.out.clear()
-        for cart, prep in list(self.dev_prepares.items()):
-            if prep["conn"] is c:
-                prep["cancel"].set()
-                del self.dev_prepares[cart]
         try:
             c.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -1175,8 +714,6 @@ class Supervisor:
         if state != "launching":
             self.raise_hold = False
         self.state = state
-        # A download's verifying goes slow while a game loads or plays.
-        self.library.set_front(state in ("launching", "running"))
         cart = self.game.cart if self.game else None
         gid = self.game.game_id if self.game else None
         self.events.write("state", state=state, cart=cart, game=gid)
@@ -1255,71 +792,6 @@ class Supervisor:
         return ok
 
     # ── launch ──
-    @staticmethod
-    def _valid_dev_cart_name(cart):
-        return (
-            isinstance(cart, str)
-            and cart not in ("", ".", "..")
-            and "/" not in cart
-            and "\\" not in cart
-            and "\0" not in cart
-            and os.path.basename(cart) == cart
-        )
-
-    def dev_cart_path(self, cart):
-        """Validated path under --carts for a dev cart, or None if invalid or a symlink."""
-        if not self._valid_dev_cart_name(cart) or not cart.endswith(".cmx"):
-            return None
-        path = os.path.join(self.args.carts, cart)
-        if os.path.islink(path) or not os.path.isfile(path):
-            return None
-        return path
-
-    @staticmethod
-    def _read_manifest_nofollow(tree):
-        # An installed tree may be older than "id": it plays without one.
-        return cartmanifest.Manifest(tree_manifest(tree), require_id=False)
-
-    def dev_covers(self, carts):
-        """{cart: its cover image's absolute path} for the listed dev carts
-        that have a local cover image beside their manifest."""
-        covers = {}
-        for c in carts:
-            path = os.path.abspath(os.path.join(self.args.carts, c))
-            try:
-                cover = cmx_cover(path)
-            except COVER_TROUBLE:
-                cover = None
-            if cover:
-                covers[c] = cover
-        return covers
-
-    @staticmethod
-    def dev_cart_key(path, manifest_path=None):
-        return dev_install.source_key(path, manifest_path=manifest_path)
-
-    def retire_dev_install(self, target, operation):
-        with self.lock:
-            game = self.game
-            if (self.library.closing or (game and (game.preparing
-                    or (game.tree and os.path.abspath(game.tree) == os.path.join(target, "root"))))):
-                return False
-            return operation()
-
-    def _can_replace_dev_install(self, target):
-        """Must be called with self.lock held (inside publish)."""
-        game = self.game
-        return not (game and game.tree
-                    and os.path.abspath(game.tree) == os.path.join(os.path.abspath(target), "root"))
-
-    def _rollback_dev_promote(self, operation):
-        with self.lock:
-            operation()
-
-    def remove_dev_preparations(self, paths, recovery_paths):
-        dev_install.remove_preparations(paths)
-        dev_install.retire_pending(self.dev_trees, recover=True, recovery_paths=recovery_paths)
-
     def new_game(self, key, gid, profile, label, save_dir, cache_dir, man=None, tree=None):
         self.display_lost_since = None
         self.display_resumed_at = None
@@ -1330,418 +802,6 @@ class Supervisor:
                     os.path.join(self.run_dir, stem + ".frames"), game_id=gid, save_path=save_dir,
                     cache_path=cache_dir, frames_max=self.frames_max,
                     profile=profile, man=man, tree=tree, stem=stem)
-
-    @staticmethod
-    def _dev_refusal_reason(reason):
-        # A size refusal is cart_too_large; DEV_REASONS says the rest.
-        return {"too_large": "cart_too_large", "file_too_large": "cart_too_large"}.get(
-            reason, reason if reason in DEV_REASONS else "malformed")
-
-    @staticmethod
-    def _valid_sha256(value):
-        return (isinstance(value, str) and len(value) == 64
-                and all(c in "0123456789abcdef" for c in value))
-
-    def prepare_dev_cart(self, cart, conn, staged=None, staged_manifest=None,
-                         expected_sha256=None, expected_size=None, want_delta=False,
-                         delta_plan=None, staged_delta=None):
-        """Prepare (and optionally promote from a staged upload) a dev cart
-        without launching it or interrupting a running game."""
-        if not self._valid_dev_cart_name(cart) or not cart.endswith(".cmx"):
-            return {"ok": False, "error": "bad_cart", "detail": f"invalid dev cart: {cart!r}"}
-        target_path = os.path.join(self.args.carts, cart)
-        if os.path.islink(target_path):
-            return {"ok": False, "error": "bad_cart", "detail": f"{cart}: symlinked dev carts are refused"}
-        if os.path.isdir(target_path):
-            return {"ok": False, "error": "bad_cart", "detail": "dev carts must be archives"}
-        delta_stage = delta_plan if delta_plan is not None else staged_delta
-        if delta_stage is not None:
-            if (not isinstance(delta_stage, str) or not dev_delta.STAGE.fullmatch(delta_stage)
-                    or not self._valid_sha256(expected_sha256)
-                    or delta_plan is not None and staged_delta is not None
-                    or staged is not None or staged_manifest is not None):
-                return {"ok": False, "error": "bad_staged", "detail": "invalid delta preparation"}
-        if (staged is None) != (staged_manifest is None):
-            return {"ok": False, "error": "bad_staged", "detail": "stage both the archive and its manifest"}
-        staged_path = None
-        staged_manifest_path = None
-        if staged is not None:
-            if (not self._valid_dev_cart_name(staged)
-                    or not staged.startswith(dev_install.STAGED_PREFIX)
-                    or not staged.endswith(dev_install.STAGED_SUFFIX)):
-                return {"ok": False, "error": "bad_staged", "detail": f"invalid staged cart: {staged!r}"}
-            staged_path = os.path.join(self.args.carts, staged)
-            try:
-                st = os.lstat(staged_path)
-            except FileNotFoundError:
-                return {"ok": False, "error": "no_such_staged", "detail": f"no such staged cart: {staged}"}
-            except OSError as e:
-                return {"ok": False, "error": "disk_error", "detail": str(e)}
-            if not stat.S_ISREG(st.st_mode):
-                return {"ok": False, "error": "bad_staged",
-                        "detail": f"staged cart must be a regular file: {staged!r}"}
-            if (not self._valid_dev_cart_name(staged_manifest)
-                    or not staged_manifest.startswith(dev_install.STAGED_PREFIX)
-                    or not staged_manifest.endswith(dev_install.STAGED_SUFFIX)):
-                return {"ok": False, "error": "bad_staged",
-                        "detail": f"invalid staged manifest: {staged_manifest!r}"}
-            staged_manifest_path = os.path.join(self.args.carts, staged_manifest)
-            try:
-                mst = os.lstat(staged_manifest_path)
-            except FileNotFoundError:
-                return {"ok": False, "error": "no_such_staged",
-                        "detail": f"no such staged manifest: {staged_manifest}"}
-            except OSError as e:
-                return {"ok": False, "error": "disk_error", "detail": str(e)}
-            if not stat.S_ISREG(mst.st_mode):
-                return {"ok": False, "error": "bad_staged",
-                        "detail": "staged manifest must be a regular file"}
-        if expected_sha256 is not None and not self._valid_sha256(expected_sha256):
-            return {"ok": False, "error": "bad_sha256", "detail": "expected_sha256 must be 64 lowercase hex chars"}
-        if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
-            return {"ok": False, "error": "bad_size", "detail": "expected_size must be a non-negative integer"}
-        with self.lock:
-            if self.library.closing:
-                return {"ok": False, "error": "closing", "detail": "the supervisor is shutting down"}
-            if cart in self.dev_prepares:
-                return {"ok": False, "error": "busy", "detail": f"{cart} is already being prepared"}
-            prep = {"cart": cart, "conn": conn, "cancel": threading.Event(),
-                    "want_delta": want_delta is True, "delta": delta_stage, "plan_only": delta_plan is not None}
-            self.dev_prepares[cart] = prep
-            threading.Thread(
-                target=self._run_prepare_dev_cart,
-                args=(prep, target_path, staged_path, staged_manifest_path, expected_sha256, expected_size),
-                daemon=True,
-            ).start()
-            return None
-
-    def _run_prepare_dev_cart(self, prep, target_path, staged_path, staged_manifest_path,
-                              expected_sha256, expected_size):
-        cart, conn, cancel = prep["cart"], prep["conn"], prep["cancel"]
-        started = time.monotonic()
-        deadline = started + DEV_PREPARE_SECONDS
-        borrower = dev_install.Borrower(self.dev_trees)
-        promoted = False
-        final_key = None
-        last_report = {}
-        stack = contextlib.ExitStack()
-        delta_candidate = None
-        result = None
-
-        def progress(*_):
-            if cancel.is_set() or self.library.closing:
-                raise PreparationStopped()
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"preparing the dev cart exceeded {DEV_PREPARE_SECONDS:g}s")
-
-        def report(**fields):
-            last_report.update(fields)
-            self.events.write("dev_install", cart=cart, launch_id=None, **fields)
-            self.broadcast({
-                "event": "dev_install",
-                "t": time.monotonic(),
-                "cart": cart,
-                "launch_id": None,
-                **fields,
-            })
-
-        try:
-            progress()
-            target_manifest = cartmanifest.sidecar_path(target_path)
-            if prep.get("delta"):
-                stage = os.path.join(self.args.carts, prep["delta"])
-                if not prep["plan_only"]:
-                    stack.callback(dev_install.remove_preparations, [stage])
-                delta = dev_delta.prepare(
-                    stack, self.dev_trees, target_path, stage, expected_sha256, self.caps,
-                    self.args.download_reserve, borrower, progress, prep["plan_only"])
-                if prep["plan_only"]:
-                    result = {"ok": True, "missing": delta}
-                    return
-                staged_path, staged_manifest_path, delta_candidate = delta
-            if staged_path is None:
-                if not os.path.exists(target_path) or not os.path.exists(target_manifest):
-                    if expected_sha256 is not None:
-                        result = {"ok": True, "ready": False, "need_upload": True}
-                    elif not os.path.exists(target_path):
-                        result = {"ok": False, "error": "no_such_cart", "detail": f"no such cart: {cart}"}
-                    else:
-                        result = {"ok": False, "reason": "manifest_damaged",
-                                  "detail": f"{cart}: missing sibling {os.path.basename(target_manifest)}"}
-                    return
-                if os.path.islink(target_path) or os.path.islink(target_manifest):
-                    result = {"ok": False, "error": "bad_cart",
-                              "detail": f"{cart}: symlinked dev carts are refused"}
-                    return
-                source_key = self.dev_cart_key(target_path)
-                if expected_sha256 is not None:
-                    if expected_size is not None and source_key[2] != expected_size:
-                        result = {"ok": True, "ready": False, "need_upload": True}
-                        return
-                    rec = dev_install.locator_record(self.dev_trees, target_path)
-                    if rec is not None and rec["source"] == list(source_key):
-                        if rec["sha256"] != expected_sha256:
-                            result = {"ok": True, "ready": False, "need_upload": True}
-                            return
-                    else:
-                        actual = dev_install.cart_digest(target_path, progress=progress)
-                        progress()
-                        if actual != expected_sha256:
-                            result = {"ok": True, "ready": False, "need_upload": True}
-                            return
-                final_key = source_key
-
-                def publish(operation):
-                    with self.lock:
-                        if cancel.is_set() or self.library.closing:
-                            raise PreparationStopped()
-                        progress()
-                        if self.dev_cart_key(target_path) != source_key:
-                            raise OSError("the cart changed while it was being prepared; push it again")
-                        operation()
-
-                res, tree = dev_install.prepare(
-                    self.dev_trees, target_path, source_key, self.caps,
-                    self.args.download_reserve, progress, publish, report,
-                    borrower=borrower, can_replace=self._can_replace_dev_install,
-                    expected_sha256=expected_sha256)
-            else:
-                staged_key = self.dev_cart_key(staged_path, manifest_path=staged_manifest_path)
-
-                def publish(operation):
-                    with self.lock:
-                        if cancel.is_set() or self.library.closing:
-                            raise PreparationStopped()
-                        progress()
-                        if promoted:
-                            if self.dev_cart_key(target_path) != final_key:
-                                raise OSError("the cart changed while it was being prepared; push it again")
-                        elif self.dev_cart_key(staged_path, manifest_path=staged_manifest_path) != staged_key:
-                            raise OSError("the staged cart changed while it was being prepared; push it again")
-                        operation()
-
-                def promote():
-                    nonlocal promoted, final_key
-                    if (os.path.islink(target_path) or os.path.isdir(target_path)
-                            or os.path.islink(target_manifest) or os.path.isdir(target_manifest)):
-                        raise OSError(f"{cart}: target path is not a regular file")
-                    dev_archive.propagate_plan(
-                        (staged_path, target_path),
-                        lambda: os.replace(staged_path, target_path),
-                    )
-                    os.replace(staged_manifest_path, target_manifest)
-                    promoted = True
-                    final_key = self.dev_cart_key(target_path)
-                    return final_key
-
-                res, tree = dev_install.prepare(
-                    self.dev_trees, staged_path, staged_key, self.caps,
-                    self.args.download_reserve, progress, publish, report,
-                    borrower=borrower, target_path=target_path, promote=promote,
-                    rollback=self._rollback_dev_promote,
-                    can_replace=self._can_replace_dev_install,
-                    expected_sha256=expected_sha256,
-                    manifest_path=staged_manifest_path, delta_candidate=delta_candidate)
-
-            if not promoted:
-                progress()
-            if not res["ok"]:
-                reason = self._dev_refusal_reason(res["reason"])
-                result = {"ok": False, "reason": reason, "detail": res["detail"]}
-                return
-            if not promoted and tree and not dev_install.cache_valid(dev_install.cache_files(tree)):
-                raise OSError("installed content changed during preparation; reinstall the developer cart")
-            digest = last_report.get("sha256") or os.path.basename(os.path.dirname(tree))
-            reused = bool(last_report.get("reused"))
-            with self.lock:
-                if cancel.is_set() or self.library.closing:
-                    return
-                if self.dev_cart_key(target_path) != final_key:
-                    raise OSError("the cart changed while it was being prepared; push it again")
-                self.dev_build(cart)
-                if promoted:
-                    self.broadcast({"event": "carts_changed"})
-            result = {
-                "ok": True,
-                "ready": True,
-                "reused": reused,
-                "sha256": digest,
-                "took_s": round(time.monotonic() - started, 4),
-            }
-        except PreparationStopped:
-            pass
-        except validate.Refused as e:
-            self.events.write("dev_prepare_failed", cart=cart, error=repr(e))
-            result = {"ok": False, "reason": self._dev_refusal_reason(e.reason), "detail": e.detail}
-        except Exception as e:
-            self.events.write("dev_prepare_failed", cart=cart, error=repr(e))
-            reason = "prepare_timeout" if isinstance(e, TimeoutError) else "zip_damaged"
-            result = {"ok": False, "reason": reason, "detail": f"preparing it failed: {e}"}
-        finally:
-            try:
-                if not promoted:
-                    for sp in (staged_path, staged_manifest_path):
-                        if sp is not None:
-                            try:
-                                os.unlink(sp)
-                            except OSError:
-                                pass
-                try:
-                    stack.close()
-                finally:
-                    borrower.close()
-            finally:
-                with self.lock:
-                    if self.dev_prepares.get(cart) is prep:
-                        del self.dev_prepares[cart]
-                    if result is not None and conn is not None and not cancel.is_set():
-                        if result.get("need_upload") and prep.get("want_delta"):
-                            result["delta_v1"] = True
-                        self.reply(conn, {**result, "reply_to": "prepare_dev_cart"})
-
-    def prepare_dev_launch(self, game, path, source_key):
-        """Validate and unpack off the loop and lock; publish only this request.
-
-        A cancel detaches the reservation promptly, even if the card is stuck
-        in fsync. Late workers can only remove their own staging directory.
-        """
-        deadline = game.prepare_deadline
-        borrower = dev_install.Borrower(self.dev_trees)
-
-        def progress(*_):
-            if game.prepare_cancel.is_set():
-                raise PreparationStopped()
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"preparing the dev cart exceeded {DEV_PREPARE_SECONDS:g}s")
-
-        try:
-            progress()
-            if self.dev_cart_key(path) != source_key:
-                raise OSError("the cart changed while it was being prepared; launch it again")
-            def publish(operation):
-                with self.lock:
-                    if (self.game is not game or game.kill_reason or game.prepare_cancel.is_set()
-                            or self.library.closing):
-                        raise PreparationStopped()
-                    progress()
-                    if self.dev_cart_key(path) != source_key:
-                        raise OSError("the cart changed while it was being prepared; launch it again")
-                    operation()
-
-            def report(**fields):
-                self.events.write(
-                    "dev_install", cart=game.cart, launch_id=game.launch_id, **fields
-                )
-                self.broadcast(
-                    {
-                        "event": "dev_install",
-                        "t": time.monotonic(),
-                        "cart": game.cart,
-                        "launch_id": game.launch_id,
-                        **fields,
-                    }
-                )
-
-            res, tree = dev_install.prepare(
-                self.dev_trees, path, source_key, self.caps,
-                self.args.download_reserve, progress, publish, report,
-                borrower=borrower, can_replace=self._can_replace_dev_install)
-            progress()
-            files = dev_install.cache_files(tree) if tree else {}
-            if files and not dev_install.cache_valid(files):
-                raise OSError("installed content changed during preparation; reinstall the developer cart")
-            with self.lock:
-                if (self.game is not game or game.kill_reason or game.prepare_cancel.is_set()
-                        or self.library.closing):
-                    return
-                if self.dev_cart_key(path) != source_key:
-                    raise OSError("the cart changed while it was being prepared; launch it again")
-                r = self.launch(cart=game.cart, profile=game.profile, preparing=game, prepared=(res, tree))
-                if r is not None and not r.get("ok"):
-                    if not r.get("reason"):
-                        self.reject(game.cart, None, r.get("error", "internal_error"),
-                                    r.get("detail") or r.get("error", "launch failed"))
-                    if self.game is game:
-                        self.game = None
-                    if self.state != "idle":
-                        self.back_to_idle()
-        except PreparationStopped:
-            pass
-        except Exception as e:
-            with self.lock:
-                if self.game is game and not game.kill_reason:
-                    self.events.write("dev_prepare_failed", cart=game.cart, error=repr(e))
-                    reason = "launch_timeout" if isinstance(e, TimeoutError) else "zip_damaged"
-                    self.reject(game.cart, None, reason, f"preparing it failed: {e}")
-                    self.game = None
-                    self.back_to_idle()
-        finally:
-            borrower.close()
-
-    def check_library_game(self, gid):
-        """Returns (rec, info, None) or (rec, info, (reason, detail)), or
-        (None, None, error) when there's nothing to launch."""
-        rec = self.library.games.get(gid)
-        if not rec:
-            return None, None, "no such game"
-        if store.record_kind(rec) == "addon":
-            parent = self.library.games.get(rec.get("parent") or "") or {}
-            return rec, None, ("bad_addon", f"this is an add-on for {parent.get('name') or 'a game'}, "
-                                            "not a game: it's played from inside its game")
-        if rec["state"] == "unplayable":
-            u = rec.get("unplayable") or {}
-            reason = u.get("reason")
-            return rec, None, (reason if reason in validate.HARDWARE_REASONS else "unplayable",
-                               u.get("detail") or reason or "this game can't run here")
-        if rec["state"] != "installed":
-            return None, None, f"not installed (state {rec['state']})"
-        problem = self.library.check_installed(gid)
-        if problem:
-            return rec, None, problem
-        return rec, {"bytes": rec.get("size")}, None
-
-    def game_addons(self, gid, man):
-        """What the game gid gets at /addons: each installed add-on attached
-        to it whose tree is there and whose manifest is still an add-on for
-        this game's id, as the jail takes them, by id, at most
-        jail.ADDONS_MAX. One that isn't is skipped and said
-        (addon_skipped), never in the game's way. Under the lock: a
-        manifest read each, nothing more."""
-        lib = self.library
-        rec = lib.games.get(gid) or {}
-        want = man.id or rec.get("manifest_id")
-        out, seen = [], set()
-        for a in lib.addons_of(gid):
-            if a["state"] != "installed" or store.record_kind(a) != "addon":
-                continue  # downloading, failed: not one to give it
-            tree = lib.cart(a["id"])
-            try:
-                obj = tree_manifest(tree)
-                am = cartmanifest.Manifest(obj)
-                if not am.is_addon or am.addon_for != want:
-                    raise cartmanifest.Refused("bad_addon", f"its manifest isn't an add-on for {want} any more")
-                if a.get("manifest_id") and am.id != a["manifest_id"]:
-                    raise cartmanifest.Refused("bad_addon", f"its manifest id changed from {a['manifest_id']} to {am.id}")
-                inst = lib.installed_info(a["id"])
-                if inst is None or (a.get("sha256") and inst["sha256"] != a["sha256"]):
-                    raise cartmanifest.Refused("cart_changed", "its installed files don't match the library record")
-                if am.id in seen:
-                    raise cartmanifest.Refused("addon_id_taken", f"another add-on here has the id {am.id}")
-            except cartmanifest.Refused as e:
-                self.events.write("addon_skipped", game=gid, addon=a["id"], reason=e.reason, detail=e.detail)
-                continue
-            except OSError as e:
-                self.events.write("addon_skipped", game=gid, addon=a["id"], reason="not_installed",
-                                  detail=f"its files are gone: {e.strerror}")
-                continue
-            seen.add(am.id)
-            out.append({"id": am.id, "root": os.path.abspath(tree), "gid": a["id"]})
-        out.sort(key=lambda x: x["id"])
-        if len(out) > cartjail.ADDONS_MAX:
-            self.events.write("addons_dropped", game=gid, kept=cartjail.ADDONS_MAX,
-                              dropped=[x["id"] for x in out[cartjail.ADDONS_MAX:]])
-            out = out[:cartjail.ADDONS_MAX]
-        return out
 
     def precheck_limits(self, key):
         """The checks that depend on this supervisor's history."""
@@ -1758,93 +818,55 @@ class Supervisor:
         self.broadcast(ev)
         return {"ok": False, "reason": reason, "detail": detail}
 
-    def launch(self, cart=None, game=None, profile=None, conn=None,
-               preparing=None, prepared=None):
-        """profile: the active one's, but for a dev cart's launch after its
-        preparation, which is the game's. A launch that waits for its pads (pads_wait) says
-        launching and returns None: conn, the client that asked, is answered
-        once bwrap has started (start_when_ready)."""
+    def launch(self, game, conn=None):
+        """Hold the installation stable through startup and its files until exit."""
         with self.lock:
-            if self.game and self.game is not preparing:
+            if self.game:
                 return {"ok": False, "error": "a game is already running"}
-            profile = profile or self.library.active
-            if not self.library.profile(profile):
-                return {"ok": False, "error": f"no such profile: {profile}"}
-            if game:
-                dls = getattr(self.library, "dls", None)
-                if dls is not None:
-                    is_downloading = game in dls
-                else:
-                    dl = getattr(self.library, "dl", None)
-                    is_downloading = bool(dl and dl.gid == game)
-                if is_downloading:
-                    return {"ok": False, "error": "downloading", "detail": "wait for the download or update to finish"}
-                busy = self.library.busy_addon(game) if hasattr(self.library, "busy_addon") else None
-                if busy is not None:
-                    return {"ok": False, "error": "downloading",
-                            "detail": f"wait for {busy.get('name') or 'its add-on'} to finish downloading"}
-                rec, info, problem = self.check_library_game(game)
-                if rec is None:
-                    return {"ok": False, "error": problem}
-                key, gid, tree = game, game, self.library.cart(game)
-                save_dir = self.game_save_dir(game, profile)
-                cache_dir = self.library.cache_dir(game)
-                label = game
-            else:
-                path = self.dev_cart_path(cart)
-                if path is None:
-                    return {"ok": False, "error": f"no such cart: {cart}"}
-                key, gid = cart, None
-                label = os.path.splitext(cart)[0]
-                save_dir = os.path.join(self.library.profile_dir(profile), f"dev-{label}")
-                cache_dir = self.library.dev_cache_dir(label)
-                self.dev_build(cart)
-                if preparing is None:
-                    try:
-                        source_key = self.dev_cart_key(path)
-                    except OSError as e:
-                        return self.reject(key, None, "manifest_damaged", f"{cart}: {e}")
-                    g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir)
-                    g.preparing = True
-                    g.prepare_deadline = time.monotonic() + DEV_PREPARE_SECONDS
-                    self.set_state("launching")
-                    g.prepare_thread = threading.Thread(target=self.prepare_dev_launch,
-                        args=(g, path, source_key), daemon=True)
-                    g.prepare_thread.start()
-                    return {"ok": True, "pid": None, "unit": None, "preparing": True,
-                            "prepare_within_s": DEV_PREPARE_SECONDS}
-                res, tree = prepared
-                info = {"bytes": res["size"], "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
-                problem = None if res["ok"] else (self._dev_refusal_reason(res["reason"]), res["detail"])
-            problem = problem or self.precheck_limits(key)
-            man = None
-            if not problem:
-                try:
-                    man = self._read_manifest_nofollow(tree)
-                    if man.is_addon:
-                        raise man.not_a_game() if gid else cartmanifest.Refused("bad_addon", dev_install.ADDON_NOT_YET)
-                    compatibility = hardware.evaluate(man.hardware, self.hardware_profile)
-                    if compatibility["status"] == "refuse":
-                        problem = (compatibility["reason"], compatibility["detail"])
-                except cartmanifest.Refused as e:
-                    problem = (e.reason, e.detail)
-                except OSError as e:
-                    problem = ("not_installed", f"the cart files are gone: {e.strerror}")
-            self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
+            try:
+                game = ":".join(parts(game))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if game in self.library.installing:
+                return {"ok": False, "error": "downloading", "detail": "Wait for this installation to finish."}
+            store = self.library.store
+            profile = store.active
+            problem = self.precheck_limits(game)
             if problem:
-                return self.reject(key, gid, *problem)
-
-            os.makedirs(cache_dir, exist_ok=True)
-            if save_dir is not None:
-                os.makedirs(save_dir, exist_ok=True)
-
-            g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, man, tree)
-            g.man, g.tree, g.preparing = man, tree, False
-            g.data_path = self.library.data_dir(gid) if gid else self.library.dev_data_dir(label)
-            g.internet = rec.get("internet", True) if gid else True
-            g.addons = self.game_addons(gid, man) if gid else []
+                return self.reject(game, game, *problem)
+            publication = directory = None
+            try:
+                publication, directory = store.hold_launch(game)
+                rec = store.game(game)
+                tree = rec["install_dir"]
+                man = cartmanifest.load_tree(tree, title=rec["title"])
+                compatibility = hardware.evaluate(man.hardware, self.hardware_profile)
+                if compatibility["status"] == "refuse":
+                    raise cartmanifest.Refused(compatibility["reason"], compatibility["detail"])
+                save_dir, cache_dir = str(store.save_dir(game)), str(store.cache_dir(game))
+                for path in (save_dir, cache_dir):
+                    os.makedirs(path, exist_ok=True)
+                data_dir = store.data_dir(game)
+                internet = store.internet(game)
+                initial = store.downloads.usage(data_dir)
+                label = game.replace(":", "-").replace("/", "-")
+                g = self.new_game(game, game, profile, label, save_dir, cache_dir, man, tree)
+                g.publication, g.directory_fd = publication, directory
+                publication = directory = None
+            except cartmanifest.Refused as exc:
+                return self.reject(game, game, exc.reason, exc.detail)
+            except (ValueError, OSError) as exc:
+                return self.reject(game, game, "not_installed", str(exc))
+            finally:
+                if publication is not None:
+                    publication.close()
+                if directory is not None:
+                    os.close(directory)
+            self.game = g
+            g.data_path = str(data_dir)
+            g.internet = internet
+            g.initial_data = initial
             wait = self.pads_wait()
-            g.initial_data = self.library.data_sizes.get(g.data_path)
             measure = g.initial_data is None and os.path.lexists(g.data_path)
             if not wait and not measure:
                 r = self.start_game(g)
@@ -1964,6 +986,7 @@ class Supervisor:
                     pass
             if g.jail is not None:
                 g.jail.release()
+            self.release_install(g)
             if g.frames is not None:
                 g.frames.close()
             if self.game is g:
@@ -2014,7 +1037,6 @@ class Supervisor:
             "cache_dir": g.cache_path,
             "data_dir": g.data_path,
             "network": g.internet,
-            "addons": g.addons,
         }
         j = None
         try:
@@ -2094,13 +1116,10 @@ class Supervisor:
             frames=g.frames_path,
             save=save_dir,
             cache=g.cache_path,
-            addons=[a["id"] for a in g.addons],
             profile=profile,
             launch_id=g.launch_id,
             **self.thread_sampler.identity,
         )
-        if gid:
-            g.played_before = self.library.mark_played(gid, profile)
         g.hb_thread = threading.Thread(target=self.read_heartbeat, args=(g,), daemon=True)
         g.hb_thread.start()
         if g.data_path:
@@ -2130,11 +1149,17 @@ class Supervisor:
         the state back, if it had gone to launching."""
         if self.game is game:
             self.game = None
+        self.release_install(game)
         return self.reject(game.cart, game.game_id, reason, detail)
 
-    def game_save_dir(self, gid, profile):
-        """A library game's save directory: the store's, <saves>/<profile>/<id>/."""
-        return self.library.save_dir(gid, profile)
+    @staticmethod
+    def release_install(game):
+        if getattr(game, "publication", None) is not None:
+            game.publication.close()
+            game.publication = None
+        if getattr(game, "directory_fd", None) is not None:
+            os.close(game.directory_fd)
+            game.directory_fd = None
 
     def connect_and_find_game(self, game):
         """Configure the held namespace off the command loop, then watch its transport."""
@@ -2273,7 +1298,7 @@ class Supervisor:
                 if cache_full and gone:
                     self.events.write("cache_cleared", cart=game.cart, game=game.game_id, detail=cache_full)
                     try:
-                        self.library.clear_cache(os.path.basename(game.cache_path))
+                        self.library.clear_cache(game.cache_path)
                     except OSError as e:
                         self.events.write("cache_clear_failed", cart=game.cart, game=game.game_id, error=str(e))
             if saved:
@@ -2633,6 +1658,10 @@ class Supervisor:
                         if self.game is game and self.state == "launching" and not game.kill_reason:
                             # Pending before "running" goes out: the
                             # launcher's "cleared" can come straight back.
+                            if game.publication is not None:
+                                game.publication.close()
+                                game.publication = None
+                            self.library.store.played(game.game_id, started=True)
                             hold = game.raise_pending = self.raise_hold
                             self.set_state("running")
                             self.front(game)
@@ -3077,7 +2106,7 @@ class Supervisor:
             step("read_mem_peak", lambda: self.read_mem_peak(game))
             step("read_tasks", lambda: self.read_tasks(game, ended=True))
             def _symbolize():
-                if (getattr(self.args, "dev_backtraces", False) and not game.game_id
+                if (getattr(self.args, "dev_backtraces", False) and (game.game_id or "").startswith("dev:")
                         and not game.kill_reason and cartjail.exit_reason(rc)[0]):
                     game.crash_frames = symbolize_crash(game, self.args.bwrap)
             step("symbolize_crash", _symbolize)
@@ -3230,8 +2259,6 @@ class Supervisor:
             # (while it waited for its pads): the game never ran.
             game.pending = False
             self.save_failures(game.cart)
-            if reason == "cancelled" and game.game_id:
-                self.library.unmark_played(game.game_id, game.played_before, game.profile)  # nor was it a play
             self.add_playtime(game, self.behind(game))
             ran_s = time.monotonic() - game.started
             rec = self.events.write("terminated", cart=game.cart, game=game.game_id, rc=rc, reason=reason,
@@ -3240,9 +2267,7 @@ class Supervisor:
                                     **({"after": after} if after else {}),
                                     **({} if game.proc else {"started": False}),
                                     consecutive_failures=self.failures.get(game.cart, 0))
-            if game.game_id:
-                self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
-                                        game.mem_peak, tasks_peak=game.tasks_peak)
+            self.release_install(game)
             if self.game is game:
                 self.game = None
             if getattr(game, "cgroup_frozen", False):
@@ -3254,15 +2279,9 @@ class Supervisor:
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
                             "reason": reason, "detail": detail, "launch_id": game.launch_id,
                             "memory_peak": game.mem_peak,
-                            **({"run": game.stem} if game.game_id is None and game.stem else {}),
+                            **({"run": game.stem} if (game.game_id or "").startswith("dev:") and game.stem else {}),
                             **({"backtrace": game.crash_frames} if reason == "crashed"
                                and getattr(game, "crash_frames", None) else {})})
-            if game.game_id is None and not self.library.closing:
-                threading.Thread(
-                    target=dev_install.retire_pending,
-                    args=(self.dev_trees,),
-                    daemon=True,
-                ).start()
             self.back_to_idle()
 
     def back_to_idle(self):
@@ -3302,8 +2321,7 @@ class Supervisor:
         whenever its total passes a whole --playtime-step, so a supervisor
         that dies takes less than that with it, and the record's whole
         minutes stay right."""
-        stored, step = self.library.playtime(game.game_id, game.profile), self.args.playtime_step
-        if (stored + now - game.front_since) // step > stored // step:
+        if now - game.front_since >= self.args.playtime_step:
             self.add_playtime(game, now - game.front_since)
             game.front_since = now
 
@@ -3319,104 +2337,12 @@ class Supervisor:
         self.save_failures(game.cart)
 
     def save_failures(self, key):
-        """key's count, and whether its launch is under way, onto the disk
-        through the store's writer, so nothing here waits for it: a library
-        game's in its record, a dev cart's in dev-failures.json with every
-        other dev cart's. Only what changed is written."""
-        g = self.game
-        if key in self.library.games:
-            self.library.set_failures(key, self.failures.get(key, 0),
-                                      bool(g and g.cart == key and g.pending))
-            return
-        carts = {k: {"failures": n, "launch_pending": False} for k, n in self.failures.items()
-                 if k not in self.library.games}
-        if g and g.pending and g.game_id is None:
-            carts[g.cart] = {"failures": self.failures.get(g.cart, 0), "launch_pending": True}
-        for k, v in carts.items():
-            if self.dev_builds.get(k):
-                v["build"] = self.dev_builds[k]
-        data = (json.dumps(carts, indent=1, sort_keys=True) + "\n").encode()
-        if data != self.dev_failures_data:
-            self.dev_failures_data = data
-            self.library.writer.write(self.dev_failures_path, data)
+        if key:
+            g = self.game
+            self.library.set_failures(key, self.failures.get(key, 0), bool(g and g.cart == key and g.pending))
 
     def load_failures(self):
-        """At start, after reconcile: every game's count from its record,
-        and the dev carts'. A launch still pending is one the last
-        supervisor didn't see the end of: it, or the console, went down
-        while the game was starting. That counts as a failure, or a game
-        that takes the console down with it could loop."""
-        def count(v):
-            return v if type(v) is int and v > 0 else 0
-
-        found = {gid: (count(rec.get("failures")), rec.get("launch_pending") is True)
-                 for gid, rec in self.library.games.items()}
-        d, base = os.path.split(self.dev_failures_path)
-        for name in os.listdir(d) if os.path.isdir(d) else ():
-            if name.startswith(base + ".tmp-"):
-                store.unlink(os.path.join(d, name))  # a write cut off; the file is whole
-        dev = {}
-        try:
-            with open(self.dev_failures_path, "rb") as f:
-                self.dev_failures_data = f.read()
-            dev = json.loads(self.dev_failures_data)
-        except FileNotFoundError:
-            self.dev_failures_data = b"{}\n"
-        except (OSError, ValueError, RecursionError) as e:
-            self.events.write("failures_unreadable", path=self.dev_failures_path, error=str(e))
-        for cart, v in (dev.items() if isinstance(dev, dict) else ()):
-            if not isinstance(v, dict) or cart in found:
-                continue
-            # A count is the build's that failed (dev_build): one whose file
-            # is gone, renamed or rebuilt since goes too.
-            now = self.dev_build_of(cart)
-            build = v.get("build")
-            if now is None or (self.is_build(build) and build != now):
-                continue
-            found[cart] = (count(v.get("failures")), v.get("launch_pending") is True)
-            self.dev_builds[cart] = now
-        unfinished = []
-        for key, (n, pending) in found.items():
-            if pending:
-                n += 1
-                unfinished.append(key)
-            if n:
-                self.failures[key] = n
-        for key in self.library.games:
-            self.save_failures(key)
-        self.save_failures(None)  # the dev carts'
-        if self.failures or unfinished:
-            self.events.write("failures_loaded", failures=self.failures, unfinished=unfinished)
-
-    def dev_build_of(self, cart):
-        """[size, mtime_ns] of the dev cart's file, or None without one."""
-        path = self.dev_cart_path(cart)
-        if not path:
-            return None
-        try:
-            st = os.lstat(path)
-        except OSError:
-            return None
-        if stat.S_ISLNK(st.st_mode):
-            return None
-        return [st.st_size, st.st_mtime_ns]
-
-    @staticmethod
-    def is_build(v):
-        return isinstance(v, list) and len(v) == 2 and all(type(x) is int for x in v)
-
-    def dev_build(self, cart):
-        """A dev cart's count is for the build that failed. Another file
-        under its name (a new build from couchmix-dev or by hand, another
-        cart renamed to it) starts from 0, as Play anyway would, which the
-        launcher has only for library games."""
-        now = self.dev_build_of(cart)
-        if now is None:
-            return
-        before, self.dev_builds[cart] = self.dev_builds.get(cart), now
-        if before is not None and before != now and cart in self.failures:
-            self.events.write("failures_reset", cart=cart, failures=self.failures.pop(cart), why="new_build")
-            self.save_failures(cart)
+        self.failures.update(self.library.restore_failures())
 
     def classify_exit(self, game, rc):
         """Why the game ended, from its exit, its cgroup and its log: the
@@ -3486,9 +2412,6 @@ class Supervisor:
                 started=False,
             )
             game.go.set()
-            if game.preparing:
-                game.prepare_cancel.set()
-                self.game_ended(game, None)
             return
         capture = reason in ("quit_timeout", "launch_timeout", "tasks_max") or (
             reason in ("cancelled", "quit") and sig == signal.SIGKILL
@@ -3799,11 +2722,6 @@ class Supervisor:
         with self.lock:
             t0 = time.monotonic() if now is None else now
             game = self.game
-            if game and game.preparing and t0 > game.prepare_deadline:
-                prep_msg = "preparing the dev cart took too long"
-                self.reject(game.cart, game.game_id, "launch_timeout", prep_msg)
-                self.kill_game("launch_timeout", prep_msg)
-                return
             if game and (game.proc is None or game.exited.is_set()):
                 # Waiting for its pads, nothing running yet; or exited,
                 # its last save syncing before wait_game says so.
@@ -4069,43 +2987,15 @@ class Supervisor:
     # ── main loop ──
     def handle(self, conn, msg):
         cmd = msg.get("cmd")
+        if not isinstance(cmd, str):
+            return {"ok": False, "error": "expected a command name"}
         self.events.write("cmd", cmd=cmd, t_client=msg.get("t"))
-        if cmd == "list":
-            try:
-                entries = os.listdir(self.args.carts)
-            except FileNotFoundError:
-                return {"ok": True, "carts": [], "covers": {}, "failures": self.failures}
-            carts = sorted(c for c in entries if not c.startswith(".") and self.dev_cart_path(c))
-            return {"ok": True, "carts": carts, "covers": self.dev_covers(carts), "failures": self.failures}
-        if cmd == "carts_changed":
-            # The launcher lists dev carts when it connects and after each
-            # game; a cart copied in meanwhile would wait for one of those.
-            self.broadcast({"event": "carts_changed"})
-            return {"ok": True}
-        if cmd == "prepare_dev_cart":
-            return self.prepare_dev_cart(
-                msg.get("cart", ""),
-                conn=conn,
-                staged=msg.get("staged"),
-                staged_manifest=msg.get("staged_manifest"),
-                expected_sha256=msg.get("expected_sha256"),
-                expected_size=msg.get("expected_size"),
-                want_delta=msg.get("want_delta"),
-                delta_plan=msg.get("delta_plan"),
-                staged_delta=msg.get("staged_delta"),
-            )
         if cmd == "launch":
-            return self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn)
+            return self.launch(msg.get("game") or msg.get("id"), conn=conn)
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
-            try:
-                target = self.library.catalogs if cmd in CATALOG_COMMANDS else self.library
-                return getattr(target, "cmd_" + cmd)(msg)
-            except OSError as e:
-                # A full or failing disk is an answer, not a supervisor crash.
-                self.events.write("library_error", cmd=cmd, error=str(e))
-                return {"ok": False, "error": "disk_error", "detail": str(e)}
+            return self.library.command(cmd, msg, conn)
         if cmd == "home":
             return self.home(msg.get("t"))
         if cmd == "resume":
@@ -4127,7 +3017,7 @@ class Supervisor:
             return {
                 "ok": True,
                 "state": self.state,
-                "dev_delta_max_bytes": self.caps["cart_bytes"],
+                "failures": dict(self.failures),
                 "hardware": self.hardware_profile,
                 "cart": g.cart if g else None,
                 "game": g.game_id if g else None,
@@ -4139,7 +3029,7 @@ class Supervisor:
                 "launcher_source_sha256": source,
                 "slots": self.slots,
                 "later_slots": self.later_slots,
-                "profile": self.library.active,
+                "profile": self.library.store.active,
                 "drawn": g.drawn if g else None,
                 "scope_cleanup_error": g.scope_cleanup_error if g else None,
             }
@@ -4168,14 +3058,8 @@ class Supervisor:
                 self.failures.pop(key, None)
                 self.save_failures(key)
             return {"ok": True}
-        if cmd == "sync":
-            # Answered from the writers' threads, so the loop doesn't wait:
-            # the library's, then the event log's.
-            self.library.writer.after(lambda: self.events.after(
-                lambda: self.reply(conn, {"ok": True, "reply_to": "sync"})))
-            return None
-        if cmd == "sync_log":
-            self.events.after(lambda: self.reply(conn, {"ok": True, "reply_to": "sync_log"}))
+        if cmd in ("sync", "sync_log"):
+            self.events.after(lambda: self.reply(conn, {"ok": True, "reply_to": cmd}))
             return None
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
@@ -4200,23 +3084,7 @@ class Supervisor:
                 if profile is not None:
                     self.hardware_profile = profile
             self.reap_stale()
-            # Restore all three source names before recovery tickets can retire
-            # the prior install or a client can play a partially promoted cart.
-            dev_install.recover_publications(self.dev_trees, self.args.carts)
-            # Snapshot before accepting commands, so no current preparation can
-            # enter this list. Cleaning a crashed worker's large tree stays off
-            # the loop just like cleaning a retired tree after a successful swap.
-            stale = dev_install.stale_preparations(self.dev_trees, carts_dir=self.args.carts)
-            recoveries = dev_install.retirement_snapshot(self.dev_trees)
-            if stale or os.path.isdir(self.dev_trees):
-                threading.Thread(target=self.remove_dev_preparations, args=(stale, recoveries), daemon=True).start()
-            with self.lock:
-                self.library.reap_stale_worker()
-                self.library.reconcile()
-                self.load_failures()
-            # What reconcile repaired, and the launches load_failures counted,
-            # are on disk before anyone is answered.
-            self.library.writer.flush()
+            self.load_failures()
             if self.hardware_profile["graphics"] is None:
                 threading.Thread(target=self.retry_hardware_probe, daemon=True).start()
             threading.Thread(target=self.watchdog, daemon=True).start()
@@ -4327,25 +3195,12 @@ def arg_parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--runtime-dir", default=rt)
-    p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"),
-                   help="dev carts, launched by file name")
-    p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
-    p.add_argument("--library", default=os.path.expanduser("~/couchmix/library"),
-                   help="installed games: <id>/game.json and <id>/root/, the cart's tree")
-    p.add_argument("--downloads", default=os.path.expanduser("~/couchmix/downloads"))
-    p.add_argument("--saves", default=os.path.expanduser("~/couchmix/saves"),
-                   help="saves, under <profile id>/; never touched by remove")
-    p.add_argument("--profiles", default=None,
-                   help="the profiles and the active one (default: profiles.json beside --saves)")
-    p.add_argument("--fetch-python", default=sys.executable or "python3")
-    p.add_argument("--download-stall", type=float, default=30.0,
-                   help="seconds without progress (DNS included) before a download gives up")
-    p.add_argument("--download-reserve", default="256M",
-                   help="free space a download must leave for saves and logs")
+    p.add_argument("--home", default=os.path.expanduser("~/couchmix"), help="Couchmix data directory")
+    p.add_argument("--results", help="event and frame logs (default: HOME/results)")
     p.add_argument("--bwrap", default="bwrap", help="bubblewrap, which builds each game's jail")
     p.add_argument("--fullscreen", action="store_true", help="make SDL game windows fullscreen")
     p.add_argument("--dev-backtraces", action="store_true",
-                   help="symbolize developer carts' crashes (no game id) for couchmix dev")
+                   help="symbolize local developer games' crashes for couchmix dev")
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")
     p.add_argument("--video-driver", default="wayland" if os.environ.get("WAYLAND_DISPLAY") else "",
                    help="SDL video driver for games (default: wayland when WAYLAND_DISPLAY is set)")
@@ -4372,9 +3227,6 @@ def arg_parser():
     p.add_argument("--oom-score-adj", type=int, default=300,
                    help="oom_score_adj written to /proc/<pid>/oom_score_adj for game processes (0 leaves "
                         "unchanged)")
-    p.add_argument("--max-entry-bytes", default=None,
-                   help="the largest file in a cart (default: the validator's, "
-                        f"{validate.CAPS['entry_bytes'] >> 20}M)")
     p.add_argument("--tasks-max", type=int, default=64,
                    help="each game scope's TasksMax, bwrap and its jail included: room for several "
                         "times what a game uses")
@@ -4397,7 +3249,6 @@ def arg_parser():
                    help="seconds after its first frame at which a launch has worked: the count is cleared")
     # Tests only: playtime reaches the record each time it passes a whole one of these.
     p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
-    p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
@@ -4432,12 +3283,6 @@ def main():
         # Stopped (SIGTERM from systemd, or ^C): what the writer has queued
         # reaches the disk before we go, and no download starts meanwhile.
         with sup.lock:
-            sup.library.closing = True
-            if sup.game and sup.game.preparing:
-                sup.game.prepare_cancel.set()
-            for prep in list(sup.dev_prepares.values()):
-                prep["cancel"].set()
-            sup.dev_prepares.clear()
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
                 if getattr(sup.game, "cgroup_frozen", False):
@@ -4447,7 +3292,6 @@ def main():
                     sup.mute_rumble(False)
                     sup.game.rumble_muted = False
         sup.library.close()
-        sup.library.writer.flush()
         sup.events.close()  # what it had queued is in events.jsonl
 
 

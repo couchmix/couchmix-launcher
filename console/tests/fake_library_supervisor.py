@@ -1,54 +1,7 @@
 #!/usr/bin/env python3
-"""A stand-in supervisor for the launcher's library screens.
-
-Speaks the supervisor's library protocol (add, library, game, download,
-cancel_download, remove, clear_save, storage, and launch by game ID) with
-canned games and simulated downloads, so the launcher's UI tests run
-without the real library, fetch worker or jail. Nothing touches the
-network, and the disk only for the dev carts in --carts.
-
-  python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty|design]
-
-The design seed is a full library: eleven games, all installed but one
-that's still downloading.
-
-What a download does depends on its URL, so a test can ask for any outcome:
-  .../fail-<kind>/...  fails with that error kind (not_found, offline, ...);
-                       no_space and interrupted fail partway through
-  ...slow...           a tenth of the speed
-  ...runtime2...       downloads, then is refused: built for runtime couchmix-2
-  ...nosize...         no Content-Length, so progress has no total
-  not ending in .cmx   not_a_cart
-  anything else        installs
-
-Also like the real supervisor: list (dev carts in --carts, and the
-covers of the tree carts that have one), status,
-set_pads, reset_failures, sync_log, pads_ready (taken, and nothing
-waits for it), launch {cart} or {game}, home, resume,
-pad_lost (pauses a running game and says so, as couchmix-input's does), quit,
-hold_raise and cleared (how each game was raised goes
-in raises: "first_frame", or "cleared" after a hold), and refocus (the
-state each came in goes in refocused). A launched game
-"runs" for --play-seconds, writes a save and exits. Fake
-only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
-{"cmd": "fake", "op": "seed", "seed": "demo"} resets the library,
-{"cmd": "fake", "op": "launch_seconds", "seconds": 3} sets --launch-seconds
-(a slow start shows the launcher's starting screen),
-{"cmd": "fake", "op": "quit_seconds", "seconds": 2} makes a quit take that
-long, the game refusing a resume meanwhile, as the real one does, and
-{"cmd": "fake", "op": "cover", "id": id, "file": path} gives a game its
-cover art (the store's cover_file: an image file, or null for none).
-
-Profiles as the real one has them: profiles, add_profile,
-edit_profile, set_profile (refused with a game) and delete_profile, each
-change broadcast as a "profiles" event; the seed's last played, playtime
-and saves are the first profile's, and another starts with none.
-{"cmd": "fake", "op": "profiles", "profiles": [...], "active": id} sets
-them all at once, as if from before the launcher started.
-"""
+"""In-memory game library, GitHub releases and console lifecycle for RoomGlass tests."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -57,63 +10,16 @@ import selectors
 import socket
 import threading
 import time
-import urllib.parse
 
-KINDS = ("offline", "host_not_found", "publisher_unavailable", "not_found", "access_denied",
-         "secure_connection_failed", "too_many_redirects", "not_a_cart", "too_large",
-         "no_space", "interrupted", "invalid_cart")
-RETRYABLE = ("offline", "host_not_found", "publisher_unavailable", "interrupted", "no_space",
-             "secure_connection_failed", "addon_needs_game")
-DETAILS = {
-    "offline": "no network route",
-    "host_not_found": "DNS lookup failed",
-    "publisher_unavailable": "HTTP 503 from the server",
-    "not_found": "HTTP 404",
-    "access_denied": "HTTP 403",
-    "secure_connection_failed": "certificate verify failed",
-    "too_many_redirects": "more than 5 redirects",
-    "not_a_cart": "the server sent text/html",
-    "too_large": "the cartridge is 20 GiB; the limit is 16 GiB",
-    "no_space": "needs 2.4 GiB more and 256 MiB kept free; 1.9 GiB is free",
-    "interrupted": "the connection closed early",
-    "invalid_cart": "built for runtime couchmix-2; this console has couchmix-1",
-    "addon_needs_game": "this add-on is for com.example.blocks: install that game first",
-    "addon_ambiguous": "more than one copy of Blocks is installed: delete the extra copy, then Retry",
-    "addon_id_taken": "Blocks already has Winter Levels, an add-on with the id com.example.winter-levels",
-    "addon_wrong_game": "this add-on is for com.example.blocks, not for Snowline",
-    "identity_changed": "the new manifest's id is com.example.other, not com.example.blocks",
-}
-SPEED = 2_000_000  # bytes a second
+RETRYABLE = {"offline", "interrupted"}
+DETAILS = {"offline": "No network route", "interrupted": "Connection closed early"}
+SPEED = 2_000_000
 
 
-class FakeError(Exception):
-    pass
-
-
-def normalize(url):
-    """Just enough of the store's URL rules for the fake: http or https, a
-    host, lowercase scheme and host, no fragment, "/" for an empty path."""
-    try:
-        u = urllib.parse.urlsplit(url.strip())
-        u.port  # raises on a port that isn't a number
-    except ValueError as e:
-        raise FakeError("bad_host", f"can't read the address: {e}")
-    if u.scheme.lower() not in ("http", "https"):
-        raise FakeError("bad_scheme", f"{u.scheme or 'no'} scheme")
-    if not u.hostname or u.username or u.password:
-        raise FakeError("bad_host", "no host, or a user name in it")
-    return urllib.parse.urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path or "/", u.query, ""))
-
-
-def game_id(url):
-    return hashlib.sha256(normalize(url).encode()).hexdigest()[:16]
-
-
-def pretty(url):
-    """A manifest name for a downloaded game: its file name, tidied."""
-    stem = urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
-    stem = re.sub(r"\.(cmx|json)$", "", stem, flags=re.I)
-    return " ".join(w.capitalize() for w in re.split(r"[-_.]+", stem) if w) or "Untitled"
+def tile(repo, state="not_installed"):
+    return {"id": "github:" + repo, "source": "github", "repo": repo, "url": "https://github.com/" + repo,
+            "name": repo.split("/")[-1].replace("-", " ").title(), "version": "1.0", "latest_tag": "1.0",
+            "players": 1, "installable": True, "state": state}
 
 
 # The design-seed test library, recently played first. A game's id is its
@@ -138,8 +44,8 @@ def design_seed(now):
     out = {}
     for i, (name, players) in enumerate(DESIGN):
         gid = re.sub(r"\s+", "-", name.lower())
-        url = f"https://design.example/{gid}.cmx"
-        g = dict(id=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
+        url = f"https://github.com/design/{gid}"
+        g = dict(id=gid, url=url, repo=f"design/{gid}", source="github", installable=True, name=name, version="1.0", size=4_000_000,
                  players=players, state="installed", has_cart=True,
                  added=now - 30 * 86400, last_played=now - 60 * (i + 1))
         if name == "Snowline":
@@ -155,47 +61,25 @@ def seed(kind):
         return design_seed(now)
     if kind != "demo":
         return {}
-    games = [
-        dict(url="https://github.com/example/probe/releases/download/v0.1.0/probe.cmx",
-             name="Probe", version="0.1.0", size=37_412, players=1,
-             state="installed", has_cart=True, added=now - 3 * 86400, last_played=now - 3600, playtime_s=12030,
-             save={"state": "saved", "last_saved": now - 1200, "bytes": 4096}),
-        dict(url="https://github.com/example/blocks/releases/download/v2.4.1/blocks-party.cmx",
-             name="Blocks Party", version="2.4.1", size=18_900_000, players=4,
-             state="installed", has_cart=True,
-             added=now - 2 * 86400),
-        dict(url="https://github.com/example/hello-gl/raw/main/hello_gl.cmx",
-             name="Hello GL", version="0.1.0", size=210_000, players=1,
-             state="installed", has_cart=True, added=now - 6 * 86400, last_played=now - 2 * 86400, playtime_s=2710),
-        dict(url="https://github.com/example/starfield/releases/download/v1.2/starfield-racer.cmx",
-             state="downloading", added=now - 300, _plan={"speed": 250_000, "total": 48_000_000,
-                                                          "got": 16_800_000}),
-        dict(url="https://example.com/games/missing.cmx", state="failed", added=now - 3600,
-             error={"kind": "not_found", "retryable": False, "detail": "HTTP 404 from example.com"}),
-        dict(url="https://lantern.example/keep/lantern-keep.cmx", name="Lantern Keep",
-             version="1.0.2", size=5_100_000, players=2, state="not_installed",
-             has_cart=False, added=now - 9 * 86400, last_played=now - 3 * 86400,
-             save={"state": "saved", "last_saved": now - 3 * 86400, "bytes": 18_204}),
-        dict(url="https://github.com/example/neon/releases/download/v2.0.0/neon-drift.cmx",
-             name="Neon Drift", version="2.0.0", size=9_800_000, players=2,
-             state="unplayable", has_cart=False, added=now - 86400,
-             error={"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
-                    "detail": DETAILS["invalid_cart"]},
-             unplayable={"reason": "runtime_unsupported", "source": "validation",
-                         "detail": DETAILS["invalid_cart"]}),
-        dict(url="http://192.168.1.20:8000/knights.cmx",
-             name="The Extraordinarily Long-Named Adventure of the Couch Potato Knights",
-             version="0.9.0-beta.3+build.2026.10.02", size=61_200_000, players=2,
-             state="installed", has_cart=True, added=now - 12 * 86400, last_played=now - 5 * 86400,
-             save={"state": "cleared", "last_saved": None}),
-        dict(url="https://github.com/example/savehog/releases/download/v1/save-hog.cmx",
-             name="Save Hog", version="1.0.0", size=880_000, players=1,
-             state="installed", has_cart=True, added=now - 4 * 86400, _launch="save_too_large"),
-    ]
     out = {}
-    for g in games:
-        g["id"] = game_id(g["url"])
-        g["normalized_url"] = normalize(g["url"])
+    for i, (slug, name, state) in enumerate([
+        ("probe", "Probe", "installed"), ("blocks", "Blocks Party", "installed"),
+        ("hello-gl", "Hello GL", "installed"), ("starfield", "Starfield Racer", "downloading"),
+        ("missing", "Missing", "failed"), ("lantern-keep", "Lantern Keep", "not_installed"),
+        ("neon", "Neon Drift", "unplayable"),
+        ("knights", "The Extraordinarily Long-Named Adventure of the Couch Potato Knights", "installed"),
+        ("savehog", "Save Hog", "installed"),
+    ]):
+        g = tile("example/" + slug, state)
+        g.update(name=name, size=(i+1)*1_000_000, added=now-86400*(i+1),
+                 has_cart=state == "installed", players=4 if slug == "blocks" else 1)
+        if slug in ("probe", "hello-gl", "lantern-keep"):
+            g.update(last_played=now-(i+1)*3600, playtime_s=12030)
+            g["save"] = {"state": "saved", "last_saved": now-1200, "bytes": 4096}
+        if slug == "starfield":
+            g["_plan"] = {"speed": 250_000, "total": 48_000_000, "got": 16_800_000}
+        if slug == "savehog":
+            g["_launch"] = "save_too_large"
         out[g["id"]] = g
     return out
 
@@ -255,7 +139,7 @@ class Fake:
         return g.setdefault("_by", {}).setdefault(self.active, {})
 
     def summary(self, g):
-        keep = ("id", "url", "name", "state", "size", "added", "players", "error", "unplayable",
+        keep = ("id", "url", "repo", "source", "installable", "name", "version", "state", "size", "added", "players", "error", "unplayable",
                 "partial", "update", "cover_file")
         out = {k: g[k] for k in keep if k in g}
         p = self.mine(g)
@@ -274,10 +158,9 @@ class Fake:
                 out[k] = p[k]
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"
         out.setdefault("save", {"state": "none", "last_saved": None})
-        if g.get("kind") != "addon":
-            out.setdefault("internet", True)
-            out.setdefault("data_bytes", 0)
-            out.setdefault("has_data", out["data_bytes"] > 0)
+        out.setdefault("internet", False)
+        out.setdefault("data_bytes", 0)
+        out.setdefault("has_data", out["data_bytes"] > 0)
         out["save_path"] = f"/home/couch/couchmix/saves/{self.active}/{g['id']}"  # a directory, the game's /save
         if g["id"] in self.progress and (g["state"] == "downloading" or self.progress[g["id"]].get("updating")):
             out["download"] = self.progress[g["id"]]
@@ -285,20 +168,8 @@ class Fake:
 
     # ── downloads ──
     def plan(self, g, updating=False):
-        url = g["url"]
-        # 2 to 12 MB, the same for the same URL: a few seconds at SPEED.
-        n = int(g["id"][:2], 16) if re.fullmatch(r"[0-9a-f]{2}", g["id"][:2]) else 0  # the design seed's aren't hex
-        p = {"speed": SPEED, "total": 2_000_000 + n * 40_000, "got": 0, "fail": None}
+        p = {"speed": SPEED, "total": 2_000_000, "got": 0, "fail": None}
         p.update(g.get("_plan") or {})
-        m = re.search(r"fail-([a-z_]+)", url)
-        if m and m.group(1) in KINDS:
-            p["fail"] = m.group(1)
-        elif not urllib.parse.urlsplit(url).path.lower().endswith((".cmx", ".json")):
-            p["fail"] = "not_a_cart"
-        if "slow" in url:
-            p["speed"] //= 10
-        if "nosize" in url:
-            p["total"] = None
         got_key = "_upd_got" if updating else "_got"
         p["got"] = max(p["got"], g.get(got_key, 0))  # resume after an interruption
         return p
@@ -364,21 +235,7 @@ class Fake:
             if cancel.wait(0.27):
                 self.keep_part(g, got, total, updating=updating)
                 return self.finish(gid, "cancelled", updating=updating)
-        if "runtime2" in g["url"] or fail == "invalid_cart":
-            err = {"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
-                   "detail": DETAILS["invalid_cart"]}
-            if updating:
-                return self.finish(gid, "failed", error=err, updating=True)
-            g.update(state="unplayable", size=got, has_cart=False, players=1)
-            g.setdefault("name", pretty(g["url"]))
-            # As the store files a validation refusal: the download's error
-            # says invalid_cart, unplayable says why.
-            g["error"] = err
-            g["unplayable"] = {"reason": "runtime_unsupported", "detail": DETAILS["invalid_cart"],
-                               "source": "validation"}
-            return self.finish(gid, "failed", keep_state=True, error=err)
         g.update(state="installed", size=got, has_cart=True)
-        g.setdefault("name", pretty(g["url"]))
         if updating:
             upd = g.get("update") if isinstance(g.get("update"), dict) else {}
             next_ver = upd.get("version") or self._next_version(g.get("version"))
@@ -525,7 +382,7 @@ class Fake:
             if g["state"] != "installed":
                 self.broadcast({"event": "rejected", "game": gid, "reason": "not_installed", "detail": None})
                 return {"ok": False, "reason": "not_installed", "detail": "The game isn't installed."}
-        elif cart not in self.carts():
+        else:
             return {"ok": False, "error": f"no such cart: {cart}"}
         self.launches.append(gid or cart)
         delay = getattr(self.args, "launch_seconds", 0.5) if not (gid and self.games[gid].get("_launch")) else 0.2
@@ -534,41 +391,21 @@ class Fake:
         self.set_state("launching")
         return {"ok": True, "pid": 0}
 
-    def carts(self):
-        """As the real one lists them: .cmx files, and trees (directories
-        with a manifest.json)."""
-        try:
-            d = self.args.carts
-            return sorted(c for c in os.listdir(d)
-                          if c.endswith(".cmx") or os.path.isfile(os.path.join(d, c, "manifest.json")))
-        except (OSError, TypeError):
-            return []
-
-    def covers(self, carts):
-        """{cart: its cover's absolute path}, for the tree carts whose
-        manifest names a cover that's a file in the tree. (The real one
-        checks it as the validator does, and has .cmx carts' covers too.)"""
-        out = {}
-        for c in carts:
-            tree = os.path.join(self.args.carts, c)
-            try:
-                with open(os.path.join(tree, "manifest.json")) as f:
-                    rel = json.load(f).get("cover")
-            except (OSError, ValueError, AttributeError):
-                continue
-            path = os.path.join(tree, rel) if isinstance(rel, str) and rel else None
-            if path and os.path.isfile(path) and not os.path.islink(path):
-                out[c] = os.path.abspath(path)
-        return out
-
-    # ── commands ──
     def handle(self, msg):
         cmd = msg.get("cmd")
         gid = msg.get("id")
         g = self.games.get(gid)
-        if cmd == "list":
-            carts = self.carts()
-            return {"ok": True, "carts": carts, "covers": self.covers(carts), "failures": {}}
+        if cmd == "github_search":
+            query = msg.get("query", "").strip().lower()
+            if "/" in query:
+                rows = [tile(query)] if re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", query) else []
+            else:
+                rows = [row for row in seed("demo").values() if query in row["name"].lower()]
+            return {"ok": True, "query": query, "games": [self.summary(self.games.get(r["id"]) or r) for r in rows]}
+        if not g and cmd in ("game", "download") and isinstance(gid, str) and gid.startswith("github:"):
+            g = tile(gid[7:])
+            if cmd == "download":
+                self.games[gid] = g
         if cmd == "status":
             r = self.running or (None, None, 0)
             return {"ok": True, "state": self.state, "game": r[0], "cart": r[1], "pid": None,
@@ -593,21 +430,6 @@ class Fake:
                     "carts_bytes": used, "saves_bytes": 3 * 4096, "downloads_bytes": 0,
                     "caches_bytes": 0, "data_bytes": sum(x.get("data_bytes", 0) for x in self.games.values()),
                     "games": len(self.games)}
-        if cmd == "add":
-            try:
-                nid = game_id(msg.get("url") or "")
-            except FakeError as e:
-                return {"ok": False, "error": "bad_url", "reason": e.args[0], "detail": e.args[1]}
-            if nid in self.games:
-                return {"ok": True, "id": nid, "duplicate": True}
-            url = msg["url"].strip()
-            self.games[nid] = {"id": nid, "url": url, "normalized_url": normalize(url),
-                               "state": "downloading", "added": time.time(),}
-            if nid in self.kept_saves:
-                self.games[nid]["save"] = self.kept_saves.pop(nid)
-            self.start_download(nid)
-            self.changed()
-            return {"ok": True, "id": nid, "duplicate": False}
         if cmd in ("game", "download", "cancel_download", "discard_download", "check_update",
                    "update", "remove", "clear_save", "set_internet", "clear_data") and not g:
             return {"ok": False, "id": gid, "error": "no_such_game", "detail": "That game isn't in the library."}
@@ -679,8 +501,6 @@ class Fake:
             return {"ok": True, "freed": freed}
         if cmd in ("clear_save", "remove", "set_internet", "clear_data") and busy:
             return {"ok": False, "error": "running", "detail": "Quit the game first."}
-        if cmd in ("set_internet", "clear_data") and g.get("kind") == "addon":
-            return {"ok": False, "error": "not_a_game"}
         if cmd == "set_internet":
             if type(msg.get("enabled")) is not bool:
                 return {"ok": False, "error": "bad_request"}
@@ -891,7 +711,6 @@ def main():
     rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
-    p.add_argument("--carts", default=None, help="dev carts to list, like the real --carts")
     p.add_argument("--seed", choices=["demo", "empty", "design"], default="demo")
     p.add_argument("--play-seconds", type=float, default=2.0)
     p.add_argument("--launch-seconds", type=float, default=0.5, help="from launch to the first frame")

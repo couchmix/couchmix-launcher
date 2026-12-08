@@ -79,7 +79,7 @@ class SupervisorDisplayLossBase(unittest.TestCase):
                 pass
         for sup in self.sups:
             try:
-                sup.library.writer.flush()
+                sup.library.close()
             except Exception:
                 pass
             try:
@@ -103,11 +103,8 @@ class SupervisorDisplayLossBase(unittest.TestCase):
         base = [
             "--socket", os.path.join(self.root, "runtime", "couchmix.sock"),
             "--runtime-dir", os.path.join(self.root, "runtime"),
-            "--carts", os.path.join(self.root, "carts"),
+            "--home", self.root,
             "--results", os.path.join(self.root, "results"),
-            "--library", os.path.join(self.root, "library"),
-            "--downloads", os.path.join(self.root, "downloads"),
-            "--saves", os.path.join(self.root, "saves"),
             "--focus", "none",
             "--no-scope",
             "--drm", self.drm_dir,
