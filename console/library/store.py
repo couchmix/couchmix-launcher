@@ -238,6 +238,20 @@ class Store:
         finally:
             os.close(fd)
 
+    def _clear_dev_stages(self, slug):
+        for path in self.dev.glob("." + slug + ".stage-*"):
+            if path.is_dir() and not path.is_symlink():
+                self._retire(path)
+
+    def collect_dev_stages(self, gid):
+        _, slug = parts(gid)
+        try:
+            with self._publication(gid):
+                self._clear_dev_stages(slug)
+        except ValueError:
+            # The publisher owns any stages until it has finished or rolled back.
+            pass
+
     def _cleanup(self, gid):
         _, repo = parts(gid)
         parent = self.github / repo
@@ -531,9 +545,7 @@ class Store:
             else:
                 if path.is_dir():
                     self._retire(path)
-                for old in self.dev.glob("." + slug + ".stage-*"):
-                    if old.is_dir() and not old.is_symlink():
-                        self._retire(old)
+                self._clear_dev_stages(slug)
             self.downloads.retire(self.data_dir(gid))
             for p in self.profiles():
                 cache = self.cache_dir(gid, p["id"])

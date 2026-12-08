@@ -2273,7 +2273,10 @@ class Supervisor:
                                     **({"after": after} if after else {}),
                                     **({} if game.proc else {"started": False}),
                                     consecutive_failures=self.failures.get(game.cart, 0))
+            had_directory = getattr(game, "directory_fd", None) is not None
             self.release_install(game)
+            if had_directory and game.game_id.startswith("dev:") and not self.stopping:
+                self.library.collect_dev_stages(game.game_id)
             if self.game is game:
                 self.game = None
             if getattr(game, "cgroup_frozen", False):

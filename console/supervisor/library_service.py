@@ -47,6 +47,16 @@ class LibraryService:
         finally:
             self.store.close()
 
+    def collect_dev_stages(self, gid):
+        # The SSH publisher can replace the live folder while a game is running.
+        # Its previous inode became eligible for deletion when the game exited.
+        def collect():
+            try:
+                self.store.collect_dev_stages(gid)
+            except OSError as exc:
+                self.sup.events.write("dev_cleanup_failed", game=gid, detail=str(exc))
+        self.pool.submit(collect)
+
     def set_failures(self, gid, count, pending):
         with self.write_run_state() as db:
             if count or pending:
