@@ -1564,7 +1564,8 @@ def capture_frame(target, path, *, tick=None):
 INPUT_CLIENT = r"""
 import json, os, socket, sys, time
 pad, actions = int(sys.argv[1]), json.loads(sys.argv[2])
-path = os.environ.get("COUCHMIX_INPUT_SOCKET", "/run/couchmix-input/couchmix-input.sock")
+runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+path = os.environ.get("COUCHMIX_INPUT_SOCKET") or os.path.join(runtime, "couchmix-input.sock")
 with socket.socket(socket.AF_UNIX) as s:
     s.settimeout(5)
     s.connect(path)
