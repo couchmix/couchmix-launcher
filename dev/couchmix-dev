@@ -3167,7 +3167,8 @@ def main(argv=None):
 
     s = sub.add_parser("flash", parents=[here], help="image and pair a Pi 5 or ROCK 5C over USB")
     s.add_argument("--board", choices=("pi5", "rock5c"), help="board to flash")
-    s.add_argument("--image", metavar="PATH", help="local .img or .img.xz (default: published board image)")
+    s.add_argument("--image", metavar="PATH", help="local .img or .img.xz (default: latest stable board image)")
+    s.add_argument("--prerelease", action="store_true", help="allow weekly snapshot or pre-release board images")
     s.add_argument("--device", metavar="PATH", help="whole external drive of a card reader or enclosure")
     s.add_argument("--no-prepare", action="store_true", help="write the stock image without provisioning")
     preparation_flags(s)

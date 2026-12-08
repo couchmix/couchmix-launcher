@@ -177,7 +177,7 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
         Write-Output "  ${cDim}Run it on your Couchmix TV${cReset}"
         Write-Output "    ${cCyan}couchmix dev${cReset}"
         Write-Output ''
-        Write-Output "  ${cDim}First time? Set up the TV: flash an SD card, then couchmix prepare-card${cReset}"
+        Write-Output "  ${cDim}First time? Set up the TV with couchmix flash:${cReset}"
         Write-Output "    ${cCyan}https://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#install-and-pair${cReset}"
         Write-Output ''
         Write-Output "  ${cDim}See project commands (new, init, dev, check, push)${cReset}"

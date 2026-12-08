@@ -48,8 +48,9 @@ def repository():
     return repo
 
 
-def latest_release(repo, board):
+def latest_release(repo, board, *, prerelease=False):
     pattern = re.compile(rf"couchmix-launcher-{re.escape(board)}-[a-zA-Z0-9._-]+\.img\.xz")
+    saw_prerelease = False
     for page in range(1, MAX_RELEASE_PAGES + 1):
         url = f"https://api.github.com/repos/{repo}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
         with _release_stream(url) as stream:
@@ -66,23 +67,28 @@ def latest_release(repo, board):
             names = [name for name in assets if pattern.fullmatch(name)]
             if not names:
                 continue
+            if release.get("prerelease") and not prerelease:
+                saw_prerelease = True
+                continue
             if len(names) != 1 or names[0] + ".sha256" not in assets:
                 raise Fail(f"ambiguous or incomplete {board} image release; supply --image PATH")
             name = names[0]
             return release["tag_name"], name, assets[name].get("digest")
         if len(releases) < RELEASES_PER_PAGE:
+            if saw_prerelease and not prerelease:
+                raise Fail(f"no stable {board} image release has been published; pass --prerelease or supply --image PATH")
             raise Fail(f"no {board} image release has been published; supply --image PATH")
     raise Fail(f"no {board} image among the latest {RELEASES_PER_PAGE * MAX_RELEASE_PAGES} releases; supply --image PATH")
 
 
-def resolve(path, board):
+def resolve(path, board, *, prerelease=False):
     if path:
         image = Path(path).expanduser().resolve()
         if not image.is_file() or not image.name.endswith((".img", ".img.xz")):
             raise Fail("--image requires a regular .img or .img.xz file")
         return image
     repo = repository()
-    tag, name, digest = latest_release(repo, board)
+    tag, name, digest = latest_release(repo, board, prerelease=prerelease)
     base = f"https://github.com/{repo}/releases/download/{quote(tag, safe='')}/{name}"
     with _release_stream(base + ".sha256") as stream:
         data = stream.read(4097)

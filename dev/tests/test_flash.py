@@ -365,6 +365,22 @@ class FlashCommand(unittest.TestCase):
         self.assertIn("changed", self.err.getvalue())
         self.disk_writer.assert_not_called()
 
+    def test_prerelease_flag_conflicts_with_image_and_forwards_to_resolve(self):
+        image = self.make_image("pi5")
+        with self.assertRaises(SystemExit) as result:
+            self.run_cli("--device", self.disk.path, "--image", image, "--prerelease", "--no-prepare", "--yes")
+        self.assertEqual(result.exception.code, 1)
+        self.assertIn("--prerelease cannot be combined with --image", self.err.getvalue())
+        self.disk_writer.assert_not_called()
+
+        cached_dir = image.parent / hashlib.sha256(image.read_bytes()).hexdigest()
+        cached_dir.mkdir()
+        cached_image = cached_dir / image.name
+        cached_image.write_bytes(image.read_bytes())
+        with mock.patch.object(flash_image, "resolve", return_value=cached_image) as resolve:
+            self.assertEqual(self.run_cli("--device", self.disk.path, "--board", "pi5", "--prerelease", "--no-prepare", "--yes"), 0)
+        resolve.assert_called_once_with(None, "pi5", prerelease=True)
+
 
 class ReleasedImages(unittest.TestCase):
     def test_board_release_selection_pinned_hash_and_cache(self):

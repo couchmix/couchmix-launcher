@@ -77,6 +77,11 @@ class Release(unittest.TestCase):
             self.assertIn("--draft=false", args)
             self.assertEqual("--verify-tag" in args, self.repo == release.REPO)
             self.remote["isDraft"] = False
+        elif action == "delete":
+            self.assertIn("--yes", args)
+            self.assertNotIn("--cleanup-tag", args)
+            self.assertTrue(self.remote["isDraft"])
+            self.remote = None
         else:
             self.fail(action)
 
@@ -198,3 +203,43 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "board artifacts"):
             release.publish(TAG, self.dist, images_dir=images_dir, sha="ef" * 20)
         remote.assert_not_called()
+
+    def test_release_replaces_stale_draft_when_board_images_are_rebuilt(self):
+        sha = "cd" * 20
+        release.build(TAG, self.dist)
+
+        def write_images(marker):
+            images_dir = self.root / f"images-{marker}"
+            images_dir.mkdir()
+            self.asset_files.clear()
+            for board in ("pi5", "rock5c"):
+                folder = images_dir / f"couchmix-image-{board}"
+                folder.mkdir()
+                img = folder / f"couchmix-launcher-{board}-20261208-{TAG}.img.xz"
+                img.write_bytes(f"{marker} {board} image".encode())
+                digest = release.sha256(img)
+                sidecar = folder / (img.name + ".sha256")
+                sidecar.write_bytes(f"{digest}  {img.name}\n".encode())
+                self.asset_files[img.name] = img
+                self.asset_files[sidecar.name] = sidecar
+            return images_dir
+
+        first_images = write_images("first")
+        self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
+        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
+        self.interrupt = True
+        with mock.patch.object(subprocess, "check_output", return_value=sha + "\n"):
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                release.publish(TAG, self.dist, images_dir=first_images, sha=sha)
+            self.assertTrue(self.remote["isDraft"])
+
+            # A full workflow re-run rebuilds non-reproducible board images for the same kit+tag.
+            rebuilt_images = write_images("rebuilt")
+            release.publish(TAG, self.dist, images_dir=rebuilt_images, sha=sha)
+            self.assertFalse(self.remote["isDraft"])
+            self.assertEqual(self.writes, ["create", "upload", "delete", "create", "upload", "edit"])
+
+            # Once published, rebuilt images must never overwrite the live release.
+            third_images = write_images("third")
+            with self.assertRaisesRegex(ValueError, "belongs to a different release"):
+                release.publish(TAG, self.dist, images_dir=third_images, sha=sha)

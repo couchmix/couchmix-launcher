@@ -27,6 +27,25 @@ class FlashDownloads(unittest.TestCase):
         for page, call in enumerate(request.call_args_list, 1):
             self.assertIn(f"per_page=100&page={page}", call.args[0])
 
+    def test_latest_release_defaults_to_stable_and_allows_prerelease_opt_in(self):
+        pre_name = "couchmix-launcher-pi5-20261215-v0.1.0-3-gabcdef123456.img.xz"
+        stable_name = "couchmix-launcher-pi5-20261208-v0.1.0.img.xz"
+        prerelease = {"tag_name": "images-500-1", "prerelease": True,
+                      "assets": [{"name": pre_name, "digest": "sha256:" + "1" * 64}, {"name": pre_name + ".sha256"}]}
+        stable = {"tag_name": "v0.1.0", "prerelease": False,
+                  "assets": [{"name": stable_name, "digest": "sha256:" + "2" * 64}, {"name": stable_name + ".sha256"}]}
+
+        both = json.dumps([prerelease, stable]).encode()
+        with mock.patch.object(flash_image, "_release_stream", side_effect=lambda url: io.BytesIO(both)):
+            self.assertEqual(flash_image.latest_release("example/kit", "pi5")[0], "v0.1.0")
+            self.assertEqual(flash_image.latest_release("example/kit", "pi5", prerelease=True)[0], "images-500-1")
+
+        only_pre = json.dumps([prerelease]).encode()
+        with mock.patch.object(flash_image, "_release_stream", side_effect=lambda url: io.BytesIO(only_pre)):
+            with self.assertRaisesRegex(Fail, "--prerelease"):
+                flash_image.latest_release("example/kit", "pi5")
+            self.assertEqual(flash_image.latest_release("example/kit", "pi5", prerelease=True)[0], "images-500-1")
+
     @unittest.skipUnless(shutil.which("curl"), "requires curl")
     def test_curl_failure_reported_before_parsing_or_checksum(self):
         # A real curl error (protocol intentionally prohibited) returns no stdout.

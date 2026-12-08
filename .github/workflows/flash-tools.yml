@@ -138,6 +138,11 @@ jobs:
           # Publishing releases to couchmix/flash-tools needs a token with
           # contents:write on that repo; reading build artifacts uses github.token.
           COUCHMIX_SOURCE_GH_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ secrets.COUCHMIX_FLASH_TOOLS_TOKEN || secrets.COUCHMIX_RELEASE_TOKEN || github.token }}
+          GH_TOKEN: ${{ secrets.COUCHMIX_FLASH_TOOLS_TOKEN || secrets.COUCHMIX_RELEASE_TOKEN }}
           BUILD_RUN: ${{ inputs.publish_run }}
-        run: python3 dev/flash-tools/release.py --run "$BUILD_RUN" --publish
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Set COUCHMIX_FLASH_TOOLS_TOKEN (or COUCHMIX_RELEASE_TOKEN) with contents:write on couchmix/flash-tools to publish." >&2
+            exit 1
+          fi
+          python3 dev/flash-tools/release.py --run "$BUILD_RUN" --publish

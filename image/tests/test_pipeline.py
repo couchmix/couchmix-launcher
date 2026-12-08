@@ -270,6 +270,7 @@ class Build(unittest.TestCase):
         """Not the worktree: an untracked or ignored file lying in it (a key,
         a scratch file) would ship under a clean revision's name."""
         text = read("image", "build.sh")
+        self.assertIn("git describe --tags --match 'v[0-9]*' --always --dirty --abbrev=12", text)
         self.assertIn("git archive", text)
         self.assertIn("TREE=$(git stash create)", text, "changes not committed too, as -dirty says")
         self.assertNotIn('"$REPO":/repo', text, "the checkout isn't mounted into the build")

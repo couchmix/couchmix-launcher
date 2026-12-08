@@ -111,7 +111,7 @@ if [ ! -f "$CACHE/$BASE_XZ" ] || [ "$(sha256 "$CACHE/$BASE_XZ")" != "$BASE_SHA25
 fi
 echo "== board $BOARD, base $BASE_XZ (sha256 $BASE_SHA256)"
 
-REV=$(git describe --always --dirty --abbrev=12)
+REV=$(git describe --tags --match 'v[0-9]*' --always --dirty --abbrev=12)
 case $REV in
   *-dirty) echo "WARNING: the checkout has changes that aren't committed: the image says $REV" ;;
 esac

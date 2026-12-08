@@ -73,7 +73,8 @@ def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None):
     files = {name: dist / name for name in kit_names}
     hashes = dict(kit_hashes)
     identity = hashlib.sha256(json.dumps(kit_hashes, sort_keys=True).encode()).hexdigest()
-    notes = f"Couchmix development kit {tag}\n\nKit SHA-256: {identity}"
+    kit_notes = f"Couchmix development kit {tag}\n\nKit SHA-256: {identity}"
+    notes = kit_notes
     if images_dir is not None:
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise ValueError("a 40-character commit SHA is required when publishing board images")
@@ -98,6 +99,13 @@ def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None):
         return _verified_assets(repository, record, {name: "sha256:" + digest for name, digest in hashes.items()},
                                 recover=recover)
 
+    if release and release["isDraft"] and images_dir is not None and release["tagName"] == tag:
+        existing_body = release["body"].strip()
+        if existing_body != notes and (existing_body == kit_notes or existing_body.startswith(kit_notes + "\n\n")):
+            # A full workflow re-run rebuilds non-reproducible board images for the same
+            # verified kit and tag. Replace only that stale draft; never touch the git tag.
+            _gh("release", "delete", tag, "-R", repository, "--yes")
+            release = None
     if release and (release["tagName"] != tag or release["body"].strip() != notes):
         raise ValueError(f"{tag} belongs to a different release")
     if release and not release["isDraft"] and verified(release) != names:
