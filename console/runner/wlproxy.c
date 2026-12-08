@@ -19,7 +19,7 @@
 enum { CLIENT, SERVER, SIDES };
 enum { MAX_CLIENTS = 32, BUCKETS = 257, MAX_OBJECTS = 16384,
        MAX_MESSAGE = 65532, BLOCK_SIZE = 8192, MAX_QUEUE = 4 << 20,
-       MAX_RIGHTS = 253 }; /* Linux SCM_MAX_FD per sendmsg */
+       MAX_RIGHTS = 253, MAX_QUEUED_FDS = 2 * MAX_RIGHTS }; /* Linux SCM_MAX_FD is 253 per sendmsg */
 
 struct rights {
     unsigned count;
@@ -28,10 +28,10 @@ struct rights {
 
 struct block {
     struct block *next;
-    size_t capacity, used, sent, map_offset;
+    size_t capacity, allocated, used, sent, map_offset;
     unsigned nfds;
-    int *fds;
-    uint8_t data[];
+    uint8_t *data;
+    int fds[];
 };
 
 struct endpoint {
@@ -45,7 +45,7 @@ struct endpoint {
 };
 
 enum iface { OTHER, DISPLAY, REGISTRY, COMPOSITOR, SURFACE, WM_BASE,
-             XDG_SURFACE, TOPLEVEL, OUTPUT, SEAT, POINTER, CURSOR_MANAGER,
+             RETIRED_WM_BASE, XDG_SURFACE, TOPLEVEL, OUTPUT, SEAT, POINTER, CURSOR_MANAGER,
              CURSOR_DEVICE, FRACTIONAL_MANAGER, FRACTIONAL };
 
 struct output {
@@ -128,6 +128,23 @@ static struct object *create(struct connection *c, uint32_t id, enum iface type)
     return o;
 }
 
+/* A client can retire the shell while a ping or its answer is in flight.
+ * The server owns the numeric ID until delete_id and can then reissue it. */
+static void retire_wm_base(struct connection *c, struct object *wm)
+{
+    for (struct ping **slot = &c->pings; *slot;) {
+        struct ping *ping = *slot;
+        if (ping->wm == wm->id) {
+            *slot = ping->next;
+            c->num_pings--;
+            free(ping);
+        } else {
+            slot = &ping->next;
+        }
+    }
+    wm->type = RETIRED_WM_BASE;
+}
+
 static void forget(struct connection *c, uint32_t id)
 {
     struct object **slot = &c->objects[id % BUCKETS];
@@ -136,6 +153,7 @@ static void forget(struct connection *c, uint32_t id)
         if (o->id == id) {
             *slot = o->next;
             c->count--;
+            if (o->type == WM_BASE) retire_wm_base(c, o);
             if (o->output) {
                 free(o->output->modes);
                 free(o->output);
@@ -155,7 +173,6 @@ static void close_rights(int *fds, unsigned n)
 static void free_block(struct block *b)
 {
     close_rights(b->fds, b->nfds);
-    free(b->fds);
     free(b);
 }
 
@@ -168,21 +185,26 @@ static bool enqueue(struct endpoint *e, const uint8_t *data, size_t size,
     unsigned n = rights ? rights->count : 0;
     struct block *b = e->last;
     if (!b || n || b->capacity - b->used < size) {
-        size_t capacity = size > BLOCK_SIZE ? size : BLOCK_SIZE;
-        b = calloc(1, sizeof(*b) + capacity);
+        /* A descriptor batch needs its own sendmsg boundary, even on a tiny
+         * message. Charge the whole allocation and size such blocks exactly. */
+        size_t capacity = n || size > BLOCK_SIZE ? size : BLOCK_SIZE;
+        size_t allocated = sizeof(*b) + n * sizeof(int) + capacity;
+        if (allocated > MAX_QUEUE - e->allocated || n > MAX_QUEUED_FDS - e->queued_fds) {
+            fprintf(stderr, "wlproxy: connection exceeded its pending Wayland data limit\n");
+            return false;
+        }
+        b = malloc(allocated);
         if (!b) return false;
+        *b = (struct block){.capacity = capacity, .allocated = allocated, .nfds = n};
+        b->data = (uint8_t *)(b->fds + n);
         if (n) {
-            b->fds = malloc(n * sizeof(int));
-            if (!b->fds) { free(b); return false; }
             memcpy(b->fds, rights->fd, n * sizeof(int));
-            b->nfds = n;
             rights->count = 0;
         }
-        b->capacity = capacity;
         if (e->last) e->last->next = b;
         else e->first = b;
         e->last = b;
-        e->allocated += capacity;
+        e->allocated += b->allocated;
         e->queued_fds += n;
     }
     memcpy(b->data + b->used, data, size);
@@ -198,7 +220,7 @@ static bool flush(struct endpoint *e)
 {
     struct block *b = e->first;
     struct iovec iov = {b->data + b->sent, b->used - b->sent};
-    union { struct cmsghdr align; char bytes[CMSG_SPACE(MAX_RIGHTS * sizeof(int))]; } ancillary;
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(MAX_RIGHTS * sizeof(int))]; } ancillary = {.bytes = {0}};
     struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1};
     if (b->nfds) {
         msg.msg_control = ancillary.bytes;
@@ -222,7 +244,7 @@ static bool flush(struct endpoint *e)
         mapped = true;
     }
     if (b->sent == b->used) {
-        e->allocated -= b->capacity;
+        e->allocated -= b->allocated;
         e->first = b->next;
         if (!e->first) e->last = NULL;
         free_block(b);
@@ -343,18 +365,22 @@ static bool answer(struct connection *c, uint32_t wm, uint32_t serial)
     return emit(&c->end[SERVER], wm, 3, &serial, 1, NULL);
 }
 
-static bool freeze_clients(void)
+static void disconnect(unsigned index);
+
+static void freeze_clients(void)
 {
     frozen = true;
     for (unsigned i = 0; i < MAX_CLIENTS; i++) {
         struct connection *c = clients[i];
         if (!c) continue;
         for (struct ping *p = c->pings; p; p = p->next) {
-            if (!p->answered && !answer(c, p->wm, p->serial)) return false;
+            if (!p->answered && !answer(c, p->wm, p->serial)) {
+                disconnect(i);
+                break;
+            }
             p->answered = true;
         }
     }
-    return true;
 }
 
 static bool consume_pong(struct connection *c, uint32_t wm, uint32_t serial)
@@ -371,7 +397,7 @@ static bool consume_pong(struct connection *c, uint32_t wm, uint32_t serial)
         }
         slot = &p->next;
     }
-    return false;
+    return true; /* No live ping with this serial on this object. */
 }
 
 static bool message(struct connection *c, int from, uint8_t *p, size_t size)
@@ -389,6 +415,10 @@ static bool message(struct connection *c, int from, uint8_t *p, size_t size)
             if (!registry_message(c, p, size, true)) return false;
         } else if (type == COMPOSITOR && op == 0) {
             if (size != 12 || !create(c, word(p + 8), SURFACE)) return false;
+        } else if (type == WM_BASE && op == 0) {
+            retire_wm_base(c, o);
+        } else if (type == RETIRED_WM_BASE && op == 3) {
+            return true;
         } else if (type == WM_BASE && op == 2) {
             if (size != 16) return false;
             struct object *xdg = create(c, word(p + 8), XDG_SURFACE);
@@ -469,6 +499,8 @@ static bool message(struct connection *c, int from, uint8_t *p, size_t size)
     } else if (hide_scale && ((type == SURFACE && op == 2) || (type == FRACTIONAL && op == 0))) {
         if (size != 12) return false;
         set_word(p + 8, type == SURFACE ? 1 : 120);
+    } else if (type == RETIRED_WM_BASE && op == 0) {
+        return true; /* The server sent this ping before processing destroy. */
     } else if (type == WM_BASE && op == 0) {
         if (size != 12) return false;
         uint32_t serial = word(p + 8);
@@ -487,7 +519,7 @@ static bool receive_messages(struct connection *c, int from)
 {
     struct endpoint *e = &c->end[from];
     struct iovec iov = {e->input + e->buffered, sizeof(e->input) - e->buffered};
-    union { struct cmsghdr align; char bytes[CMSG_SPACE(MAX_RIGHTS * sizeof(int))]; } ancillary;
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(MAX_RIGHTS * sizeof(int))]; } ancillary = {.bytes = {0}};
     struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1,
                          .msg_control = ancillary.bytes, .msg_controllen = sizeof(ancillary.bytes)};
     ssize_t n = recvmsg(e->fd, &msg, MSG_CMSG_CLOEXEC);
@@ -608,8 +640,12 @@ static int run(void)
                 if (!c) continue;
                 struct endpoint *e = &c->end[s];
                 struct endpoint *dest = &c->end[1-s];
-                if (!e->eof && dest->allocated < MAX_QUEUE && dest->queued_fds < MAX_RIGHTS)
-                    p->events |= POLLIN;
+                /* Active consumers can drain the queue before another batch.
+                 * A frozen client cannot: continue parsing compositor pings.
+                 * If a stateful event cannot fit, enqueue reports the limit
+                 * and closes this connection rather than stalling indefinitely. */
+                bool can_buffer = dest->allocated < MAX_QUEUE / 2 && dest->queued_fds < MAX_RIGHTS;
+                if (!e->eof && (can_buffer || (frozen && s == SERVER))) p->events |= POLLIN;
                 if (e->first && !(s == CLIENT && frozen)) p->events |= POLLOUT;
                 if (p->events) p->fd = e->fd;
             }
@@ -623,7 +659,7 @@ static int run(void)
             ssize_t n = read(control, commands, sizeof(commands));
             if (n == 0) break;
             for (ssize_t i = 0; i < n; ++i) {
-                if (commands[i] == 'F' && !freeze_clients()) return 1;
+                if (commands[i] == 'F') freeze_clients();
                 if (commands[i] == 'T') frozen = false;
             }
             if (n < 0 && errno != EAGAIN && errno != EINTR) return 1;

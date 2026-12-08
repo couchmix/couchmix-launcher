@@ -175,14 +175,14 @@ def game_gpu_memory(pid, proc="/proc"):
         for fd in Path(proc, str(child), "fdinfo").glob("*"):
             try:
                 fields = dict(line.split(":", 1) for line in fd.read_text().splitlines() if ":" in line)
-                identity = (fields.get("drm-driver"), fields["drm-client-id"].strip())
+                identity = (fields.get("drm-driver", "").strip(), fields["drm-client-id"].strip())
                 if identity in clients:
                     continue
                 total = 0
                 for key, value in fields.items():
                     if key.startswith("drm-resident-") or key == "panthor-resident-memory":
                         count, *unit = value.split()
-                        total += int(count) * {"B": 1, "KiB": 1024, "MiB": 1 << 20}[unit[0] if unit else "B"]
+                        total += int(count) * {"B": 1, "KiB": 1024, "MiB": 1 << 20, "GiB": 1 << 30}[unit[0] if unit else "B"]
                 clients[identity] = total
             except (OSError, KeyError, ValueError):
                 continue
