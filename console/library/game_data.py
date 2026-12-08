@@ -78,16 +78,9 @@ class GameData:
         if not self.root.is_dir():
             return
         installed = set(games)
-        # Adopt downloads from a developer cart when its replacement directory is installed.
         for gid in installed:
             source, slug = gid.split(":", 1)
-            path = self.root / source / slug
-            if source == "dev":
-                old = self.root / ("dev-" + slug)
-                if old.is_dir() and not old.is_symlink() and not os.path.lexists(path):
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    old.rename(path)
-            self.usage(path)
+            self.usage(self.root / source / slug)
         retired = list(self.root.glob("dev/.trash-*"))
         retired.extend(self.root.glob("github/*/.trash-*"))
         with self.lock:

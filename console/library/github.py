@@ -9,7 +9,8 @@ import sqlite3
 import tempfile
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
@@ -26,7 +27,8 @@ ARM = re.compile(
     re.I,
 )
 OTHER_OS = re.compile(
-    r"(?:^|[^a-z0-9])(?:android|darwin|macos|osx|windows|ios|freebsd|win32)(?:[^a-z0-9]|$)", re.I
+    r"(?:^|[^a-z0-9])(?:android|darwin|macos|osx|ios|win(?:32|64|dows)?|mingw(?:32|64)?|msvc|(?:free|open|net|dragonfly|midnight|ghost)?bsd)(?:[^a-z0-9]|$)",
+    re.I,
 )
 RESOURCE_HOSTS = {
     "github.com",
@@ -36,6 +38,28 @@ RESOURCE_HOSTS = {
     "objects.githubusercontent.com",
     "github-releases.githubusercontent.com",
 }
+
+
+class ReleaseError(ValueError):
+    """A release or network error that can be presented and retried on the TV."""
+
+    def __init__(self, kind, detail):
+        super().__init__(detail)
+        self.kind = kind
+        self.detail = detail
+
+
+def raw_base(repo, ref):
+    if (
+        not isinstance(ref, str)
+        or not ref
+        or len(ref) > 1024
+        or not ref.isprintable()
+        or "\\" in ref
+        or any(part in ("", ".", "..") for part in ref.split("/"))
+    ):
+        raise ValueError("Invalid GitHub ref.")
+    return f"{RAW}/{repository(repo)}/{quote(ref, safe='/')}"
 
 
 class GitHubRedirect(HTTPRedirectHandler):
@@ -78,8 +102,7 @@ def asset_for(release, repo):
 def tile(repo):
     slug = repository(repo["full_name"])
     name = repo.get("name") or slug.rsplit("/", 1)[1]
-    ref = quote(repo.get("default_branch") or "HEAD", safe="")
-    prefix = f"{RAW}/{slug}/{ref}"
+    ref = repo.get("default_branch") or "HEAD"
     return dict(
         id="github:" + slug,
         source="github",
@@ -94,8 +117,7 @@ def tile(repo):
         cover=None,
         cover_file=None,
         players=None,
-        cover_url=prefix + "/cover.png",
-        cover_fallback_url=prefix + "/cover.jpg",
+        cover_ref=ref,
     )
 
 
@@ -112,11 +134,47 @@ class GitHub:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS responses(url TEXT PRIMARY KEY, expires REAL, body BLOB);
                 CREATE TABLE IF NOT EXISTS backoff(resource TEXT PRIMARY KEY, until REAL);
+                DELETE FROM responses WHERE url LIKE 'https://raw.githubusercontent.com/%'
+                    AND url NOT LIKE '%/couchmix.json';
             """)
 
+    @contextmanager
+    def request(self, url, *, metadata=False, timeout=12):
+        headers = {
+            "User-Agent": "Couchmix-Console",
+            "Accept": "application/vnd.github+json" if metadata else "*/*",
+        }
+        try:
+            with self.open(Request(url, headers=headers), timeout=timeout) as response:
+                yield response
+        except HTTPError as error:
+            with error:
+                if error.code == 404:
+                    raise ReleaseError(
+                        "not_found", "GitHub could not find this public repository or release."
+                    ) from error
+                if error.code == 429 or (
+                    error.code == 403
+                    and (
+                        error.headers.get("X-RateLimit-Remaining") == "0"
+                        or error.headers.get("Retry-After")
+                        or b"rate limit" in error.read(2048).lower()
+                    )
+                ):
+                    raise ReleaseError("rate_limited", "GitHub is rate limited. Try again later.") from error
+                if error.code == 403:
+                    raise ReleaseError("forbidden", "GitHub refused access to this resource.") from error
+                raise ReleaseError(
+                    "offline" if error.code >= 500 else "http_error", f"GitHub returned HTTP {error.code}."
+                ) from error
+        except (TimeoutError, ConnectionError, URLError, HTTPException) as error:
+            raise ReleaseError("offline", "GitHub is unavailable. Check the network and try again.") from error
+
     def fetch(self, url, *, limit=2 << 20, refresh=False, optional=False):
-        # Serialize anonymous API calls so two new page visits share a cache fill.
-        resource = "search" if "/search/repositories?" in url else "core" if url.startswith(API + "/") else "raw"
+        # Only API JSON and the small raw manifest enter SQLite. Artwork has its own disk cache.
+        resource = "raw"
+        if url.startswith(API + "/"):
+            resource = "search" if "/search/repositories?" in url else "core"
         with self.network_lock, closing(sqlite3.connect(self.database)) as db:
             now = time.time()
             old = db.execute("SELECT expires,body FROM responses WHERE url=?", (url,)).fetchone()
@@ -126,35 +184,23 @@ class GitHub:
             if until and until[0] > now:
                 if old and not refresh:
                     return old[1]
-                raise ValueError("GitHub is rate limited. Try again after the limit resets.")
-            headers = {
-                "User-Agent": "Couchmix-Console",
-                "Accept": "application/vnd.github+json" if resource != "raw" else "*/*",
-            }
+                raise ReleaseError("rate_limited", "GitHub is rate limited. Try again after the limit resets.")
             try:
-                with self.open(Request(url, headers=headers), timeout=12) as response:
+                with self.request(url, metadata=resource != "raw") as response:
                     data = response.read(limit + 1)
                     if len(data) > limit:
                         raise ValueError("GitHub response is too large.")
                     if response.headers.get("X-RateLimit-Remaining") == "0":
                         self._backoff(db, resource, response.headers, now)
-            except HTTPError as error:
-                error.close()
-                if error.code == 404 and optional:
+            except ReleaseError as error:
+                if error.kind == "rate_limited":
+                    self._backoff(db, resource, error.__cause__.headers, now)
+                if error.kind == "not_found" and optional:
                     data = None
-                elif error.code in (403, 429):
-                    self._backoff(db, resource, error.headers, now)
-                    if old and not refresh:
-                        return old[1]
-                    raise ValueError("GitHub is rate limited. Try again later.") from error
-                elif old and not refresh and error.code >= 500:
+                elif old and not refresh and error.kind in ("rate_limited", "offline"):
                     return old[1]
                 else:
-                    raise ValueError(f"GitHub returned HTTP {error.code}.") from error
-            except (TimeoutError, URLError) as error:
-                if old and not refresh:
-                    return old[1]
-                raise ValueError("GitHub is unavailable. Check the network and try again.") from error
+                    raise
             with db:
                 db.execute("INSERT OR REPLACE INTO responses VALUES(?,?,?)", (url, now + CACHE_TTL, data))
                 db.execute(
@@ -198,7 +244,7 @@ class GitHub:
     def preview(self, repo, *, refresh=False):
         metadata = self.api("/repos/" + repo, optional=True)
         if not metadata:
-            raise ValueError("Public GitHub repository not found.")
+            raise ReleaseError("not_found", "Public GitHub repository not found.")
         game = tile(metadata)
         slug = game["repo"]
         tag, asset = self.release(slug, refresh=refresh)
@@ -208,8 +254,8 @@ class GitHub:
             download_total=asset["size"] if asset else 0,
             asset_id=self.fingerprint(asset) if asset else None,
         )
-        ref = quote(tag or metadata.get("default_branch", "HEAD"), safe="")
-        base = f"{RAW}/{slug}/{ref}"
+        ref = tag or metadata.get("default_branch") or "HEAD"
+        base = raw_base(slug, ref)
         # Optional artwork and descriptive metadata cannot make a native release uninstallable.
         try:
             raw = self.fetch(base + "/couchmix.json", limit=64 << 10, optional=True)
@@ -225,28 +271,58 @@ class GitHub:
                         game[field] = value.strip()
                 game["name"] = game["title"]
                 players = info.get("players")
-                if type(players) is int and 1 <= players <= 64:
+                if type(players) is int and 1 <= players <= 8:
                     game["players"] = players
         except (ValueError, OSError, RecursionError):
             pass
-        for name in ("cover.png", "cover.jpg"):
-            try:
-                cover = self.cover(base + "/" + name)
-                if cover:
-                    game["cover_file"] = game["cover"] = str(cover)
-                    break
-            except (OSError, ValueError):
-                continue
+        cover = self.tile_cover(slug, ref)
+        if cover:
+            game["cover_file"] = game["cover"] = cover
         return game
 
-    def cover(self, url):
-        path = self.covers / (hashlib.sha256(url.encode()).hexdigest() + Path(url).suffix)
-        with self.cover_lock:
-            if path.exists() and time.time() - path.stat().st_mtime < CACHE_TTL:
-                return path
-            data = self.fetch(url, limit=2 << 20, optional=True)
-            if not data or not data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+    def tile_cover(self, repo, ref):
+        base = raw_base(repo, ref)
+        urls = [base + "/" + name for name in ("cover.png", "cover.jpg", "cover.jpeg")]
+        for url in urls:
+            try:
+                path = self._cover(url)
+            except (OSError, ValueError):
+                # The untried JPG can still be cached when the PNG request fails offline.
+                for candidate in map(self._cover_path, urls):
+                    try:
+                        if candidate.stat().st_size:
+                            return str(candidate)
+                    except FileNotFoundError:
+                        continue
                 return None
+            if path:
+                return str(path)
+        return None
+
+    def _cover_path(self, url):
+        return self.covers / (hashlib.sha256(url.encode()).hexdigest() + Path(url).suffix)
+
+    def _cover(self, url):
+        path = self._cover_path(url)
+        with self.cover_lock:
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                st = None
+            if st and time.time() - st.st_mtime < CACHE_TTL:
+                return path if st.st_size else None
+            try:
+                with self.request(url) as response:
+                    data = response.read((2 << 20) + 1)
+                if len(data) > 2 << 20 or not data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+                    data = b""
+            except ReleaseError as error:
+                if error.kind == "not_found":
+                    data = b""  # a TTL-limited negative cache entry
+                elif st and st.st_size and error.kind in ("offline", "rate_limited"):
+                    return path
+                else:
+                    raise
             with tempfile.NamedTemporaryFile(dir=self.covers, delete=False) as tmp:
                 try:
                     tmp.write(data)
@@ -262,24 +338,30 @@ class GitHub:
                 used += item.stat().st_size
                 if used > 64 << 20 or index >= 256:
                     item.unlink(missing_ok=True)
-            return path
+            return path if data else None
 
-    def download(self, asset, path):
+    def download(self, asset, path, progress=None):
         size = asset["size"]
         if size + RESERVE > shutil.disk_usage(path.parent).free:
-            raise ValueError("Insufficient space for the release download.")
-        request = Request(asset["browser_download_url"], headers={"User-Agent": "Couchmix-Console"})
+            raise ReleaseError("no_space", "Insufficient space for the release download.")
         remaining = size
         digest = hashlib.sha256()
-        with self.open(request, timeout=30) as response, path.open("xb") as out:
+        if progress:
+            progress("downloading", 0, size)
+        last_report = time.monotonic()
+        with self.request(asset["browser_download_url"], timeout=30) as response, path.open("xb") as out:
             while remaining:
                 chunk = response.read(min(1 << 20, remaining))
                 if not chunk:
-                    raise ValueError("Incomplete GitHub Release download.")
+                    raise ReleaseError("offline", "Incomplete GitHub Release download.")
                 out.write(chunk)
                 digest.update(chunk)
                 remaining -= len(chunk)
+                now = time.monotonic()
+                if progress and (remaining == 0 or now - last_report >= 0.2):
+                    progress("downloading", size - remaining, size)
+                    last_report = now
             if response.read(1):
-                raise ValueError("GitHub Release exceeds its published size.")
+                raise ReleaseError("bad_archive", "GitHub Release exceeds its published size.")
         if asset.get("digest") and asset["digest"] != "sha256:" + digest.hexdigest():
-            raise ValueError("GitHub Release digest mismatch.")
+            raise ReleaseError("bad_archive", "GitHub Release digest mismatch.")

@@ -6,12 +6,15 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import zlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library import github
-from library.store import Store
+from library.store import MissingGame, Store, fsync_dir
 from test_github import GID, META, REPO, Network, asset, zip_game
 
 
@@ -34,7 +37,7 @@ class DirectoryGames(unittest.TestCase):
             "assets": [artifact],
         }
         self.network.routes[artifact["browser_download_url"]] = data
-        with sqlite3.connect(self.store.client.database) as db:
+        with closing(sqlite3.connect(self.store.client.database)) as db, db:
             db.execute("DELETE FROM responses")
         return artifact
 
@@ -53,8 +56,15 @@ class DirectoryGames(unittest.TestCase):
         self.store.played(GID, started=True)
         self.release("v2", zip_game(b"#!/bin/sh\nexit 1\n"))
         self.assertTrue(self.store.preview(GID)["update_needed"])
+
+        def worker():
+            try:
+                return self.store.install(GID)
+            finally:
+                self.store.close()
+
         with ThreadPoolExecutor(1) as pool:
-            other = pool.submit(self.store.install, GID).result()
+            other = pool.submit(worker).result()
         self.assertEqual(other["tag"], "v2")
         self.assertEqual(other["play_count"], 1)
         self.assertTrue(other["internet"])
@@ -146,6 +156,60 @@ class DirectoryGames(unittest.TestCase):
         staged.mkdir()
         self.store.remove("dev:demo")
         self.assertFalse(staged.exists())
+
+    def test_mixed_case_uses_one_history_setting_and_install_key(self):
+        self.release("v1")
+        mixed = "github:SamPle/Game"
+        progress = []
+        game = self.store.install(mixed, lambda *args: progress.append(args))
+        self.assertEqual(game["id"], GID)
+        self.assertEqual([p[0] for p in progress], ["downloading", "downloading", "verifying"])
+        self.assertEqual(progress[0][1], 0)
+        self.assertEqual(progress[-1][1:], (len(zip_game()), len(zip_game())))
+        self.store.played(mixed, 9, started=True)
+        self.store.set_internet(mixed, True)
+        self.assertTrue(self.store.internet(GID))
+        self.assertEqual(self.store.games()[0]["playtime_s"], 9)
+        path = self.store.save_dir(mixed)
+        path.mkdir(parents=True)
+        (path / "saved").touch()
+        with patch("library.store.fsync_dir", wraps=fsync_dir) as synced:
+            self.assertTrue(self.store.clear_save(mixed)["had_save"])
+            synced.assert_called_with(path.parent)
+        path.mkdir()
+        (path / "saved").touch()
+        self.assertTrue(self.store.remove(mixed)["save_kept"])
+        with self.assertRaises(MissingGame):
+            self.store.game(GID)
+        self.assertTrue((path / "saved").exists())
+
+    def test_bad_deflate_and_storage_shortage_have_distinct_error_kinds(self):
+        self.release("v1")
+        with patch("library.archives.unpack", side_effect=zlib.error("invalid deflate stream")):
+            with self.assertRaises(github.ReleaseError) as failure:
+                self.store.install(GID)
+        self.assertEqual(failure.exception.kind, "bad_archive")
+        with patch("library.github.shutil.disk_usage") as usage:
+            usage.return_value.free = 0
+            with self.assertRaises(github.ReleaseError) as failure:
+                self.store.install(GID)
+        self.assertEqual(failure.exception.kind, "no_space")
+        self.assertEqual(self.store.games(), [])
+
+    def test_stale_dev_registration_cannot_change_the_observed_generation(self):
+        path = self.store.dev / "client"
+        path.mkdir()
+        program = path / "run"
+        program.write_text("#!/bin/sh\nexit 0\n")
+        program.chmod(0o755)
+        inode = path.stat()
+        gen = f"dev:{inode.st_dev}:{inode.st_ino}"
+        self.store.register("client", "Client", True, gen)
+        with self.assertRaisesRegex(ValueError, "no longer current"):
+            self.store.register("client", "Old", False, "dev:0:0")
+        self.store.reconcile()
+        row = self.store.game("dev:client")
+        self.assertEqual((row["asset_id"], row["title"], row["pinned"]), (gen, "Client", True))
 
     def test_no_release_does_not_install_source_code(self):
         with self.assertRaisesRegex(ValueError, "latest GitHub Release"):

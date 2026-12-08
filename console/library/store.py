@@ -1,5 +1,6 @@
 """Persistent directory-game installs, local profiles, play history and storage."""
 
+import errno
 import fcntl
 import json
 import os
@@ -10,21 +11,25 @@ import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import archives
 from .game_data import GameData, remove_tree
-from .github import GitHub
-from .registry import SLUG, directory_record, parts, repository, tree_size
-
+from .github import GitHub, ReleaseError
+from .registry import SLUG, canonical_id, directory_record, parts, repository, tree_size
 
 HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS history (
     profile TEXT REFERENCES profiles ON DELETE CASCADE, game TEXT NOT NULL,
     account TEXT NOT NULL DEFAULT '', last_played REAL, playtime_s REAL DEFAULT 0,
     play_count INTEGER DEFAULT 0, save_cleared_at REAL, PRIMARY KEY(profile,game,account)
 )"""
+
+
+class MissingGame(ValueError):
+    """The public game ID is valid and has no installed record."""
 
 
 def fsync_dir(path):
@@ -327,20 +332,29 @@ class Store:
                 continue
         self.downloads.reconcile(row[0] for row in self.db.execute("SELECT id FROM games"))
 
-    def register(self, slug, title=None, pinned=False):
+    def register(self, slug, title=None, pinned=False, generation=None):
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or type(pinned) is not bool:
             raise ValueError("Invalid developer game registration.")
         if title is not None and (not isinstance(title, str) or not 0 < len(title) <= 256):
             raise ValueError("Invalid developer game title.")
         gid = "dev:" + slug
-        record = directory_record(gid, self.dev / slug, title, pinned, asset_id="dev")
-        # A developer publishing the same slug can resume an earlier ARM console save.
-        for base in [self.downloads.root, *(self.saves / p["id"] for p in self.profiles())]:
-            old, dest = base / ("dev-" + slug), base / "dev" / slug
-            if old.is_dir() and not old.is_symlink() and not dest.exists():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                old.rename(dest)
+        path = self.dev / slug
         with self.db:
+            # Serialize against SSH publication rollback before observing the inode. A
+            # delayed registration can never bless the wrong version after a lost reply.
+            self.db.execute("BEGIN IMMEDIATE")
+            st = path.lstat()
+            current = f"dev:{st.st_dev}:{st.st_ino}"
+            if generation is not None and generation != current:
+                raise ValueError("The staged game directory is no longer current.")
+            record = directory_record(gid, path, title, pinned, asset_id=current)
+            for base in [self.downloads.root, *(self.saves / p["id"] for p in self.profiles())]:
+                old, dest = base / ("dev-" + slug), base / "dev" / slug
+                if old.is_dir() and not old.is_symlink() and not os.path.lexists(dest):
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    old.rename(dest)
+                    fsync_dir(dest.parent)
+                    fsync_dir(base)
             self._upsert(record)
         return gid
 
@@ -348,7 +362,7 @@ class Store:
         source, slug = parts(gid)
         row = self.db.execute("SELECT * FROM games WHERE id=?", (source + ":" + slug,)).fetchone()
         if row is None:
-            raise ValueError("Game is not installed.")
+            raise MissingGame("Game is not installed.")
         return {**dict(row), "state": "installed"}
 
     def games(self):
@@ -378,7 +392,7 @@ class Store:
         return game
 
     def summary(self, row, detail=False):
-        gid = row["id"]
+        gid = canonical_id(row["id"])
         history = self.db.execute(
             "SELECT * FROM history WHERE game=? AND profile=? AND account=''", (gid, self.active)
         ).fetchone()
@@ -404,6 +418,12 @@ class Store:
         installed = {r["id"]: r for r in self.games()}
         return [installed.get(tile["id"], tile) for tile in results]
 
+    def tile_cover(self, gid, ref="HEAD"):
+        source, repo = parts(gid)
+        if source != "github":
+            return self.game(gid)["cover"]
+        return self.client.tile_cover(repo, ref)
+
     def preview(self, gid, refresh=False):
         source, slug = parts(gid)
         if source != "github":
@@ -411,7 +431,7 @@ class Store:
         remote = self.client.preview(slug, refresh=refresh)
         try:
             local = self.game(remote["id"])
-        except ValueError:
+        except MissingGame:
             return remote
         latest = remote["latest_tag"]
         return {
@@ -424,7 +444,15 @@ class Store:
             ),
         }
 
-    def install(self, gid):
+    def install(self, gid, progress=None):
+        try:
+            return self._install(gid, progress)
+        except OSError as exc:
+            if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise ReleaseError("no_space", "Insufficient space for this release.") from exc
+            raise
+
+    def _install(self, gid, progress):
         source, repo = parts(gid)
         if source != "github":
             raise ValueError("Select a public GitHub release to install.")
@@ -434,7 +462,9 @@ class Store:
         with self.transfer, self._publication(gid):
             tag, asset = self.client.release(repo, refresh=True)
             if not asset or not tag:
-                raise ValueError("No native Linux ARM64 .tar.gz or .zip asset in the latest GitHub Release.")
+                raise ReleaseError(
+                    "not_found", "No native Linux ARM64 .tar.gz or .zip asset in the latest GitHub Release."
+                )
             self._cleanup(gid)
             fingerprint = self.client.fingerprint(asset)
             prior = self.db.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
@@ -445,22 +475,29 @@ class Store:
                 archive = stage / "download"
                 unpacked = stage / "tree"
                 unpacked.mkdir()
+                self.client.download(asset, archive, progress)
+                if progress:
+                    progress("verifying", asset["size"], asset["size"])
                 try:
-                    self.client.download(asset, archive)
                     archives.unpack(archive, unpacked, asset["name"])
-                except (EOFError, OSError, RuntimeError, zipfile.BadZipFile, tarfile.TarError) as exc:
-                    raise ValueError(f"Could not install release: {exc}") from exc
-                # Accept a release packaged under a single top-level project folder.
-                children = list(unpacked.iterdir())
-                tree = unpacked
-                if (
-                    len(children) == 1
-                    and children[0].is_dir()
-                    and not children[0].is_symlink()
-                    and children[0].name != "bin"
-                ):
-                    tree = children[0]
-                record = directory_record(gid, tree, tag=tag, asset_id=fingerprint)
+                    # Accept a release packaged under a single top-level project folder.
+                    children = list(unpacked.iterdir())
+                    tree = unpacked
+                    if len(children) == 1 and children[0].is_dir() and children[0].name != "bin":
+                        tree = children[0]
+                    record = directory_record(gid, tree, tag=tag, asset_id=fingerprint)
+                except (
+                    EOFError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    zlib.error,
+                    zipfile.BadZipFile,
+                    tarfile.TarError,
+                ) as exc:
+                    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                        raise
+                    raise ReleaseError("bad_archive", f"Could not install release: {exc}") from exc
                 dest = parent / ("release-" + secrets.token_hex(12))
                 cover = str(dest / Path(record.cover).relative_to(tree)) if record.cover else None
                 tree.rename(dest)
@@ -483,11 +520,12 @@ class Store:
         return self.downloads.root.joinpath(*parts(gid))
 
     def internet(self, gid):
+        gid = canonical_id(gid)
         row = self.db.execute("SELECT internet FROM game_settings WHERE game=?", (gid,)).fetchone()
         return bool(row[0]) if row else bool(self.game(gid)["default_internet"])
 
     def set_internet(self, gid, enabled):
-        self.game(gid)
+        gid = self.game(gid)["id"]
         if type(enabled) is not bool:
             raise ValueError("enabled must be true or false.")
         with self.db:
@@ -498,6 +536,7 @@ class Store:
         return {"id": gid, "internet": enabled}
 
     def played(self, gid, seconds=0, started=False, profile=None):
+        gid = canonical_id(gid)
         with self.db:
             self.db.execute(
                 """INSERT INTO history(profile,game,account,last_played,playtime_s,play_count)
@@ -508,12 +547,13 @@ class Store:
             )
 
     def clear_save(self, gid):
-        self.game(gid)
+        gid = self.game(gid)["id"]
         path = self.save_dir(gid)
         moved = None
         if any(files for _, _, files in os.walk(path)):
             moved = path.with_name(f"{path.name}.cleared-{time.time_ns()}")
             path.rename(moved)
+            fsync_dir(path.parent)
             with self.db:
                 self.db.execute(
                     "INSERT INTO history(profile,game,account,save_cleared_at) VALUES (?,?,'',?) ON CONFLICT(profile,game,account) DO UPDATE SET save_cleared_at=excluded.save_cleared_at",
@@ -522,11 +562,12 @@ class Store:
         return {"had_save": moved is not None, "moved_to": str(moved) if moved else None}
 
     def clear_data(self, gid):
-        self.game(gid)
+        gid = self.game(gid)["id"]
         return {"id": gid, "had_data": self.downloads.retire(self.data_dir(gid))}
 
     def remove(self, gid):
         source, slug = parts(gid)
+        gid = source + ":" + slug
         with self._publication(gid):
             record = self.game(gid)
             path = Path(record["install_dir"])
@@ -547,11 +588,14 @@ class Store:
                     self._retire(path)
                 self._clear_dev_stages(slug)
             self.downloads.retire(self.data_dir(gid))
+            save_kept = False
             for p in self.profiles():
+                if any(files for _, _, files in os.walk(self.save_dir(gid, p["id"]))):
+                    save_kept = True
                 cache = self.cache_dir(gid, p["id"])
                 if cache.is_dir():
                     remove_tree(cache)
-        return {"id": gid}
+        return {"id": gid, "save_kept": save_kept}
 
     def storage(self):
         fs = os.statvfs(self.root)

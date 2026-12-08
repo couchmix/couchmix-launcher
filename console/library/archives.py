@@ -1,5 +1,6 @@
 """Extract a bounded native release into a private, newly created staging directory."""
 
+import errno
 import gzip
 import os
 import shutil
@@ -7,7 +8,7 @@ import stat
 import struct
 import tarfile
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 MAX_FILES = 32_768
 MAX_UNPACKED = 2 << 30
@@ -33,7 +34,8 @@ def relative(name):
 class Extraction:
     def __init__(self, root):
         self.root = root
-        self.remaining = min(MAX_UNPACKED, shutil.disk_usage(root).free - RESERVE)
+        self.remaining = MAX_UNPACKED
+        self.available = shutil.disk_usage(root).free - RESERVE
         self.seen = set()
         self.paths = set()
         self.links = {}
@@ -73,7 +75,10 @@ class Extraction:
             self.links[path] = target
         elif kind == "file":
             if size > self.remaining:
-                raise ValueError("Game exceeds the available space or unpacked size limit.")
+                raise ValueError("Game exceeds the unpacked size limit.")
+            if size > self.available:
+                raise OSError(errno.ENOSPC, "Insufficient space to unpack this game.")
+            self.available -= size
             self.remaining -= size
             with path.open("xb") as out:
                 left = size
@@ -173,7 +178,11 @@ def unpack(source, root, filename):
                 if item.is_dir():
                     extraction.add(item.filename, "dir", 0, False)
                 elif stat.S_ISLNK(mode) and item.file_size <= 4096:
-                    extraction.add(item.filename, "symlink", 0, False, target=archive.read(item).decode())
+                    with archive.open(item) as member:
+                        target = member.read(4097)
+                    if len(target) != item.file_size or len(target) > 4096:
+                        raise ValueError("Invalid ZIP symlink size.")
+                    extraction.add(item.filename, "symlink", 0, False, target=target.decode())
                 elif stat.S_IFMT(mode) in (0, stat.S_IFREG):
                     executable = mode & 0o111 if item.create_system == 3 and mode else None
                     with archive.open(item) as stream:

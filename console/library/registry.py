@@ -28,12 +28,23 @@ def parts(gid):
     raise ValueError("Invalid game ID.")
 
 
+def canonical_id(gid):
+    return ":".join(parts(gid))
+
+
 def tree_size(root):
+    seen = set()
     total = 0
     for folder, _, files in os.walk(root):
         for name in files:
             try:
-                total += (Path(folder) / name).lstat().st_size
+                info = (Path(folder) / name).lstat()
+                if info.st_nlink > 1:
+                    inode = (info.st_dev, info.st_ino)
+                    if inode in seen:
+                        continue
+                    seen.add(inode)
+                total += info.st_size
             except FileNotFoundError:
                 continue
     return total
