@@ -236,7 +236,14 @@ class GitHubReleases(unittest.TestCase):
         self.assertEqual((before["state"], before["title"], before["latest_tag"], before["players"]),
                          ("not_installed", "Moon Race", "v1", 2))
         self.assertTrue(Path(before["cover_file"]).is_file())
+        art = self.c.call("github_cover", id=self.gid, ref="v1")
+        self.assertTrue(art["ok"], art)
+        self.assertTrue(Path(art["cover_file"]).is_file())
+        mark = self.c.mark()
         self.install_release("download", "installed")
+        progress = self.c.events("download", mark)
+        self.assertTrue(any(e.get("got", 0) == e.get("total") and e.get("got", 0) > 0 for e in progress))
+        self.assertIn("verifying", [e["state"] for e in progress])
         first = self.c.call("game", id=self.gid)["game"]
         self.assertEqual((first["source"], first["tag"], first["description"]), ("github", "v1", "Build v1"))
         self.assertTrue(os.access(Path(first["install_dir"], "bin/game"), os.X_OK))
@@ -293,7 +300,21 @@ class GitHubReleases(unittest.TestCase):
         self.assertFalse(detail["installable"])
         self.install_release("download", "failed")
         self.assertNotIn(wrong_asset, self.requests)
-        self.assertEqual(self.c.call("library")["games"], [])
+        snapshot = self.c.call("library")
+        self.assertEqual(snapshot["games"], [])
+        self.assertEqual(snapshot["downloads"][self.gid]["error"]["kind"], "not_found")
+        self.assertEqual(self.c.call("game", id=self.gid)["game"]["download"]["state"], "failed")
+
+    def test_publication_in_progress_and_mixed_case_failure_reset(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        store = self.sup.library.store
+        with store._publication(self.gid):
+            self.assertEqual(self.c.call("launch", game=self.gid)["reason"], "busy")
+        with self.sup.lock:
+            self.sup.failures[self.gid] = 2
+        self.assertTrue(self.c.call("reset_failures", id="github:Studio/Moon-Race")["ok"])
+        self.assertNotIn(self.gid, self.c.call("status")["failures"])
 
 
 class HardwareLaunch(Base):

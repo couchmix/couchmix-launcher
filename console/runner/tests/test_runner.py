@@ -317,6 +317,18 @@ class SaveProgress(unittest.TestCase):
         watch.poll()
         self.assertEqual(watch.poll(), (True, None))
 
+    def test_first_write_syncs_the_namespaced_save_directories(self):
+        root = self.save
+        self.save = os.path.join(root, "profile", "github", "studio", "game")
+        os.makedirs(self.save)
+        watch = saves.SaveWatch(self.save, 1 << 20, sync_root=root)
+        self.write()
+        self.settled(watch)
+        with mock.patch.object(saves, "fsync_dir", wraps=saves.fsync_dir) as sync:
+            watch.sync()
+            self.assertEqual([os.path.relpath(call.args[0], root) for call in sync.call_args_list],
+                             ["profile/github/studio", "profile/github", "profile", "."])
+
     def test_atomic_replacement_with_same_size_and_mtime_is_synced(self):
         path = self.write()
         prior = os.stat(path)

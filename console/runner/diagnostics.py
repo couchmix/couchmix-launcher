@@ -50,7 +50,9 @@ def symbolize_crash(game, bwrap):
         if any(part in ("", ".", "..") for part in parts):
             return frames
         with ExitStack() as stack:
-            directory = os.open(game.tree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            pinned = getattr(game, "directory_fd", None)
+            directory = os.dup(pinned) if pinned is not None else os.open(
+                game.tree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, directory)
             for part in parts[:-1]:
                 directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)

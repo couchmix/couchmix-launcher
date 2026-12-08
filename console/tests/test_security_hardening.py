@@ -161,7 +161,56 @@ class SupervisorHardeningTests(unittest.TestCase):
         self.assertFalse(burst.exists())
         self.assertEqual(Path(good_save).read_bytes(), b"valid-progress")
 
+    def test_unreadable_save_dir_kills_and_clean_over_quota_and_clear_cache_remove_it_safely(self):
+        from runner import saves as runner_saves
+        save_dir = os.path.join(self.tmp, "save-locked")
+        hidden = os.path.join(save_dir, "hidden")
+        os.makedirs(hidden, exist_ok=True)
+        outside = os.path.join(self.tmp, "outside-secret")
+        os.makedirs(outside, exist_ok=True)
+        Path(outside, "keep.txt").write_bytes(b"keep")
+        os.chmod(outside, 0o000)
+
+        try:
+            Path(hidden, "blob.bin").write_bytes(b"X" * 8192)
+            os.symlink(outside, os.path.join(save_dir, "escape"))
+            os.chmod(hidden, 0o000)
+
+            g = self.sup.new_game(
+                "dev:hide", "dev:hide", "default", "hide", save_dir, None,
+            )
+            g.saves = sup_mod.SaveWatch(save_dir, 1024)
+            g.proc = types.SimpleNamespace(pid=999998, returncode=0, poll=lambda: 0)
+            g.pid = 999998
+            g.exited.set()
+            self.sup.game = g
+
+            self.sup.watch_saves(g)
+            self.assertEqual(g.kill_reason, "save_too_large")
+            self.assertFalse(os.path.lexists(hidden))
+            self.assertFalse(os.path.lexists(os.path.join(save_dir, "escape")))
+            self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o000)
+            os.chmod(outside, 0o700)
+            self.assertEqual(Path(outside, "keep.txt").read_bytes(), b"keep")
+        finally:
+            runner_saves.chmod_dirs_nofollow(save_dir)
+            if os.path.lexists(outside):
+                os.chmod(outside, 0o700)
+
+        # store.clear_cache also deletes caches containing chmod 000 directories cleanly.
+        cache_path = self.sup.library.store.cache_dir("dev:locked-cache")
+        nested = os.path.join(cache_path, "sub")
+        os.makedirs(nested, exist_ok=True)
+        Path(nested, "shader.bin").write_bytes(b"shader")
+        os.chmod(nested, 0o000)
+        try:
+            self.sup.library.clear_cache(cache_path)
+            self.assertFalse(os.path.lexists(cache_path))
+        finally:
+            runner_saves.chmod_dirs_nofollow(cache_path)
+
     def test_spawn_failure_closes_the_control_and_heartbeat_descriptors(self):
+        self.sup.args.dev_backtraces = True
         tree = stage_game(Path(self.tmp, "dev"), "probe")
         gid = "dev:probe"
         game = self.sup.new_game(gid, gid, "default", "probe", str(self.sup.library.store.save_dir(gid)),
@@ -176,11 +225,12 @@ class SupervisorHardeningTests(unittest.TestCase):
             descriptors.extend(pair)
             return pair
 
-        with (mock.patch.object(sup_mod.cartjail, "Jail", return_value=jail),
+        with (mock.patch.object(sup_mod.cartjail, "Jail", return_value=jail) as create_jail,
               mock.patch.object(os, "pipe", side_effect=tracked_pipe),
               mock.patch.object(subprocess, "Popen", side_effect=ValueError("spawn failed")) as spawn):
             with self.assertRaisesRegex(ValueError, "spawn failed"):
                 self.sup.spawn_game(game)
+        self.assertEqual(create_jail.call_args.kwargs["extra_env"]["COUCHMIX_DEV_TRACE"], "1")
 
         self.assertEqual(spawn.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(len(descriptors), 4)

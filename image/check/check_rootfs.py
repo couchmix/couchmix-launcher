@@ -33,7 +33,8 @@ USER_UNITS = ("couchmix.target", "couchmix-supervisor.service", "couchmix-input.
               "couchmix-bt.service", "couchmix-launcher.service", "couchmix-system.service",
               "couchmix-reboot@.service")
 UDEV_RULES = ("60-couchmix-uinput.rules", "61-couchmix-pad-touchpad.rules", "62-couchmix-pad-leds.rules",
-              "63-couchmix-switch-hidraw.rules", "64-couchmix-aic8800-usb.rules", "71-couchmix-pads.rules")
+              "63-couchmix-switch-hidraw.rules", "64-couchmix-aic8800-usb.rules", "71-couchmix-pads.rules",
+              "72-couchmix-hidraw.rules")
 # The narrow root helpers (system/devmode, system/root): (installed, source
 # in the repo, mode). Root's own copies, outside the user's code.
 HELPERS = [
@@ -451,8 +452,9 @@ def check_code(img):
 def check_system(img, repo, family):
     for r in UDEV_RULES:
         check(f"udev {r}", img.exists(f"/etc/udev/rules.d/{r}"))
-    pads = img.read("/etc/udev/rules.d/71-couchmix-pads.rules", "")
-    check("the pads' rule as in the repo", pads == open(os.path.join(repo, "console/pi/udev/71-couchmix-pads.rules")).read())
+    for rule in ("63-couchmix-switch-hidraw.rules", "71-couchmix-pads.rules", "72-couchmix-hidraw.rules"):
+        expected = (Path(repo) / "console/pi/udev" / rule).read_text()
+        check(f"installed {rule} matches the repository", img.read(f"/etc/udev/rules.d/{rule}", "") == expected)
     for audio_path, audio_src, label in (
         ("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf",
          "console/pi/wireplumber/50-couchmix-no-capture.conf",

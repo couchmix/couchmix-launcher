@@ -141,8 +141,9 @@ step_switch_hidraw() {
   # pad's uinput clone), and hidraw nodes are root-only. With the same access
   # SDL would drive such a pad with its own HIDAPI driver, which is one more
   # reason couchmix-input and the runner's jail set SDL_JOYSTICK_HIDAPI=0.
-  echo 'SUBSYSTEM=="hidraw", KERNELS=="0005:057E:*|0003:057E:*", GROUP="input", MODE="0660"' \
-    | sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules > /dev/null
+  for rule in 63-couchmix-switch-hidraw.rules 72-couchmix-hidraw.rules; do
+    sudo install -m 644 "$CONSOLE/pi/udev/$rule" "/etc/udev/rules.d/$rule"
+  done
   udev_reload
   if live; then
     sudo udevadm trigger --action=change --subsystem-match=hidraw 2>/dev/null || true

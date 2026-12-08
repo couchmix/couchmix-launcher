@@ -1,19 +1,22 @@
 """The supervisor's library socket commands. Network I/O runs off its control loop."""
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import sqlite3
 import threading
+import time
 
+from library.github import ReleaseError
 from library.registry import parts
-from library.store import Store
+from library.store import MissingGame, Store
 from runner.manifest import Refused
 from runner.saves import chmod_dirs_nofollow
 
 PROFILE_COMMANDS = {"profiles", "add_profile", "edit_profile", "set_profile", "delete_profile"}
 LIBRARY_COMMANDS = PROFILE_COMMANDS | {
-    "library", "game", "github_search", "dev_register", "download", "update", "check_update",
+    "library", "game", "github_search", "github_cover", "dev_register", "download", "update", "check_update",
     "remove", "set_internet", "clear_save", "clear_data", "storage",
 }
 ERRORS = (ValueError, OSError, sqlite3.Error, Refused)
@@ -27,10 +30,14 @@ class LibraryService:
         self.store.db.execute("""CREATE TABLE IF NOT EXISTS launch_failures (
             game TEXT PRIMARY KEY, count INTEGER NOT NULL, pending INTEGER NOT NULL)""")
         self.installing = {}
+        self.failed_downloads = OrderedDict()
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="library")
         self.slots = threading.BoundedSemaphore(16)
+        self.cover_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cover")
+        self.cover_slots = threading.BoundedSemaphore(8)
 
     def close(self):
+        self.cover_pool.shutdown(wait=True, cancel_futures=True)
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.store.close()
 
@@ -104,20 +111,27 @@ class LibraryService:
                 return {"ok": True, **result}
             if cmd == "library":
                 games = {g["id"]: g for g in self.store.games()}
+                for key, status in self.failed_downloads.items():
+                    if key in games:
+                        games[key]["download"] = status
                 for key, status in self.installing.items():
                     repo = key.removeprefix("github:")
                     row = games.setdefault(key, {"id": key, "name": repo, "repo": repo,
                                                 "source": "github", "state": "downloading"})
                     row["download"] = status
                 return {"ok": True, "games": list(games.values()), "failures": dict(self.sup.failures),
-                        "profile": self.store.active}
+                        "profile": self.store.active, "downloads": {**self.failed_downloads, **self.installing}}
             if cmd == "dev_register":
-                key = self.store.register(msg.get("slug"), msg.get("title"), msg.get("pinned", False))
+                key = self.store.register(msg.get("slug"), msg.get("title"), msg.get("pinned", False),
+                                          generation=msg.get("generation"))
                 self.sup.failures.pop(key, None)
-                self.sup.save_failures(key)
+                try:
+                    self.sup.save_failures(key)
+                except (OSError, sqlite3.Error) as exc:
+                    self.sup.events.write("failure_reset_error", game=key, detail=str(exc))
                 self.changed()
                 return {"ok": True, "game": key, "id": key}
-            if cmd in ("game", "github_search", "check_update", "storage"):
+            if cmd in ("game", "github_search", "github_cover", "check_update", "storage"):
                 return self.submit(cmd, msg, conn)
             if self.sup.running_game_id() == gid:
                 return {"ok": False, "error": "running", "detail": "Close this game first."}
@@ -134,6 +148,7 @@ class LibraryService:
             else:
                 result = getattr(self.store, cmd)(gid)
                 if cmd == "remove":
+                    self.failed_downloads.pop(gid, None)
                     self.sup.failures.pop(gid, None)
                     self.sup.save_failures(gid)
             self.changed()
@@ -142,31 +157,54 @@ class LibraryService:
             return {"ok": False, "error": "library_error", "detail": str(exc), "id": gid}
 
     def submit(self, cmd, msg, conn):
-        if not self.slots.acquire(blocking=False):
+        pool, slots = (self.cover_pool, self.cover_slots) if cmd == "github_cover" else (self.pool, self.slots)
+        if not slots.acquire(blocking=False):
             return {"ok": False, "error": "busy", "detail": "Library is busy. Try again shortly.",
-                    "id": msg.get("id"), "query": msg.get("query")}
+                    "id": msg.get("id"), "query": msg.get("query"), "ref": msg.get("ref")}
         install = cmd in ("download", "update")
         if install:
             status = {"event": "download", "id": msg["id"], "state": "downloading",
                       "updating": cmd == "update"}
             self.installing[msg["id"]] = status
+            self.failed_downloads.pop(msg["id"], None)
             self.sup.broadcast(status)
-        self.pool.submit(self.worker, cmd, msg, conn)
+        pool.submit(self.worker, cmd, msg, conn, slots)
         if install:
             return {"ok": True, "id": msg["id"]}
         return None
 
-    def worker(self, cmd, msg, conn):
+    def install(self, cmd, gid):
+        started = time.monotonic()
+        last = 0
+
+        def progress(state, got, total):
+            nonlocal last
+            now = time.monotonic()
+            if state == "downloading" and got != total and now - last < 0.25:
+                return
+            last = now
+            event = {"event": "download", "id": gid, "state": state, "updating": cmd == "update",
+                     "got": got, "total": total, "rate": int(got / max(now - started, 0.001))}
+            with self.sup.lock:
+                self.installing[gid] = event
+                self.sup.broadcast(event, droppable=state == "downloading")
+
+        return self.store.install(gid, progress=progress)
+
+    def worker(self, cmd, msg, conn, slots):
         gid = msg.get("id")
         install = cmd in ("download", "update")
         try:
             if cmd == "github_search":
                 query = msg.get("query", "")
                 payload = {"games": self.store.search(query), "query": query}
+            elif cmd == "github_cover":
+                ref = msg.get("ref", "HEAD")
+                payload = {"cover_file": self.store.tile_cover(gid, ref), "ref": ref}
             elif cmd == "storage":
                 payload = self.store.storage()
             elif install:
-                payload = {"game": self.store.install(gid)}
+                payload = {"game": self.install(cmd, gid)}
             else:
                 try:
                     rec = self.store.preview(gid, refresh=(cmd == "check_update"))
@@ -184,6 +222,10 @@ class LibraryService:
                                      "version": rec.get("latest_tag")}
                 payload = {"game": rec}
             result = {"ok": True, **payload}
+        except MissingGame as exc:
+            result = {"ok": False, "error": "no_such_game", "detail": str(exc)}
+        except ReleaseError as exc:
+            result = {"ok": False, "error": exc.kind, "detail": str(exc)}
         except ERRORS as exc:
             result = {"ok": False, "error": "library_error", "detail": str(exc)}
         except Exception as exc:
@@ -191,20 +233,28 @@ class LibraryService:
             result = {"ok": False, "error": "internal_error", "detail": str(exc)}
         finally:
             self.store.close()
-            self.slots.release()
+            slots.release()
         with self.sup.lock:
             if install:
                 self.installing.pop(gid, None)
                 if result["ok"]:
                     self.sup.failures.pop(gid, None)
                     self.sup.save_failures(gid)
-                self.sup.broadcast({"event": "download", "id": gid, "updating": cmd == "update",
-                                    "state": "installed" if result["ok"] else "failed",
-                                    "error": None if result["ok"] else {"detail": result["detail"]}})
+                event = {"event": "download", "id": gid, "updating": cmd == "update",
+                         "state": "installed" if result["ok"] else "failed",
+                         "error": None if result["ok"] else {"kind": result["error"], "detail": result["detail"]}}
+                if not result["ok"]:
+                    self.failed_downloads[gid] = event
+                    if len(self.failed_downloads) > 64:
+                        self.failed_downloads.popitem(last=False)
+                self.sup.broadcast(event)
                 self.changed()
             else:
-                if cmd == "game" and result["ok"] and gid in self.installing:
-                    result["game"]["download"] = self.installing[gid]
+                if cmd == "game" and result["ok"]:
+                    transfer = self.installing.get(gid) or self.failed_downloads.get(gid)
+                    if transfer:
+                        result["game"]["download"] = transfer
                 if cmd == "check_update" and result["ok"]:
                     self.sup.broadcast({"event": "update_check", "id": gid, "update": result["game"].get("update")})
-                self.sup.reply(conn, {"reply_to": cmd, "id": gid, "query": msg.get("query"), **result})
+                self.sup.reply(conn, {"reply_to": cmd, "id": gid, "query": msg.get("query"),
+                                      "ref": msg.get("ref"), **result})

@@ -1,0 +1,1 @@
+ACTION!="remove", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="0005:057E:*|0003:057E:*", ENV{COUCHMIX_SWITCH_HIDRAW}="1", OWNER:="root", GROUP:="input", MODE:="0660"

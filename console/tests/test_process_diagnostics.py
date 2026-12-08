@@ -118,7 +118,13 @@ class CrashTrace(unittest.TestCase):
             output = log.read_bytes()
             self.assertIn(process.returncode, (-signal.SIGSEGV, 128 + signal.SIGSEGV), output)
             cart = types.SimpleNamespace(log_path=log, tree=directory, man=types.SimpleNamespace(program="launch"))
-            frames = diagnostics.symbolize_crash(cart, "bwrap")
+            # A live laptop push can replace the path before a crash is decoded.
+            cart.directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                cart.tree = str(root / "replaced")
+                frames = diagnostics.symbolize_crash(cart, "bwrap")
+            finally:
+                os.close(cart.directory_fd)
             self.assertEqual([(frame.get("function"), frame.get("line")) for frame in frames[:2]],
                              [("draw", 4), ("main", 6)], (output, frames))
             self.assertEqual(frames[0]["file"], str(source))

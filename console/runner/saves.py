@@ -448,14 +448,23 @@ def cache_over(path, max_bytes, max_files=SAVE_FILES_CAP):
 
 
 class SaveWatch:
-    def __init__(self, path, max_bytes, max_files=SAVE_FILES_CAP):
+    def __init__(self, path, max_bytes, max_files=SAVE_FILES_CAP, *, sync_root=None):
         self.path = path
+        parent = os.path.dirname(os.path.abspath(path))
+        self.parents = [parent]
+        if sync_root is not None:
+            root = os.path.abspath(sync_root)
+            if os.path.commonpath([parent, root]) != root:
+                raise ValueError("Save directory is outside its storage root.")
+            while parent != root:
+                parent = os.path.dirname(parent)
+                self.parents.append(parent)
         self.max_bytes = max_bytes
         self.max_files = max_files
         _, _, self.reported = scan(path, max_files)
         self.last = self.reported
         self.synced = self.reported  # what the last sync made durable (what was there at the start is)
-        self.parent_synced = False  # the save directory's own name, in its profile's
+        self.parent_synced = False
         self.total = 0
         self.progress = SyncProgress()
 
@@ -483,8 +492,8 @@ class SaveWatch:
         since the last sync fsynced, then each directory a file was added
         to, changed or removed from, and the ones over it up to the save
         directory, deepest first (a new subdirectory's name is in its
-        parent), and the first time the profile's directory, which has the
-        save directory's name. -> (files, directories) synced. A failed
+        parent), and the first time the parent directories containing the
+        game's ID, owner, source and profile. -> (files, directories) synced. A failed
         fsync doesn't stop the others, and is raised once they're done;
         what it covered is synced again next time. An optional nonblocking
         observer receives bounded phase events. Diagnostic failures do not
@@ -536,9 +545,10 @@ class SaveWatch:
         finally:
             os.close(root_fd)
         if not self.parent_synced:
-            self.parent_synced = sync_one("profile_sync", "..", fsync_dir,
-                                          os.path.dirname(os.path.abspath(self.path)))
-            synced_dirs += self.parent_synced
+            results = [sync_one("profile_sync", os.path.relpath(parent, self.path), fsync_dir, parent)
+                       for parent in self.parents]
+            self.parent_synced = all(results)
+            synced_dirs += sum(results)
         if failed:
             self.progress.record("batch", "error", ".", boundary=True, errno=failed[0].errno)
             raise failed[0]  # self.synced stays: the next sync does these again

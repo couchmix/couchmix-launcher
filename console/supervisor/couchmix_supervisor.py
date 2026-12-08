@@ -851,6 +851,8 @@ class Supervisor:
                 publication = directory = None
             except cartmanifest.Refused as exc:
                 return self.reject(game, game, exc.reason, exc.detail)
+            except BlockingIOError:
+                return self.reject(game, game, "busy", "This game is being updated. Try again shortly.")
             except (ValueError, OSError) as exc:
                 return self.reject(game, game, "not_installed", str(exc))
             finally:
@@ -1024,7 +1026,7 @@ class Supervisor:
         for kv in self.args.game_env:
             k, _, v = kv.partition("=")
             extra_env[k] = v
-        if not gid and getattr(self.args, "dev_backtraces", False):
+        if (gid or "").startswith("dev:") and getattr(self.args, "dev_backtraces", False):
             extra_env["COUCHMIX_DEV_TRACE"] = "1"
         if getattr(self, "vram_budget", 0) > 0:
             extra_env.setdefault("COUCHMIX_VRAM_BUDGET", str(self.vram_budget))
@@ -1107,7 +1109,7 @@ class Supervisor:
         g.start(proc, r, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
         g.jail, g.ctl_w = j, ctl_w
         self.thread_sampler.watch(g)
-        g.saves = None if save_dir is None else SaveWatch(save_dir, man.save_max)
+        g.saves = None if save_dir is None else SaveWatch(save_dir, man.save_max, sync_root=self.library.store.root)
         self.write_pidfile()
         self.save_failures(key)  # the launch is pending
         self.events.write(
@@ -3062,10 +3064,12 @@ class Supervisor:
             self.slots = slots
             return {"ok": True}
         if cmd == "reset_failures":
-            key = msg.get("game") or msg.get("cart")
-            if isinstance(key, str):
-                self.failures.pop(key, None)
-                self.save_failures(key)
+            try:
+                key = ":".join(parts(msg.get("id") or msg.get("game") or msg.get("cart")))
+            except ValueError as exc:
+                return {"ok": False, "error": "bad_request", "detail": str(exc)}
+            self.failures.pop(key, None)
+            self.save_failures(key)
             return {"ok": True}
         if cmd in ("sync", "sync_log"):
             self.events.after(lambda: self.reply(conn, {"ok": True, "reply_to": cmd}))

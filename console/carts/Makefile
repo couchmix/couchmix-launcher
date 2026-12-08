@@ -1,6 +1,7 @@
 # Build test-only projects on ARM64 Linux with the console's SDL/GLES headers.
 CFLAGS ?= -O2
 CFLAGS += -Wall -Wextra
+LDFLAGS += -Wl,-z,max-page-size=16384
 OUT ?= out
 GAMES := probe hello-gl hello-sdl3
 

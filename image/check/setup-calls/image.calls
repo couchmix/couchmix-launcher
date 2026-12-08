@@ -25,7 +25,8 @@ sudo systemd-tmpfiles --create /etc/tmpfiles.d/couchmix-pads.conf
 sudo udevadm trigger /dev/uinput
 sudo tee /etc/udev/rules.d/62-couchmix-pad-leds.rules <875a1cf94ad2>
 sudo udevadm control --reload
-sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules <7fa3eef8fa97>
+sudo install -m 644 ~/couchmix-console/pi/udev/63-couchmix-switch-hidraw.rules /etc/udev/rules.d/63-couchmix-switch-hidraw.rules <32fce1c07535>
+sudo install -m 644 ~/couchmix-console/pi/udev/72-couchmix-hidraw.rules /etc/udev/rules.d/72-couchmix-hidraw.rules <ea11c969c038>
 sudo udevadm control --reload
 sudo udevadm trigger --action=change --subsystem-match=hidraw
 sudo install -D -o root -g root -m 644 ~/couchmix-console/pi/wireplumber/50-couchmix-no-capture.conf /etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf <5457e7a66941>

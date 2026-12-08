@@ -830,6 +830,12 @@ class HardeningAndAudioTest(unittest.TestCase):
         devices = read("console", "pi", "steps", "devices.sh")
         self.assertIn("/bin/chgrp -- input '/sys%p/brightness'", devices)
         self.assertIn("/bin/chmod -- g+w '/sys%p/brightness'", devices)
+        switch = read("console", "pi", "udev", "63-couchmix-switch-hidraw.rules")
+        self.assertIn('SUBSYSTEMS=="hid", KERNELS=="0005:057E:*|0003:057E:*"', switch)
+        self.assertIn('OWNER:="root", GROUP:="input", MODE:="0660"', switch)
+        hidraw = read("console", "pi", "udev", "72-couchmix-hidraw.rules")
+        self.assertIn('TAG-="uaccess"', hidraw)
+        self.assertIn('ENV{COUCHMIX_SWITCH_HIDRAW}!="1", OWNER:="root", GROUP:="root", MODE:="0600"', hidraw)
 
         pads_rule = read("console", "pi", "udev", "71-couchmix-pads.rules")
         self.assertIn("'$attr{phys}'", pads_rule)
