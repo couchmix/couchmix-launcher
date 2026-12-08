@@ -1,4 +1,5 @@
 """One SSH session for supervisor messages and transactional file-level delta sync."""
+from contextlib import closing, ExitStack
 import ctypes
 import fcntl
 import hashlib
@@ -8,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import socket
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -221,6 +223,43 @@ def exchange(a, b):
         raise OSError(error, os.strerror(error))
 
 
+def fsync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def reuse_file(root, relative, target, digest, mode):
+    """Walk the installed tree by fd; a linked home is fine, a link within the payload isn't."""
+    with ExitStack() as stack:
+        try:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory = os.open(root, flags)
+            stack.callback(os.close, directory)
+            for part in relative.parts[:-1]:
+                directory = os.open(part, flags, dir_fd=directory)
+                stack.callback(os.close, directory)
+            fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except OSError:
+            # A missing or non-regular previous entry is simply uploaded anew.
+            return False
+        stack.callback(os.close, fd)
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or stat.S_IMODE(before.st_mode) != mode:
+            return False
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                return False
+        os.link(relative.name, target, src_dir_fd=directory, follow_symlinks=False)
+        if not os.path.samestat(before, target.lstat()):
+            # A local file replacement raced the link.
+            target.unlink()
+            return False
+        return True
+
+
 def discard_unused(directory):
     """A running game's bind mount pins this inode. The supervisor holds a shared lock."""
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -238,7 +277,8 @@ class Sync:
     def __init__(self):
         self.stage = None
         self.lock = None
-        self.published = False
+        self.keep_stage = False
+        self.accepted = False
         self.missing = {}
 
     def begin(self, slug, files):
@@ -271,12 +311,8 @@ class Sync:
                 raise ValueError("Invalid file digest or mode.")
             target = self.stage / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            old = self.dest / name
-            if old.is_file() and old.resolve() == old and stat.S_IMODE(old.stat().st_mode) == mode:
-                with old.open("rb") as f:
-                    if hashlib.file_digest(f, "sha256").hexdigest() == digest:
-                        os.link(old, target)
-                        continue
+            if reuse_file(self.dest, relative, target, digest, mode):
+                continue
             self.missing[name] = (digest, mode)
         return {"missing": list(self.missing)}
 
@@ -304,58 +340,91 @@ class Sync:
                     if remaining + RESERVE_BYTES > shutil.disk_usage(self.stage).free:
                         raise ValueError("Insufficient space during sync.")
                     since_check = 0
-        footer = json.loads(stream.readline(1024))
-        if not footer["keep"] or hasher.hexdigest() != digest or digest != footer["sha256"]:
-            raise ValueError("Project changed during sync. Retry the deployment.")
-        target.chmod(mode)
+            footer = json.loads(stream.readline(1024))
+            if not footer["keep"] or hasher.hexdigest() != digest or digest != footer["sha256"]:
+                raise ValueError("Project changed during sync. Retry the deployment.")
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
         del self.missing[name]
 
     def publish(self, title, pinned):
-        if not self.stage or self.missing or self.published:
+        if self.accepted:
+            return
+        if not self.stage or self.missing or self.keep_stage:
             raise ValueError("Incomplete deployment.")
-        self.replacing = self.dest.exists()
-        if self.replacing:
-            exchange(self.stage, self.dest)
-        else:
-            self.stage.rename(self.dest)
-        self.published = True
-        # Keep the publication lock until the library has registered this tree.
-        # Completing this on the console also covers a laptop disconnecting here.
+        # Commit the directory entries for both newly uploaded and hardlinked files.
+        for _, _, _, fd in os.fwalk(self.stage, topdown=False):
+            os.fsync(fd)
+        identity = self.stage.stat()
+        generation = f"dev:{identity.st_dev}:{identity.st_ino}"
+        request = {"cmd": "dev_register", "slug": self.dest.name, "title": title,
+                   "pinned": pinned, "generation": generation}
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(30)
-            try:
-                client.connect(sock_path())
-            except OSError:
-                self.rollback()
-                raise
-            request = {"cmd": "dev_register", "slug": self.dest.name, "title": title, "pinned": pinned}
-            client.sendall((json.dumps(request) + "\n").encode())
-            with client.makefile("rb") as replies:
-                for line in replies:
-                    reply = json.loads(line)
-                    if reply.get("reply_to") == "dev_register":
-                        if not reply.get("ok"):
-                            self.rollback()
-                            raise ValueError(reply.get("detail") or reply.get("error")
-                                             or reply.get("reason") or "Failed to register the game.")
-                        return
-            raise OSError("The supervisor disconnected during game registration.")
-
-    def rollback(self):
-        if self.published:
+            client.connect(sock_path())
+            self.replacing = self.dest.exists()
             if self.replacing:
                 exchange(self.stage, self.dest)
             else:
-                self.dest.rename(self.stage)
-            self.published = False
+                self.stage.rename(self.dest)
+            self.keep_stage = True  # preserve the previous tree until the outcome is known
+            try:
+                fsync_directory(self.dest.parent)
+            except OSError:
+                self.rollback()
+                raise
+            try:
+                client.sendall((json.dumps(request) + "\n").encode())
+                with client.makefile("rb") as replies:
+                    for line in replies:
+                        reply = json.loads(line)
+                        if isinstance(reply, dict) and reply.get("reply_to") == "dev_register":
+                            break
+                    else:
+                        raise OSError("The supervisor disconnected during game registration.")
+            except (OSError, ValueError) as error:
+                if self.reconcile(generation):
+                    self.accepted = True
+                    return
+                raise OSError(f"Registration interrupted; previous installation restored: {error}") from error
+            if not reply.get("ok"):
+                self.rollback()
+                raise ValueError(reply.get("detail") or reply.get("error")
+                                 or reply.get("reason") or "Failed to register the game.")
+            self.keep_stage = False
+            self.accepted = True
+
+    def reconcile(self, generation):
+        """Resolve a lost ACK against the durable record while excluding a late registration."""
+        database = (CM / "meta" / "library.sqlite3").resolve().as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(database, uri=True, timeout=30)) as db, db:
+            # Store.register holds this same writer lock while validating directory identity
+            # and recording the generation. A delayed request sees the restored inode.
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT asset_id FROM games WHERE id=?", ("dev:" + self.dest.name,)).fetchone()
+            if row and row[0] == generation:
+                self.keep_stage = False
+                return True
+            self.rollback()
+            return False
+
+    def rollback(self):
+        if self.replacing:
+            exchange(self.stage, self.dest)
+        else:
+            self.dest.rename(self.stage)
+        fsync_directory(self.dest.parent)
+        self.keep_stage = False
 
     def close(self):
-        if self.stage and self.stage.exists():
+        if self.stage and not self.keep_stage and self.stage.exists():
             discard_unused(self.stage)
         if self.lock:
             self.lock.close()
         self.stage = self.lock = None
-        self.published = False
+        self.keep_stage = False
+        self.accepted = False
         self.missing.clear()
 
 
@@ -385,7 +454,7 @@ def main():
                 else:
                     raise ValueError("Unknown operation.")
                 emit({"r": msg["id"], "ok": True, **result})
-            except (EOFError, OSError, ValueError, KeyError) as error:
+            except (EOFError, OSError, ValueError, KeyError, sqlite3.Error) as error:
                 emit({"r": msg["id"], "ok": False, "error": str(error)})
                 if op == "put":
                     break  # input may be mid-frame

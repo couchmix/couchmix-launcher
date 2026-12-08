@@ -1,9 +1,12 @@
 """Drive the real CLI, SSH guest and Unix socket against a temporary console."""
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -23,10 +26,17 @@ class Peer(socketserver.StreamRequestHandler):
             cmd = msg["cmd"]
             reply = {"reply_to": cmd, "ok": True}
             if cmd == "dev_register":
+                if console.lose_registration == "before commit":
+                    return
                 if console.reject:
                     reply.update(ok=False, error="invalid game")
                 else:
+                    with closing(sqlite3.connect(console.database)) as db, db:
+                        db.execute("INSERT OR REPLACE INTO games VALUES (?,?)",
+                                   ("dev:" + msg["slug"], msg["generation"]))
                     console.record = msg
+                    if console.lose_registration == "after commit":
+                        return
             elif cmd == "status":
                 reply.update(game=console.game, state="running" if console.game else "idle")
             elif cmd == "launch":
@@ -52,6 +62,12 @@ class DirectoryDeployment(unittest.TestCase):
         from socketserver import ThreadingUnixStreamServer
         server = self.server = ThreadingUnixStreamServer(str(socket), Peer)
         server.daemon_threads = True
+        server.lose_registration = None
+        server.database = self.root / "couchmix/meta/library.sqlite3"
+        server.database.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(server.database)) as db, db:
+            db.execute("CREATE TABLE games(id TEXT PRIMARY KEY, asset_id TEXT)")
+
         server.record, server.reject, server.game = {}, False, None
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -102,6 +118,82 @@ class DirectoryDeployment(unittest.TestCase):
         self.agent.close()
         self.assertEqual((self.target / "game").read_bytes(), previous)
         self.assertFalse(list(self.target.parent.glob(".star-haul.stage-*")))
+
+    def test_lost_registration_ack_reconciles_against_the_committed_generation(self):
+        self.sync()
+        original = self.target.stat()
+        (self.game / "marker").write_text("v2")
+        self.server.lose_registration = "before commit"
+        with self.assertRaisesRegex(cmdev.Fail, "previous installation restored"):
+            self.sync()
+        self.assertEqual(self.target.stat().st_ino, original.st_ino)
+        self.assertFalse((self.target / "marker").exists())
+
+        self.server.lose_registration = "after commit"
+        self.sync()
+        new = self.target.stat()
+        self.assertEqual(self.server.record["generation"], f"dev:{new.st_dev}:{new.st_ino}")
+        self.assertEqual((self.target / "marker").read_text(), "v2")
+        self.assertFalse(list(self.target.parent.glob(".star-haul.stage-*")))
+
+    def test_delta_reuses_files_through_linked_home_and_skips_links_in_game(self):
+        real = self.root / "storage"
+        (self.root / "couchmix").rename(real)
+        (self.root / "couchmix").symlink_to(real, target_is_directory=True)
+        (self.game / "asset").write_bytes(b"asset")
+        self.sync()
+        original = (self.target / "game").stat()
+        outside = self.root / "external"
+        outside.write_bytes(b"asset")
+        (self.target / "asset").unlink()
+        (self.target / "asset").symlink_to(outside)
+        self.assertEqual(self.sync(), 1)
+        self.assertEqual((self.target / "game").stat().st_ino, original.st_ino)
+        self.assertFalse((self.target / "asset").is_symlink())
+        self.assertNotEqual((self.target / "asset").stat().st_ino, outside.stat().st_ino)
+
+    def test_files_and_directory_entries_are_durable_before_registration(self):
+        import guest_agent as guest
+        root = self.root / "couchmix/dev"
+        data = b"payload"
+        digest = hashlib.sha256(data).hexdigest()
+        footer = json.dumps({"sha256": digest, "keep": True}).encode() + b"\n"
+        actual_sync = os.fsync
+        syncs = []
+        def capture(fd):
+            syncs.append(Path(os.readlink(f"/proc/self/fd/{fd}")))
+            actual_sync(fd)
+        with mock.patch.object(guest, "CM", self.root / "couchmix"), mock.patch.object(
+                guest, "sock_path", return_value=self.server.server_address), mock.patch.object(os, "fsync", capture):
+            session = guest.Sync()
+            try:
+                session.begin("star-haul", {"assets/file": (digest, 0o644)})
+                stage = session.stage
+                session.put({"path": "assets/file", "size": len(data)}, io.BytesIO(data + footer))
+                session.publish("Star Haul", False)
+                self.assertEqual(syncs, [stage / "assets/file", stage / "assets", stage, root])
+                session.close()
+                self.server.reject = True
+                session.begin("star-haul", {"assets/file": (digest, 0o644)})
+                with self.assertRaisesRegex(ValueError, "invalid game"):
+                    session.publish("Star Haul", False)
+                # Last two flushes make the exchanged destination, then its rollback durable.
+                self.assertEqual(syncs[-2:], [root, root])
+            finally:
+                session.close()
+
+    def test_original_upload_error_survives_disconnecting_cleanup(self):
+        def op(operation, **_):
+            if operation == "begin":
+                return {"missing": ["game"]}
+            if operation == "put":
+                raise cmdev.Fail("disk full")
+            raise cmdev.Fail("connection closed")
+        agent = mock.Mock(closed=False)
+        agent.sup.return_value = {"ok": True}
+        agent.op.side_effect = op
+        with self.assertRaisesRegex(cmdev.Fail, "disk full"):
+            cmdev.sync_game(agent, self.project, False)
 
     def test_concurrent_push_cannot_replace_unfinished_snapshot(self):
         self.agent.op("begin", slug="star-haul", files={})
@@ -237,6 +329,24 @@ class FrameStats(unittest.TestCase):
 
 
 class Templates(unittest.TestCase):
+    def test_watch_and_launch_report_symbolized_crash_frames_once(self):
+        project = mock.Mock(game="dev:pilot", title="Pilot")
+        event = {"event": "terminated", "reason": "crashed", "game": project.game, "backtrace": [
+            {"file": "src/game.c", "line": 17, "function": "draw"},
+            {"address": "0xbad"}, {"file": "no line"}, None]}
+        agent = mock.Mock()
+        agent.sup.return_value = {"ok": True, "state": "idle"}
+        agent.wait.return_value = event
+        agent.news.return_value = ([event], 1)
+        with redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(cmdev.Fail, "crashed"):
+                cmdev.play(agent, project)
+            cmdev.report(agent, project, 0)
+            self.assertEqual(stderr.getvalue().splitlines(), ["  src/game.c:17 in draw", "  0xbad"])
+        with redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            cmdev.report(agent, project, 0)
+            self.assertIn("src/game.c:17 in draw", stderr.getvalue())
+
     def test_asset_preparation_extends_the_first_window_wait(self):
         project = mock.Mock(game="dev:pilot", title="Pilot")
         agent = mock.Mock()

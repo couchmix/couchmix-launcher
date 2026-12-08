@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 import base64
 from collections import deque
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext, suppress
 import errno
 import glob
 import hashlib
@@ -821,9 +821,14 @@ def sync_game(agent, project, pinned, tick=None):
             path = source[name]
             agent.op("put", path=name, src=str(path), timeout=60 + path.stat().st_size / 1e6)
         agent.op("publish", title=project.title, pinned=pinned, timeout=40)
-    finally:
+    except BaseException:
+        # The guest intentionally closes the transport when a put frame fails.
+        # Its cleanup reply can race EOF and must not mask the original failure.
         if not agent.closed:
-            agent.op("finish")
+            with suppress(Fail, OSError):
+                agent.op("finish")
+        raise
+    agent.op("finish")
     return len(reply["missing"])
 
 
@@ -850,6 +855,8 @@ def play(agent, project, reset=False):
         event = agent.wait(ready, mark, max(0, min(1.0, window_deadline - time.monotonic())))
         if event:
             if event.get("state") != "running":
+                print_backtrace(event)
+                agent.reported_termination = event
                 raise Fail(refusal(event))
             break
         status = checked(agent, "status")
@@ -1422,11 +1429,33 @@ def dev_session(args, project, target, captures, reset_save=False):
             watcher.wait(min(POLL, 0.05) if terminal.tty else POLL)
 
 
+def print_backtrace(event):
+    """Display symbolized game frames, falling back to their addresses."""
+    frames = event.get("backtrace")
+    if not isinstance(frames, list):
+        return
+    for frame in frames[:16]:
+        if not isinstance(frame, dict):
+            continue
+        file, line = frame.get("file"), frame.get("line")
+        if isinstance(file, str) and file and type(line) is int and 0 < line < 10**9:
+            label = f"{clean_text(file, 512)}:{line}"
+        else:
+            label = clean_text(frame.get("address") or "", 32)
+        if label:
+            function = clean_text(frame.get("function") or "", 160)
+            say("  " + label + (" in " + function if function else ""), sys.stderr)
+
+
 def report(agent, project, mark):
     messages, mark = agent.news(mark)
     for message in messages:
+        if message is getattr(agent, "reported_termination", None):
+            agent.reported_termination = None
+            continue
         if message.get("game") == project.game and message.get("event") == "terminated":
             say(f"{project.title} ended: {clean_text(refusal(message), 256)}")
+            print_backtrace(message)
     return mark
 
 
