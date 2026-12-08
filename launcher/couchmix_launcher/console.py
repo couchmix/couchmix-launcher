@@ -3271,7 +3271,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             facts.append(("Internet", "Allowed" if rec["internet"] else "Blocked"))
         if (rec.get("state") == "installed" and isinstance(rec.get("candidates"), list)
                 and len(rec["candidates"]) > 1 and string(rec.get("program"))):
-            facts.append(("Launch program", rec["program"]))
+            facts.append(("Program", rec["program"]))
         if rec.get("data_bytes"):
             facts.append(("Downloads", lib.fmt_size(rec["data_bytes"])))
         acts = self.page_actions()

@@ -2821,7 +2821,7 @@ class ExecutablePickerFlow(Base):
         c.open_game(gid)
         c.on_sup({"reply_to": "game", "id": gid, "ok": True, "game": rec})
         facts = dict((f["label"], f["value"]) for f in c.page_view()["facts"])
-        self.assertEqual(facts["Launch program"], "bin/game")
+        self.assertEqual(facts["Program"], "bin/game")
         idx = [cmd for _, cmd in c.page_actions()].index("change_program")
         self.press(*(["down"] * idx), "confirm")
         v = c.picker_view()
