@@ -61,4 +61,3 @@ _Bool SDL_WaitEvent(void *ev)
 {
     return SDL_WaitEventTimeout(ev, -1);
 }
-

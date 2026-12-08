@@ -113,4 +113,3 @@ int SDL_WaitEventTimeout(void *ev, int ms)
     }
 }
 int SDL_WaitEvent(void *ev) { return SDL_WaitEventTimeout(ev, -1); }
-
