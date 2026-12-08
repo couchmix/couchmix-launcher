@@ -242,7 +242,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_blocked_real_save_worker_remains_visible_in_cached_kill_evidence(self):
         with tempfile.TemporaryDirectory() as root:
-            watch = saves.SaveWatch(root, 1 << 20)
+            watch = saves.SaveWatch(root)
             (Path(root) / "slot.bin").write_bytes(b"state")
             watch.poll()
             self.assertEqual(watch.poll(), (True, None))

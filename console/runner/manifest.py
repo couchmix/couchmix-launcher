@@ -13,10 +13,6 @@ import re
 import stat
 import struct
 
-MiB = 1 << 20
-SAVE_DEFAULT = 64 * MiB
-SAVE_CAP = 256 * MiB
-SAVE_FILES_CAP = 10000
 MAX_ARGS = 32
 MAX_ENV = 32
 MAX_ARG_LEN = 4096
@@ -117,10 +113,6 @@ def env_key_allowed(k):
     return not k.startswith(ENV_PREFIXES) and k not in ENV_KEYS
 
 
-def _whole(v):
-    return isinstance(v, int) and not isinstance(v, bool) or isinstance(v, float) and v.is_integer()
-
-
 def parse_hardware(value):
     """Keep the requirements this format understands. Unknown graphics APIs
     stay in the any-of list so the console can evaluate the alternatives."""
@@ -204,17 +196,6 @@ class Manifest:
             if not _valid_text(v, MAX_ARG_LEN):
                 raise Refused("bad_env", f"\"env\": {k} isn't a string of at most {MAX_ARG_LEN} bytes")
         self.env = dict(env)
-
-        save = obj.get("save", {})
-        if not isinstance(save, dict):
-            raise Refused("manifest_damaged", "\"save\" isn't an object")
-        mb = save.get("max_bytes", SAVE_DEFAULT)
-        if not _whole(mb) or mb < 0:
-            raise Refused("manifest_damaged", "\"save\".\"max_bytes\" isn't a whole number of bytes")
-        if mb > SAVE_CAP:
-            raise Refused("save_too_large",
-                          f"save.max_bytes exceeds the console limit of {SAVE_CAP // MiB} MiB")
-        self.save_max = int(mb)
 
         # A 4K TV is a 1920x1080 screen to a game: the shim hides its
         # scale (COUCHMIX_HIDE_SCALE, jail.py). With this, nothing is

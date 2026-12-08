@@ -177,7 +177,7 @@ class SupervisorTests(unittest.TestCase):
                     return 7102
 
             fake_proc = types.SimpleNamespace(pid=7100, poll=lambda: 0, wait=lambda *a, **k: 0, returncode=0)
-            man = types.SimpleNamespace(save_max=1 << 20, exec=["/cart/bin"])
+            man = types.SimpleNamespace(exec=["/cart/bin"])
             g = sup.new_game(
                 key="vkcart.cmx",
                 gid=None,

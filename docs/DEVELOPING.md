@@ -49,7 +49,6 @@ my-game/
   "players": 4,
   "exec": ["bin/game", "--fullscreen"],
   "env": {"GAME_DATA": "/app/assets"},
-  "save": {"max_bytes": 67108864},
   "internet": false
 }
 ```
@@ -105,9 +104,8 @@ defaults to 4 KiB alignment, link with `-Wl,-z,max-page-size=16384`.
 | `/data` | Writable downloads for this game, shared by its profiles. Also `$COUCHMIX_DATA_DIR`. |
 | `/tmp` | Temporary storage for this launch. Mesa's persistent shader cache is managed separately. |
 
-A save defaults to 64 MiB. Set `save.max_bytes` up to 256 MiB. Couchmix
-syncs settled saves to disk and enforces the byte limit and a 10,000-file
-limit. Store progress in `/save` and large downloaded assets in `/data`.
+Couchmix syncs settled saves to disk. Saves have no per-game size or file
+limit. The console stops a game if its saves grow with less than 256 MiB free. Store progress in `/save` and large downloaded assets in `/data`.
 Players can clear these independently on the game page. The shared-data
 limit is 16 GiB or 100,000 entries. Downloads should handle interruptions,
 including the player pressing Home during a transfer.

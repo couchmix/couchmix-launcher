@@ -69,7 +69,7 @@ class Saves(unittest.TestCase):
     @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "reads fds' paths from /proc")
     def test_changed_files_then_their_directories(self):
         self.write("old.bin")
-        w = saves.SaveWatch(self.save, 1 << 20)
+        w = saves.SaveWatch(self.save)
         self.write("slot1/deep/progress.json")
         self.settle(w)
         self.assertEqual(w.sync(), (1, 4))
@@ -86,7 +86,7 @@ class Saves(unittest.TestCase):
 
     @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "reads fds' paths from /proc")
     def test_no_symlink_is_followed_and_a_fifo_is_let_be(self):
-        w = saves.SaveWatch(self.save, 1 << 20)
+        w = saves.SaveWatch(self.save)
         self.write("d/save.bin")
         outside = os.path.join(self.top, "outside")
         os.makedirs(outside)
@@ -105,7 +105,7 @@ class Saves(unittest.TestCase):
 
     @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "reads fds' paths from /proc")
     def test_the_cards_failure_is_raised_once_the_rest_is_synced(self):
-        w = saves.SaveWatch(self.save, 1 << 20)
+        w = saves.SaveWatch(self.save)
         self.write("a.bin")
         self.write("b.bin")
         self.settle(w)
@@ -124,19 +124,42 @@ class Saves(unittest.TestCase):
         self.assertEqual(w.sync(), (2, 1), "both files again, and their directory")
         self.assertEqual(w.sync(), (0, 0))
 
-    def test_directories_count_toward_the_file_cap(self):
+    def test_scan_guard_and_cache_entry_limit(self):
         """Empty directories have no size, but each takes the card's space:
         without a count a game could make them without end."""
         for n in range(3):
             os.makedirs(os.path.join(self.save, f"d{n}"))
         self.assertEqual(saves.scan(self.save, max_files=3), (0, 0, ()), "files only, under the cap")
-        w = saves.SaveWatch(self.save, 1 << 20, max_files=3)
+        w = saves.SaveWatch(self.save)
         os.makedirs(os.path.join(self.save, "d3"))
         self.assertEqual(saves.scan(self.save, max_files=3), (0, 4, None), "past it")
-        self.assertEqual(w.poll(), (False, "its saves are over 3 files and directories"))
+        self.assertEqual(w.poll(), (False, None))
         self.assertEqual(saves.cache_over(self.save, 1 << 20, max_files=3),
                          "its shader cache is over 3 files and directories")
         self.assertIsNone(saves.cache_over(self.save, 1 << 20, max_files=4))
+
+    def test_free_space_floor_checks_only_save_growth(self):
+        self.write("slot", b"initial")
+        watch = saves.SaveWatch(self.save)
+        with mock.patch("os.statvfs", return_value=mock.Mock(f_bavail=0, f_frsize=4096)) as space:
+            self.assertEqual(watch.poll(), (False, None))
+            space.assert_not_called()
+            self.write("slot", b"larger now")
+            self.assertEqual(watch.poll()[1], "its saves grew with less than 256.0 MiB free")
+
+    def test_oversized_tree_uses_bounded_fingerprint_and_flushes_on_exit(self):
+        self.write("slot1")
+        self.write("slot2")
+        with mock.patch.object(saves, "SAVE_SCAN_GUARD", 1):
+            watch = saves.SaveWatch(self.save)
+            self.assertIsInstance(watch.reported, saves.TreeDigest)
+            self.write("slot2", b"updated")
+            with mock.patch.object(saves, "_measure", side_effect=AssertionError("repeated full scan")):
+                self.assertEqual(watch.poll(), (False, None))
+            self.assertEqual(watch.poll(final=True), (True, None))
+            if sys.platform.startswith("linux"):
+                self.assertEqual(watch.sync(), (0, 1))
+                self.assertEqual(watch.sync(), (0, 0))
 
     def test_downloaded_data_quota_and_low_space_only_after_growth(self):
         self.write("levels", b"")
@@ -170,27 +193,28 @@ class Saves(unittest.TestCase):
                 os.makedirs(hidden)
                 with open(os.path.join(hidden, "secret.bin"), "wb") as f:
                     f.write(b"x" * 1024)
-                w = saves.SaveWatch(save_dir, 1 << 20, max_files=10)
+                w = saves.SaveWatch(save_dir)
                 os.chmod(hidden, mode)
                 self.addCleanup(os.chmod, hidden, 0o700)
                 self.assertEqual(saves.scan(save_dir, max_files=10), (0, 11, None))
                 self.assertEqual(saves._scan(save_dir, max_files=10), (0, 1, None, True))
-                self.assertEqual(w.poll(), (False, "its saves contain an unreadable directory or file"))
                 self.assertEqual(saves.cache_over(save_dir, 1 << 20, max_files=10),
                                  "its shader cache contains an unreadable directory or file")
+                self.assertIsNone(w.poll()[1])
+                self.assertEqual(stat.S_IMODE(os.stat(hidden).st_mode) & 0o700, 0o700)
 
         root_tmp = tempfile.TemporaryDirectory()
         self.addCleanup(root_tmp.cleanup)
         save_root = os.path.join(root_tmp.name, "save")
         os.makedirs(save_root)
-        w = saves.SaveWatch(save_root, 1 << 20, max_files=10)
+        w = saves.SaveWatch(save_root)
         os.chmod(save_root, 0o000)
         self.addCleanup(os.chmod, save_root, 0o700)
         self.assertEqual(saves.scan(save_root, max_files=10), (0, 11, None))
         self.assertEqual(saves._scan(save_root, max_files=10), (0, 0, None, True))
-        self.assertEqual(w.poll(), (False, "its saves contain an unreadable directory or file"))
         self.assertEqual(saves.cache_over(save_root, 1 << 20, max_files=10),
                          "its shader cache contains an unreadable directory or file")
+        self.assertIsNone(w.poll()[1])
 
     def test_chmod_dirs_nofollow_restores_nested_and_skips_symlinks(self):
         tmp = tempfile.TemporaryDirectory()
@@ -292,10 +316,10 @@ class Saves(unittest.TestCase):
         locked = os.path.join(root, "locked")
         os.makedirs(locked)
         os.chmod(locked, 0o000)
-        w = saves.SaveWatch(root, 1 << 20, max_files=10)
-        self.assertIsNone(w.reported)
-        self.assertEqual(w.poll(), (False, "its saves contain an unreadable directory or file"))
-        self.assertIsNone(w.reported)
+        w = saves.SaveWatch(root)
+        self.assertIsNotNone(w.reported)
+        self.assertEqual(w.poll(), (False, None))
+        self.assertEqual(stat.S_IMODE(os.stat(locked).st_mode), 0o700)
         self.assertEqual(w.sync(), (0, 0))
 
 
@@ -321,7 +345,7 @@ class SaveProgress(unittest.TestCase):
         root = self.save
         self.save = os.path.join(root, "profile", "github", "studio", "game")
         os.makedirs(self.save)
-        watch = saves.SaveWatch(self.save, 1 << 20, sync_root=root)
+        watch = saves.SaveWatch(self.save, sync_root=root)
         self.write()
         self.settled(watch)
         with mock.patch.object(saves, "fsync_dir", wraps=saves.fsync_dir) as sync:
@@ -332,7 +356,7 @@ class SaveProgress(unittest.TestCase):
     def test_atomic_replacement_with_same_size_and_mtime_is_synced(self):
         path = self.write()
         prior = os.stat(path)
-        watch = saves.SaveWatch(self.save, 1 << 20)
+        watch = saves.SaveWatch(self.save)
         replacement = os.path.join(self.top.name, "replacement")
         with open(replacement, "wb") as stream:
             stream.write(b"two")
@@ -344,7 +368,7 @@ class SaveProgress(unittest.TestCase):
         self.assertEqual(watch.sync_progress()["current"]["event"], "end")
 
     def test_in_progress_sync_remains_observable_without_waiting(self):
-        watch = saves.SaveWatch(self.save, 1 << 20)
+        watch = saves.SaveWatch(self.save)
         self.write()
         self.settled(watch)
         entered, release = threading.Event(), threading.Event()
@@ -386,7 +410,7 @@ class SaveProgress(unittest.TestCase):
         self.assertGreaterEqual(end["monotonic_ns"], start["monotonic_ns"])
 
     def test_error_preserves_unsynced_snapshot_and_retry_identity(self):
-        watch = saves.SaveWatch(self.save, 1 << 20)
+        watch = saves.SaveWatch(self.save)
         self.write()
         self.settled(watch)
         prior = watch.synced
@@ -403,7 +427,7 @@ class SaveProgress(unittest.TestCase):
         self.assertEqual(current["event"], "end")
 
     def test_diagnostic_bounds_and_observer_failure_preserve_sync(self):
-        watch = saves.SaveWatch(self.save, 1 << 20)
+        watch = saves.SaveWatch(self.save)
         directory = "a" * 200 + "/" + "b" * 100
         for index in range(80):
             self.write(f"{directory}/item{index:03}")
@@ -422,7 +446,7 @@ class SaveProgress(unittest.TestCase):
         self.assertEqual(progress["current"]["event"], "end")
 
     def test_missing_save_root_is_a_visible_sync_failure(self):
-        watch = saves.SaveWatch(self.save, 1 << 20)
+        watch = saves.SaveWatch(self.save)
         self.write()
         self.settled(watch)
         os.rename(self.save, self.save + "-removed")
@@ -455,7 +479,7 @@ class Command(unittest.TestCase):
         self.assertEqual(e["LD_PRELOAD"], jail.JAIL_SHIM)
         self.assertEqual(e["LD_LIBRARY_PATH"], "/app/lib")
         self.assertEqual((e["COUCHMIX_HEARTBEAT_FD"], e["COUCHMIX_CONTROL_FD"]), ("7", "8"))
-        self.assertEqual(e["COUCHMIX_SAVE_MAX"], "4096")
+        self.assertNotIn("COUCHMIX_SAVE_MAX", e)
         self.assertEqual(e["COUCHMIX_FULLSCREEN"], "1")
         self.assertEqual((e["SDL_AUDIODRIVER"], e["LIBGL_ALWAYS_SOFTWARE"], e["GAME_X"]), ("dummy", "1", "y"))
         self.assertNotIn("SECRET", e)
@@ -463,7 +487,7 @@ class Command(unittest.TestCase):
         self.assertEqual(e["SDL_VIDEO_WAYLAND_WMCLASS"], "couchmix-game")
         self.assertEqual(e["COUCHMIX_APP_ID"], "couchmix-game")  # the shim's, for every window
         self.assertEqual(e["COUCHMIX_HIDE_CURSOR"], "1")  # the shim's: no pointer over the game
-        self.assertEqual(e["COUCHMIX_HIDE_SHADER_CACHE"], "1")  # Mesa owns driver shader/pipeline caches
+        self.assertNotIn("COUCHMIX_HIDE_SHADER_CACHE", e)
         self.assertNotIn("MESA_SHADER_CACHE_DIR", e)  # no cache given: Mesa's is in /tmp, with XDG_CACHE_HOME
         self.assertEqual(e["XDG_CACHE_HOME"], "/tmp/.cache")
 
@@ -868,65 +892,6 @@ class ShimVram(unittest.TestCase):
                                        capture_output=True, text=True, timeout=60)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     self.assertIn(f"shim vram preload test ({mode}): ok", r.stdout)
-
-
-class ShimShaderCache(unittest.TestCase):
-    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
-    def test_egl_gl_and_vulkan_shader_cache_ownership(self):
-        """Exercises COUCHMIX_HIDE_SHADER_CACHE=1 across EGL_ANDROID_blob_cache,
-        GL_NUM_PROGRAM_BINARY_FORMATS / GL_{ARB,OES}_get_program_binary, and
-        vkGetPipelineCacheData in both RTLD_LOCAL and linked modes, plus inactive
-        pass-through and Vulkan layer/ICD pass-through."""
-        runner_dir = os.path.join(CONSOLE, "runner")
-        test_src = os.path.join(runner_dir, "tests", "shim_shader_cache_test.c")
-        with tempfile.TemporaryDirectory() as build:
-            shim_so = os.path.join(build, "couchmix-shim.so")
-            egl_so = os.path.join(build, "libegl-gl-stub.so")
-            vk_so = os.path.join(build, "libvulkan.so.1")
-            layer_so = os.path.join(build, "layer.so")
-            local_bin = os.path.join(build, "shim_shader_cache_test")
-            direct_bin = os.path.join(build, "shim_shader_cache_direct_test")
-            cflags = ["-O2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-fPIC"]
-            c = subprocess.run(
-                ["cc", *cflags, "-fvisibility=hidden", "-shared", "-o", shim_so,
-                 os.path.join(runner_dir, "shim.c"), os.path.join(runner_dir, "shim_pulse.c"),
-                 "-ldl", "-lpthread"],
-                check=True, capture_output=True, text=True,
-            )
-            self.assertEqual(c.stderr, "", f"shim.c warnings:\n{c.stderr}")
-            subprocess.run(
-                ["cc", *cflags, "-shared", "-Wl,-Bsymbolic-functions",
-                 "-DSHIM_SC_STUB_EGL_GL", "-o", egl_so, test_src, "-ldl"],
-                check=True, capture_output=True, text=True,
-            )
-            subprocess.run(
-                ["cc", *cflags, "-shared", "-Wl,-soname,libvulkan.so.1", "-Wl,-Bsymbolic-functions",
-                 "-DSHIM_SC_STUB_VK_LOADER", "-o", vk_so, test_src],
-                check=True, capture_output=True, text=True,
-            )
-            subprocess.run(
-                ["cc", *cflags, "-shared", "-Wl,-Bsymbolic-functions",
-                 "-DSHIM_SC_STUB_VK_LAYER", "-o", layer_so, test_src],
-                check=True, capture_output=True, text=True,
-            )
-            subprocess.run(
-                ["cc", *cflags, "-o", local_bin, test_src, "-ldl"],
-                check=True, capture_output=True, text=True,
-            )
-            subprocess.run(
-                ["cc", *cflags, "-DSHIM_SC_TEST_DIRECT", "-o", direct_bin, test_src,
-                 f"-L{build}", "-l:libegl-gl-stub.so", "-l:libvulkan.so.1",
-                 "-Wl,-rpath,$ORIGIN", "-ldl"],
-                check=True, capture_output=True, text=True,
-            )
-            env = dict(os.environ, LD_PRELOAD=shim_so)
-            for binary, mode in ((local_bin, "RTLD_LOCAL"), (direct_bin, "linked")):
-                for state in ("active", "inactive"):
-                    with self.subTest(mode=mode, state=state):
-                        r = subprocess.run([binary, egl_so, vk_so, layer_so, state], env=env,
-                                           capture_output=True, text=True, timeout=60)
-                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                        self.assertIn(f"shader cache shim test ({mode}, {state}): ok", r.stdout)
 
 
 @unittest.skipUnless(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_RUNTIME_DIR"),

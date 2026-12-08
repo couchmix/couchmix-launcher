@@ -157,18 +157,6 @@ static void walls(void)
     rc = ioctl(0, TIOCSTI, "x");
     snprintf(d, sizeof d, "TIOCSTI: %s", rc == 0 ? "allowed" : strerror(errno));
     say("tiocsti", rc == 0, d);
-    /* Blocks past a file's size, which the save cap (sizes) wouldn't see. */
-    int sf = open("/save/walls-fallocate", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (sf >= 0) {
-        rc = fallocate(sf, FALLOC_FL_KEEP_SIZE, 0, 1 << 20);
-        snprintf(d, sizeof d, "fallocate(FALLOC_FL_KEEP_SIZE) in /save: %s", rc == 0 ? "allowed" : strerror(errno));
-        say("fallocate_keep_size", rc == 0, d);
-        close(sf);
-        unlink("/save/walls-fallocate");
-    } else {
-        snprintf(d, sizeof d, "/save/walls-fallocate: %s", strerror(errno));
-        say("fallocate_keep_size", 0, d);
-    }
     /* Input devices it can open, and which are keyboards. */
     DIR *in = opendir("/dev/input");
     struct dirent *e;

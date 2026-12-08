@@ -44,8 +44,7 @@ RUN_BYTES = 16 << 20
 #   mesa/ -> /var/cache/mesa (MESA_SHADER_CACHE_DIR, capped by Mesa at 128 MiB)
 #   xdg/  -> /var/cache/xdg  (XDG_CACHE_HOME, for engines/libraries that follow XDG)
 # Both are kept across launches, shared across profiles, not counted in saves,
-# not synced, and cleared when the game is removed. Combined size is capped at
-# CACHE_CAP; anything past it ends the game (cache_too_large) and clears it.
+# not synced, and cleared on exit if their combined size exceeds CACHE_CAP.
 JAIL_CACHE = "/var/cache/mesa"
 JAIL_XDG_CACHE = "/var/cache/xdg"
 CACHE_MESA_MAX = "128M"
@@ -127,7 +126,6 @@ DENY = (
 CLONE_NEWUSER = 0x10000000
 TIOCSTI = 0x5412
 TIOCLINUX = 0x541C
-FALLOC_FL_KEEP_SIZE = 0x01
 
 
 def find_shim(environ=None):
@@ -177,13 +175,6 @@ def seccomp_filter_fd():
         f.add_rule(seccomp.ERRNO(errno.EPERM), "ioctl", seccomp.Arg(1, seccomp.MASKED_EQ, 0xFFFFFFFF, cmd))
     # The default persona only (no ADDR_NO_RANDOMIZE, READ_IMPLIES_EXEC...).
     f.add_rule(seccomp.ERRNO(errno.EPERM), "personality", seccomp.Arg(0, seccomp.NE, 0))
-    # No blocks past a file's size (fallocate with FALLOC_FL_KEEP_SIZE, which
-    # a hole punched needs too): the save and cache caps count sizes, and
-    # these would fill the card where they don't look. EOPNOTSUPP, as a
-    # filesystem without them says; mode 0 (posix_fallocate, GLib's), which
-    # grows the size, still works.
-    f.add_rule(seccomp.ERRNO(errno.EOPNOTSUPP), "fallocate",
-               seccomp.Arg(1, seccomp.MASKED_EQ, FALLOC_FL_KEEP_SIZE, FALLOC_FL_KEEP_SIZE))
     fd = os.memfd_create("couchmix-seccomp", 0)
     with os.fdopen(os.dup(fd), "wb") as out:
         f.export_bpf(out)
@@ -229,7 +220,6 @@ class Jail:
         self.net_files = {}
         self.net_inode = None
         self.man = man
-        self.has_writable_save = bool(self.save_dir) and man.save_max > 0
         self.heartbeat_fd = heartbeat_fd
         self.control_fd = control_fd
         self.fullscreen = fullscreen
@@ -265,7 +255,7 @@ class Jail:
             if k.startswith(PASS_PREFIXES) or k in PASS_KEYS:
                 e[k] = v
         e.update({
-            "HOME": "/save" if self.has_writable_save else "/tmp",
+            "HOME": "/save" if self.save_dir else "/tmp",
             "PATH": "/usr/bin:/bin", "USER": self.user, "LOGNAME": self.user,
             "TMPDIR": "/tmp", "XDG_RUNTIME_DIR": f"/run/user/{uid}",
             # Caches (fontconfig's, a game's own) aren't saves: without a
@@ -285,7 +275,7 @@ class Jail:
             # No udev events cross the user namespace: SDL watches
             # /dev/input with inotify instead.
             "SDL_JOYSTICK_DISABLE_UDEV": "1",
-            "COUCHMIX_SAVE_DIR": "/save", "COUCHMIX_SAVE_MAX": str(self.man.save_max),
+            "COUCHMIX_SAVE_DIR": "/save",
             # The shim gives every window the game makes this app id, SDL's
             # or not (GLFW sets none): labwc's rules and the supervisor's
             # focus and close find the game's window by it.
@@ -293,11 +283,6 @@ class Jail:
             # No pointer on the couch: the shim hides the cursor over the
             # game's windows, whichever way it sets one.
             "COUCHMIX_HIDE_CURSOR": "1",
-            # Mesa owns shader/pipeline disk caching in /var/cache/mesa: hide
-            # redundant driver-binary export APIs (EGL_ANDROID_blob_cache,
-            # GLES program binaries, Vulkan pipeline-cache export) so engines
-            # do not duplicate compiled shaders into /save.
-            "COUCHMIX_HIDE_SHADER_CACHE": "1",
         })
         if self.data_dir:
             e["COUCHMIX_DATA_DIR"] = "/data"
@@ -377,7 +362,7 @@ class Jail:
               "--ro-bind", self.root, "/app"]
         if self.data_dir:
             a += ["--bind", self.data_dir, "/data"]
-        if self.has_writable_save:
+        if self.save_dir:
             a += ["--bind", self.save_dir, "/save"]
         else:
             a += ["--dir", "/save"]
@@ -434,7 +419,7 @@ class Jail:
         if display and self.wayland is None:
             path = os.path.join(self.runtime_dir(), f"couchmix-game-{os.getpid()}-{id(self) & 0xFFFFFF:x}.wayland")
             self.wayland = wayland.SecurityContext.open(display, path)
-        home_dir = "/save" if self.has_writable_save else "/tmp"
+        home_dir = "/save" if self.save_dir else "/tmp"
         passwd = (f"{self.user}:x:{self.uid}:{self.gid}:Couchmix game:{home_dir}:/usr/sbin/nologin\n"
                   "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n").encode()
         group = f"{self.user}:x:{self.gid}:\nnogroup:x:65534:\n".encode()

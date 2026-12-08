@@ -81,7 +81,7 @@ def seed(kind):
         if slug == "starfield":
             g["_plan"] = {"speed": 250_000, "total": 48_000_000, "got": 16_800_000}
         if slug == "savehog":
-            g["_launch"] = "save_too_large"
+            g["_launch"] = "disk_full"
         out[g["id"]] = g
     return out
 
@@ -372,11 +372,9 @@ class Fake:
             self.mine(g)["save"] = {"state": "saved", "last_saved": time.time(), "bytes": 4096}
             self.broadcast({"event": "saved", "game": gid})
         detail = None
-        if g and g.get("_launch") == "save_too_large":
-            # Its saves outgrew its manifest's save space: the supervisor
-            # ends it. Not unplayable: the next launch may save less.
-            reason = "save_too_large"
-            detail = "its saves take 20.0 MiB, more than the 16.0 MiB its manifest asks for"
+        if g and g.get("_launch") == "disk_full":
+            reason = "disk_full"
+            detail = "its saves grew with less than 256.0 MiB free"
         self.broadcast({"event": "terminated", "game": gid,
                         "reason": reason, "detail": detail})
         self.running = None

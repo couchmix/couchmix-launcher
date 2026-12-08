@@ -1664,8 +1664,7 @@ class Soak:
 
     def check_save(self, g, before=None, t_quit=None, until=None):
         """A game that wrote saves (the supervisor's saved events) has them
-        on disk once it's gone: files in its save directory, no more bytes
-        than its manifest's save space (runner_info's save_size).
+        on disk once it's gone, in its save directory.
 
         before is the directory's scan as the quit was sent, at t_quit. A
         save the game wrote as it quit (probe saves only then) is said by
@@ -1687,18 +1686,14 @@ class Soak:
                 time.sleep(0.05)
                 ev.poll()
         saved = ev.all("saved", g["t"], game=g["gid"])
-        info = ev.find("runner_info", g["t"], game=g["gid"])
         out = {"saves": len(saved)}
         if on_quit and not ev.all("saved", t_quit, game=g["gid"]):
             out["watcher"] = "the supervisor sent no saved event for the save on Quit"
         if (saved or on_quit) and path:
             total, files, _ = scan_saves(path)
-            want = info and info.get("save_size")
             out.update(save_bytes=total, save_files=files)
             if not files:
                 return {**out, "ok": False, "reason": f"save missing: nothing in {path}"}
-            if want and total > want:
-                return {**out, "ok": False, "reason": f"save over its space: {total} bytes, the manifest's {want}"}
         return out
 
     def do_pad_replug(self, until, where):
@@ -2212,7 +2207,7 @@ def summarize(d):
     missing = [a for a in actions if not a.get("ok", True) and str(a.get("reason", "")).startswith("save")]
     unsaid = [a for a in actions if a.get("watcher")]  # saves on Quit with no saved event
     if missing:
-        flags.append(f"saves: {len(missing)} missing or over their space after a quit")
+        flags.append(f"saves: {len(missing)} missing after a quit")
     odd_ends = {k: v for k, v in ends.items() if k not in EXPECTED_ENDS}
     if odd_ends:
         flags.append("games ended badly: " + ", ".join(f"{k} {v}" for k, v in odd_ends.items()))
@@ -2389,7 +2384,7 @@ def summarize(d):
     else:
         L += ["None."]
     L += ["", "## Saves", "",
-          f"{saves.get('saved', 0)} written; {len(missing)} missing or over their space after a quit."
+          f"{saves.get('saved', 0)} written; {len(missing)} missing after a quit."
           + (f" {len(unsaid)} written on Quit without a saved event from the supervisor." if unsaid else "")]
     L += ["", "## Games' ends", "", ", ".join(f"{k}: {v}" for k, v in ends.most_common()) or "None seen."]
     L += ["", f"## Latency, first {wname} and last", "",

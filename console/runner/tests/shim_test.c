@@ -153,7 +153,6 @@ int main(int argc, char **argv)
         setenv("TEST_HB_READ", v, 1);
         snprintf(v, sizeof v, "%d", c[1]);
         setenv("TEST_CTL_WRITE", v, 1);
-        setenv("COUCHMIX_SAVE_MAX", "4096", 1);
         setenv("COUCHMIX_FULLSCREEN", "1", 1);
         execv("/proc/self/exe", argv);
         return 2;
@@ -167,7 +166,7 @@ int main(int argc, char **argv)
     SDL_GL_SwapWindow(NULL);
     SDL_GL_SwapWindow(NULL);
     const char *l = line(1000);
-    CHECK(strncmp(l, "I 1 4096 ", 9) == 0, "first line %s", l);
+    CHECK(strncmp(l, "I 1 0 ", 6) == 0, "first line %s", l);
     l = line(1000);
     CHECK(strncmp(l, "F 1 ", 4) == 0, "frame line %s", l);
     l = line(1000);

@@ -64,12 +64,6 @@
  *     VK_EXT_memory_budget heapBudget to at most <bytes>, so Vulkan
  *     allocators on unified-memory boards size pools to the game's budget
  *     instead of total board RAM.
- *   - COUCHMIX_HIDE_SHADER_CACHE=1: keeps driver shader/pipeline disk caching
- *     in Mesa's /var/cache/mesa instead of letting engines duplicate compiled
- *     GPU binaries into /save. Hides EGL_ANDROID_blob_cache
- *     (eglSetBlobCacheFuncsANDROID), reports GL_NUM_PROGRAM_BINARY_FORMATS=0
- *     and hides GL_{ARB,OES}_get_program_binary, and returns 0 bytes from
- *     vkGetPipelineCacheData.
  *
  * SDL2 and SDL3 share some names with other arguments (SDL_CreateWindow,
  * SDL_OpenAudioDevice): those hooks take the arguments as raw registers
@@ -79,8 +73,7 @@
  * give windows the app id in COUCHMIX_APP_ID if there is one, hide the
  * cursor with COUCHMIX_HIDE_CURSOR=1 and the scale with
  * COUCHMIX_HIDE_SCALE=1, clamp Vulkan memory heaps with
- * COUCHMIX_VRAM_BUDGET, and hide driver shader-cache export APIs with
- * COUCHMIX_HIDE_SHADER_CACHE=1. */
+ * COUCHMIX_VRAM_BUDGET. */
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -256,12 +249,10 @@ typedef struct {
 
 static _Atomic int hb_fd = -1;
 static int ctl_fd = -1;
-static long long save_max;
 static int fullscreen;
 static const char *app_id; /* COUCHMIX_APP_ID: every window's, whatever the game asks */
 static int hide_cursor;    /* COUCHMIX_HIDE_CURSOR=1: no pointer over the game */
 static int hide_scale;     /* COUCHMIX_HIDE_SCALE=1: every output at scale 1, its logical size */
-static int hide_shader_cache; /* COUCHMIX_HIDE_SHADER_CACHE=1: let Mesa own driver shader/pipeline caches */
 static uint64_t vram_budget; /* COUCHMIX_VRAM_BUDGET: max bytes per Vulkan heap; 0 disables */
 static _Atomic uint64_t frame;
 static _Atomic int started;
@@ -572,7 +563,6 @@ __attribute__((constructor)) static void shim_init(void)
     atomic_store(&raw_clock_enabled, fd >= 0);
     cm_pulse_enable(fd >= 0);
     ctl_fd = (int)envnum("COUCHMIX_CONTROL_FD", -1);
-    save_max = envnum("COUCHMIX_SAVE_MAX", 0);
     fullscreen = envnum("COUCHMIX_FULLSCREEN", 0) == 1;
     const char *aid = getenv("COUCHMIX_APP_ID");
     app_id = aid && *aid ? strdup(aid) : NULL;
@@ -583,7 +573,6 @@ __attribute__((constructor)) static void shim_init(void)
         install_crash_trace();
 #endif
     hide_scale = envnum("COUCHMIX_HIDE_SCALE", 0) == 1;
-    hide_shader_cache = envnum("COUCHMIX_HIDE_SHADER_CACHE", 0) == 1;
     vram_budget = parse_vram_budget(getenv("COUCHMIX_VRAM_BUDGET"));
 }
 
@@ -1488,7 +1477,7 @@ static void presented(void)
         pthread_mutex_lock(&mu);
         if (!atomic_load(&started)) {
             char line[80];
-            int n = snprintf(line, sizeof line, "I 1 %lld %llu\n", save_max, (unsigned long long)now_us());
+            int n = snprintf(line, sizeof line, "I 1 0 %llu\n", (unsigned long long)now_us());
             send_line(line, n);
             if (ctl_fd >= 0) {
                 pthread_t t;
@@ -1543,459 +1532,6 @@ PRESENT(int, SDL_GL_SwapWindow, (void *window), (window))
 PRESENT(int, SDL_RenderPresent, (void *renderer), (renderer))
 PRESENT(int, SDL_UpdateWindowSurface, (void *window), (window))
 PRESENT(int, SDL_UpdateWindowSurfaceRects, (void *window, const void *rects, int n), (window, rects, n))
-
-/* ── driver shader/pipeline cache ownership (COUCHMIX_HIDE_SHADER_CACHE) ─ */
-
-/* Mesa already keeps a bounded, profile-shared disk cache in /var/cache/mesa.
- * Engines that register EGL_ANDROID_blob_cache hijack Mesa's disk cache into
- * /save, and GLES3 engines that serialize GL_NUM_PROGRAM_BINARY_FORMATS
- * duplicate Mesa's compiled shaders into /save as well. Both count against
- * save.max_bytes, trigger flash fsync storms, duplicate caches across
- * profiles, and falsely mark games as having saves. With
- * COUCHMIX_HIDE_SHADER_CACHE=1, hide those export surfaces so Mesa keeps the
- * cache in /var/cache/mesa transparently for every engine. */
-#define EGL_EXTENSIONS 0x3055
-#define GL_EXTENSIONS 0x1F03
-#define GL_NUM_EXTENSIONS 0x821D
-#define GL_NUM_PROGRAM_BINARY_FORMATS 0x87FE
-#define GL_PROGRAM_BINARY_FORMATS 0x87FF
-
-typedef void (*egl_proc)(void);
-typedef egl_proc (*egl_get_proc_fn)(const char *);
-typedef const char *(*egl_query_string_fn)(void *, int);
-typedef void (*egl_set_blob_cache_fn)(void *, const void *, const void *);
-typedef void (*gl_get_integerv_fn)(unsigned int, int *);
-typedef const unsigned char *(*gl_get_string_fn)(unsigned int);
-typedef const unsigned char *(*gl_get_stringi_fn)(unsigned int, unsigned int);
-
-static _Atomic(void *) egl_get_proc_next;
-static _Atomic(void *) egl_query_string_next;
-static _Atomic(void *) egl_set_blob_cache_next;
-static _Atomic(void *) gl_get_integerv_next;
-static _Atomic(void *) gl_get_string_next;
-static _Atomic(void *) gl_get_stringi_next;
-static __thread int in_egl_proc;
-
-static const char *const HIDDEN_EGL_EXTS[] = {"EGL_ANDROID_blob_cache", NULL};
-static const char *const HIDDEN_GL_EXTS[] = {
-    "GL_ARB_get_program_binary",
-    "GL_OES_get_program_binary",
-    NULL,
-};
-
-static int ext_token_hidden(const char *tok, size_t len, const char *const *hidden)
-{
-    for (size_t i = 0; hidden[i]; i++) {
-        if (strlen(hidden[i]) == len && memcmp(tok, hidden[i], len) == 0)
-            return 1;
-    }
-    return 0;
-}
-
-static int ext_string_has_hidden(const char *s, const char *const *hidden)
-{
-    const char *p = s;
-    while (*p) {
-        while (*p == ' ')
-            p++;
-        const char *start = p;
-        while (*p && *p != ' ')
-            p++;
-        if (p > start && ext_token_hidden(start, (size_t)(p - start), hidden))
-            return 1;
-    }
-    return 0;
-}
-
-struct ext_filter_entry {
-    char *orig;
-    char *filtered;
-    const char *const *hidden;
-    struct ext_filter_entry *next;
-};
-static struct ext_filter_entry *ext_filter_cache;
-static unsigned ext_filter_count;
-static pthread_mutex_t ext_filter_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static const char *filter_ext_string(const char *raw, const char *const *hidden)
-{
-    if (!raw || !*raw || !ext_string_has_hidden(raw, hidden))
-        return raw;
-    int saved_errno = errno;
-    pthread_mutex_lock(&ext_filter_mu);
-    for (struct ext_filter_entry *e = ext_filter_cache; e; e = e->next) {
-        if (e->hidden == hidden && strcmp(e->orig, raw) == 0) {
-            const char *res = e->filtered;
-            pthread_mutex_unlock(&ext_filter_mu);
-            errno = saved_errno;
-            return res;
-        }
-    }
-    if (ext_filter_count >= 64) {
-        pthread_mutex_unlock(&ext_filter_mu);
-        errno = saved_errno;
-        return raw;
-    }
-    size_t raw_len = strlen(raw);
-    char *orig = malloc(raw_len + 1);
-    char *out = malloc(raw_len + 1);
-    struct ext_filter_entry *entry = malloc(sizeof *entry);
-    if (!orig || !out || !entry) {
-        free(orig);
-        free(out);
-        free(entry);
-        pthread_mutex_unlock(&ext_filter_mu);
-        errno = saved_errno;
-        return raw;
-    }
-    memcpy(orig, raw, raw_len + 1);
-    size_t pos = 0;
-    const char *p = raw;
-    while (*p) {
-        while (*p == ' ')
-            p++;
-        const char *start = p;
-        while (*p && *p != ' ')
-            p++;
-        size_t len = (size_t)(p - start);
-        if (!len || ext_token_hidden(start, len, hidden))
-            continue;
-        if (pos > 0)
-            out[pos++] = ' ';
-        memcpy(out + pos, start, len);
-        pos += len;
-    }
-    out[pos] = '\0';
-    entry->orig = orig;
-    entry->filtered = out;
-    entry->hidden = hidden;
-    entry->next = ext_filter_cache;
-    ext_filter_cache = entry;
-    ext_filter_count++;
-    pthread_mutex_unlock(&ext_filter_mu);
-    errno = saved_errno;
-    return out;
-}
-
-static void cache_ptr_once(_Atomic(void *) *slot, void *p, void *self)
-{
-    if (!p || p == self)
-        return;
-    void *expected = NULL;
-    atomic_compare_exchange_strong(slot, &expected, p);
-}
-
-EXPORT egl_proc eglGetProcAddress(const char *procname);
-EXPORT const char *eglQueryString(void *dpy, int name);
-EXPORT void eglSetBlobCacheFuncsANDROID(void *dpy, const void *set, const void *get);
-EXPORT void glGetIntegerv(unsigned int pname, int *data);
-EXPORT const unsigned char *glGetString(unsigned int name);
-EXPORT const unsigned char *glGetStringi(unsigned int name, unsigned int index);
-
-static void *egl_find_symbol(const char *name, void *self)
-{
-    void *p = get_libc_dlsym()(RTLD_NEXT, name);
-    if (p && p != self)
-        return p;
-    void *anchors[] = {
-        atomic_load(&egl_get_proc_next),
-        atomic_load(&egl_query_string_next),
-        (void *)__atomic_load_n(&eglSwapBuffers_next, __ATOMIC_ACQUIRE),
-    };
-    for (size_t i = 0; i < sizeof anchors / sizeof anchors[0]; i++) {
-        if (anchors[i] && (p = beside(anchors[i], name)) && p != self)
-            return p;
-    }
-    p = find_in("libEGL.so.1", name);
-    if (p && p != self)
-        return p;
-    p = find_in("libEGL.so", name);
-    if (p && p != self)
-        return p;
-    return NULL;
-}
-
-static egl_get_proc_fn resolve_egl_get_proc(void)
-{
-    void *p = atomic_load(&egl_get_proc_next);
-    if (!p) {
-        p = egl_find_symbol("eglGetProcAddress", (void *)eglGetProcAddress);
-        cache_ptr_once(&egl_get_proc_next, p, (void *)eglGetProcAddress);
-    }
-    return (egl_get_proc_fn)p;
-}
-
-static void *gl_find_symbol(const char *name, void *self)
-{
-    void *p = get_libc_dlsym()(RTLD_NEXT, name);
-    if (p && p != self)
-        return p;
-    void *anchors[] = {
-        atomic_load(&gl_get_integerv_next),
-        atomic_load(&gl_get_string_next),
-        atomic_load(&gl_get_stringi_next),
-    };
-    for (size_t i = 0; i < sizeof anchors / sizeof anchors[0]; i++) {
-        if (anchors[i] && (p = beside(anchors[i], name)) && p != self)
-            return p;
-    }
-    p = find_in("libGLESv2.so.2", name);
-    if (p && p != self)
-        return p;
-    p = find_in("libGL.so.1", name);
-    if (p && p != self)
-        return p;
-    egl_get_proc_fn gpa = resolve_egl_get_proc();
-    if (gpa) {
-        in_egl_proc++;
-        p = (void *)gpa(name);
-        in_egl_proc--;
-        if (p && p != self)
-            return p;
-    }
-    return NULL;
-}
-
-static egl_query_string_fn resolve_egl_query_string(void)
-{
-    void *p = atomic_load(&egl_query_string_next);
-    if (!p) {
-        p = egl_find_symbol("eglQueryString", (void *)eglQueryString);
-        if (!p) {
-            egl_get_proc_fn gpa = resolve_egl_get_proc();
-            if (gpa) {
-                in_egl_proc++;
-                p = (void *)gpa("eglQueryString");
-                in_egl_proc--;
-            }
-        }
-        cache_ptr_once(&egl_query_string_next, p, (void *)eglQueryString);
-    }
-    return (egl_query_string_fn)p;
-}
-
-static gl_get_integerv_fn resolve_gl_get_integerv(void)
-{
-    void *p = atomic_load(&gl_get_integerv_next);
-    if (!p) {
-        p = gl_find_symbol("glGetIntegerv", (void *)glGetIntegerv);
-        cache_ptr_once(&gl_get_integerv_next, p, (void *)glGetIntegerv);
-    }
-    return (gl_get_integerv_fn)p;
-}
-
-static gl_get_string_fn resolve_gl_get_string(void)
-{
-    void *p = atomic_load(&gl_get_string_next);
-    if (!p) {
-        p = gl_find_symbol("glGetString", (void *)glGetString);
-        cache_ptr_once(&gl_get_string_next, p, (void *)glGetString);
-    }
-    return (gl_get_string_fn)p;
-}
-
-static gl_get_stringi_fn resolve_gl_get_stringi(void)
-{
-    void *p = atomic_load(&gl_get_stringi_next);
-    if (!p) {
-        p = gl_find_symbol("glGetStringi", (void *)glGetStringi);
-        cache_ptr_once(&gl_get_stringi_next, p, (void *)glGetStringi);
-    }
-    return (gl_get_stringi_fn)p;
-}
-
-EXPORT egl_proc eglGetProcAddress(const char *procname)
-{
-    egl_get_proc_fn next = resolve_egl_get_proc();
-    if (!next) {
-        fprintf(stderr, "couchmix-shim: no eglGetProcAddress to pass the call on to\n");
-        abort();
-    }
-    if (!procname)
-        return next(procname);
-    if (hide_shader_cache && strcmp(procname, "eglSetBlobCacheFuncsANDROID") == 0)
-        return NULL;
-    in_egl_proc++;
-    egl_proc r = next(procname);
-    in_egl_proc--;
-    if (!r)
-        return NULL;
-    if (strcmp(procname, "eglGetProcAddress") == 0)
-        return (egl_proc)eglGetProcAddress;
-    if (strcmp(procname, "eglSwapBuffers") == 0) {
-        if ((void *)r != (void *)eglSwapBuffers) {
-            unsigned int (*expected)(void *, void *) = NULL;
-            __atomic_compare_exchange_n(&eglSwapBuffers_next, &expected,
-                                        (unsigned int (*)(void *, void *))r, 0,
-                                        __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
-        }
-        return (egl_proc)eglSwapBuffers;
-    }
-    if (hide_shader_cache) {
-        if (strcmp(procname, "eglQueryString") == 0) {
-            cache_ptr_once(&egl_query_string_next, (void *)r, (void *)eglQueryString);
-            return (egl_proc)eglQueryString;
-        }
-        if (strcmp(procname, "glGetIntegerv") == 0) {
-            cache_ptr_once(&gl_get_integerv_next, (void *)r, (void *)glGetIntegerv);
-            return (egl_proc)glGetIntegerv;
-        }
-        if (strcmp(procname, "glGetString") == 0) {
-            cache_ptr_once(&gl_get_string_next, (void *)r, (void *)glGetString);
-            return (egl_proc)glGetString;
-        }
-        if (strcmp(procname, "glGetStringi") == 0) {
-            cache_ptr_once(&gl_get_stringi_next, (void *)r, (void *)glGetStringi);
-            return (egl_proc)glGetStringi;
-        }
-    }
-    return r;
-}
-
-EXPORT const char *eglQueryString(void *dpy, int name)
-{
-    egl_query_string_fn next = resolve_egl_query_string();
-    if (!next) {
-        fprintf(stderr, "couchmix-shim: no eglQueryString to pass the call on to\n");
-        abort();
-    }
-    const char *raw = next(dpy, name);
-    if (!hide_shader_cache || name != EGL_EXTENSIONS || !raw)
-        return raw;
-    return filter_ext_string(raw, HIDDEN_EGL_EXTS);
-}
-
-EXPORT void eglSetBlobCacheFuncsANDROID(void *dpy, const void *set, const void *get)
-{
-    if (hide_shader_cache)
-        return;
-    void *p = atomic_load(&egl_set_blob_cache_next);
-    if (!p) {
-        p = egl_find_symbol("eglSetBlobCacheFuncsANDROID", (void *)eglSetBlobCacheFuncsANDROID);
-        if (!p) {
-            egl_get_proc_fn gpa = resolve_egl_get_proc();
-            if (gpa) {
-                in_egl_proc++;
-                p = (void *)gpa("eglSetBlobCacheFuncsANDROID");
-                in_egl_proc--;
-            }
-        }
-        cache_ptr_once(&egl_set_blob_cache_next, p, (void *)eglSetBlobCacheFuncsANDROID);
-    }
-    if (p)
-        ((egl_set_blob_cache_fn)p)(dpy, set, get);
-}
-
-EXPORT void glGetIntegerv(unsigned int pname, int *data)
-{
-    gl_get_integerv_fn next = resolve_gl_get_integerv();
-    if (!next) {
-        fprintf(stderr, "couchmix-shim: no glGetIntegerv to pass the call on to\n");
-        abort();
-    }
-    if (hide_shader_cache && pname == GL_PROGRAM_BINARY_FORMATS)
-        return;
-    next(pname, data);
-    if (!hide_shader_cache || !data)
-        return;
-    if (pname == GL_NUM_PROGRAM_BINARY_FORMATS) {
-        *data = 0;
-        return;
-    }
-    if (pname == GL_NUM_EXTENSIONS && *data > 0) {
-        gl_get_stringi_fn stringi = resolve_gl_get_stringi();
-        if (!stringi)
-            return;
-        int hidden = 0;
-        int total = *data;
-        for (int i = 0; i < total; i++) {
-            const char *ext = (const char *)stringi(GL_EXTENSIONS, (unsigned int)i);
-            if (ext && ext_token_hidden(ext, strlen(ext), HIDDEN_GL_EXTS))
-                hidden++;
-        }
-        *data = total - hidden;
-    }
-}
-
-EXPORT const unsigned char *glGetString(unsigned int name)
-{
-    gl_get_string_fn next = resolve_gl_get_string();
-    if (!next) {
-        fprintf(stderr, "couchmix-shim: no glGetString to pass the call on to\n");
-        abort();
-    }
-    const unsigned char *raw = next(name);
-    if (!hide_shader_cache || name != GL_EXTENSIONS || !raw)
-        return raw;
-    return (const unsigned char *)filter_ext_string((const char *)raw, HIDDEN_GL_EXTS);
-}
-
-EXPORT const unsigned char *glGetStringi(unsigned int name, unsigned int index)
-{
-    gl_get_stringi_fn next = resolve_gl_get_stringi();
-    if (!next) {
-        fprintf(stderr, "couchmix-shim: no glGetStringi to pass the call on to\n");
-        abort();
-    }
-    if (!hide_shader_cache || name != GL_EXTENSIONS)
-        return next(name, index);
-    gl_get_integerv_fn get_int = resolve_gl_get_integerv();
-    if (!get_int)
-        return next(name, index);
-    int total = 0;
-    get_int(GL_NUM_EXTENSIONS, &total);
-    if (total <= 0)
-        return next(name, index);
-    unsigned int visible = 0;
-    for (int i = 0; i < total; i++) {
-        const unsigned char *ext = next(GL_EXTENSIONS, (unsigned int)i);
-        if (!ext)
-            return NULL;
-        if (ext_token_hidden((const char *)ext, strlen((const char *)ext), HIDDEN_GL_EXTS))
-            continue;
-        if (visible == index)
-            return ext;
-        visible++;
-    }
-    return next(GL_EXTENSIONS, (unsigned int)total);
-}
-
-static void *shader_cache_dlsym(void *p, const char *name)
-{
-    if (strcmp(name, "eglGetProcAddress") == 0) {
-        if (p == (void *)eglGetProcAddress)
-            return p;
-        cache_ptr_once(&egl_get_proc_next, p, (void *)eglGetProcAddress);
-        return (void *)eglGetProcAddress;
-    }
-    if (!hide_shader_cache)
-        return p;
-    if (strcmp(name, "eglQueryString") == 0) {
-        if (p == (void *)eglQueryString)
-            return p;
-        cache_ptr_once(&egl_query_string_next, p, (void *)eglQueryString);
-        return (void *)eglQueryString;
-    }
-    if (strcmp(name, "glGetIntegerv") == 0) {
-        if (p == (void *)glGetIntegerv)
-            return p;
-        cache_ptr_once(&gl_get_integerv_next, p, (void *)glGetIntegerv);
-        return (void *)glGetIntegerv;
-    }
-    if (strcmp(name, "glGetString") == 0) {
-        if (p == (void *)glGetString)
-            return p;
-        cache_ptr_once(&gl_get_string_next, p, (void *)glGetString);
-        return (void *)glGetString;
-    }
-    if (strcmp(name, "glGetStringi") == 0) {
-        if (p == (void *)glGetStringi)
-            return p;
-        cache_ptr_once(&gl_get_stringi_next, p, (void *)glGetStringi);
-        return (void *)glGetStringi;
-    }
-    return p;
-}
 
 /* Both Wayland buffer creation and Vulkan presentation report dimensions.
  * Keeping their deduplication shared lets a known swapchain correct an
@@ -2076,7 +1612,6 @@ typedef int (*vk_create_swapchain)(void *, const struct vk_swapchain_info *, con
 typedef void (*vk_destroy_swapchain)(void *, uint64_t, const void *);
 typedef void (*vk_get_mem_props)(void *, struct vk_physical_device_memory_properties *);
 typedef void (*vk_get_mem_props2)(void *, struct vk_physical_device_memory_properties2 *);
-typedef int (*vk_get_pipeline_cache_data)(void *, uint64_t, size_t *, void *);
 enum { VK_SUCCESS = 0, VK_SUBOPTIMAL_KHR = 1000001003 };
 
 EXPORT vk_proc vkGetInstanceProcAddr(void *instance, const char *name);
@@ -2091,15 +1626,13 @@ EXPORT void vkGetPhysicalDeviceMemoryProperties2(void *physical_device,
                                                  struct vk_physical_device_memory_properties2 *props);
 EXPORT void vkGetPhysicalDeviceMemoryProperties2KHR(void *physical_device,
                                                     struct vk_physical_device_memory_properties2 *props);
-EXPORT int vkGetPipelineCacheData(void *device, uint64_t pipeline_cache,
-                                  size_t *data_size, void *data);
 
 static struct {
     vk_get_proc instance, device;
     vk_present present;
     vk_create_swapchain create;
     vk_destroy_swapchain destroy;
-    _Atomic(void *) mem_props, mem_props2, mem_props2_khr, pipeline_cache_data;
+    _Atomic(void *) mem_props, mem_props2, mem_props2_khr;
     void *base;
     void *lib; /* retained while the cached functions can be called */
 } vk_loader;
@@ -2243,9 +1776,6 @@ static int vulkan_ready(void)
     void *mem_props2_khr = vulkan_optional_export(
         lib, i.dli_fbase, "vkGetPhysicalDeviceMemoryProperties2KHR",
         (void *)vkGetPhysicalDeviceMemoryProperties2KHR);
-    void *pipeline_cache_data = vulkan_optional_export(
-        lib, i.dli_fbase, "vkGetPipelineCacheData",
-        (void *)vkGetPipelineCacheData);
     pthread_mutex_lock(&vk_mu);
     if (!atomic_load(&vk_ready)) {
         vk_loader.instance = instance;
@@ -2256,7 +1786,6 @@ static int vulkan_ready(void)
         atomic_store(&vk_loader.mem_props, mem_props);
         atomic_store(&vk_loader.mem_props2, mem_props2);
         atomic_store(&vk_loader.mem_props2_khr, mem_props2_khr);
-        atomic_store(&vk_loader.pipeline_cache_data, pipeline_cache_data);
         vk_loader.base = i.dli_fbase;
         vk_loader.lib = lib;
         lib = NULL;
@@ -2302,8 +1831,6 @@ static vk_proc vulkan_proc(vk_proc result, const char *name, int instance_level)
         return (vk_proc)vkCreateSwapchainKHR;
     if (vk_loader.destroy && strcmp(name, "vkDestroySwapchainKHR") == 0)
         return (vk_proc)vkDestroySwapchainKHR;
-    if (hide_shader_cache && strcmp(name, "vkGetPipelineCacheData") == 0)
-        return (vk_proc)vkGetPipelineCacheData;
     if (instance_level && vram_budget) {
         if (strcmp(name, "vkGetPhysicalDeviceMemoryProperties") == 0) {
             if (vulkan_cache_loader_fn(&vk_loader.mem_props, result,
@@ -2382,23 +1909,6 @@ EXPORT void vkGetPhysicalDeviceMemoryProperties2KHR(void *physical_device,
     }
 }
 
-EXPORT int vkGetPipelineCacheData(void *device, uint64_t pipeline_cache,
-                                  size_t *data_size, void *data)
-{
-    if (hide_shader_cache) {
-        if (data_size)
-            *data_size = 0;
-        return VK_SUCCESS;
-    }
-    vk_get_pipeline_cache_data fn =
-        vulkan_ready() ? (vk_get_pipeline_cache_data)atomic_load(&vk_loader.pipeline_cache_data) : NULL;
-    if (!fn) {
-        fprintf(stderr, "couchmix-shim: no Vulkan loader to pass vkGetPipelineCacheData on to\n");
-        abort();
-    }
-    return fn(device, pipeline_cache, data_size, data);
-}
-
 EXPORT int vkCreateSwapchainKHR(void *device, const struct vk_swapchain_info *info,
                                const void *allocator, uint64_t *swapchain)
 {
@@ -2456,8 +1966,7 @@ static void *vulkan_dlsym(void *result, const char *name)
     int mem = vram_budget && strcmp(name, "vkGetPhysicalDeviceMemoryProperties") == 0;
     int mem2 = vram_budget && strcmp(name, "vkGetPhysicalDeviceMemoryProperties2") == 0;
     int mem2_khr = vram_budget && strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR") == 0;
-    int pcache = hide_shader_cache && strcmp(name, "vkGetPipelineCacheData") == 0;
-    if (!instance && !device && !present && !create && !destroy && !mem && !mem2 && !mem2_khr && !pcache)
+    if (!instance && !device && !present && !create && !destroy && !mem && !mem2 && !mem2_khr)
         return result;
     if (!atomic_load(&vk_ready)) {
         /* Do not even probe the loader for a layer's successful lookup:
@@ -2489,8 +1998,6 @@ static void *vulkan_dlsym(void *result, const char *name)
         original = atomic_load(&vk_loader.mem_props2);
     else if (mem2_khr)
         original = atomic_load(&vk_loader.mem_props2_khr);
-    else if (pcache)
-        original = atomic_load(&vk_loader.pipeline_cache_data);
     return result == original ? (void *)vulkan_proc((vk_proc)result, name, 1) : result;
 }
 
@@ -3371,20 +2878,12 @@ static const struct {
 EXPORT void *dlsym(void *handle, const char *name)
 {
     dlsym_fn real_dlsym = get_libc_dlsym();
-    if (in_egl_proc)
-        return real_dlsym(handle, name);
-    if (hide_shader_cache && handle != RTLD_NEXT &&
-        strcmp(name, "eglSetBlobCacheFuncsANDROID") == 0)
-        return NULL;
     void *p = real_dlsym(handle, name);
     if (!p || handle == RTLD_NEXT || handle == RTLD_DEFAULT)
         return p;
     void *vulkan = vulkan_dlsym(p, name);
     if (vulkan != p)
         return vulkan;
-    void *shader = shader_cache_dlsym(p, name);
-    if (shader != p)
-        return shader;
     void *pulse = cm_pulse_hook(p, name);
     if (pulse != p)
         return pulse;

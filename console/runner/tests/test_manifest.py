@@ -83,10 +83,9 @@ class Manifest(unittest.TestCase):
         self.refused("manifest_damaged", {"exec": ["bin/game"], "native_scale": 1})
         self.refused("manifest_damaged", {"exec": ["bin/game"], "native_scale": "yes"})
 
-    def test_save(self):
-        self.assertEqual(self.ok(save={"max_bytes": 1024}).save_max, 1024)
-        self.refused("save_too_large", {"exec": ["bin/game"], "save": {"max_bytes": 257 << 20}})
-        self.refused("manifest_damaged", {"exec": ["bin/game"], "save": {"max_bytes": -1}})
+    def test_legacy_save_limits_are_ignored(self):
+        for value in (0, 64 << 20, 257 << 20):
+            self.ok(save={"max_bytes": value})
 
     def test_loads(self):
         self.assertEqual(manifest.loads(b'{"a": 1}'), {"a": 1})
@@ -158,7 +157,7 @@ class DirectoryGame(unittest.TestCase):
         game = manifest.load_tree(self.root)
         self.assertEqual((game.name, game.description, game.players), ("Blocks", "", 1))
         self.assertEqual((game.exec, game.host_exec()), (["bin/blocks"], ["/app/bin/blocks"]))
-        self.assertEqual((game.env, game.save_max, game.hardware), ({}, 64 << 20, None))
+        self.assertEqual((game.env, game.hardware), ({}, None))
         self.assertEqual((game.internet, game.native_scale, game.cover), (False, False, None))
         self.assertEqual(manifest.load_tree(self.root, title="Repo name").name, "Repo name")
         for cover in ("cover.jpeg", "cover.jpg", "cover.png"):
@@ -175,7 +174,7 @@ class DirectoryGame(unittest.TestCase):
         game = manifest.load_tree(self.root, title="Repo fallback")
         self.assertEqual((game.name, game.description, game.players), ("A Game", "Local multiplayer", 4))
         self.assertEqual((game.exec, game.host_exec()), (argv, ["/app/scripts/go", "--level", "two words"]))
-        self.assertEqual((game.env, game.hardware, game.save_max), ({"MODE": "ranked"}, hardware, 1024))
+        self.assertEqual((game.env, game.hardware), ({"MODE": "ranked"}, hardware))
         self.assertTrue(game.internet and game.native_scale)
 
     def test_discovery_selects_only_compatible_executables(self):

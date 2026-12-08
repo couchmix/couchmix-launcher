@@ -38,7 +38,7 @@ UNPLAYABLE = {
     "bad_elf": "This game isn't built for this console.",
     "static_binary": "This game is built in a way this console doesn't run.",
     "bad_tree": "This game has files in it that this console doesn't accept.",
-    "save_too_large": "This game needs more save space than it's allowed.",
+    "disk_full": "This game ran out of storage space on the console.",
     "missing_library": "This game needs software this console doesn't have.",
     "jail_failed": "This console couldn't set up the sandbox games run in.",
 }

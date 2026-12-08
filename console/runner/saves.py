@@ -1,21 +1,7 @@
-"""A game's save directory, watched from outside the jail.
-
-    w = SaveWatch(path, max_bytes)
-    saved, over = w.poll()      # a few times a second
-    files, dirs = w.sync()      # after a save: on the disk for good
-
-saved: the directory changed since the last report and has stayed the same
-for one poll since (a save written as a temporary file then renamed is one
-save). over: a sentence when it holds more than max_bytes, or more than
-SAVE_FILES_CAP files and directories: the game is ended for it.
-
-sync() makes what changed since the last sync durable. The supervisor calls it once
-a save has settled, from a thread beside its save watcher's (sync_loop),
-so neither the game nor the watcher waits for the card. A sync the card
-fails (EIO, ENOSPC) raises, once the rest is synced.
-"""
+"""Measure writable game directories and make settled player saves durable."""
 
 from dataclasses import dataclass
+import ctypes
 import errno
 import hashlib
 import os
@@ -23,11 +9,11 @@ import stat
 import threading
 import time
 
-from runner.manifest import SAVE_FILES_CAP
-
 DATA_CAP = 16 << 30
 DATA_FILES_CAP = 100_000
-DATA_RESERVE = 256 << 20
+CACHE_FILES_CAP = 10_000
+SAVE_SCAN_GUARD = 100_000
+DISK_RESERVE = 256 << 20
 
 SYNC_HISTORY_LIMIT = 16
 SYNC_EVENT_LIMIT = 128
@@ -134,11 +120,18 @@ class DataUsage:
         return bool(self.entries or self.unreadable)
 
 
-def _measure(path, max_entries, *, fingerprint):
+@dataclass(frozen=True)
+class TreeDigest:
+    """A fixed-size fingerprint when keeping individual file records is too costly."""
+    digest: bytes
+
+
+def _measure(path, max_entries, *, fingerprint, digest=False):
     """Measure without following symlinks or holding a descriptor per directory.
     Only saves need the sorted fingerprint of individual files."""
     total = entries = allocated = 0
     fp = []
+    tree_hash = hashlib.blake2b() if digest else None
     euid = os.geteuid()
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     root = _normalize_root(path)
@@ -146,6 +139,8 @@ def _measure(path, max_entries, *, fingerprint):
     def result(unreadable=False):
         ok = not unreadable and entries <= max_entries
         usage = DataUsage(total, entries, allocated, unreadable)
+        if tree_hash is not None and ok:
+            return usage, TreeDigest(tree_hash.digest())
         return usage, tuple(sorted(fp)) if fingerprint and ok else None
 
     try:
@@ -174,6 +169,10 @@ def _measure(path, max_entries, *, fingerprint):
                             continue
                         entries += 1
                         allocated += st.st_blocks * 512
+                        if tree_hash is not None:
+                            relative = os.fsencode(os.path.join(*parts, child.name))
+                            tree_hash.update(relative + b"\0")
+                            tree_hash.update(f"{st.st_dev}/{st.st_ino}/{st.st_size}/{st.st_ctime_ns}\0".encode())
                         if stat.S_ISDIR(st.st_mode):
                             if st.st_uid == euid and (st.st_mode & 0o500) != 0o500:
                                 return result(unreadable=True)
@@ -194,7 +193,7 @@ def _measure(path, max_entries, *, fingerprint):
     return result()
 
 
-def _scan(path, max_files=SAVE_FILES_CAP):
+def _scan(path, max_files=SAVE_SCAN_GUARD):
     usage, fp = _measure(path, max_files, fingerprint=True)
     files = len(fp) if fp is not None else usage.entries
     return usage.bytes, files, fp, usage.unreadable
@@ -213,18 +212,33 @@ def data_over(path, usage, initial_usage):
         return f"its downloaded data is over {DATA_FILES_CAP} files and directories"
     if max(usage.bytes, usage.allocated) > DATA_CAP:
         return f"its downloaded data is over {size(DATA_CAP)}"
-    if (usage.bytes > initial_usage.bytes or usage.allocated > initial_usage.allocated
-            or usage.entries > initial_usage.entries):
-        try:
-            st = os.statvfs(path)
-        except OSError:
-            return "the console could not check free space for its downloaded data"
-        if st.f_bavail * st.f_frsize < DATA_RESERVE:
-            return f"its downloaded data grew with less than {size(DATA_RESERVE)} free"
+    try:
+        return growth_over_reserve(path, usage, initial_usage, "downloaded data")
+    except OSError:
+        return "the console could not check free space for its downloaded data"
+
+
+def below_reserve(path):
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize < DISK_RESERVE
+
+
+def growth_over_reserve(path, usage, initial, label):
+    if (usage.bytes > initial.bytes or usage.allocated > initial.allocated or usage.entries > initial.entries):
+        if below_reserve(path):
+            return f"its {label} grew with less than {size(DISK_RESERVE)} free"
     return None
 
 
-def scan(path, max_files=SAVE_FILES_CAP):
+def cache_usage(path):
+    usage, _ = _measure(path, float("inf"), fingerprint=False)
+    if usage.unreadable:
+        chmod_dirs_nofollow(path)
+        usage, _ = _measure(path, float("inf"), fingerprint=False)
+    return usage
+
+
+def scan(path, max_files=SAVE_SCAN_GUARD):
     """(total bytes, files, fingerprint) of the tree under path. Symlinks
     count as files and aren't followed. Directories count toward max_files
     too: each takes the card's space and has no size here, and a game could
@@ -433,22 +447,22 @@ def fsync_dir(path):
         os.close(fd)
 
 
-def cache_over(path, max_bytes, max_files=SAVE_FILES_CAP):
+def cache_over(path, max_bytes, max_files=CACHE_FILES_CAP):
     """A sentence if the game's shader cache holds more than max_bytes or
-    max_files files, else None. Mesa keeps its own under the size it's
-    given; more is the game's own doing, and it's ended for it."""
+    max_files files, else None. The supervisor evicts oversized caches after exit."""
     usage, _ = _measure(path, max_files, fingerprint=False)
     if usage.unreadable:
         return "its shader cache contains an unreadable directory or file"
     if usage.entries > max_files:
         return f"its shader cache is over {max_files} files and directories"
-    if usage.bytes > max_bytes:
-        return f"its shader cache takes {size(usage.bytes)}, more than the {size(max_bytes)} it may have"
+    used = max(usage.bytes, usage.allocated)
+    if used > max_bytes:
+        return f"its shader cache takes {size(used)}, more than the {size(max_bytes)} it may have"
     return None
 
 
 class SaveWatch:
-    def __init__(self, path, max_bytes, max_files=SAVE_FILES_CAP, *, sync_root=None):
+    def __init__(self, path, *, sync_root=None):
         self.path = path
         parent = os.path.dirname(os.path.abspath(path))
         self.parents = [parent]
@@ -459,29 +473,42 @@ class SaveWatch:
             while parent != root:
                 parent = os.path.dirname(parent)
                 self.parents.append(parent)
-        self.max_bytes = max_bytes
-        self.max_files = max_files
-        _, _, self.reported = scan(path, max_files)
-        self.last = self.reported
-        self.synced = self.reported  # what the last sync made durable (what was there at the start is)
+        self.next_large_scan = 0
+        self.initial, self.reported = self.measure()
+        self.last = self.synced = self.reported
         self.parent_synced = False
-        self.total = 0
+        self.total = self.initial.bytes
         self.progress = SyncProgress()
 
-    def poll(self):
-        total, files, fp, unreadable = _scan(self.path, self.max_files)
-        self.total = total
-        if unreadable:
-            return False, "its saves contain an unreadable directory or file"
-        if files > self.max_files:
-            return False, f"its saves are over {self.max_files} files and directories"
-        if total > self.max_bytes:
-            return False, f"its saves take {size(total)}, more than the {size(self.max_bytes)} its manifest asks for"
-        saved = fp == self.last and fp != self.reported
+    def measure(self):
+        usage, fp = _measure(self.path, SAVE_SCAN_GUARD, fingerprint=True)
+        if usage.unreadable:
+            chmod_dirs_nofollow(self.path)
+            usage, fp = _measure(self.path, SAVE_SCAN_GUARD, fingerprint=True)
+        if usage.entries > SAVE_SCAN_GUARD:
+            # Do not keep hundreds of thousands of per-file records in memory.
+            # Compare compact fingerprints less often and sync the filesystem as a unit.
+            usage, fp = _measure(self.path, float("inf"), fingerprint=False, digest=True)
+            if usage.unreadable:
+                chmod_dirs_nofollow(self.path)
+                usage, fp = _measure(self.path, float("inf"), fingerprint=False, digest=True)
+            self.next_large_scan = time.monotonic() + 30
+        else:
+            self.next_large_scan = 0
+        return usage, fp
+
+    def poll(self, *, final=False):
+        if not final and time.monotonic() < self.next_large_scan and not below_reserve(self.path):
+            return False, None
+        usage, fp = self.measure()
+        self.total = usage.bytes
+        if usage.unreadable:
+            raise OSError(errno.EACCES, "could not read the game's saves", self.path)
+        saved = (final or fp == self.last) and fp != self.reported
         if saved:
             self.reported = fp
         self.last = fp
-        return saved, None
+        return saved, growth_over_reserve(self.path, usage, self.initial, "saves")
 
     def sync_progress(self):
         """Return a bounded snapshot without waiting for the save worker."""
@@ -502,6 +529,23 @@ class SaveWatch:
         if now is None or now == self.synced:
             return 0, 0
         self.progress.begin(observer)
+        if isinstance(now, TreeDigest) or isinstance(self.synced, TreeDigest):
+            # syncfs covers both file contents and the directory hierarchy on the
+            # save volume. Use it only when a per-file change list is unavailable.
+            fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                if ctypes.CDLL(None, use_errno=True).syncfs(fd) != 0:
+                    err = ctypes.get_errno()
+                    raise OSError(err, os.strerror(err))
+            except OSError as exc:
+                self.progress.record("batch", "error", ".", boundary=True, errno=exc.errno)
+                raise
+            finally:
+                os.close(fd)
+            self.synced = now
+            self.parent_synced = True
+            self.progress.record("batch", "end", ".", boundary=True, filesystem=True)
+            return 0, 1
         before = {entry[0]: entry[1:] for entry in self.synced or ()}
         after = {entry[0]: entry[1:] for entry in now}
         changed = sorted(p for p, v in after.items() if before.get(p) != v)
@@ -531,7 +575,7 @@ class SaveWatch:
                                  duration_ns=time.monotonic_ns() - started)
             return result
         try:
-            root_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            root_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         except OSError as e:
             self.progress.record("batch", "error", ".", boundary=True, errno=e.errno)
             raise

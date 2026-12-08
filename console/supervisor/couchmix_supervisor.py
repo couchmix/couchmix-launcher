@@ -27,7 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library.registry import parts
 from supervisor.library_service import LibraryService, LIBRARY_COMMANDS  # noqa: E402
 from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
-from runner.saves import SaveWatch, cache_over, chmod_dirs_nofollow, data_over, data_usage  # noqa: E402
+from runner.saves import (SaveWatch, below_reserve, cache_over, cache_usage, data_over, data_usage,  # noqa: E402
+                          growth_over_reserve)
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
@@ -512,6 +513,8 @@ class Game:
         self.game_start_ticks = None
         self.jail_start_ticks = None
         self.saves = None  # SaveWatch
+        self.save_scan = threading.Event()  # pause or exit requests a final snapshot
+        self.initial_cache = None
         self.save_thread = None  # watch_saves'; joined before terminated
         self.sync_thread = None  # sync_loop's, which syncs the saves; joined before terminated too
         self.sync_wanted = threading.Event()  # a save has settled, or the watcher is done
@@ -1015,6 +1018,8 @@ class Supervisor:
             detail = data_over(g.data_path, g.initial_data, g.initial_data)
             if detail:
                 return self.abandon(g, "data_too_large", detail)
+        if save_dir:
+            g.saves = SaveWatch(save_dir, sync_root=self.library.store.root)
         r, w = os.pipe()
         ctl_r, ctl_w = os.pipe()
         env = dict(os.environ)
@@ -1050,6 +1055,8 @@ class Supervisor:
         try:
             j = cartjail.Jail(g.tree, save_dir, man, **jail_kwargs)
             jail_cmd, fds = j.build()
+            if g.cache_path:
+                g.initial_cache = cache_usage(g.cache_path)
         except (OSError, RuntimeError, ValueError, cartmanifest.Refused) as e:
             for fd in (r, w, ctl_r, ctl_w):
                 try:
@@ -1109,7 +1116,6 @@ class Supervisor:
         g.start(proc, r, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
         g.jail, g.ctl_w = j, ctl_w
         self.thread_sampler.watch(g)
-        g.saves = None if save_dir is None else SaveWatch(save_dir, man.save_max, sync_root=self.library.store.root)
         self.write_pidfile()
         self.save_failures(key)  # the launch is pending
         self.events.write(
@@ -1224,23 +1230,7 @@ class Supervisor:
                 self.write_pidfile()
 
     def watch_saves(self, game):
-        """The game's save directory, four times a second, until it ends: a
-        save that has settled is a saved event; one over the manifest's
-        space ends the game (save_too_large). A game on its way out is
-        ended for nothing more, but its saves are said, and once it has
-        gone what it wrote as it quit (most games save then) has settled.
-
-        Each save that settles is synced by sync_loop, on a thread of its
-        own: not the game's, which never waits for the card, nor the loop's,
-        nor this one, which goes on looking (the save cap among it) while a
-        sync waits. The last one, written as the game quit, is synced
-        before the game is said to have ended: wait_game joins both.
-
-        Its shader cache is looked at too: Mesa keeps its own under
-        jail.CACHE_MESA_MAX, and a cache past jail.CACHE_CAP is the game
-        filling the console's card where nothing counts it, which ends it
-        (cache_too_large). Over the cap when the game has gone, it's
-        cleared for the next launch."""
+        """Watch save growth independently of disk sync and flush the last changes on exit."""
         try:
             self._watch_saves(game)
         finally:
@@ -1286,136 +1276,51 @@ class Supervisor:
                 game.kill_reason, game.kill_detail = reason, detail
 
     def _watch_saves(self, game):
+        delay = 0.5
+        next_sync = 0
+        pending_sync = False
         while True:
-            gone = game.proc.poll() is not None or game.exited.is_set()
-            if not gone:
-                game.exited.wait(0.25)
-                gone = game.proc.poll() is not None or game.exited.is_set()
+            if not game.exited.is_set() and game.proc.poll() is None:
+                game.save_scan.wait(delay)
+            flush = game.save_scan.is_set()
+            if flush:
+                game.save_scan.clear()
+            gone = game.exited.is_set() or game.proc.poll() is not None
+            started = time.monotonic()
             try:
-                saved, over = game.saves.poll()
-                if gone and not saved and not over:
-                    saved, over = game.saves.poll()  # nothing more to come
-            except OSError:
+                saved, over = game.saves.poll(final=gone or flush)
+                if not over and game.cache_path and game.initial_cache and below_reserve(game.cache_path):
+                    usage = cache_usage(game.cache_path)
+                    over = growth_over_reserve(game.cache_path, usage, game.initial_cache, "shader cache")
+            except OSError as e:
+                self.events.write("save_scan_failed", cart=game.cart, game=game.game_id, error=str(e))
                 saved, over = False, None
-            cache_full = cache_over(game.cache_path, cartjail.CACHE_CAP) if game.cache_path else None
             with self.lock:
                 if saved:
                     self.events.write("saved", cart=game.cart, game=game.game_id, bytes=game.saves.total)
                     self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id})
-                self.enforce_quota(game, "save_too_large", over, gone)
-                self.enforce_quota(game, "cache_too_large", cache_full, gone)
-                if cache_full and gone:
-                    self.events.write("cache_cleared", cart=game.cart, game=game.game_id, detail=cache_full)
-                    try:
-                        self.library.clear_cache(game.cache_path)
-                    except OSError as e:
-                        self.events.write("cache_clear_failed", cart=game.cart, game=game.game_id, error=str(e))
-            if saved:
+                self.enforce_quota(game, "disk_full", over, gone)
+            now = time.monotonic()
+            pending_sync |= saved
+            if flush or gone or (pending_sync and now >= next_sync):
                 game.sync_wanted.set()
+                pending_sync = False
+                next_sync = now + 5
             if gone:
-                if over or game.kill_reason == "save_too_large":
-                    try:
-                        os.killpg(game.pid, signal.SIGKILL)
-                    except OSError:
-                        pass
-                    self.clean_over_quota_saves(game)
+                if game.cache_path:
+                    excess = cache_over(game.cache_path, cartjail.CACHE_CAP)
+                    if excess:
+                        # A long final scan can outlive wait_game's sync deadline.
+                        # Never evict a cache that the next launch is already using.
+                        with self.lock:
+                            if self.game is game:
+                                try:
+                                    self.library.clear_cache(game.cache_path)
+                                    self.events.write("cache_cleared", cart=game.cart, game=game.game_id, detail=excess)
+                                except OSError as e:
+                                    self.events.write("cache_clear_failed", cart=game.cart, game=game.game_id, error=str(e))
                 return
-
-    def clean_over_quota_saves(self, game):
-        """Remove uncommitted over-quota save bursts while keeping settled
-        within-quota saves intact. Never follows symlinks."""
-        if not game.save_path or not game.saves:
-            return
-        settled = {}
-        keep_dirs = set()
-        for entry in game.saves.reported or ():
-            rel = os.path.relpath(entry[0], game.save_path)
-            if rel == "." or rel.startswith(".."):
-                continue
-            settled[rel] = entry[1:]
-            d = os.path.dirname(rel)
-            while d and d != ".":
-                keep_dirs.add(d)
-                d = os.path.dirname(d)
-        dir_flags = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0))
-        removed = 0
-        modified = []
-        remaining_bytes = 0
-
-        def walk_clean(dfd, prefix):
-            nonlocal removed, remaining_bytes
-            try:
-                for name in os.listdir(dfd):
-                    rel = f"{prefix}/{name}" if prefix else name
-                    try:
-                        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
-                        try:
-                            sub_fd = os.open(name, dir_flags, dir_fd=dfd)
-                        except OSError:
-                            continue
-                        walk_clean(sub_fd, rel)
-                        if rel not in keep_dirs:
-                            try:
-                                os.rmdir(name, dir_fd=dfd)
-                                removed += 1
-                            except OSError:
-                                pass
-                    elif rel not in settled:
-                        try:
-                            os.unlink(name, dir_fd=dfd)
-                            removed += 1
-                        except OSError:
-                            pass
-                    else:
-                        remaining_bytes += st.st_size
-                        cur = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino)
-                        if cur != settled[rel]:
-                            modified.append((st.st_size, rel))
-            finally:
-                os.close(dfd)
-
-        chmod_dirs_nofollow(game.save_path)
-        try:
-            root_fd = os.open(game.save_path, dir_flags)
-        except OSError:
-            return
-        walk_clean(root_fd, "")
-
-        if remaining_bytes > game.saves.max_bytes and modified:
-            modified.sort(reverse=True)
-            for sz, rel in modified:
-                if remaining_bytes <= game.saves.max_bytes:
-                    break
-                if self._unlink_save_rel_nofollow(game.save_path, rel, dir_flags):
-                    remaining_bytes -= sz
-                    removed += 1
-        if removed:
-            self.events.write("save_quota_cleaned", cart=game.cart, game=game.game_id, removed=removed)
-
-    @staticmethod
-    def _unlink_save_rel_nofollow(root, rel, dir_flags):
-        parts = [p for p in rel.split(os.sep) if p and p not in (".", "..")]
-        if not parts:
-            return False
-        try:
-            dfd = os.open(root, dir_flags)
-        except OSError:
-            return False
-        try:
-            for part in parts[:-1]:
-                nfd = os.open(part, dir_flags, dir_fd=dfd)
-                os.close(dfd)
-                dfd = nfd
-            os.unlink(parts[-1], dir_fd=dfd)
-            return True
-        except OSError:
-            return False
-        finally:
-            os.close(dfd)
+            delay = max(0.5, min(4.0, 4 * (now - started)))
 
     def sync_loop(self, game):
         """The saves watch_saves says have settled, synced one sync after
@@ -2062,6 +1967,7 @@ class Supervisor:
             except Exception as exc:
                 log_err("proc_wait", exc)
             game.exited.set()
+            game.save_scan.set()
             # bwrap killed by itself leaves its jail running: the rest of its
             # process group, which the jail is in. Empty when the game ended.
             try:
@@ -2121,6 +2027,7 @@ class Supervisor:
             step("symbolize_crash", _symbolize)
         finally:
             game.exited.set()
+            game.save_scan.set()
             if getattr(game, "jail", None) is not None and not jail_released:
                 jail_released = True
                 try:
@@ -2565,6 +2472,7 @@ class Supervisor:
             self.to_game(game, signal.SIGUSR1)
             game.paused = True
             game.paused_at = time.monotonic()
+            game.save_scan.set()
             played = self.behind(game)
             self.events.write("pause", t_press=t_press)
             self.set_state("paused")

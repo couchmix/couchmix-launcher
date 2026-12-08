@@ -142,26 +142,27 @@ class SupervisorHardeningTests(unittest.TestCase):
         self.assertIn((4100, signal.SIGKILL), signals_sent)
         self.assertFalse(os.path.exists(self.sup.pidfile()))
 
-    def test_rapid_exit_over_save_max_enforces_quota_and_preserves_settled_saves(self):
+    def test_low_space_on_rapid_exit_records_disk_full_and_preserves_all_saves(self):
         save_dir = os.path.join(self.saves, "default", "dev", "rapid")
         os.makedirs(save_dir, exist_ok=True)
         good_save = os.path.join(save_dir, "slot1.dat")
         with open(good_save, "wb") as f:
             f.write(b"valid-progress")
         g = self.sup.new_game("dev:rapid", "dev:rapid", "default", "rapid", save_dir, None)
-        g.saves = sup_mod.SaveWatch(save_dir, 1024)
+        g.saves = sup_mod.SaveWatch(save_dir)
         burst = Path(save_dir, "burst.bin")
         burst.write_bytes(b"x" * 10240)
         g.proc = types.SimpleNamespace(pid=999999, returncode=0, poll=lambda: 0)
         g.pid = 999999
         g.exited.set()
         self.sup.game = g
-        self.sup.watch_saves(g)
-        self.assertEqual(g.kill_reason, "save_too_large")
-        self.assertFalse(burst.exists())
+        with mock.patch("os.statvfs", return_value=mock.Mock(f_bavail=0, f_frsize=4096)):
+            self.sup.watch_saves(g)
+        self.assertEqual(g.kill_reason, "disk_full")
+        self.assertTrue(burst.exists())
         self.assertEqual(Path(good_save).read_bytes(), b"valid-progress")
 
-    def test_unreadable_save_dir_kills_and_clean_over_quota_and_clear_cache_remove_it_safely(self):
+    def test_unreadable_save_is_repaired_and_cache_cleanup_skips_symlinks(self):
         from runner import saves as runner_saves
         save_dir = os.path.join(self.tmp, "save-locked")
         hidden = os.path.join(save_dir, "hidden")
@@ -179,16 +180,16 @@ class SupervisorHardeningTests(unittest.TestCase):
             g = self.sup.new_game(
                 "dev:hide", "dev:hide", "default", "hide", save_dir, None,
             )
-            g.saves = sup_mod.SaveWatch(save_dir, 1024)
+            g.saves = sup_mod.SaveWatch(save_dir)
             g.proc = types.SimpleNamespace(pid=999998, returncode=0, poll=lambda: 0)
             g.pid = 999998
             g.exited.set()
             self.sup.game = g
 
             self.sup.watch_saves(g)
-            self.assertEqual(g.kill_reason, "save_too_large")
-            self.assertFalse(os.path.lexists(hidden))
-            self.assertFalse(os.path.lexists(os.path.join(save_dir, "escape")))
+            self.assertIsNone(g.kill_reason)
+            self.assertEqual(Path(hidden, "blob.bin").read_bytes(), b"X" * 8192)
+            self.assertTrue(os.path.islink(os.path.join(save_dir, "escape")))
             self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o000)
             os.chmod(outside, 0o700)
             self.assertEqual(Path(outside, "keep.txt").read_bytes(), b"keep")

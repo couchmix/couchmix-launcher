@@ -690,7 +690,7 @@ class SaveWorkerObservations(unittest.TestCase):
     def test_sync_phases_are_launch_scoped_and_do_not_take_the_control_lock(self):
         mod = load_supervisor()
         with tempfile.TemporaryDirectory() as root:
-            watch = mod.SaveWatch(root, 1 << 20)
+            watch = mod.SaveWatch(root)
             with open(os.path.join(root, "slot.bin"), "wb") as stream:
                 stream.write(b"state")
             watch.poll()
@@ -728,7 +728,7 @@ class ControlPipeClose(unittest.TestCase):
         self.addCleanup(os.close, r)
         game = types.SimpleNamespace(proc=types.SimpleNamespace(wait=lambda: 0), pid=1 << 30,
                                      jail=types.SimpleNamespace(release=lambda: None), ctl_w=w, hb_thread=None,
-                                     exited=threading.Event(), save_thread=None, sync_thread=None, unit=None)
+                                     exited=threading.Event(), save_scan=threading.Event(), save_thread=None, sync_thread=None, unit=None)
         ended = threading.Event()
         sup = types.SimpleNamespace(lock=threading.RLock(), args=types.SimpleNamespace(save_sync_wait=5.0),
                                     close_network=lambda g: None,
@@ -1371,7 +1371,7 @@ class GameStorage(Base):
         self.assertEqual(original.read_bytes(), b"player one")
         self.assertTrue(self.game(gid)["has_save"])
 
-    def test_shader_cache_is_outside_the_save_budget(self):
+    def test_shader_cache_is_separate_from_player_saves(self):
         gid = self.install("small", {"save": {"max_bytes": 64 * 1024}})
         set_fake_mode(self.root, "cache")
         self.assertEqual(self.launch_and_quit(gid, run_for=0.4)["reason"], "quit")
@@ -1383,14 +1383,12 @@ class GameStorage(Base):
         self.assertTrue(self.c.call("remove", id=gid)["ok"])
         self.assertFalse(database.exists())
 
-    def test_shader_cache_over_quota_ends_the_game_and_clears_the_cache(self):
+    def test_oversized_shader_cache_is_evicted_after_quit(self):
         gid = self.install()
         for mode in ("big_cache", "big_xdg_cache"):
             with self.subTest(mode=mode):
                 set_fake_mode(self.root, mode)
-                mark = self.c.mark()
-                self.assertTrue(self.c.call("launch", game=gid)["ok"])
-                self.assertEqual(self.ended(mark)["reason"], "cache_too_large")
+                self.assertEqual(self.launch_and_quit(gid, run_for=1.1)["reason"], "quit")
                 mounts = self.starts()[-1]["binds"]
                 self.assertFalse(Path(mounts["/var/cache/mesa"]).exists())
                 self.assertFalse(Path(mounts["/var/cache/xdg"]).exists())
@@ -1448,8 +1446,8 @@ class Launch(Base):
             self.assertIn(flag, a["flags"])
         self.assertNotIn("--die-with-parent", a["flags"])  # it outlives a supervisor's crash
         env = a["env"]
-        self.assertEqual((env["HOME"], env["COUCHMIX_SAVE_DIR"], env["COUCHMIX_SAVE_MAX"]),
-                         ("/save", "/save", str(64 * MiB)))
+        self.assertEqual((env["HOME"], env["COUCHMIX_SAVE_DIR"]), ("/save", "/save"))
+        self.assertNotIn("COUCHMIX_SAVE_MAX", env)
         self.assertIn("COUCHMIX_HEARTBEAT_FD", env)
         self.assertIn("COUCHMIX_CONTROL_FD", env)
         self.assertEqual(env["SDL_AUDIODRIVER"], "dummy")  # --game-env
@@ -1661,33 +1659,24 @@ class Launch(Base):
         self.assertIsNone(term["memory_peak"])  # This test runs without a game scope.
         self.assertEqual(self.failures(gid), 0)
 
-    def test_saves_past_the_manifests_space_end_the_game(self):
-        gid = self.install("small", {"save": {"max_bytes": 64 * 1024}, "exec": ["bin/game"]})
-        set_fake_mode(self.root, "big_save")  # one byte past it, at frame 10
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.ended(m)
-        self.assertEqual((term["reason"], term["detail"]),
-                         ("save_too_large", "its saves take 64.0 KiB, more than the 64.0 KiB its manifest asks for"))
-        [a] = self.starts()
-        self.assertEqual(a["env"]["COUCHMIX_SAVE_MAX"], str(64 * 1024))
-        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
-        self.assertEqual((kill["reason"], kill["sig"]), ("save_too_large", "SIGKILL"))
-        # Uncommitted over-quota bursts are cleaned up so a game cannot leave
-        # files past save.max_bytes on disk.
-        self.assertFalse(os.path.exists(os.path.join(self.sup.save_path(gid), "huge.bin")))
-        g = self.game(gid)
-        self.assertEqual(g["state"], "installed")
-        self.assertEqual(self.failures(gid), 1, "the game's doing: it counts")
+    def test_large_save_survives_quit_despite_legacy_manifest(self):
+        gid = self.install("small", {"save": {"max_bytes": 0}, "exec": ["bin/game"]})
+        set_fake_mode(self.root, "big_save")
+        self.assertEqual(self.launch_and_quit(gid, run_for=1.1)["reason"], "quit")
+        self.assertEqual(Path(self.sup.save_path(gid), "huge.bin").stat().st_size, 257 << 20)
 
-    def test_more_save_files_than_the_cap_end_it_too(self):
+    def test_many_save_files_survive_quit(self):
         gid = self.install()
         set_fake_mode(self.root, "many_saves")
-        m = self.c.mark()
+        mark = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.ended(m, timeout=30)
-        self.assertEqual((term["reason"], term["detail"]),
-                         ("save_too_large", "its saves are over 10000 files and directories"))
+        last = Path(self.sup.save_path(gid), "many", "10000")
+        deadline = time.monotonic() + 20
+        while not last.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(last.exists())
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(mark, timeout=20)["reason"], "quit")
 
     def test_cant_remove_or_clear_a_running_game(self):
         gid = self.install()
@@ -1887,21 +1876,20 @@ class SaveSync(Base):
         self.assertEqual(self.failures(gid), 0)
 
 
-    def test_the_save_cap_holds_while_a_sync_waits(self):
-        """The watcher goes on looking while a sync waits for the card: a
-        save past the manifest's space, written while the first save's sync
-        is stuck, still ends the game at once."""
+    def test_large_save_while_an_earlier_sync_waits(self):
         set_fake_mode(self.root, "big_save_late")
         gid = self.install()
         open(self.gate, "w").close()
-        m = self.c.mark()
+        mark = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("saved", m, 20), self.sup.output())
-        term = self.ended(m, timeout=10)
-        self.assertEqual(term["reason"], "save_too_large", term)
-        self.assertEqual(self.wait_kind("save_synced", 0, game=gid), [], "the first save's sync is still stuck")
+        self.assertIsNotNone(self.c.wait_event("saved", mark, 20), self.sup.output())
+        later = self.c.mark()
+        self.assertIsNotNone(self.c.wait_event("saved", later, 20), self.sup.output())
+        self.assertEqual(self.wait_kind("save_synced", 0, game=gid), [])
         os.remove(self.gate)
-        self.assertEqual(len(self.wait_kind("save_synced", 5, game=gid)), 1)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(mark)["reason"], "quit")
+        self.assertEqual(Path(self.sup.save_path(gid), "huge.bin").stat().st_size, 257 << 20)
 
 
 class Pause(Base):

@@ -2576,8 +2576,8 @@ class Toasts(Base):
         c.on_sup({"event": "terminated", "game": "a1", "reason": "missing_library",
                   "detail": "libfoo.so.1"})
         self.assertEqual(c.toasts_said[-1], "Alpha needs software this console doesn't have. (libfoo.so.1)")
-        c.on_sup({"event": "terminated", "game": "a1", "reason": "save_too_large"})
-        self.assertEqual(c.toasts_said[-1], "Alpha needs more save space than it's allowed.")
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "disk_full"})
+        self.assertEqual(c.toasts_said[-1], "Alpha ran out of storage space on the console.")
         for reason in ("format_unsupported", "runtime_unsupported", "bad_exec", "bad_env", "static_binary",
                        "bad_tree", "jail_failed"):
             c.on_sup({"event": "rejected", "game": "a1", "reason": reason})

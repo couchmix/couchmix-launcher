@@ -397,9 +397,9 @@ class Projects(unittest.TestCase):
 
 class CheckSave(unittest.TestCase):
     """A native game's save is a directory: once it has quit, one that
-    saved has files there, within its manifest's space."""
+    saved has files there."""
 
-    def check(self, files, saved=True, save_size=1024, on_quit=False, late=None):
+    def check(self, files, saved=True, on_quit=False, late=None):
         """on_quit: files are written after the scan the quit (at t 4)
         takes; late: a record the supervisor writes 0.3 s into the check."""
         tmp = tempfile.TemporaryDirectory()
@@ -418,7 +418,7 @@ class CheckSave(unittest.TestCase):
         log = os.path.join(tmp.name, "events.jsonl")
         open(log, "w").close()
         ev = soak.Recent(log)
-        recs = [{"kind": "runner_info", "t": 2, "game": "g1", "save_size": save_size}]
+        recs = []
         if saved:
             recs.append({"kind": "saved", "t": 3, "game": "g1", "bytes": 8})
         recs.append({"kind": "saved", "t": 3, "game": "another"})
@@ -446,10 +446,6 @@ class CheckSave(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertTrue(r["reason"].startswith("save missing"), r)
 
-    def test_over_its_space(self):
-        r = self.check({"a.sav": b"x" * 2000})
-        self.assertTrue(r["reason"].startswith("save over its space"), r)
-
     def test_nothing_saved_isnt_looked_for(self):
         self.assertEqual(self.check({}, saved=False), {"saves": 0})
 
@@ -471,7 +467,7 @@ class CheckSave(unittest.TestCase):
     def test_a_save_on_quit_still_checked_on_disk(self):
         with mock.patch.object(soak, "QUIT_SAVE_WAIT_S", 0.2):
             r = self.check({"a.sav": b"x" * 2000}, saved=False, on_quit=True)
-        self.assertTrue(r["reason"].startswith("save over its space"), r)
+        self.assertEqual(r["save_bytes"], 2000)
 
     def test_no_wait_when_nothing_changed_on_quit(self):
         t = time.monotonic()
@@ -560,7 +556,7 @@ class Summary(unittest.TestCase):
         md = read(os.path.join(self.d, "soak.md")).decode()
         flags = " / ".join(res["flags"])
         self.assertIn("1 failed actions (resume 1)", flags)
-        self.assertIn("saves: 1 missing or over their space after a quit", flags)
+        self.assertIn("saves: 1 missing after a quit", flags)
         self.assertIn("games ended badly: hang 1", flags)
         self.assertIn("| resume | 1 | 1 |", md)
         self.assertIn("kill_supervisor (needs the systemd units)", md)

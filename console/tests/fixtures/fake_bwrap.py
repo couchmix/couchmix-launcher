@@ -16,7 +16,7 @@
 # missing_library (the loader's line, exit 127, before anything);
 # jail_failed (bwrap's own failure, exit 1, no game); no_save; save_on_quit
 # (its one save as it quits, not at frame 5); big_save (a
-# save past COUCHMIX_SAVE_MAX at frame 10; big_save_late at frame 90); many_saves (10,001 files at
+# 257 MiB sparse save at frame 10; big_save_late at frame 90); many_saves (10,001 files at
 # frame 10); cache (128 KiB into its shader cache, bound at
 # /var/cache/mesa, at frame 3, as Mesa writes it); big_cache (a file past
 # the cache's 256 MiB cap there at frame 10); exit_early (exit 0 at frame
@@ -192,7 +192,7 @@ def game():
         big_load()
     if mode == "load_first_endless":
         endless_loads()
-    hb.write(f"I 1 {int(env.get('COUCHMIX_SAVE_MAX', '0'))} {us()}\n")
+    hb.write(f"I 1 0 {us()}\n")
     frame = 0
     suspended = noticed = False
     while not stop:
@@ -242,7 +242,7 @@ def game():
             os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
         if (frame, mode) in ((10, "big_save"), (90, "big_save_late")) and save_dir:
             with open(os.path.join(save_dir, "huge.bin"), "wb") as f:
-                f.truncate(int(env.get("COUCHMIX_SAVE_MAX", "0")) + 1)
+                f.truncate(257 << 20)
         if frame == 3 and cache_dir and mode == "cache":
             os.makedirs(os.path.join(cache_dir, "mesa_shader_cache_db", "part0"), exist_ok=True)
             with open(os.path.join(cache_dir, "mesa_shader_cache_db", "part0", "mesa_cache.db"), "wb") as f:
