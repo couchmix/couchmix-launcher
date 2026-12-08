@@ -17,6 +17,7 @@ import selectors
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -147,6 +148,20 @@ def thread_count(pid):
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def may_have_input_capability(bitmap, bit):
+    """Linux input sysfs prints unsigned long words with the lowest word last.
+    Missing or unreadable sysfs falls back to the evdev capability check."""
+    try:
+        with open(bitmap) as stream:
+            words = [int(word, 16) for word in stream.read().split()]
+    except (OSError, ValueError):
+        return True
+    if not words:
+        return True
+    word, offset = divmod(bit, struct.calcsize("L") * 8)
+    return word < len(words) and bool(words[-1 - word] & (1 << offset))
 
 
 def catches_sigterm(pid):
@@ -1495,7 +1510,8 @@ class Supervisor:
             self.broadcast({"event": "pad_lost", "key": key, "slot": slot, "why": clean_why})
             return {"ok": True, "paused": r.get("ok", False)}
 
-    def mute_rumble(self, mute):
+    @staticmethod
+    def mute_rumble(mute, sys_input="/sys/class/input"):
         """Silence every pad's force feedback, or bring it back.
 
         A runner stopped with SIGSTOP can't stop a rumble it started. FF_GAIN
@@ -1508,12 +1524,16 @@ class Supervisor:
             return 0
         n = 0
         for path in list_devices():
+            # Closing even an unused evdev node can wait for a kernel RCU
+            # grace period. Skip HDMI, power buttons and other non-rumble nodes.
+            bitmap = os.path.join(sys_input, os.path.basename(path), "device", "capabilities", "ff")
+            if not may_have_input_capability(bitmap, ecodes.FF_GAIN):
+                continue
             try:
-                dev = InputDevice(path)
-                if ecodes.FF_GAIN in dev.capabilities().get(ecodes.EV_FF, []):
-                    dev.write(ecodes.EV_FF, ecodes.FF_GAIN, 0 if mute else 0xFFFF)
-                    n += 1
-                dev.close()
+                with contextlib.closing(InputDevice(path)) as dev:
+                    if ecodes.FF_GAIN in dev.capabilities().get(ecodes.EV_FF, []):
+                        dev.write(ecodes.EV_FF, ecodes.FF_GAIN, 0 if mute else 0xFFFF)
+                        n += 1
             except OSError:
                 pass
         return n
@@ -2194,12 +2214,12 @@ class Supervisor:
             if game.exited.is_set():
                 return {"ok": False, "error": "the game has ended"}  # terminated is on its way
             t0 = time.monotonic()
-            self.focus("couchmix-launcher")
             game.paused = True
             played = self.behind(game)
-            # RoomGlass can paint while the audio fades. The lock keeps an
-            # immediate Resume or Close ordered after the process freeze.
+            # Wake RoomGlass before asking the compositor to focus it. The
+            # lock orders an immediate Resume or Close after the fade and freeze.
             self.set_state("paused")
+            self.focus("couchmix-launcher")
             pads = self.mute_rumble(True)
             game.rumble_muted = True
             self.audio_fader.fade_out()

@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -345,6 +346,39 @@ class LowMemoryConsole(Base):
         self.assertIn("511 MiB", refusal["detail"])
 
 
+class Rumble(unittest.TestCase):
+    def test_only_gain_devices_open_and_their_fds_close_on_hot_unplug(self):
+        gain, ff = 96, 21  # FF_GAIN, EV_FF
+        with tempfile.TemporaryDirectory() as root:
+            def bitmap(name, value):
+                path = Path(root, name, "device", "capabilities", "ff")
+                path.parent.mkdir(parents=True)
+                path.write_text(value)
+
+            word_bits = struct.calcsize("L") * 8
+            word, offset = divmod(gain, word_bits)
+            bitmap("event0", "0")
+            bitmap("event1", " ".join([f"{1 << offset:x}"] + ["0"] * word))
+            bitmap("event2", "1 0")  # supports effects without gain
+            bitmap("event3", "unreadable")
+            pad, unplugged, no_sysfs = mock.Mock(), mock.Mock(), mock.Mock()
+            pad.capabilities.return_value = no_sysfs.capabilities.return_value = {ff: [gain]}
+            unplugged.capabilities.side_effect = OSError("disconnected")
+            evdev = types.SimpleNamespace(
+                ecodes=types.SimpleNamespace(FF_GAIN=gain, EV_FF=ff),
+                list_devices=lambda: [f"/dev/input/event{i}" for i in range(5)],
+                InputDevice=mock.Mock(side_effect=[pad, unplugged, no_sysfs]),
+            )
+            with mock.patch.dict(sys.modules, evdev=evdev):
+                self.assertEqual(load_supervisor().Supervisor.mute_rumble(True, sys_input=root), 2)
+            self.assertEqual(evdev.InputDevice.call_args_list,
+                             [mock.call(f"/dev/input/event{i}") for i in (1, 3, 4)])
+            for device in (pad, no_sysfs):
+                device.write.assert_called_once_with(ff, gain, 0)
+            for device in (pad, unplugged, no_sysfs):
+                device.close.assert_called_once_with()
+
+
 class PauseUnit(unittest.TestCase):
     """Home, Resume and Close for a game running without a systemd scope."""
 
@@ -400,7 +434,7 @@ class PauseUnit(unittest.TestCase):
         self.game.front_since = 91.0
         self.sup.game = self.game
 
-    def test_home_reaches_the_launcher_socket_before_audio_fades(self):
+    def test_home_reaches_the_launcher_socket_before_focus_and_fade(self):
         # Exercise the same nonblocking write that wakes RoomGlass.
         del self.sup.set_state, self.sup.broadcast
         sender, launcher = socket.socketpair()
@@ -409,12 +443,12 @@ class PauseUnit(unittest.TestCase):
             launcher.setblocking(False)
             self.sup.clients = [self.mod.Client(sender)]
 
-            def fading():
+            def focusing(_app):
                 event = json.loads(launcher.recv(4096))
                 self.assertEqual((event["event"], event["state"]), ("state", "paused"))
                 self.assertFalse(self.game.sigstop_fallback)
 
-            self.sup.audio_fader.fade_out.side_effect = fading
+            self.sup.focus.side_effect = focusing
             self.assertTrue(self.sup.home()["ok"])
             self.assertTrue(self.game.sigstop_fallback)
 
