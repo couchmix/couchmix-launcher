@@ -45,13 +45,16 @@ candidate() {
 }
 candidate --console = 010203040506 ru
 candidate new --agen
+candidate fla
+candidate flash --board ro
+candidate flash --no-p
 candidate completion ba
 candidate use Play
 candidate use 'Player\'\''s\ L'
 candidate -C dem
 """)
         self.assertEqual([s.rstrip() for s in matches],
-                         ["run", "--agents", "bash", r"Player\'s\ Living\ Room",
+                         ["run", "--agents", "flash", "rock5c", "--no-prepare", "bash", r"Player\'s\ Living\ Room",
                           r"Player\'s\ Living\ Room", r"demo\ project/"])
 
     @unittest.skipUnless(shutil.which("zsh"), "requires zsh")

@@ -2750,6 +2750,16 @@ def pair_allow(args, p):
 # ─── prepare-card ─────────────────────────────────────────────────────────
 
 
+def card_key():
+    line, _, private = pair_key(None)
+    return line, private
+
+
+def cmd_flash(args):
+    from kit import flash
+    return flash.run(args, COMMAND, card_key)
+
+
 def cmd_prepare_card(args):
     """The card's files: kit/card.py. The key is the one pair would use."""
     dev_modules()
@@ -2757,10 +2767,7 @@ def cmd_prepare_card(args):
     if args.boot_dir:
         args.boot_dir = os.path.abspath(args.boot_dir)
 
-    def key():
-        line, _, priv = pair_key(None)
-        return line, priv
-    return card.prepare_card(args, COMMAND, key)
+    return card.prepare_card(args, COMMAND, card_key)
 
 
 # ─── use, forget ──────────────────────────────────────────────────────────
@@ -2861,13 +2868,23 @@ class Commands:
         groups = [
             ("Develop", ("dev", "new", "init", "upgrade", "uninstall", "completion")),
             ("Playtest & inspect on the TV", ("run", "input", "screenshot", "logs", "stats", "check")),
-            ("Pair a TV & deploy", ("find", "pair", "prepare-card", "use", "forget", "push")),
+            ("Pair a TV & deploy", ("flash", "find", "pair", "prepare-card", "use", "forget", "push")),
         ]
         grouped = {name for _, names in groups for name in names}
         groups.append(("Other commands", [name for name in self.descriptions if name not in grouped]))
         return "\n\n".join(label + "\n" + "\n".join(
             f"  {name:12} {self.descriptions[name]}" for name in names if name in self.descriptions)
             for label, names in groups if any(name in self.descriptions for name in names))
+
+
+def preparation_flags(s):
+    s.add_argument("--wifi", metavar="SSID", help="the Wi-Fi network the console joins (its password is asked for)")
+    s.add_argument("--wifi-hidden", action="store_true", help="that network doesn't announce its name")
+    s.add_argument("--wifi-psk-stdin", action="store_true",
+                   help="read the Wi-Fi password from standard input, for a script")
+    s.add_argument("--system", action="store_true",
+                   help="also give the console's user passwordless sudo, for working on Couchmix itself")
+    s.add_argument("-y", "--yes", action="store_true", help="skip confirmation of the selected target")
 
 
 def main(argv=None):
@@ -2983,14 +3000,16 @@ def main(argv=None):
                        help="ready a freshly flashed SD card: the console pairs with this computer as it starts")
     s.add_argument("boot_dir", nargs="?", metavar="BOOT_DIR",
                    help="its FAT boot partition, as mounted here (default: the one mounted Couchmix card)")
-    s.add_argument("--wifi", metavar="SSID", help="the Wi-Fi network the console joins (its password is asked for)")
-    s.add_argument("--wifi-hidden", action="store_true", help="that network doesn't announce its name")
-    s.add_argument("--wifi-psk-stdin", action="store_true",
-                   help="read the Wi-Fi password from standard input, for a script")
-    s.add_argument("--system", action="store_true",
-                   help="also give the console's user passwordless sudo, for working on Couchmix itself")
-    s.add_argument("-y", "--yes", action="store_true", help="write the card without asking")
+    preparation_flags(s)
     s.set_defaults(fn=cmd_prepare_card)
+
+    s = sub.add_parser("flash", parents=[here], help="image and pair a Pi 5 or ROCK 5C over USB")
+    s.add_argument("--board", choices=("pi5", "rock5c"), help="board to flash")
+    s.add_argument("--image", metavar="PATH", help="local .img or .img.xz (default: published board image)")
+    s.add_argument("--device", metavar="PATH", help="whole external drive of a card reader or enclosure")
+    s.add_argument("--no-prepare", action="store_true", help="write the stock image without provisioning")
+    preparation_flags(s)
+    s.set_defaults(fn=cmd_flash)
 
     s = sub.add_parser("use", parents=[here], help="make a paired console the default (and this project's)")
     s.add_argument("which", metavar="ID|NAME")
@@ -3017,7 +3036,7 @@ def main(argv=None):
         if getattr(args, "dir", None):
             os.chdir(args.dir)
         if args.fn in (cmd_dev, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init, cmd_new,
-                       cmd_find, cmd_pair, cmd_prepare_card, cmd_use, cmd_forget):
+                       cmd_find, cmd_pair, cmd_flash, cmd_prepare_card, cmd_use, cmd_forget):
             return args.fn(args)
         if args.fn in (cmd_run, cmd_push):
             project = game_project(getattr(args, "directory", "."))

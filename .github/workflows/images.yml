@@ -12,6 +12,10 @@ on:
           - rock5c
         default: all
         required: true
+      publish:
+        description: Publish verified board images from main for couchmix flash
+        type: boolean
+        default: false
       run_firstboot:
         description: Run container first-boot and developer mode verification (image/test-firstboot.sh)
         type: boolean
@@ -111,3 +115,25 @@ jobs:
           retention-days: 14
           compression-level: 0
           if-no-files-found: warn
+
+
+  publish:
+    needs: build-and-verify
+    if: inputs.publish && inputs.run_firstboot && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: couchmix-image-*
+          path: images
+      - name: Verify artifact checksums and publish the complete draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOARD: ${{ inputs.board }}
+        run: python3 image/publish.py images --board "$BOARD"

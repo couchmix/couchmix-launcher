@@ -33,7 +33,7 @@ jobs:
           ENV DEBIAN_FRONTEND=noninteractive
           RUN apt-get update && apt-get install -y --no-install-recommends \
               gcc make libc6-dev binutils python3 python3-seccomp python3-evdev \
-              libwayland-client0 fdisk gdisk dosfstools git openssh-client \
+              libwayland-client0 fdisk gdisk dosfstools mtools git openssh-client \
               dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap passt libnftables1 \
             && rm -rf /var/lib/apt/lists/*
           RUN (getent group "$CI_GID" >/dev/null || groupadd -g "$CI_GID" ci) \
@@ -61,6 +61,30 @@ jobs:
               readelf -rW /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 | grep -q "JUMP_SLOT.*wl_proxy_marshal_array_flags"
               /usr/bin/python3 ./test --sanitize
             '
+
+  flash-host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Test USB flashing and inspect host storage without writing a device
+        shell: bash
+        run: |
+          python -m unittest discover -s dev/tests -p 'test_flash*.py'
+          python -m unittest discover -s dev/tests -p 'test_completion_powershell.py'
+          python dev/build-zipapp.py -o couchmix.pyz
+          python couchmix.pyz flash --help
+          cd dev
+          python -c 'from kit import flash_host; flash_host.recovery_devices(); flash_host.list_disks()'
 
   launcher-qt:
     runs-on: ubuntu-24.04

@@ -433,6 +433,7 @@ class At720p(Base, unittest.TestCase):
         self.assertTrue(la.editing_search)
 
 
+@unittest.skipIf(qt is None, "needs PySide6")
 class CoverArt(Base, unittest.TestCase):
     """A cart's cover art, a real PNG, drawn on its tile, in Game info and
     on the starting screen: a library game's cover_file and a dev cart's

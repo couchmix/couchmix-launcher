@@ -456,7 +456,10 @@ class CoopPauseFallbackUnit(unittest.TestCase):
         self.sup.state = "launching"
         self.game.first_frame = None
         self.game.started = 100.0
-        self.now = 116.0  # > launch_deadline (15s)
+        self.now = self.game.started + self.sup.args.launch_deadline
+        self.tick_watchdog()
+        self.assertEqual(self.signals, [])
+        self.now += 0.001
         self.tick_watchdog()
         self.assertEqual(self.game.kill_reason, "launch_timeout")
         self.assertEqual(self.signals, [signal.SIGKILL])
@@ -2277,10 +2280,11 @@ class LaunchDeadline(Base):
         self.assertEqual(main["state"], "S", kill)
         self.assertNotEqual(main["wchan"], "0", kill)
         self.assertEqual(kill["diagnostics"]["threads"]["running"], [], kill)
-        # Not before the deadline, and soon after it: the watchdog looks
-        # every 50 ms.
-        self.assertGreaterEqual(kill["t"] - launch["t"], 1.5)
-        self.assertLess(kill["t"] - launch["t"], 2.5)
+        # The watchdog starts at process launch and checks every 50 ms.
+        # The launch and kill log entries are both written later.
+        elapsed = kill["diagnostics"]["signal_ns"] / 1e9 - launch["started"]
+        self.assertGreaterEqual(elapsed, 1.5)
+        self.assertLess(elapsed, 2.5)
         self.assertEqual([e for e in evs if e["kind"] == "first_frame"], [])
         self.assertEqual(self.c.events("state", 0, state="running"), [])
         g = self.game(gid)
@@ -2684,7 +2688,8 @@ class LaunchLoad(Base):
         evs = self.sup.events()
         launch = [e for e in evs if e["kind"] == "launch"][-1]
         kill = [e for e in evs if e["kind"] == "kill"][-1]
-        self.assertTrue(5.0 <= kill["t"] - launch["t"] <= 5.6, kill)
+        elapsed = kill["diagnostics"]["signal_ns"] / 1e9 - launch["started"]
+        self.assertTrue(5.0 <= elapsed <= 5.6, kill)
         self.assertEqual(self.failures(gid), 1)
 
     def test_cancel_during_a_launch_load(self):

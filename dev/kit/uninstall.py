@@ -118,9 +118,17 @@ def _locate_managed_install(app):
 
 
 def _discover_state_dirs():
+    from .artifacts import cache_root
     base = os.environ.get("XDG_STATE_HOME") or os.environ.get("LOCALAPPDATA") or Path.home() / ".local/state"
     path = Path(base) / "couchmix"
-    return [path] if _exists_or_symlink(path) else []
+    dirs = [path] if _exists_or_symlink(path) else []
+    cache = cache_root()
+    if not cache.is_symlink():
+        for name in ("images", "flash-tools"):
+            item = cache / name
+            if _exists_or_symlink(item) and not any(_is_within(item, d) for d in dirs):
+                dirs.append(item)
+    return dirs
 
 
 def _profile_has_path_line(path):
@@ -404,7 +412,7 @@ def execute_uninstall(plan):
         _rmtree(plan.config_dir)
     for state in plan.state_dirs:
         if _same_path(state, plan.install_dir):
-            for subdir in ("build-locks", "publish"):
+            for subdir in ("build-locks", "publish", "images", "flash-tools"):
                 _rmtree(state / subdir)
         elif not _is_within(plan.install_dir, state):
             _rmtree(state)

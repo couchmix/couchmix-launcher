@@ -78,7 +78,7 @@ def _option_spec(action):
         kind = "console"
     elif action.metavar == "DIR" or "-C" in flags:
         kind = "dir"
-    elif any(f in ("--key", "-o", "--output") for f in flags):
+    elif any(f in ("--key", "-o", "--output", "--image", "--device") for f in flags):
         kind = "file"
     else:
         kind = "value"

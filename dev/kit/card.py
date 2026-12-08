@@ -39,6 +39,7 @@ key it vouches for is pinned as a pair's is. The card's id is only a hash:
 anything listening learns nothing it could pair with.
 """
 
+from contextlib import contextmanager
 import getpass
 import glob
 import hashlib
@@ -187,7 +188,30 @@ def _valid(c, now):
     return cid == card_id(bytes.fromhex(secret)) and now - CARD_S < created <= now + 86400
 
 
+@contextmanager
+def _cards_lock():
+    """Serialize read/modify/write across concurrent flash, prepare-card, and dev."""
+    path = state_path("cards.lock")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield  # closing the fd releases either OS lock
+
+
 def pending(now=None):
+    if not os.path.exists(state_path(CARDS)):
+        return []
+    with _cards_lock():
+        return _pending(now)
+
+
+def _pending(now=None):
     """The cards prepared here that no console has proved it holds yet,
     newest first; any older than CARD_DAYS are forgotten."""
     now = time.time() if now is None else now
@@ -210,22 +234,25 @@ def _save(cards):
 
 
 def remember(card):
-    _save([card] + [c for c in pending() if c["card_id"] != card["card_id"]])
+    with _cards_lock():
+        _save([card] + [c for c in _pending() if c["card_id"] != card["card_id"]])
 
 
 def forget(cid):
-    cards = pending()
-    kept = [c for c in cards if c["card_id"] != cid]
-    if len(kept) != len(cards):
-        _save(kept)
+    with _cards_lock():
+        cards = _pending()
+        kept = [c for c in cards if c["card_id"] != cid]
+        if len(kept) != len(cards):
+            _save(kept)
 
 
 def mark_waited(cid):
-    cards = pending()
-    for c in cards:
-        if c["card_id"] == cid:
-            c["waited"] = True
-    _save(cards)
+    with _cards_lock():
+        cards = _pending()
+        for c in cards:
+            if c["card_id"] == cid:
+                c["waited"] = True
+        _save(cards)
 
 
 # ─── Finding the card ─────────────────────────────────────────────────────
@@ -384,29 +411,35 @@ def card_secret(directory):
     return bytes.fromhex(text) if HEX64.fullmatch(text) else None
 
 
-def write_card(directory, key_line, key_path, wifi=None, system=False, now=None):
-    """The card's files written, and the card remembered here: its entry."""
+@contextmanager
+def provision(label_name, key_line, key_path, wifi=None, system=False, now=None):
+    """Remember a new pairing before exposing its files and roll it back on failure."""
     secret = secrets.token_bytes(32)
-    old = card_secret(directory)
     entry = {"card_id": card_id(secret), "secret": secret.hex(), "created": int(time.time() if now is None else now),
-             "label": clean_text(label(directory), 64), "key": key_path}
-    write_file(directory, PUB, (key_line.strip() + "\n").encode("ascii"))
+             "label": clean_text(label_name, 64), "key": key_path}
+    files = {PUB: (key_line.strip() + "\n").encode("ascii")}
     if wifi is not None:
-        write_file(directory, WIFI, (json.dumps(wifi) + "\n").encode("ascii"))
+        files[WIFI] = (json.dumps(wifi) + "\n").encode("ascii")
     if system:
-        write_file(directory, SYSTEM, b"")
-    # Remembered before the secret reaches the card: a card that has it is
-    # always one this computer can pair with. Keep any prior secret remembered
-    # until the new one is on the card; drop the new entry if writing fails.
+        files[SYSTEM] = b""
+    files[SECRET] = (secret.hex() + "\n").encode("ascii")
     remember(entry)
     try:
-        write_file(directory, SECRET, (secret.hex() + "\n").encode("ascii"))
+        yield entry, files
     except BaseException:
         forget(entry["card_id"])
         raise
+
+
+def write_card(directory, key_line, key_path, wifi=None, system=False, now=None):
+    """Keep the old pairing usable until its replacement reaches the card."""
+    old = card_secret(directory)
+    with provision(label(directory), key_line, key_path, wifi, system, now) as (entry, files):
+        for name, data in files.items():
+            write_file(directory, name, data)
+        sync_dir(directory)
     if old and card_id(old) != entry["card_id"]:
         forget(card_id(old))
-    sync_dir(directory)
     return entry
 
 
@@ -446,6 +479,16 @@ def ask_wifi_psk(args):
         raise Fail("no Wi-Fi password given") from None
 
 
+def requested_wifi(args):
+    wifi = None
+    if args.wifi is not None:
+        wifi_entry(args.wifi, None, args.wifi_hidden)  # the name, before asking for its password
+        wifi = wifi_entry(args.wifi, ask_wifi_psk(args), args.wifi_hidden)
+    elif args.wifi_psk_stdin or args.wifi_hidden:
+        raise Fail("--wifi-psk-stdin and --wifi-hidden go with --wifi SSID")
+    return wifi
+
+
 def prepare_card(args, command, pair_key):
     """couchmix prepare-card: pair_key() is this computer's dedicated key,
     (public key line, private key path), made if it isn't there yet."""
@@ -455,12 +498,7 @@ def prepare_card(args, command, pair_key):
     if not marked and args.yes:
         raise Fail(f"{boot} has no {MARKER}, so it may not be a Couchmix boot partition: nothing written. Give the "
                    f"card's boot partition, or leave out --yes to be asked")
-    wifi = None
-    if args.wifi is not None:
-        wifi_entry(args.wifi, None, args.wifi_hidden)  # the name, before asking for its password
-        wifi = wifi_entry(args.wifi, ask_wifi_psk(args), args.wifi_hidden)
-    elif args.wifi_psk_stdin or args.wifi_hidden:
-        raise Fail("--wifi-psk-stdin and --wifi-hidden go with --wifi SSID")
+    wifi = requested_wifi(args)
     key_line, key_path = pair_key()
     if not args.yes:
         lines = [f"{boot} ({label(boot)}) gets:",
