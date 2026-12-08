@@ -27,8 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library.registry import parts
 from supervisor.library_service import LibraryService, LIBRARY_COMMANDS  # noqa: E402
 from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
-from runner.saves import (SaveWatch, below_reserve, cache_over, cache_usage, data_over, data_usage,  # noqa: E402
-                          growth_over_reserve)
+from runner.saves import (PRESSURE_SCAN_INTERVAL, SaveWatch, below_reserve, cache_over, cache_usage,  # noqa: E402
+                          data_over, data_usage, growth_over_reserve)
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
@@ -1277,6 +1277,7 @@ class Supervisor:
 
     def _watch_saves(self, game):
         delay = 0.5
+        next_cache_scan = 0
         next_sync = 0
         pending_sync = False
         while True:
@@ -1289,9 +1290,6 @@ class Supervisor:
             started = time.monotonic()
             try:
                 saved, over = game.saves.poll(final=gone or flush)
-                if not over and game.cache_path and game.initial_cache and below_reserve(game.cache_path):
-                    usage = cache_usage(game.cache_path)
-                    over = growth_over_reserve(game.cache_path, usage, game.initial_cache, "shader cache")
             except OSError as e:
                 self.events.write("save_scan_failed", cart=game.cart, game=game.game_id, error=str(e))
                 saved, over = False, None
@@ -1306,9 +1304,24 @@ class Supervisor:
                 game.sync_wanted.set()
                 pending_sync = False
                 next_sync = now + 5
+            if game.cache_path and game.initial_cache and not over and (gone or now >= next_cache_scan):
+                try:
+                    if below_reserve(game.cache_path):
+                        usage = cache_usage(game.cache_path, game.initial_cache.entries)
+                        detail = growth_over_reserve(game.cache_path, usage, game.initial_cache, "shader cache")
+                        if detail:
+                            with self.lock:
+                                self.enforce_quota(game, "disk_full", detail, gone)
+                except OSError as e:
+                    self.events.write("cache_scan_failed", cart=game.cart, game=game.game_id, error=str(e))
+                next_cache_scan = time.monotonic() + PRESSURE_SCAN_INTERVAL
             if gone:
                 if game.cache_path:
-                    excess = cache_over(game.cache_path, cartjail.CACHE_CAP)
+                    try:
+                        excess = cache_over(game.cache_path, cartjail.CACHE_CAP)
+                    except OSError as e:
+                        self.events.write("cache_scan_failed", cart=game.cart, game=game.game_id, error=str(e))
+                        return
                     if excess:
                         # A long final scan can outlive wait_game's sync deadline.
                         # Never evict a cache that the next launch is already using.
