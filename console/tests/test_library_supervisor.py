@@ -193,6 +193,9 @@ class GitHubReleases(unittest.TestCase):
             self.assertIn("topic:couchmix-game", term)
             data = {"items": [self.responses[self.api_repo]]}
         else:
+            if url not in self.responses:
+                from urllib.error import HTTPError
+                raise HTTPError(url, 404, "Not Found", {}, io.BytesIO())
             data = self.responses[url]
         response = io.BytesIO(data if isinstance(data, bytes) else json.dumps(data).encode())
         response.headers = {}
@@ -317,6 +320,139 @@ class GitHubReleases(unittest.TestCase):
             self.sup.failures[self.gid] = 2
         self.assertTrue(self.c.call("reset_failures", id="github:Studio/Moon-Race")["ok"])
         self.assertNotIn(self.gid, self.c.call("status")["failures"])
+
+    def multi_release(self, tag, programs, manifest=None):
+        name = f"moon-race-linux-arm64.zip"
+        asset_url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w") as archive:
+            for rel, body in programs.items():
+                info = zipfile.ZipInfo(rel)
+                info.external_attr = 0o100755 << 16
+                archive.writestr(info, body)
+            if manifest is not None:
+                archive.writestr("couchmix.json", json.dumps(manifest))
+        content = bundle.getvalue()
+        self.responses[asset_url] = content
+        self.responses[self.api_repo + "/releases/latest"] = {
+            "tag_name": tag, "assets": [{"id": tag, "name": name, "browser_download_url": asset_url,
+                                         "size": len(content)}],
+        }
+        raw = f"https://raw.githubusercontent.com/{self.repo}/{tag}"
+        if manifest is not None:
+            self.responses[raw + "/couchmix.json"] = manifest
+        return asset_url
+
+    def test_multi_executable_picker_commands_and_launch_target(self):
+        self.multi_release("v1", {"bin/editor": "#!/bin/sh\nexit 0\n", "bin/play": "#!/bin/sh\nexit 0\n"})
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("download", id=self.gid)["ok"])
+        ev = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
+                         and e.get("state") == "choose_program", since=mark)
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["candidates"], ["bin/editor", "bin/play"])
+        self.assertFalse(ev["updating"])
+        snapshot = self.c.call("library")
+        self.assertEqual(snapshot["downloads"][self.gid]["state"], "choose_program")
+        self.assertNotIn("candidates", snapshot["downloads"][self.gid])
+        self.assertNotIn("candidates", snapshot["games"][0].get("download", {}))
+        game_detail = self.c.call("game", id=self.gid)["game"]
+        self.assertEqual(game_detail["download"]["state"], "choose_program")
+        self.assertEqual(game_detail["download"]["candidates"], ["bin/editor", "bin/play"])
+
+        # A refused retry (busy) must preserve the staged pending tree.
+        pending_dir = self.sup.library.pending_programs[self.gid]["pending_dir"]
+        with mock.patch.object(self.sup.library.slots, "acquire", return_value=False):
+            busy = self.c.call("download", id=self.gid)
+            self.assertFalse(busy["ok"])
+            self.assertEqual(busy["error"], "busy")
+        self.assertTrue(pending_dir.is_dir())
+        self.assertIn(self.gid, self.sup.library.pending_programs)
+
+        # Invalid program choice leaves pending selection open; cancel removes staged files.
+        bad = self.c.call("select_program", id=self.gid, program="bin/nope")
+        self.assertFalse(bad["ok"])
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("cancel_program", id=self.gid)["ok"])
+        cancelled = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
+                                and e.get("state") == "cancelled", since=mark)
+        self.assertIsNotNone(cancelled)
+        self.assertEqual(self.c.call("library")["games"], [])
+
+        # Download again and complete by choosing bin/play.
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("download", id=self.gid)["ok"])
+        self.assertIsNotNone(self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
+                                         and e.get("state") == "choose_program", since=mark))
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("select_program", id=self.gid, program="bin/play")["ok"])
+        done = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
+                           and e.get("state") == "installed", since=mark)
+        self.assertIsNotNone(done)
+        detail = self.c.call("game", id=self.gid)["game"]
+        self.assertEqual((detail["program"], detail["candidates"]), ("bin/play", ["bin/editor", "bin/play"]))
+        # Compact library summary omits candidate lists from installed game tiles.
+        self.assertNotIn("candidates", self.c.call("library")["games"][0])
+
+        # Verify set_program runs off the supervisor lock so status stays responsive during scans.
+        from concurrent.futures import ThreadPoolExecutor
+        from library import store as store_mod
+
+        peer = Client(str(self.root / "game.sock"))
+        self.addCleanup(peer.close)
+        self.assertTrue(peer.call("status")["ok"])
+        entered, resume = threading.Event(), threading.Event()
+        orig_record = store_mod.directory_record
+
+        def slow_record(*args, **kwargs):
+            entered.set()
+            resume.wait(5)
+            return orig_record(*args, **kwargs)
+
+        with mock.patch.object(store_mod, "directory_record", slow_record), ThreadPoolExecutor(2) as pool:
+            change = pool.submit(self.c.call, "set_program", id=self.gid, program="bin/editor")
+            self.assertTrue(entered.wait(2))
+            try:
+                self.assertTrue(peer.call("status", timeout=1)["ok"])
+            finally:
+                resume.set()
+            switched = change.result(5)
+        self.assertTrue(switched["ok"], switched)
+        self.assertEqual(switched["program"], "bin/editor")
+
+        # Verify launch loads the chosen program, and set_program switches it back to bin/play.
+        seen = []
+        orig_load = couchmix_supervisor.cartmanifest.load_tree
+
+        def spy_load(tree, *, title=None, source_files=None, program=None):
+            man = orig_load(tree, title=title, source_files=source_files, program=program)
+            seen.append(man.program)
+            raise couchmix_supervisor.cartmanifest.Refused("bad_exec", "stop before bwrap")
+
+        with mock.patch.object(couchmix_supervisor.cartmanifest, "load_tree", spy_load):
+            self.c.call("launch", game=self.gid)
+        self.assertEqual(seen, ["bin/editor"])
+        switched_back = self.c.call("set_program", id=self.gid, program="bin/play")
+        self.assertTrue(switched_back["ok"], switched_back)
+        self.assertEqual(switched_back["program"], "bin/play")
+        with mock.patch.object(couchmix_supervisor.cartmanifest, "load_tree", spy_load):
+            self.c.call("launch", game=self.gid)
+        self.assertEqual(seen, ["bin/editor", "bin/play"])
+
+        # Updating to a release with renamed binaries asks again; cancelling preserves v1.
+        self.multi_release("v2", {"bin/client": "#!/bin/sh\nexit 0\n", "bin/server": "#!/bin/sh\nexit 0\n"})
+        with mock.patch("library.github.time", wraps=time) as clock:
+            clock.time.return_value = time.time() + 3600
+            mark = self.c.mark()
+            self.assertTrue(self.c.call("update", id=self.gid)["ok"])
+            ev2 = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
+                              and e.get("state") == "choose_program", since=mark)
+            self.assertIsNotNone(ev2)
+            self.assertTrue(ev2["updating"])
+            self.assertEqual(ev2["candidates"], ["bin/client", "bin/server"])
+            self.assertTrue(self.c.call("cancel_program", id=self.gid)["ok"])
+        kept = self.c.call("game", id=self.gid)["game"]
+        self.assertEqual((kept["tag"], kept["program"]), ("v1", "bin/play"))
 
 
 class HardwareLaunch(Base):

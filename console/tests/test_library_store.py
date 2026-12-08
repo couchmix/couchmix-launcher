@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library import github
-from library.store import MissingGame, Store, fsync_dir, remove_tree
+from library.store import MissingGame, ProgramChoiceRequired, Store, fsync_dir, remove_tree
 from test_github import GID, META, REPO, Network, asset, zip_game
 
 
@@ -268,3 +268,95 @@ class DirectoryGames(unittest.TestCase):
             self.store.install(GID)
         self.assertEqual(self.store.games(), [])
         self.assertEqual(len(self.network.calls), 1)
+
+    @staticmethod
+    def multi_zip(entries, manifest_obj=None):
+        import io
+        import zipfile
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for name, body in entries.items():
+                info = zipfile.ZipInfo(name)
+                info.external_attr = 0o100755 << 16
+                z.writestr(info, body)
+            if manifest_obj is not None:
+                z.writestr("couchmix.json", json.dumps(manifest_obj))
+        return out.getvalue()
+
+    def test_multi_executable_install_cancel_complete_switch_and_updates(self):
+        # Initial install with two ARM64 candidates stages a pending tree and does not commit.
+        v1 = self.multi_zip({"bin/editor": b"#!/bin/sh\nexit 1\n", "bin/play": b"#!/bin/sh\nexit 0\n"})
+        self.release("v1", v1)
+        with self.assertRaises(ProgramChoiceRequired) as needed:
+            self.store.install(GID)
+        self.assertEqual(needed.exception.candidates, ("bin/editor", "bin/play"))
+        self.assertTrue(needed.exception.pending_dir.is_dir())
+        self.assertEqual(self.store.games(), [])
+
+        # Cancelling removes the staged pending tree cleanly.
+        retired = self.store.detach_pending(GID, needed.exception.pending_dir)
+        self.store.retire_detached(retired)
+        self.assertEqual(list((self.home / "github" / REPO).iterdir()), [])
+
+        # Re-install and pick bin/play; invalid choices leave the pending tree intact.
+        self.release("v1", v1)
+        with self.assertRaises(ProgramChoiceRequired) as needed:
+            self.store.install(GID)
+        with self.assertRaises(ValueError):
+            self.store.complete_pending(GID, needed.exception.pending_dir, needed.exception.tag,
+                                        needed.exception.asset_id, "bin/missing")
+        self.assertTrue(needed.exception.pending_dir.is_dir())
+        installed = self.store.complete_pending(GID, needed.exception.pending_dir, needed.exception.tag,
+                                                needed.exception.asset_id, "bin/play")
+        self.assertEqual((installed["program"], installed["candidates"]), ("bin/play", ["bin/editor", "bin/play"]))
+        self.assertEqual(self.store.program(GID), "bin/play")
+        self.assertFalse(needed.exception.pending_dir.exists())
+
+        # Switching launch program on an installed game persists and rejects invalid entries.
+        switched = self.store.set_program(GID, "bin/editor")
+        self.assertEqual(switched["program"], "bin/editor")
+        self.assertEqual(self.store.program(GID), "bin/editor")
+        self.assertEqual(self.store.game(GID)["program"], "bin/editor")
+        with self.assertRaises(ValueError):
+            self.store.set_program(GID, "../escape")
+
+        # Update v2 still containing bin/editor reuses the saved choice automatically.
+        v2 = self.multi_zip({"bin/editor": b"#!/bin/sh\nexit 2\n", "bin/play": b"#!/bin/sh\nexit 0\n"})
+        self.release("v2", v2)
+        updated = self.store.install(GID)
+        self.assertEqual((updated["tag"], updated["program"], updated["candidates"]),
+                         ("v2", "bin/editor", ["bin/editor", "bin/play"]))
+
+        # Update v3 renaming both executables prompts again while preserving v2 if cancelled.
+        v3 = self.multi_zip({"bin/client": b"#!/bin/sh\nexit 0\n", "bin/server": b"#!/bin/sh\nexit 1\n"})
+        self.release("v3", v3)
+        with self.assertRaises(ProgramChoiceRequired) as renamed:
+            self.store.install(GID)
+        self.assertEqual(renamed.exception.candidates, ("bin/client", "bin/server"))
+        self.assertEqual(self.store.game(GID)["tag"], "v2")
+        self.assertEqual(self.store.program(GID), "bin/editor")
+        # Orphaned .pending-* directories are reclaimed on reconcile.
+        self.store.reconcile()
+        self.assertFalse(renamed.exception.pending_dir.exists())
+
+        # Update v4 adding explicit exec in couchmix.json supersedes and clears the saved override.
+        v4 = self.multi_zip({"bin/client": b"#!/bin/sh\nexit 0\n", "bin/server": b"#!/bin/sh\nexit 1\n"},
+                            manifest_obj={"title": "Multi", "exec": ["bin/client"]})
+        self.release("v4", v4)
+        fixed = self.store.install(GID)
+        self.assertEqual((fixed["tag"], fixed["program"], fixed["candidates"]), ("v4", "bin/client", []))
+        self.assertIsNone(self.store.program(GID))
+        with self.assertRaisesRegex(ValueError, "fixed"):
+            self.store.set_program(GID, "bin/server")
+
+        # Update v5 with a single renamed executable auto-detects without prompting.
+        self.store.remove(GID)
+        self.release("v1", v1)
+        with self.assertRaises(ProgramChoiceRequired) as again:
+            self.store.install(GID)
+        self.store.complete_pending(GID, again.exception.pending_dir, again.exception.tag,
+                                    again.exception.asset_id, "bin/play")
+        self.release("v5", zip_game(b"#!/bin/sh\nexit 0\n", name="bin/solo"))
+        solo = self.store.install(GID)
+        self.assertEqual((solo["tag"], solo["program"], solo["candidates"]), ("v5", "bin/solo", []))
+        self.assertIsNone(self.store.program(GID))

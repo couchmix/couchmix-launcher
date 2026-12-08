@@ -1,5 +1,6 @@
 """Installed native game identities and metadata shared by both delivery paths."""
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -10,6 +11,14 @@ from runner import manifest
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 # A repository name may start with a dot (e.g. .github) but cannot be a path component.
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+
+
+class MultiplePrograms(ValueError):
+    """The game directory has multiple launch programs and no manifest exec."""
+
+    def __init__(self, detail, candidates):
+        super().__init__(detail)
+        self.candidates = tuple(candidates)
 
 
 def repository(value):
@@ -64,17 +73,22 @@ class Record:
     default_internet: bool
     tag: str | None
     asset_id: str | None
+    program: str | None = None
+    candidates: str = "[]"
 
 
-def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None):
+def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, program=None):
     source, slug = parts(gid)
     if path.is_symlink() or not path.is_dir():
         raise ValueError("The game directory is missing.")
     try:
-        game = manifest.load_tree(path, title=title or slug.split("/")[-1])
+        game = manifest.load_tree(path, title=title or slug.split("/")[-1], program=program)
     except manifest.Refused as exc:
+        if exc.reason == "bad_exec" and len(exc.candidates) > 1:
+            raise MultiplePrograms(str(exc), exc.candidates) from exc
         raise ValueError(str(exc)) from exc
     cover = (path / game.cover) if game.cover else None
+    candidates = json.dumps(list(game.candidates)) if not game.explicit_exec and len(game.candidates) > 1 else "[]"
     return Record(
         gid,
         source,
@@ -88,4 +102,6 @@ def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=N
         game.internet,
         tag,
         asset_id,
+        game.program,
+        candidates,
     )

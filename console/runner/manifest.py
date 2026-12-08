@@ -16,6 +16,7 @@ import struct
 MAX_ARGS = 32
 MAX_ENV = 32
 MAX_ARG_LEN = 4096
+MAX_CANDIDATES = 64
 MANIFEST_MAX = 64 * 1024
 COVERS = ("cover.png", "cover.jpg", "cover.jpeg")
 HARDWARE_TIERS = ("light", "standard", "high")
@@ -44,10 +45,11 @@ ENV_KEYS = frozenset((
 class Refused(Exception):
     """A reason code and a message for the CLI or the game page."""
 
-    def __init__(self, reason, detail):
+    def __init__(self, reason, detail, *, candidates=()):
         super().__init__(f"{reason}: {detail}")
         self.reason = reason
         self.detail = detail
+        self.candidates = tuple(candidates)
 
 
 def _no_dup_keys(pairs):
@@ -186,6 +188,8 @@ class Manifest:
             raise Refused("bad_exec", f"the program {exe[0][:200]!r} must be a relative path inside the game directory")
         self.exec = list(exe)
         self.static_elf = False  # Set by load_tree after inspecting the entry point.
+        self.explicit_exec = False  # True when couchmix.json specifies exec.
+        self.candidates = ()  # Discovered launch programs when exec is omitted.
 
         env = obj.get("env", {})
         if not isinstance(env, dict):
@@ -395,7 +399,7 @@ def _source_files(root, selection):
     return files
 
 
-def _detect(files):
+def _discover(files):
     found = {}
     first_error = None
     for rel, (path, executable) in sorted(files.items()):
@@ -405,29 +409,32 @@ def _detect(files):
         try:
             kind = _program_kind(path, rel, detect=True)
             if kind is not None:
+                if not path_inside(rel) or not _valid_text(rel, MAX_ARG_LEN):
+                    raise Refused("bad_exec", f"the program {rel[:200]!r} must be a relative path inside the game directory")
                 found[rel] = kind
         except Refused as error:
             # A multi-platform build may ship programs for other systems.
             if first_error is None:
                 first_error = error
-    if not found:
-        if first_error is not None:
-            raise first_error
-        raise Refused("bad_exec", "place one executable aarch64 program or #! script in the root or bin/, "
-                                  "mark it executable, or set exec in couchmix.json")
-    if len(found) > 1:
-        choices = ", ".join(list(found)[:4])
-        raise Refused("bad_exec", f"multiple launch programs ({choices}); choose one with exec in couchmix.json")
-    return next(iter(found.items()))
+    return found, first_error
 
 
-def load_tree(path, *, title=None, source_files=None) -> Manifest:
+def _validate_bundled_libs(files, skip_program=None):
+    for rel, (entry, _) in files.items():
+        if rel != skip_program and is_bundled_lib(rel):
+            with _regular_file(entry) as stream:
+                check_shared_lib(_elf_reader(stream), os.fstat(stream.fileno()).st_size, f"the library {rel}")
+
+
+def load_tree(path, *, title=None, source_files=None, program=None) -> Manifest:
     """Validate an unpacked game and resolve its launch command without executing it.
 
     The manifest title takes precedence over the caller's repo/title fallback and
     the folder name. The caller must keep this tree stable during validation and use.
     The developer CLI can pass a filtered mapping of game filenames to source paths.
     The console always inventories the installed directory and verifies its file modes.
+    When couchmix.json omits exec and program is supplied, that relative path must be
+    one of the discovered ARM64 launch programs.
     """
     root = Path(os.path.abspath(path))
     try:
@@ -436,24 +443,63 @@ def load_tree(path, *, title=None, source_files=None) -> Manifest:
         if "couchmix.json" in files:
             with _regular_file(files["couchmix.json"][0]) as stream:
                 obj = loads(stream.read(MANIFEST_MAX + 1))
-        explicit = "exec" in obj
-        if not explicit:
-            program, kind = _detect(files)
-            obj["exec"] = [program]
         cover = next((name for name in COVERS if name in files), None)
-        man = Manifest(obj, title=title or root.name or "Untitled game", cover=cover)
+        fallback_title = title or root.name or "Untitled game"
+        explicit = "exec" in obj
         if explicit:
+            man = Manifest(obj, title=fallback_title, cover=cover)
             if man.program not in files:
                 raise Refused("bad_exec", f"the program {man.program!r} is missing from the game directory")
             entry, executable = files[man.program]
             if not executable:
                 raise Refused("bad_exec", f"mark {man.program!r} executable (chmod +x)")
             kind = _program_kind(entry, man.program, detect=False)
+            man.static_elf = kind == "static"
+            man.explicit_exec = True
+            man.candidates = ()
+            _validate_bundled_libs(files, skip_program=man.program)
+            return man
+
+        found, first_error = _discover(files)
+        if program is not None:
+            if not isinstance(program, str) or not path_inside(program):
+                raise Refused("bad_exec", "the selected launch program must be a relative path inside the game directory")
+            if program not in found:
+                raise Refused(
+                    "bad_exec",
+                    f"the selected program {program!r} isn't an available launch program",
+                    candidates=tuple(found),
+                )
+            chosen, kind = program, found[program]
+        elif not found:
+            if first_error is not None:
+                raise first_error
+            raise Refused("bad_exec", "place one executable aarch64 program or #! script in the root or bin/, "
+                                      "mark it executable, or set exec in couchmix.json")
+        elif len(found) > 1:
+            # Verify manifest metadata and bundled libraries before offering a program picker.
+            Manifest({**obj, "exec": [next(iter(found))]}, title=fallback_title, cover=cover)
+            _validate_bundled_libs(files)
+            if len(found) > MAX_CANDIDATES:
+                raise Refused(
+                    "bad_exec",
+                    f"too many launch programs ({len(found)}); choose one with exec in couchmix.json",
+                )
+            choices = ", ".join(list(found)[:4])
+            raise Refused(
+                "bad_exec",
+                f"multiple launch programs ({choices}); choose one with exec in couchmix.json",
+                candidates=tuple(found),
+            )
+        else:
+            chosen, kind = next(iter(found.items()))
+
+        obj["exec"] = [chosen]
+        man = Manifest(obj, title=fallback_title, cover=cover)
         man.static_elf = kind == "static"
-        for rel, (entry, _) in files.items():
-            if rel != man.program and is_bundled_lib(rel):
-                with _regular_file(entry) as stream:
-                    check_shared_lib(_elf_reader(stream), os.fstat(stream.fileno()).st_size, f"the library {rel}")
+        man.explicit_exec = False
+        man.candidates = tuple(found) if len(found) <= MAX_CANDIDATES else ()
+        _validate_bundled_libs(files, skip_program=man.program)
         return man
     except OSError as error:
         raise Refused("bad_tree", f"cannot read {error.filename or root}: {error.strerror}") from error

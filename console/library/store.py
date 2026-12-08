@@ -19,7 +19,7 @@ from pathlib import Path
 from . import archives
 from .game_data import GameData, remove_tree
 from .github import GitHub, ReleaseError
-from .registry import SLUG, canonical_id, directory_record, parts, repository, tree_size
+from .registry import MultiplePrograms, SLUG, canonical_id, directory_record, parts, repository, tree_size
 
 HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS history (
     profile TEXT REFERENCES profiles ON DELETE CASCADE, game TEXT NOT NULL,
@@ -30,6 +30,18 @@ HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS history (
 
 class MissingGame(ValueError):
     """The public game ID is valid and has no installed record."""
+
+
+class ProgramChoiceRequired(Exception):
+    """An unpacked release has multiple launch programs and needs a user choice."""
+
+    def __init__(self, *, gid, candidates, pending_dir, tag, asset_id):
+        super().__init__(f"Choose a launch program for {gid}.")
+        self.gid = gid
+        self.candidates = tuple(candidates)
+        self.pending_dir = Path(pending_dir)
+        self.tag = tag
+        self.asset_id = asset_id
 
 
 def fsync_dir(path):
@@ -68,6 +80,7 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS current (slot INTEGER PRIMARY KEY CHECK(slot=1), profile TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_settings (game TEXT PRIMARY KEY, internet INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS game_programs (game TEXT PRIMARY KEY, program TEXT NOT NULL);
             """)
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
@@ -87,6 +100,8 @@ class Store:
                     ("asset_id", "TEXT"),
                     ("players", "INTEGER"),
                     ("default_internet", "INTEGER NOT NULL DEFAULT 0"),
+                    ("program", "TEXT"),
+                    ("candidates", "TEXT NOT NULL DEFAULT '[]'"),
                 ):
                     if field not in columns:
                         self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {decl}")
@@ -289,11 +304,14 @@ class Store:
             for path in parent.iterdir():
                 if (
                     path != keep
-                    and path.name.startswith((".stage-", "release-"))
+                    and path.name.startswith((".stage-", ".pending-", ".removed-", "release-"))
                     and path.is_dir()
                     and not path.is_symlink()
                 ):
-                    self._retire(path)
+                    try:
+                        self._retire(path)
+                    except FileNotFoundError:
+                        pass
 
     def reconcile(self):
         # Keep previous saves even when a retired source or architecture cannot run here.
@@ -397,8 +415,19 @@ class Store:
         )
         return [self._tile(r) for r in rows]
 
+    @staticmethod
+    def _parse_candidates(value):
+        if isinstance(value, list):
+            return [c for c in value if isinstance(c, str)]
+        try:
+            raw = json.loads(value or "[]")
+        except (TypeError, ValueError):
+            return []
+        return [c for c in raw if isinstance(c, str)] if isinstance(raw, list) else []
+
     def _tile(self, row):
         game = dict(row)
+        game.pop("candidates", None)
         game.update(
             name=game["title"],
             cover_file=game["cover"],
@@ -411,6 +440,7 @@ class Store:
             play_count=game.get("play_count") or 0,
             last_played=game.get("last_played"),
             pinned=bool(game["pinned"]),
+            program=game.get("program"),
         )
         return game
 
@@ -419,6 +449,7 @@ class Store:
         history = self.db.execute(
             "SELECT * FROM history WHERE game=? AND profile=? AND account=''", (gid, self.active)
         ).fetchone()
+        raw_candidates = row["candidates"] if "candidates" in row.keys() else None
         game = self._tile({**dict(row), **dict(history or {})})
         game["profile"] = self.active
         if detail:
@@ -428,6 +459,7 @@ class Store:
             has_save = bool(saved or any(files for _, _, files in os.walk(save)))
             game.update(
                 internet=self.internet(gid),
+                candidates=self._parse_candidates(raw_candidates),
                 data_bytes=usage.bytes if usage else None,
                 has_data=usage.has_data if usage else None,
                 save_path=str(save),
@@ -493,6 +525,8 @@ class Store:
             prior = self.db.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
             if prior and prior["asset_id"] == fingerprint and prior["tag"] == tag:
                 return self.summary(self.game(gid), detail=True)
+            preferred = self.program(gid)
+            chosen_override = None
             with tempfile.TemporaryDirectory(prefix=".stage-", dir=parent) as temp:
                 stage = Path(temp)
                 archive = stage / "download"
@@ -508,7 +542,25 @@ class Store:
                     tree = unpacked
                     if len(children) == 1 and children[0].is_dir() and children[0].name != "bin":
                         tree = children[0]
-                    record = directory_record(gid, tree, tag=tag, asset_id=fingerprint)
+                    try:
+                        record = directory_record(gid, tree, tag=tag, asset_id=fingerprint)
+                    except MultiplePrograms as exc:
+                        if preferred and preferred in exc.candidates:
+                            record = directory_record(gid, tree, tag=tag, asset_id=fingerprint, program=preferred)
+                            chosen_override = preferred
+                        else:
+                            pending = parent / (".pending-" + secrets.token_hex(12))
+                            tree.rename(pending)
+                            fsync_dir(parent)
+                            fsync_dir(parent.parent)
+                            fsync_dir(self.github)
+                            raise ProgramChoiceRequired(
+                                gid=gid,
+                                candidates=exc.candidates,
+                                pending_dir=pending,
+                                tag=tag,
+                                asset_id=fingerprint,
+                            ) from exc
                 except (
                     EOFError,
                     OSError,
@@ -530,8 +582,104 @@ class Store:
                 # The committed directory pointer switches atomically, including during a power loss.
                 with self.db:
                     self._upsert(replace(record, install_dir=str(dest), cover=cover))
+                    if chosen_override:
+                        self.db.execute(
+                            "INSERT OR REPLACE INTO game_programs(game,program) VALUES (?,?)",
+                            (gid, chosen_override),
+                        )
+                    else:
+                        self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
             self._cleanup(gid)
             return self.summary(self.game(gid), detail=True)
+
+    def _validate_pending_path(self, gid, pending_dir):
+        source, repo = parts(gid)
+        if source != "github":
+            raise ValueError("Only GitHub releases use pending launch-program selection.")
+        parent = self.github / repo
+        pending = Path(pending_dir)
+        if pending.is_symlink() or not pending.is_dir() or pending.parent != parent or not pending.name.startswith(".pending-"):
+            raise ValueError("The staged release is no longer available.")
+        return parent, pending
+
+    def complete_pending(self, gid, pending_dir, tag, asset_id, program):
+        gid = canonical_id(gid)
+        if not isinstance(program, str) or not program:
+            raise ValueError("Choose a launch program.")
+        with self.transfer, self._publication(gid):
+            parent, pending = self._validate_pending_path(gid, pending_dir)
+            record = directory_record(gid, pending, tag=tag, asset_id=asset_id, program=program)
+            dest = parent / ("release-" + secrets.token_hex(12))
+            cover = str(dest / Path(record.cover).relative_to(pending)) if record.cover else None
+            pending.rename(dest)
+            fsync_dir(parent)
+            fsync_dir(parent.parent)
+            fsync_dir(self.github)
+            with self.db:
+                self._upsert(replace(record, install_dir=str(dest), cover=cover))
+                if record.candidates != "[]":
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO game_programs(game,program) VALUES (?,?)",
+                        (gid, record.program),
+                    )
+                else:
+                    self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
+            self._cleanup(gid)
+            return self.summary(self.game(gid), detail=True)
+
+    def detach_pending(self, gid, pending_dir):
+        gid = canonical_id(gid)
+        try:
+            with self._publication(gid):
+                parent, pending = self._validate_pending_path(gid, pending_dir)
+                retired = parent / (".removed-" + secrets.token_hex(12))
+                pending.rename(retired)
+                fsync_dir(parent)
+                return retired
+        except (ValueError, OSError):
+            return None
+
+    def retire_detached(self, path):
+        if path and Path(path).is_dir() and not Path(path).is_symlink():
+            try:
+                self._retire(Path(path))
+            except FileNotFoundError:
+                pass
+
+    def program(self, gid):
+        gid = canonical_id(gid)
+        row = self.db.execute("SELECT program FROM game_programs WHERE game=?", (gid,)).fetchone()
+        return row[0] if row else None
+
+    def set_program(self, gid, program):
+        gid = canonical_id(gid)
+        if not isinstance(program, str) or not program:
+            raise ValueError("Choose a launch program.")
+        with self._publication(gid):
+            rec = self.game(gid)
+            path = Path(rec["install_dir"])
+            record = directory_record(
+                gid,
+                path,
+                title=rec["title"] if rec["source"] == "dev" else None,
+                pinned=bool(rec["pinned"]),
+                tag=rec["tag"],
+                asset_id=rec["asset_id"],
+                program=program,
+            )
+            candidates = json.loads(record.candidates)
+            if len(candidates) <= 1:
+                raise ValueError("This game's launch program is fixed.")
+            with self.db:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO game_programs(game,program) VALUES (?,?)",
+                    (gid, record.program),
+                )
+                self.db.execute(
+                    "UPDATE games SET program=?, candidates=? WHERE id=?",
+                    (record.program, record.candidates, gid),
+                )
+            return {"id": gid, "program": record.program, "candidates": candidates}
 
     def save_dir(self, gid, profile=None):
         return self.saves.joinpath(profile or self.active, *parts(gid))
@@ -604,6 +752,7 @@ class Store:
             with self.db:
                 self.db.execute("DELETE FROM games WHERE id=?", (gid,))
                 self.db.execute("DELETE FROM game_settings WHERE game=?", (gid,))
+                self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
             if source == "github":
                 self._cleanup(gid)
             else:

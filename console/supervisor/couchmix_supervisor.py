@@ -428,6 +428,7 @@ class Game:
         self.initial_data = None
         self.data_thread = None
         self.internet = True
+        self.program = None
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.publication = self.directory_fd = None
         self.stem = stem
@@ -816,6 +817,7 @@ class Supervisor:
                     os.makedirs(path, exist_ok=True)
                 data_dir = store.data_dir(game)
                 internet = store.internet(game)
+                program = store.program(game)
                 initial = store.downloads.usage(data_dir)
                 label = game.replace(":", "-").replace("/", "-")
                 g = self.new_game(game, game, profile, label, save_dir, cache_dir, tree=tree)
@@ -835,6 +837,7 @@ class Supervisor:
             self.game = g
             g.data_path = str(data_dir)
             g.internet = internet
+            g.program = program
             g.initial_data = initial
             wait = self.pads_wait()
             # couchmix-input makes the game's pads on this, and says so.
@@ -899,7 +902,7 @@ class Supervisor:
         try:
             # A full tree can take seconds to inventory on an SD card.
             # The publication lock pins this version while controls stay responsive.
-            game.man = cartmanifest.load_tree(game.tree, title=title)
+            game.man = cartmanifest.load_tree(game.tree, title=title, program=game.program)
             compatibility = hardware.evaluate(game.man.hardware, self.hardware_profile)
             if compatibility["status"] == "refuse":
                 raise cartmanifest.Refused(compatibility["reason"], compatibility["detail"])

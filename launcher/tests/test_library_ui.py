@@ -155,3 +155,32 @@ class Facts(unittest.TestCase):
         self.assertTrue(lib.fmt_ago(NOW - 30 * 86400, NOW).startswith("on "))
         self.assertEqual(lib.to_epoch(60), 60.0)
         self.assertIsNone(lib.to_epoch("yesterday"))
+
+
+class ExecutablePicker(unittest.TestCase):
+    def test_choose_program_states_status_and_actions(self):
+        dl = {"state": "choose_program", "candidates": ["bin/editor", "bin/game"], "updating": False}
+        rec = {"id": "github:studio/multi", "source": "github", "state": "not_installed", "installable": True}
+        self.assertEqual(lib.state_of(rec, dl), "choose_program")
+        self.assertEqual(lib.row_status(dl), "Choose program")
+        self.assertEqual(lib.status(rec, dl),
+                         ("accent", "Choose a launch program to finish installing.",
+                          "Couldn't detect which program starts this game.", None))
+        self.assertEqual(lib.actions(rec, dl),
+                         [("Choose launch program", "choose_program"), ("Cancel install", "cancel_program")])
+
+        # Pending update on an already-installed game keeps state installed while offering choose/cancel.
+        upd = {**dl, "updating": True}
+        installed = {**rec, "state": "installed", "internet": False,
+                     "program": "bin/old", "candidates": ["bin/old", "bin/other"]}
+        self.assertEqual(lib.state_of(installed, upd), "installed")
+        self.assertEqual(lib.status(installed, upd),
+                         ("accent", "Choose a launch program to finish updating.",
+                          "Couldn't detect which program starts this game.", None))
+        self.assertEqual(lib.actions(installed, upd),
+                         [("Choose launch program", "choose_program"), ("Cancel update", "cancel_program")])
+
+        # Settled installed game with 2+ candidates offers Change launch program; 0/1 candidate does not.
+        self.assertIn(("Change launch program", "change_program"), lib.actions(installed))
+        single = {**installed, "candidates": []}
+        self.assertNotIn(("Change launch program", "change_program"), lib.actions(single))

@@ -10,14 +10,14 @@ import time
 
 from library.github import ReleaseError
 from library.registry import parts
-from library.store import MissingGame, Store
+from library.store import MissingGame, ProgramChoiceRequired, Store
 from runner.manifest import Refused
 from runner.saves import chmod_dirs_nofollow
 
 PROFILE_COMMANDS = {"profiles", "add_profile", "edit_profile", "set_profile", "delete_profile"}
 LIBRARY_COMMANDS = PROFILE_COMMANDS | {
     "library", "game", "github_search", "github_cover", "dev_register", "download", "update", "check_update",
-    "remove", "set_internet", "clear_save", "clear_data", "storage",
+    "select_program", "cancel_program", "set_program", "remove", "set_internet", "clear_save", "clear_data", "storage",
 }
 ERRORS = (ValueError, OSError, sqlite3.Error, Refused)
 
@@ -30,6 +30,7 @@ class LibraryService:
         self.store.db.execute("""CREATE TABLE IF NOT EXISTS launch_failures (
             game TEXT PRIMARY KEY, count INTEGER NOT NULL, pending INTEGER NOT NULL)""")
         self.installing = {}
+        self.pending_programs = {}
         self.failed_downloads = OrderedDict()
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="library")
         self.slots = threading.BoundedSemaphore(16)
@@ -39,6 +40,11 @@ class LibraryService:
     def close(self):
         self.cover_pool.shutdown(wait=True, cancel_futures=True)
         self.pool.shutdown(wait=True, cancel_futures=True)
+        for gid, pending in list(self.pending_programs.items()):
+            retired = self.store.detach_pending(gid, pending["pending_dir"])
+            if retired:
+                self.store.retire_detached(retired)
+        self.pending_programs.clear()
         self.store.close()
 
     def changed(self):
@@ -114,13 +120,23 @@ class LibraryService:
                 for key, status in self.failed_downloads.items():
                     if key in games:
                         games[key]["download"] = status
+                pending_summaries = {
+                    k: {ek: ev for ek, ev in v["event"].items() if ek != "candidates"}
+                    for k, v in self.pending_programs.items()
+                }
+                for key, status in pending_summaries.items():
+                    repo = key.removeprefix("github:")
+                    row = games.setdefault(key, {"id": key, "name": repo, "repo": repo,
+                                                 "source": "github", "state": "not_installed"})
+                    row["download"] = status
                 for key, status in self.installing.items():
                     repo = key.removeprefix("github:")
                     row = games.setdefault(key, {"id": key, "name": repo, "repo": repo,
                                                 "source": "github", "state": "downloading"})
                     row["download"] = status
+                downloads = {**self.failed_downloads, **pending_summaries, **self.installing}
                 return {"ok": True, "games": list(games.values()), "failures": dict(self.sup.failures),
-                        "profile": self.store.active, "downloads": {**self.failed_downloads, **self.installing}}
+                        "profile": self.store.active, "downloads": downloads}
             if cmd == "dev_register":
                 key = self.store.register(msg.get("slug"), msg.get("title"), msg.get("pinned", False),
                                           generation=msg.get("generation"))
@@ -143,9 +159,38 @@ class LibraryService:
                 if cmd == "update":
                     self.store.game(gid)
                 return self.submit(cmd, msg, conn)
+            if cmd == "select_program":
+                pending = self.pending_programs.get(gid)
+                if not pending:
+                    return {"ok": False, "error": "not_pending",
+                            "detail": "No installation is waiting for a launch program.", "id": gid}
+                program = msg.get("program")
+                if not isinstance(program, str) or program not in pending["candidates"]:
+                    return {"ok": False, "error": "bad_request",
+                            "detail": "Choose one of the available launch programs.", "id": gid}
+                return self.submit(cmd, {**msg, "_pending": pending}, conn)
+            if cmd == "cancel_program":
+                pending = self.pending_programs.pop(gid, None)
+                if not pending:
+                    return {"ok": False, "error": "not_pending",
+                            "detail": "No installation is waiting for a launch program.", "id": gid}
+                self._retire_pending_async(gid, pending["pending_dir"])
+                self.sup.broadcast({
+                    "event": "download", "id": gid, "updating": pending["updating"],
+                    "state": "cancelled", "error": None,
+                })
+                self.changed()
+                return {"ok": True, "id": gid}
+            if cmd == "set_program":
+                program = msg.get("program")
+                if not isinstance(program, str) or not program:
+                    raise ValueError("Choose a launch program.")
+                return self.submit(cmd, msg, conn)
             if cmd == "set_internet":
                 result = self.store.set_internet(gid, msg.get("enabled"))
             else:
+                if cmd == "remove":
+                    self._discard_pending(gid)
                 result = getattr(self.store, cmd)(gid)
                 if cmd == "remove":
                     self.failed_downloads.pop(gid, None)
@@ -156,15 +201,40 @@ class LibraryService:
         except ERRORS as exc:
             return {"ok": False, "error": "library_error", "detail": str(exc), "id": gid}
 
+    def _discard_pending(self, gid):
+        pending = self.pending_programs.pop(gid, None)
+        if pending:
+            self._retire_pending_async(gid, pending["pending_dir"])
+
+    def _retire_pending_async(self, gid, pending_dir):
+        retired = self.store.detach_pending(gid, pending_dir)
+        if not retired:
+            return
+        def cleanup():
+            try:
+                self.store.retire_detached(retired)
+            except OSError as exc:
+                self.sup.events.write("pending_cleanup_failed", game=gid, detail=str(exc))
+            finally:
+                self.store.close()
+        self.pool.submit(cleanup)
+
     def submit(self, cmd, msg, conn):
         pool, slots = (self.cover_pool, self.cover_slots) if cmd == "github_cover" else (self.pool, self.slots)
         if not slots.acquire(blocking=False):
             return {"ok": False, "error": "busy", "detail": "Library is busy. Try again shortly.",
                     "id": msg.get("id"), "query": msg.get("query"), "ref": msg.get("ref")}
-        install = cmd in ("download", "update")
+        install = cmd in ("download", "update", "select_program")
         if install:
-            status = {"event": "download", "id": msg["id"], "state": "downloading",
-                      "updating": cmd == "update"}
+            if cmd == "select_program":
+                pending = self.pending_programs.pop(msg["id"], msg["_pending"])
+                msg = {**msg, "_pending": pending}
+                status = {"event": "download", "id": msg["id"], "state": "verifying",
+                          "updating": pending["updating"]}
+            else:
+                self._discard_pending(msg["id"])
+                status = {"event": "download", "id": msg["id"], "state": "downloading",
+                          "updating": cmd == "update"}
             self.installing[msg["id"]] = status
             self.failed_downloads.pop(msg["id"], None)
             self.sup.broadcast(status)
@@ -193,7 +263,9 @@ class LibraryService:
 
     def worker(self, cmd, msg, conn, slots):
         gid = msg.get("id")
-        install = cmd in ("download", "update")
+        install = cmd in ("download", "update", "select_program")
+        updating = msg["_pending"]["updating"] if cmd == "select_program" else (cmd == "update")
+        choice_required = None
         try:
             if cmd == "github_search":
                 query = msg.get("query", "")
@@ -203,6 +275,20 @@ class LibraryService:
                 payload = {"cover_file": self.store.tile_cover(gid, ref), "ref": ref}
             elif cmd == "storage":
                 payload = self.store.storage()
+            elif cmd == "set_program":
+                payload = self.store.set_program(gid, msg.get("program"))
+            elif cmd == "select_program":
+                pending = msg["_pending"]
+                try:
+                    game = self.store.complete_pending(
+                        gid, pending["pending_dir"], pending["tag"], pending["asset_id"], msg.get("program")
+                    )
+                except Exception:
+                    retired = self.store.detach_pending(gid, pending["pending_dir"])
+                    if retired:
+                        self.store.retire_detached(retired)
+                    raise
+                payload = {"game": game}
             elif install:
                 payload = {"game": self.install(cmd, gid)}
             else:
@@ -222,6 +308,9 @@ class LibraryService:
                                      "version": rec.get("latest_tag")}
                 payload = {"game": rec}
             result = {"ok": True, **payload}
+        except ProgramChoiceRequired as exc:
+            choice_required = exc
+            result = None
         except MissingGame as exc:
             result = {"ok": False, "error": "no_such_game", "detail": str(exc)}
         except ReleaseError as exc:
@@ -235,12 +324,28 @@ class LibraryService:
             self.store.close()
             slots.release()
         with self.sup.lock:
-            if install:
+            if choice_required is not None:
+                self.installing.pop(gid, None)
+                event = {
+                    "event": "download", "id": gid, "updating": updating,
+                    "state": "choose_program", "candidates": list(choice_required.candidates), "error": None,
+                }
+                self.pending_programs[gid] = {
+                    "pending_dir": choice_required.pending_dir,
+                    "tag": choice_required.tag,
+                    "asset_id": choice_required.asset_id,
+                    "candidates": list(choice_required.candidates),
+                    "updating": updating,
+                    "event": event,
+                }
+                self.sup.broadcast(event)
+                self.changed()
+            elif install:
                 self.installing.pop(gid, None)
                 if result["ok"]:
                     self.sup.failures.pop(gid, None)
                     self.sup.save_failures(gid)
-                event = {"event": "download", "id": gid, "updating": cmd == "update",
+                event = {"event": "download", "id": gid, "updating": updating,
                          "state": "installed" if result["ok"] else "failed",
                          "error": None if result["ok"] else {"kind": result["error"], "detail": result["detail"]}}
                 if not result["ok"]:
@@ -251,10 +356,15 @@ class LibraryService:
                 self.changed()
             else:
                 if cmd == "game" and result["ok"]:
-                    transfer = self.installing.get(gid) or self.failed_downloads.get(gid)
+                    pending = self.pending_programs.get(gid)
+                    transfer = (self.installing.get(gid)
+                                or (pending["event"] if pending else None)
+                                or self.failed_downloads.get(gid))
                     if transfer:
                         result["game"]["download"] = transfer
                 if cmd == "check_update" and result["ok"]:
                     self.sup.broadcast({"event": "update_check", "id": gid, "update": result["game"].get("update")})
+                if cmd == "set_program" and result["ok"]:
+                    self.changed()
                 self.sup.reply(conn, {"reply_to": cmd, "id": gid, "query": msg.get("query"),
                                       "ref": msg.get("ref"), **result})

@@ -93,8 +93,11 @@ lists installed games. Discover shows public GitHub repositories tagged
 Search accepts keywords or a public `owner/repo`. Submit a query with Start or
 the keyboard's Search button. Open a result to see the game, its release and
 the **View on GitHub** QR code. Install downloads the compatible native ARM64
-release. The game page also shows updates, internet access, saved games and
-downloaded data. Uninstall preserves the profile's save.
+release. If a release has no `couchmix.json` `exec` and contains multiple
+compatible programs, RoomGlass asks the player to pick one or cancel, and lets
+them change it later on the game page. The game page also shows updates,
+internet access, saved games and downloaded data. Uninstall preserves the
+profile's save.
 
 A on an installed Home or Library tile starts the game. Options (+, Menu,
 Options or Start on the controller) opens Game info. Home suspends a game and

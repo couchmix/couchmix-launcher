@@ -202,10 +202,53 @@ class DirectoryGame(unittest.TestCase):
         self.file("bin/libengine.so.1", elf(interp=False), 0o755)
         self.assertEqual(manifest.load_tree(self.root).exec, ["blocks"])
         self.file("bin/helper", elf(), 0o755)
-        with self.assertRaisesRegex(manifest.Refused, "multiple.*bin/helper.*blocks.*couchmix.json"):
+        with self.assertRaisesRegex(manifest.Refused, "multiple.*bin/helper.*blocks.*couchmix.json") as refused:
             manifest.load_tree(self.root)
+        self.assertEqual(refused.exception.candidates, ("bin/helper", "blocks"))
+        picked = manifest.load_tree(self.root, program="bin/helper")
+        self.assertEqual((picked.program, picked.candidates, picked.explicit_exec),
+                         ("bin/helper", ("bin/helper", "blocks"), False))
+        with self.assertRaises(manifest.Refused) as bad_pick:
+            manifest.load_tree(self.root, program="bin/other-platform")
+        self.assertEqual(bad_pick.exception.candidates, ("bin/helper", "blocks"))
+        with self.assertRaisesRegex(manifest.Refused, "relative path"):
+            manifest.load_tree(self.root, program="../outside")
         self.configure(exec=["bin/helper"])
-        self.assertEqual(manifest.load_tree(self.root).program, "bin/helper")
+        explicit = manifest.load_tree(self.root, program="blocks")
+        self.assertEqual((explicit.program, explicit.candidates, explicit.explicit_exec), ("bin/helper", (), True))
+
+    def test_metadata_and_bundled_libs_fail_before_offering_program_candidates(self):
+        self.file("bin/play", elf(), 0o755)
+        self.file("bin/editor", elf(), 0o755)
+        self.file("lib/libbad.so.1", elf(machine=62))
+        with self.assertRaisesRegex(manifest.Refused, "lib/libbad.so.1.*aarch64") as bad_lib:
+            manifest.load_tree(self.root)
+        self.assertEqual(bad_lib.exception.candidates, ())
+        (self.root / "lib/libbad.so.1").unlink()
+        self.configure(title=123)
+        with self.assertRaisesRegex(manifest.Refused, '"title"') as bad_meta:
+            manifest.load_tree(self.root)
+        self.assertEqual(bad_meta.exception.candidates, ())
+
+    def test_invalid_candidate_paths_are_filtered_and_candidate_count_is_capped(self):
+        # An executable with a colon fails path_inside and must neither block
+        # a valid sibling nor appear in offered candidates.
+        self.file("bin/debug:legacy", b"#!/bin/sh\n", 0o755)
+        with self.assertRaisesRegex(manifest.Refused, "relative path"):
+            manifest.load_tree(self.root)
+        self.file("bin/play", elf(), 0o755)
+        self.assertEqual(manifest.load_tree(self.root).program, "bin/play")
+        self.file("bin/editor", elf(), 0o755)
+        with self.assertRaises(manifest.Refused) as multi:
+            manifest.load_tree(self.root)
+        self.assertEqual(multi.exception.candidates, ("bin/editor", "bin/play"))
+        (self.root / "bin/debug:legacy").unlink()
+
+        for i in range(manifest.MAX_CANDIDATES + 1):
+            self.file(f"bin/prog-{i:03d}", b"#!/bin/sh\n", 0o755)
+        with self.assertRaisesRegex(manifest.Refused, "too many launch programs") as capped:
+            manifest.load_tree(self.root)
+        self.assertEqual(capped.exception.candidates, ())
 
     def test_actionable_errors_for_missing_or_unsupported_program(self):
         with self.assertRaisesRegex(manifest.Refused, "aarch64.*bin/"):

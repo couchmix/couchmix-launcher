@@ -60,3 +60,118 @@ class NativeLibrary(Base, unittest.TestCase):
         self.assertEqual(c.paused_key(), ("game", "dev:orbit"))
         client.call("quit")
         self.assertTrue(self.pump(lambda: c.state == "idle"))
+
+    def test_multi_executable_github_release_opens_picker_in_qml(self):
+        import io
+        import json
+        import threading
+        import zipfile
+        from pathlib import Path
+        from urllib.parse import parse_qs, urlsplit
+        from supervisor import couchmix_supervisor
+        from game_fixture import Client
+
+        repo = "studio/multi-bin"
+        gid = "github:" + repo
+        api_repo = "https://api.github.com/repos/" + repo
+        asset_url = f"https://github.com/{repo}/releases/download/v1/multi-bin-linux-arm64.zip"
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w") as archive:
+            for rel in ("bin/editor", "bin/game"):
+                info = zipfile.ZipInfo(rel)
+                info.external_attr = 0o100755 << 16
+                archive.writestr(info, "#!/bin/sh\nexit 0\n")
+        payload = bundle.getvalue()
+        responses = {
+            api_repo: {"full_name": repo, "name": "multi-bin"},
+            api_repo + "/releases/latest": {
+                "tag_name": "v1",
+                "assets": [{"id": "v1", "name": "multi-bin-linux-arm64.zip",
+                            "browser_download_url": asset_url, "size": len(payload)}],
+            },
+            asset_url: payload,
+        }
+
+        def fake_open(request, timeout):
+            url = request.full_url
+            if url.startswith("https://api.github.com/search/repositories?"):
+                term = parse_qs(urlsplit(url).query)["q"][0]
+                data = {"items": [responses[api_repo]] if "couchmix-game" in term else []}
+            else:
+                if url not in responses:
+                    from urllib.error import HTTPError
+                    raise HTTPError(url, 404, "Not Found", {}, io.BytesIO())
+                data = responses[url]
+            stream = io.BytesIO(data if isinstance(data, bytes) else json.dumps(data).encode())
+            stream.headers = {}
+            return stream
+
+        root = Path(self.tmp)
+        args = couchmix_supervisor.arg_parser().parse_args([
+            "--home", self.tmp, "--socket", str(root / "real.sock"), "--runtime-dir", self.tmp,
+            "--no-scope", "--focus", "none", "--drm", "", "--hardware-profile", '{"graphics":{}}',
+        ])
+        sup = couchmix_supervisor.Supervisor(args)
+        sup.library.store.client.open = fake_open
+        self.addCleanup(sup.events.close)
+        self.addCleanup(sup.library.close)
+
+        def serve():
+            try:
+                sup.serve()
+            finally:
+                sup.library.store.close()
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+
+        def stop():
+            import os
+            sup.stopping = True
+            sup.wake_serve()
+            thread.join(5)
+            os.close(sup.wake_r)
+            os.close(sup.wake_w)
+
+        self.addCleanup(stop)
+        client = Client(args.socket)
+        self.addCleanup(client.close)
+        self.assertTrue(client.call("status")["ok"])
+        self.sock = args.socket
+
+        c = self.launcher()
+        self.assertTrue(self.pump(lambda: c.has_library))
+        c.open_game(gid)
+        self.assertTrue(self.pump(lambda: c.page == gid and c.page_rec.get("latest_tag") == "v1"))
+        self.assertEqual(c.page_actions(), [("Install", "download")])
+
+        # Install triggers the QML picker with subtitle and Cancel option.
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: c.picker_view().get("title") == "Choose launch program", timeout=10))
+        self.on_screen("picker")
+        self.assertEqual(self.item("pickerTitle").property("text"), "Choose launch program")
+        self.assertIn("Couldn't detect", self.item("pickerSubtitle").property("text"))
+        self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["bin/editor", "bin/game", "Cancel"])
+
+        # Backing out cancels cleanly and leaves nothing installed.
+        self.tap("b")
+        self.assertTrue(self.pump(lambda: c.picker_view() == {} and c.page_actions() == [("Install", "download")],
+                                  timeout=10))
+
+        # Re-install and pick bin/game.
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: c.picker_view().get("title") == "Choose launch program", timeout=10))
+        self.tap("down")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: c.page_rec.get("state") == "installed"
+                                  and c.page_rec.get("program") == "bin/game", timeout=10))
+        self.assertIn(("Change launch program", "change_program"), c.page_actions())
+
+        # Change launch program from Game info via the QML picker.
+        self.tap_to("Change launch program")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: c.picker_view().get("title") == "Launch program"))
+        self.on_screen("picker")
+        self.tap("up")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: c.page_rec.get("program") == "bin/editor", timeout=10))
