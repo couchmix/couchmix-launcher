@@ -2,13 +2,11 @@
 # OS is built on), the couchmix-1 runtime's libraries, the runner's jail
 # (bubblewrap, python3-seccomp) and shim, labwc on the headless wlroots
 # backend, and software GL. Good for checking that the pieces fit together,
-# for building native carts against the console's libraries, and for running
-# them. Says nothing about Pi performance.
+# for building and running native game folders against the console's libraries.
 #
 #   docker build --platform linux/arm64 -t couchmix-sim -f sim/Dockerfile .     (from console/)
 #
-# tests/run-library-tests.sh takes the image from
-# COUCHMIX_SIM_IMAGE (default couchmix-sim).
+# Use the host architecture for Qt-only tests, or linux/arm64 to run native games.
 
 FROM debian:trixie
 
@@ -17,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libsdl2-dev libsdl3-dev libgles-dev libegl-dev \
       labwc wlrctl grim \
       libgl1-mesa-dri libegl-mesa0 libgles2 \
-      python3 python3-evdev python3-seccomp fonts-dejavu-core \
+      python3 python3-dbus-fast python3-evdev python3-seccomp fonts-dejavu-core \
       bubblewrap passt libnftables1 iproute2 procps psmisc \
     && rm -rf /var/lib/apt/lists/*
 

@@ -20,6 +20,9 @@ done
 [ -n "$HOST" ] || { echo "$usage" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
+# Check before replacing any code on the target. Use this checkout's board
+# detection so the first deployment also works on a stock OS.
+ssh -- "$HOST" 'bash -ec "source /dev/stdin; require_arm_console"' < pi/steps/lib.sh
 rsync -az --delete \
   --exclude results/ --exclude '__pycache__/' \
   --exclude tests/ --exclude sim/ --exclude /bench/ --exclude /carts/ \

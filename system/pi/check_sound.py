@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Volume and mute against what PipeWire hears.
 
-Run on the Pi with the console up. The probe cart plays a 440 Hz sine at
+Run on the Pi with the console up. The probe game plays a 440 Hz sine at
 amplitude 0.2; pw-record records the default sink's monitor for a few
 seconds at each setting, set through couchmix-system's socket, and prints
 each one's RMS.
@@ -10,7 +10,7 @@ Ends at volume 80, not muted.
   python3 check_sound.py [--seconds 3] [--steps 80,40,mute] [--source probe|tone]
 
 --source tone plays the same sine from a WAV with pw-play instead of the
-probe cart, to tell the sink's volume apart from the runner's audio.
+probe game, to tell the sink's volume apart from the runner's audio.
 
 A sink's monitor is taken before its volume and mute by default
 (monitor.channel-volumes is false), so a recording of it hears neither.
@@ -148,7 +148,10 @@ def main():
         if call(args.sup, {"cmd": "status"}).get("state") != "idle":
             call(args.sup, {"cmd": "quit"})
             wait_state(args.sup, "idle")
-        r = call(args.sup, {"cmd": "launch", "cart": "probe.cmx"})
+        registration = call(args.sup, {"cmd": "dev_register", "slug": "probe"})
+        if not registration.get("ok"):
+            sys.exit(f"could not register ~/couchmix/dev/probe: {registration}")
+        r = call(args.sup, {"cmd": "launch", "game": registration["id"]})
         if not wait_state(args.sup, "running"):
             sys.exit(f"probe didn't start: {r}")
     time.sleep(1.0)

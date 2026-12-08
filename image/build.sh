@@ -89,9 +89,19 @@ else
     *) echo "the $BOARD base image comes from $ALLOWED_URL_PREFIX only" >&2; exit 1 ;;
   esac
 fi
+# Check the execution platform and the privileged loop device before fetching
+# a board image. Rootless engines can run unit tests without these facilities.
+echo "== builder"
+docker build -q --platform linux/arm64 -t couchmix-image-builder image/builder
+docker run --rm --privileged --platform linux/arm64 couchmix-image-builder \
+  sh -ec 'test "$(dpkg --print-architecture)" = arm64 && losetup --find >/dev/null' || {
+  echo "The image build needs an ARM64-capable container engine with privileged loop devices." >&2
+  exit 1
+}
+
 if [ ! -f "$CACHE/$BASE_XZ" ] || [ "$(sha256 "$CACHE/$BASE_XZ")" != "$BASE_SHA256" ]; then
   echo "== downloading $BASE_URL"
-  curl -fL --proto '=https' --tlsv1.2 -o "$CACHE/$BASE_XZ.part" "$BASE_URL"
+  curl -fL --retry 3 --proto '=https' --tlsv1.2 -o "$CACHE/$BASE_XZ.part" "$BASE_URL"
   if [ "$(sha256 "$CACHE/$BASE_XZ.part")" != "$BASE_SHA256" ]; then
     rm -f "$CACHE/$BASE_XZ.part"
     echo "$BASE_XZ isn't the pinned image (sha256 differs): not used" >&2
@@ -114,8 +124,6 @@ TREE=${TREE:-HEAD}
 SRC=(console launcher system image)
 NAME=couchmix-launcher-$BOARD-$(date -u +%Y%m%d)-$REV
 
-echo "== builder"
-docker build -q --platform linux/arm64 -t couchmix-image-builder image/builder
 
 VOL=couchmix-image-work-$$
 docker volume create "$VOL" > /dev/null

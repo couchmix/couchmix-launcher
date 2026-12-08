@@ -11,7 +11,7 @@ set -euo pipefail
 STEPS=$(cd "$(dirname "$0")" && pwd)/steps
 CM_MODE=device
 . "$STEPS/lib.sh"
-board_family > /dev/null  # identify the board before changing the system
+require_arm_console
 for f in packages boot runner session devices network time helpers dev; do
   . "$STEPS/$f.sh"
 done

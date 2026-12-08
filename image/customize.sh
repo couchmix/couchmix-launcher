@@ -15,6 +15,10 @@ if ! ischroot; then
   echo "customize.sh runs in the image's chroot (image/build.sh), never on a console" >&2
   exit 1
 fi
+if [ "$(dpkg --print-architecture)" != arm64 ]; then
+  echo "Expected an arm64 base image for $BOARD" >&2
+  exit 1
+fi
 export DEBIAN_FRONTEND=noninteractive
 BOOT_MNT=${BOOT_MNT:-/boot/firmware}
 # Where the card's files go: the boot partition, or on a board whose boot

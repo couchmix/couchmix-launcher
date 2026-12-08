@@ -3,7 +3,7 @@
 
   soak.py run [--hours 7] [--seed 1] [--pad uinput|none] [--scale 1] [...]
   soak.py summarize <run dir>        (re)writes <run dir>/soak.md
-  soak.py clean [--port 8710]        removes the soak's games from the library after
+  soak.py clean                      removes the soak's games from the library after
   soak.py leak --mb-per-min 1        a process that only grows, to try the sampler on
 
 It talks to the running services through the supervisor's socket, a
@@ -12,10 +12,8 @@ console.
 
 The driver plays one game after another, with a fixed seed choosing what
 happens:
-  - a cart from --carts, launched from the library: each cart is a copy
-    of a cart from --carts-dir, served by an HTTP server the soak runs on
-    127.0.0.1 from --cache, and added by that URL once (again when its
-    file is a new build);
+  - a diagnostic game from --games-dir, copied into a dedicated Local Dev
+    folder and registered with the supervisor;
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
     sticks a few times a second;
   - Home 1-5 times per game: Resume (A on the suspended game, first on
@@ -23,7 +21,7 @@ happens:
   - Close game (Options, then A: the supervisor's Quit); then the save is
     checked.
 On its own clock (--every, --scale), between games or in the middle of one:
-  - every ~20 min: add a cart by URL, remove it, add it again;
+  - every ~20 min: register a diagnostic folder, remove it, then register it again;
   - every ~10 min: unplug the pad and plug it back, mid-game and in the
     library in turn;
   - every ~30 min: SIGKILL the launcher; every ~90 min: the supervisor.
@@ -59,9 +57,7 @@ summarize). Standard library only, but the pad needs python3-evdev.
 """
 
 import argparse
-from contextlib import ExitStack
 import functools
-import hashlib
 import json
 import math
 import os
@@ -85,17 +81,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONSOLE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, CONSOLE)
-sys.path.append(os.path.join(os.path.dirname(CONSOLE), "dev"))  # repository copy of the publisher
-import lan_serve  # noqa: E402
 from couchmix_bench import Pad, Sup, claim  # noqa: E402
-from library import urls  # noqa: E402
-from runner import manifest  # noqa: E402
 from runner.saves import scan as scan_saves  # noqa: E402
 
-DEFAULT_CARTS = ["probe"]  # carts/out/probe.cmx
+SOAK_MARKER = ".couchmix-soak"
 PAD_KEY = "couchmix-soak/pad0"
 GAME_COMM = "bwrap"  # a game's jail: bwrap and its reaper, the game under them
-DEFAULT_PORT = 8710  # fixed: a game's id is its URL's hash, port included
 # The supervisor's saved event for a save written on Quit comes a poll or
 # two (0.25 s each) after the game has gone: the quit waits this long for it.
 QUIT_SAVE_WAIT_S = 2.0
@@ -498,7 +489,7 @@ def dir_bytes(path):
 RUN_FILE = re.compile(r"^(\d+)-")
 
 
-def disk_sample(results, library, downloads, saves=None):
+def disk_sample(results, dev, github, data, saves):
     """results/ split into the services' logs (its top-level files), runs/,
     and reports (soak-*); the library, downloads and saves; free space."""
     out = {"files": {}, "logs_bytes": 0, "runs_bytes": 0, "runs": 0, "reports_bytes": 0}
@@ -521,8 +512,8 @@ def disk_sample(results, library, downloads, saves=None):
         except OSError:
             pass
     out["logs_bytes"] += out["runs_bytes"]
-    out["library_bytes"] = dir_bytes(library)
-    out["downloads_bytes"] = dir_bytes(downloads)
+    out["library_bytes"] = dir_bytes(dev) + dir_bytes(github)
+    out["downloads_bytes"] = dir_bytes(data)
     if saves:
         out["saves_bytes"] = dir_bytes(saves)
     try:
@@ -626,7 +617,7 @@ class Sampler(threading.Thread):
         # couchmix-reboot@'s log: a line is the reboot fallback firing (or,
         # in dry run, saying it would have).
         self.reboots = Tail(os.path.join(a.results, "reboot.log"), parse=text_line)
-        self.frames = {}  # frames path -> [FramesTail, cart, ended]
+        self.frames = {}  # frames path -> [FramesTail, label, ended]
         self.oom_path = oom_events_path()
         self.heat = {}
         self.done = threading.Event()
@@ -695,8 +686,8 @@ class Sampler(threading.Thread):
         pids = game_pids(procs)
         rec["game"] = group_stats(pids) if pids else None
         if rec["game"]:
-            rec["game"]["cart"] = s.game and s.game.get("cart")
-        rec["disk"] = disk_sample(a.results, a.library, a.downloads, getattr(a, "saves", None))
+            rec["game"]["slug"] = s.game and s.game.get("slug")
+        rec["disk"] = disk_sample(a.results, a.dev, a.github, a.data, a.saves)
         rec["thermal"] = thermal_sample(self.heat)
         rec["oom_kill"] = read_oom(self.oom_path)
         reboots = self.reboots.read()
@@ -718,12 +709,12 @@ class Sampler(threading.Thread):
                         saves[k] += 1
                     elif k == "terminated":
                         ends[r.get("reason")] += 1
-                        f = self.frames.get(self.s.frames_of.get(r.get("cart")))
+                        f = self.frames.get(self.s.frames_of.get(r.get("game")))
                         if f:
                             f[2] = True
                     elif k == "launch" and r.get("frames"):
-                        self.frames[r["frames"]] = [FramesTail(r["frames"], from_start=True), r.get("cart"), False]
-                        self.s.frames_of[r.get("cart")] = r["frames"]
+                        self.frames[r["frames"]] = [FramesTail(r["frames"], from_start=True), r.get("game"), False]
+                        self.s.frames_of[r.get("game")] = r["frames"]
                 elif name == "launcher" and k == "frames":
                     lf["records"] += 1
                     lf["n"] += r.get("n") or 0
@@ -738,14 +729,14 @@ class Sampler(threading.Thread):
         rec["terminated"] = dict(ends)
         rec["launcher_frames"] = lf
         games = []
-        for path, (ft, cart, ended) in list(self.frames.items()):
+        for path, (ft, label, ended) in list(self.frames.items()):
             last = ft.last
             times = ft.read()
             if times:
                 ft.last = times[-1]
             st = frame_stats(times, last)
             if st:
-                st["cart"] = self.s.cart_names.get(cart, cart)
+                st["slug"] = self.s.game_names.get(label, label)
                 games.append(st)
             if ended:
                 del self.frames[path]
@@ -754,64 +745,48 @@ class Sampler(threading.Thread):
         rec["game_frames"] = games
 
 
-# ─── carts: the cache and the local server ────────────────────────────────
+def owned_project(path):
+    return not path.is_symlink() and (path / SOAK_MARKER).is_file()
 
 
-def sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def remove_project(con, directory):
+    """Only retire a copy this bench owns, even after an interrupted registration."""
+    if not owned_project(directory):
+        raise RuntimeError(f"{directory} belongs to another project")
+    gid = "dev:" + directory.name
+    library = con.call("library")
+    if not library.get("ok"):
+        raise RuntimeError(f"cannot read the library: {library}")
+    if gid in {game["id"] for game in library["games"]}:
+        reply = con.call("remove", id=gid)
+        if not reply.get("ok"):
+            raise RuntimeError(f"{gid}: {reply}")
+    elif directory.exists():
+        shutil.rmtree(directory)
 
 
-def ensure_cache(cache, names, dev_carts, log=print):
-    """Copy the selected carts from dev_carts into the cache."""
-    os.makedirs(cache, exist_ok=True)
-    for name in names:
-        if not name or os.path.basename(name) != name:
-            raise ValueError(f"invalid cart name: {name!r}")
-        for suffix in (".cmx", ".cmx.json"):
-            filename = name + suffix
-            src, dst = Path(dev_carts, filename), Path(cache, filename)
-            if not src.is_file():
-                raise RuntimeError(f"{name}: {src} isn't there")
-            if dst.is_file() and sha256(dst) == sha256(src):
-                continue
-            log(f"caching {src}")
-            tmp = dst.with_suffix(dst.suffix + ".part")
-            shutil.copyfile(src, tmp)
-            os.replace(tmp, dst)
-
-
-class LocalConsole:
-    """Run the kit's publisher helper as the current console user."""
-
-    @staticmethod
-    def python(script, *args):
-        return [sys.executable, "-c", script, *args]
-
-
-class CartServer:
-    """Publish exactly the selected archives and sidecars in a scoped session."""
-
-    def __init__(self, directory, port, names):
-        token = lan_serve.project_token(directory, directory)
-        with ExitStack() as setup:
-            root = Path(setup.enter_context(tempfile.TemporaryDirectory(dir=directory)))
-            (root / "churn").mkdir()
-            for name in dict.fromkeys(names):
-                for suffix in (".cmx", ".cmx.json"):
-                    file = name + suffix
-                    os.link(Path(directory, file), root / file)
-                    if name == names[0]:
-                        os.link(root / file, root / "churn" / file)
-            url, _ = setup.enter_context(lan_serve.local_server(LocalConsole(), root, token, port, console_dir=CONSOLE))
-            self.base = url.rsplit("/", 1)[0]
-            self.session = setup.pop_all()
-
-    def close(self):
-        self.session.close()
+def register_project(con, source, dev, slug):
+    """Copy a QA build to a dedicated dev folder and register the finished tree."""
+    if not re.fullmatch(r"soak-[a-zA-Z0-9][a-zA-Z0-9._-]{0,122}", slug):
+        raise ValueError(f"invalid soak slug {slug!r}")
+    if not (source / "couchmix.json").is_file():
+        raise ValueError(f"{source} needs a built diagnostic game with couchmix.json")
+    gid = "dev:" + slug
+    dest = dev / slug
+    dev.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(dest) and not owned_project(dest):
+        raise RuntimeError(f"{dest} belongs to another project")
+    with tempfile.TemporaryDirectory(dir=dev, prefix=".soak-") as stage:
+        tree = Path(stage) / "game"
+        shutil.copytree(source, tree, symlinks=True)
+        (tree / SOAK_MARKER).touch(exist_ok=False)
+        if dest.exists():
+            remove_project(con, dest)
+        tree.rename(dest)
+    reply = con.call("dev_register", slug=slug)
+    if not reply.get("ok") or reply.get("id") != gid:
+        raise RuntimeError(f"{slug}: registration failed: {reply}")
+    return gid
 
 
 # ─── the console, from outside ────────────────────────────────────────────
@@ -988,17 +963,17 @@ def intervals(scale, overrides=()):
 
 def plan_session(rng, names, play_range):
     """What one game will be, drawn all at once so that a session cut
-    short doesn't change the ones after it: the cart, the play time split
+    short doesn't change the ones after it: the game, the play time split
     between Home presses (1-5 of them, each followed by Resume, or Browse
     library and the tile)."""
-    cart = rng.choice(names)
+    label = rng.choice(names)
     total = rng.uniform(*play_range)
     homes = rng.randint(1, 5)
     browse_at = rng.randrange(homes) if rng.random() < 0.3 else None
     cuts = sorted(rng.uniform(0, total) for _ in range(homes))
     segs = [max(3.0, b - a) for a, b in zip([0.0] + cuts, cuts + [total])]
     after = ["browse" if i == browse_at else "resume" for i in range(homes)]
-    return {"cart": cart, "segments": segs, "after_home": after}
+    return {"slug": label, "segments": segs, "after_home": after}
 
 
 class Watchdog(threading.Thread):
@@ -1061,13 +1036,12 @@ class Soak:
         self.stop = threading.Event()
         self.beat_t = now()
         self.state = "starting"
-        self.game = None  # {"cart", "gid", "t", "launch"} while one runs
-        self.frames_of, self.cart_names = {}, {}
+        self.game = None  # {"slug", "gid", "t", "launch"} while one runs
+        self.frames_of, self.game_names = {}, {}
         self.kills = Counter()
         self.counts = Counter()
         self.snapshots = 0
         self.sampler = None
-        self.server = None
         self.leak = None
         self.logs = {name: Recent(os.path.join(a.results, f)) for name, f in LOGS.items()}
         self.con = Console(a.socket)
@@ -1210,7 +1184,7 @@ class Soak:
                "deadline_s": dl, **kw, **res}
         self.write("actions", rec)
         brief = f"{rec.get('latency_ms')} ms" if rec.get("latency_ms") is not None else f"{took:.1f} s"
-        label = kw.get("cart") or kw.get("where")
+        label = kw.get("slug") or kw.get("where")
         self.log(f"{kind}{' ' + str(label) if label else ''}: "
                  f"{'ok' if res['ok'] else 'FAILED: ' + str(res.get('reason'))} ({brief})")
         if not res["ok"]:
@@ -1317,49 +1291,8 @@ class Soak:
         self.sleep(2)
 
     # ── setup ──
-    def install(self, name, url):
-        """The cart in the library from url, installed: its id. The library's
-        list has no URLs, so a game it has from url already is found by
-        adding it again (add says it's a duplicate). It's kept if it's the
-        cache's build, installed; otherwise it's removed (its saves stay)
-        and added again, or a new build would never be played."""
-        have = sha256(os.path.join(self.a.cache, name + ".cmx"))
-        r = self.con.call("add", url=url, timeout=10)
-        if r.get("ok") and r.get("duplicate"):
-            rec = self.con.call("game", id=r["id"]).get("game") or {}
-            sidecar = manifest.read_file(os.path.join(self.a.cache, name + ".cmx.json"))
-            same_build = (rec.get("sha256") == have
-                          and rec.get("manifest_sha256") == manifest.manifest_sha256(sidecar))
-            if rec.get("state") != "installed" or not same_build:
-                other = "" if same_build else ", another build"
-                self.log(f"{name}: the library has it {rec.get('state')}{other}: added again")
-                self.con.call("remove", id=r["id"])
-                r = self.con.call("add", url=url, timeout=10)
-        if not r.get("ok"):
-            raise RuntimeError(f"{name}: add refused: {r}")
-        gid = r["id"]
-        rec = self.con.call("game", id=gid)["game"]
-        if rec["state"] in ("not_installed", "failed"):
-            self.con.call("download", id=gid)
-        rec = self.wait_game(gid, ("installed", "unplayable", "failed"), now() + 300 * self.a.deadline_scale)
-        if not rec or rec["state"] != "installed":
-            raise RuntimeError(f"{name}: not installed: {rec and (rec['state'], rec.get('error'))}")
-        return gid
-
-    def wait_game(self, gid, states, until):
-        """The game's record once its state is one of states and no
-        download is under way, or None at until."""
-        while True:
-            rec = self.con.call("game", id=gid).get("game")
-            if rec and rec["state"] in states and not rec.get("download"):
-                return rec
-            if now() >= until:
-                return None
-            self.sleep(0.25)
-
     def setup(self):
         a = self.a
-        self.server = CartServer(a.cache, a.port, self.names)
         self.con.connect(30)
         self.ensure_idle()
         self.reboot_dry_run = os.path.exists(os.path.expanduser("~/.config/couchmix/reboot-dry-run"))
@@ -1370,17 +1303,15 @@ class Soak:
             self.hands.plug()
         self.games = {}
         for name in self.names:
-            self.games[name] = self.install(name, f"{self.server.base}/{name}.cmx.json")
-            self.cart_names[self.games[name]] = name
+            self.games[name] = register_project(self.con, Path(a.games_dir, name), Path(a.dev), "soak-run-" + name)
+            self.game_names[self.games[name]] = name
             self.beat()
-        self.churn_url = f"{self.server.base}/churn/{self.names[0]}.cmx.json"
-        self.churn_gid = urls.game_id(urls.normalize(self.churn_url))
-        self.cart_names[self.churn_gid] = self.names[0] + " (churn)"
-        self.churn_sha = sha256(os.path.join(a.cache, self.names[0] + ".cmx"))
+        self.churn_slug = "soak-churn-" + self.names[0]
+        self.churn_gid = "dev:" + self.churn_slug
         if a.plant_leak:
             self.plant_leak()
         self.write_run()
-        self.log(f"ready: {len(self.games)} carts, systemd {self.systemd}, "
+        self.log(f"ready: {len(self.games)} diagnostic games, systemd {self.systemd}, "
                  f"pad {a.pad}, reboot dry run {self.reboot_dry_run}, "
                  f"every {json.dumps({k: round(v) for k, v in self.every.items()})}")
 
@@ -1416,14 +1347,14 @@ class Soak:
     # ── the run ──
     def run(self):
         a = self.a
-        self.names = [n for n in a.carts_list.split(",") if n]
+        self.names = [n for n in a.games.split(",") if n]
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self.stop.set())
         self.log(f"soak {self.dir}: {a.hours} h, seed {a.seed}")
         status = 0
         try:
-            # Before the watchdog: hashing and copying a big cart takes a while.
-            ensure_cache(a.cache, self.names, a.carts, self.log)
+            if not self.names or any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,116}", n) for n in self.names):
+                raise ValueError("--games needs comma-separated diagnostic folder names")
             self.beat()
             Watchdog(self, a.stall).start()
             self.setup()
@@ -1470,10 +1401,9 @@ class Soak:
                 self.ensure_idle()
         steps = [("idle", idle), ("pad", self.hands.unplug if self.hands else None),
                  ("sampler", self.sampler.finish if self.sampler else None), ("leak", self.stop_leak),
-                 ("server", self.server.close if self.server else None),
                  ("run.json", lambda: self.write_run(t_end=now(), wall_end=time.time()))]
         # Each on its own: the console left idle, the pad unplugged, the
-        # leak stopped and the port freed even when one of them fails.
+        # leak stopped even when one of them fails.
         for name, step in steps:
             if step is None:
                 continue
@@ -1555,16 +1485,16 @@ class Soak:
     def session(self):
         """One game: launch, play with Home between, quit."""
         p = plan_session(self.plan_rng, self.names, self.a.play_range)
-        cart, segs, after = p["cart"], p["segments"], p["after_home"]
+        slug, segs, after = p["slug"], p["segments"], p["after_home"]
         if not self.ensure_idle():
             raise RuntimeError("the console isn't idle")
         self.state = "idle"
-        if not self.act("launch", self.do_launch, cart=cart)["ok"]:
+        if not self.act("launch", self.do_launch, slug=slug)["ok"]:
             return
         for i, seg in enumerate(segs):
             seg = max(3.0, min(seg, self.end - now()))
             if not self.act("play", self.do_play, seconds=round(seg, 1), deadline=seg + 15,
-                            cart=cart)["ok"]:
+                            slug=slug)["ok"]:
                 return
             if self.stop.is_set():
                 break
@@ -1575,18 +1505,18 @@ class Soak:
                 raise RuntimeError(f"the game is {self.state} after the periodic actions")
             if i == len(after) or now() >= self.end:
                 break
-            if not self.act("home", self.do_home, cart=cart)["ok"]:
+            if not self.act("home", self.do_home, slug=slug)["ok"]:
                 return
             step = after[i]
             if step == "browse" and not self.hands:
                 step = "resume"  # browsing home takes a pad
-            if not self.act(step, getattr(self, "do_" + step), cart=cart)["ok"]:
+            if not self.act(step, getattr(self, "do_" + step), slug=slug)["ok"]:
                 return
-        if self.act("home", self.do_home, cart=cart)["ok"]:
-            self.act("quit", self.do_quit, cart=cart)
+        if self.act("home", self.do_home, slug=slug)["ok"]:
+            self.act("quit", self.do_quit, slug=slug)
 
-    def do_launch(self, until, cart):
-        gid = self.games[cart]
+    def do_launch(self, until, slug):
+        gid = self.games[slug]
         self.con.call("reset_failures", game=gid)
         m = self.con.mark()
         t = now()
@@ -1602,11 +1532,11 @@ class Soak:
             self.state = "idle"
             return {"ok": False, "reason": f"ended before its first frame: {e.get('event')} {e.get('reason')}"}
         launch = self.wait_rec("events", "launch", t, until, game=gid)
-        self.game = {"cart": cart, "gid": gid, "t": t, "launch": launch or {}}
+        self.game = {"slug": slug, "gid": gid, "t": t, "launch": launch or {}}
         self.state = "running"
         return {"latency_ms": ms(e["t_recv"] - t), "pid": r.get("pid")}
 
-    def do_play(self, until, seconds, cart):
+    def do_play(self, until, seconds, slug):
         g = self.game
         ft = FramesTail(g["launch"].get("frames"))
         m = self.con.mark()
@@ -1651,7 +1581,7 @@ class Soak:
         self.con.call("home", t=t)
         return t
 
-    def do_home(self, until, cart):
+    def do_home(self, until, slug):
         m = self.con.mark()
         t = self.press_home()
         e = self.wait_state("paused", m, until)
@@ -1674,7 +1604,7 @@ class Soak:
         return {"latency_ms": ms(e["t_recv"] - t), "frame_ms": ms(f - t if f else None),
                 **({} if f else {"ok": False, "reason": "no frame after Resume"})}
 
-    def do_resume(self, until, cart):
+    def do_resume(self, until, slug):
         self.human(0.3, 1.5)
         ft = FramesTail(self.game["launch"].get("frames"))
         m = self.con.mark()
@@ -1685,7 +1615,7 @@ class Soak:
             self.con.call("resume", t=t)
         return self.resumed(until, m, t, ft)
 
-    def do_browse(self, until, cart):
+    def do_browse(self, until, slug):
         """Along home's row and back (Home shows home, the suspended game
         first and focused), then A on the game's tile, which resumes it."""
         self.human(0.4, 1.0)
@@ -1708,7 +1638,7 @@ class Soak:
             out.update(ok=False, reason=f"resumed from {out['source']!r}, not the game's tile")
         return out
 
-    def do_quit(self, until, cart):
+    def do_quit(self, until, slug):
         """Close game: Options (Start) on the suspended game, then A on
         Close game, first on its menu (the supervisor's Quit)."""
         self.human(0.4, 1.0)
@@ -1890,41 +1820,26 @@ class Soak:
             out["reaped"] = bool(reaped)
             if not reaped or left:
                 return {**out, "ok": False, "reason": f"the old game wasn't reaped ({left or 'no reap_stale'})"}
-        # The launcher reconnects by itself, and its first command to the
-        # new supervisor is "list" (the soak never sends one). A launch from
-        # here before that covered a launcher still showing the library,
-        # which couldn't clear or freeze (freezes after a supervisor
-        # kill). A player can't launch while it's disconnected,
-        # so the soak doesn't either.
-        back = self.wait_rec("events", "cmd", t, until, cmd="list")
+        # The launcher requests profiles on reconnect. This driver never
+        # requests profiles, so its own status probes cannot satisfy the wait.
+        back = self.wait_rec("events", "cmd", t, until, cmd="profiles")
         if not back:
             return {**out, "ok": False, "reason": "the launcher didn't reconnect"}
         out["launcher_back_ms"] = ms(back["t"] - t)
         return out
 
     def churn(self):
-        """Add the churn cart by URL, remove it, add it again (as a new
-        game each time: it's removed first if a run before left it)."""
-        lib = {g["id"] for g in self.con.call("library").get("games", [])}
-        if self.churn_gid in lib:
-            self.con.call("remove", id=self.churn_gid)
+        """Register and remove a separate copy while the selected game stays installed."""
         if self.act("add", self.do_add)["ok"] and self.act("remove", self.do_remove)["ok"]:
             self.act("readd", self.do_add)
 
     def do_add(self, until):
         t = now()
-        r = self.con.call("add", url=self.churn_url, timeout=10)
-        if not r.get("ok"):
-            return {"ok": False, "reason": f"add refused: {r}"}
-        if r.get("duplicate"):
-            return {"ok": False, "reason": "already in the library"}
-        rec = self.wait_game(r["id"], ("installed", "unplayable", "failed"), until)
-        if not rec or rec["state"] != "installed":
-            return {"ok": False, "reason": f"not installed: {rec and (rec['state'], rec.get('error'))}"}
-        out = {"latency_ms": ms(now() - t), "size": rec.get("size")}
-        if rec.get("sha256") != self.churn_sha:
-            return {**out, "ok": False, "reason": "installed a different file from the one served"}
-        return out
+        gid = register_project(self.con, Path(self.a.games_dir, self.names[0]), Path(self.a.dev), self.churn_slug)
+        rec = self.con.call("game", id=gid).get("game") or {}
+        if rec.get("state") != "installed":
+            return {"ok": False, "reason": f"registration did not install {gid}"}
+        return {"latency_ms": ms(now() - t), "size": rec.get("size")}
 
     def do_remove(self, until):
         t = now()
@@ -1933,8 +1848,8 @@ class Soak:
             return {"ok": False, "reason": f"remove refused: {r}"}
         if self.con.call("game", id=self.churn_gid).get("game"):
             return {"ok": False, "reason": "still in the library"}
-        if os.path.exists(os.path.join(self.a.library, self.churn_gid)):
-            return {"ok": False, "reason": "its cart is still on disk"}
+        if os.path.exists(os.path.join(self.a.dev, self.churn_slug)):
+            return {"ok": False, "reason": "its dev folder is still on disk"}
         return {"latency_ms": ms(now() - t)}
 
 
@@ -2402,25 +2317,27 @@ def summarize(d):
         flags.append(f"the launcher drops more frames: {lf_first[2]} per 1000 in the first {wname}, "
                      f"{lf_last[2]} in the last")
     game_rows = []
-    by_cart = {}
+    by_game = {}
     for s in samples:
         for g in s.get("game_frames") or []:
-            by_cart.setdefault(g.get("cart"), []).append((s["t"], g))
-    for cart, gs in sorted(by_cart.items(), key=lambda kv: str(kv[0])):
+            by_game.setdefault(g.get("slug") or g.get("cart"), []).append((s["t"], g))
+    for label, gs in sorted(by_game.items(), key=lambda kv: str(kv[0])):
         n = sum(g["n"] for _, g in gs)
         drops = sum(g["drops"] for _, g in gs)
         p99s = [g["p99_ms"] for _, g in gs if g.get("p99_ms") is not None]
         fp = [g["p99_ms"] for t, g in gs if f0 <= t < f1 and g.get("p99_ms") is not None]
         lp = [g["p99_ms"] for t, g in gs if l0 <= t <= l1 and g.get("p99_ms") is not None]
-        game_rows.append(f"| {cart} | {len(gs)} | {n} | {fmt(statistics.median(p99s) if p99s else None)} | "
+        game_rows.append(f"| {label} | {len(gs)} | {n} | {fmt(statistics.median(p99s) if p99s else None)} | "
                          f"{fmt(max(p99s) if p99s else None)} | {fmt(statistics.median(fp) if fp else None)} | "
                          f"{fmt(statistics.median(lp) if lp else None)} | "
                          f"{round(1000 * drops / n, 1) if n else ''} |")
     game_mem = {}
     for s in samples:
         g = s.get("game")
-        if g and g.get("cart"):
-            game_mem.setdefault(g["cart"], []).append(g["pss_kb"] / 1024)
+        if g:
+            slug = g.get("slug") or g.get("cart")  # older saved soak reports
+            if slug:
+                game_mem.setdefault(slug, []).append(g["pss_kb"] / 1024)
 
     # ── write ──
     summary["flags"] = flags
@@ -2507,8 +2424,8 @@ def summarize(d):
           "|---|---|---|---|---|---|---|---|"] + game_rows
     if game_mem:
         L += ["", "Games' PSS (MB, median and max over samples): " +
-              ", ".join(f"{cart} {statistics.median(v):.0f}/{max(v):.0f}"
-                        for cart, v in sorted(game_mem.items(), key=lambda kv: str(kv[0]))) + "."]
+              ", ".join(f"{label} {statistics.median(v):.0f}/{max(v):.0f}"
+                        for label, v in sorted(game_mem.items(), key=lambda kv: str(kv[0]))) + "."]
     if anomalies:
         L += ["", "## Log records worth a look", "", "| Log | Kind | Count |", "|---|---|---|"]
         L += [f"| {log} | {k} | {v} |" for log, k, v in anomalies]
@@ -2546,35 +2463,16 @@ def leak_main(a):
         time.sleep(a.every)
 
 
-def soak_games(con, port, cache):
-    """The library's games the soak added: their URL is its server's."""
-    if not Path(cache).is_dir():
-        return []
-    try:
-        token = lan_serve.project_token(cache, cache, create=False)
-    except FileNotFoundError:
-        return []
-    base = f"http://127.0.0.1:{port}/cmx/{token}/"
-    out = []
-    for g in con.call("library", timeout=10).get("games", []):
-        rec = con.call("game", id=g["id"]).get("game") or {}
-        if str(rec.get("normalized_url") or rec.get("url") or "").startswith(base):
-            out.append((g["id"], rec.get("name")))
-    return out
-
-
 def clean_main(a):
     """Remove the soak's games from the library (their saves stay), so the
     launcher shows only the player's own. A later run adds them again."""
     con = Console(a.socket)
     con.connect(10)
     try:
-        games = soak_games(con, a.port, a.cache)
-        for gid, name in games:
-            r = con.call("remove", id=gid)
-            print(f"{gid} {name}: {'removed' if r.get('ok') else r}")
-        if not games:
-            print(f"no games from http://127.0.0.1:{a.port}/ in the library")
+        for directory in sorted(Path(a.dev).glob("soak-*")):
+            if owned_project(directory):
+                remove_project(con, directory)
+                print(f"dev:{directory.name} removed")
     finally:
         con.close()
     return 0
@@ -2601,15 +2499,14 @@ def main(argv=None):
                    help="no kills after this fraction of the run (0.5, say), so the launcher and the "
                         "supervisor each have one long life to judge their trends on")
     r.add_argument("--play", default="20,120", help="seconds of play per game, MIN,MAX")
-    r.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
-    r.add_argument("--cache", default=os.path.join(home, "soak-cache"), help="the carts the soak serves")
-    r.add_argument("--port", type=int, default=DEFAULT_PORT)
+    r.add_argument("--games", default="probe", help="comma-separated diagnostic folder names")
+    r.add_argument("--games-dir", default=os.path.join(CONSOLE, "carts", "out"),
+                   help="built QA projects produced by console/carts/Makefile")
+    r.add_argument("--dev", default=os.path.join(home, "dev"))
     r.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     r.add_argument("--results", default=os.path.join(home, "results"))
-    r.add_argument("--carts-dir", dest="carts", default=os.path.join(home, "carts"),
-                   help="dev carts, where the soak's carts come from")
-    r.add_argument("--library", default=os.path.join(home, "library"))
-    r.add_argument("--downloads", default=os.path.join(home, "downloads"))
+    r.add_argument("--github", default=os.path.join(home, "github"))
+    r.add_argument("--data", default=os.path.join(home, "data"))
     r.add_argument("--saves", default=os.path.join(home, "saves"))
     r.add_argument("--sample-every", type=float, default=60.0)
     r.add_argument("--stall", type=float, default=300.0, help="the watchdog's limit, s")
@@ -2624,8 +2521,7 @@ def main(argv=None):
     s = sub.add_parser("summarize", help="write <dir>/soak.md")
     s.add_argument("dir")
     c = sub.add_parser("clean", help="remove the soak's games from the library (saves stay)")
-    c.add_argument("--cache", default=os.path.join(home, "soak-cache"), help="the cache used for the run")
-    c.add_argument("--port", type=int, default=DEFAULT_PORT)
+    c.add_argument("--dev", default=os.path.join(home, "dev"))
     c.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     claim.add_args(c)
     k = sub.add_parser("leak", help="a process that only grows")

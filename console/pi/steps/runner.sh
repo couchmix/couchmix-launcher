@@ -4,7 +4,7 @@
 
 step_runner() {
   say "runner: the shim"
-  mkdir -p "$CM/lib" "$CM/carts" "$CM/results"
+  mkdir -p "$CM/lib" "$CM/dev" "$CM/github" "$CM/results" "$CM/saves" "$CM/data"
   # Built again only when its source changed: the stamp is the source's
   # sha256 (couchmix-system's About shows it as the runner's revision).
   local stamp build

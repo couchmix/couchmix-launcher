@@ -77,6 +77,15 @@ board_family() {
     *) echo "Unsupported Couchmix board: $target" >&2; return 1 ;;
   esac
 }
+require_arm_console() {
+  board_family > /dev/null || return 1
+  local arch
+  arch=$(dpkg --print-architecture) || return 1
+  if [ "$arch" != arm64 ]; then
+    echo "Couchmix needs a 64-bit ARM operating system (found $arch)." >&2
+    return 1
+  fi
+}
 # True on a running console; false while building the image.
 live() { [ "$CM_MODE" = device ]; }
 # True on a running console made from the image (image/customize.sh writes

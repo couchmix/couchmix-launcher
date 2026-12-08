@@ -24,6 +24,11 @@ python3 -m unittest discover -s image/tests                     # the scripts, n
 
 `--base-url URL` and `--base-sha256 HEX` override the board profile's pinned base image (`image/boards/<board>.conf`).
 
+The build host needs Bash, Git, curl, a SHA-256 utility and a Docker-compatible
+engine capable of running privileged Linux ARM64 containers with loop devices.
+The builder image supplies the filesystem tools. Keep room for the compressed
+base and output, plus a scratch volume holding the expanded root filesystem.
+
 To build and verify `pi5` and `rock5c` images on native arm64 runners (`ubuntu-24.04-arm`) without a local Linux/Mac arm64 host, run the `.github/workflows/images.yml` workflow via `workflow_dispatch`:
 
 - `board`: `all` (default), `pi5`, or `rock5c`
@@ -69,7 +74,7 @@ console's (`steps/dev.sh`: service restarts). Around them, only what's the image
 - the console's user, `couchmix` (UID 1000 — Raspberry Pi OS's placeholder `pi`
   renamed by `userconf` on `rpi`, or created directly on `armbian-rk3588` with Armbian's
   first-login prompt disabled), with no password and not in `sudo` or `adm`;
-- Couchmix's runtime code. Tests, benches, sample carts and the container
+- Couchmix's runtime code. Tests, benches, diagnostic games and the container
   test harnesses (`sim/`) stay in the checkout. The deploy scripts apply the same exclusions;
 - `couchmix-boot.txt` on the card's FAT partition (`CARD_MNT`), whose first
   line is exactly `couchmix-boot 1`: neither base OS says Couchmix anywhere
@@ -149,7 +154,7 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 |---|---|
 | `~/couchmix-console`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
 | `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | the runner's shim, preloaded into every game |
-| `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
+| `~/couchmix/` (dev, github, data, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 
 The user can replace any of it without root, so an update can write a

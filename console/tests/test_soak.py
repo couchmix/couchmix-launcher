@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The soak's own logic (bench/soak.py): the trend math and its flags, the
-log tails, the plan, the cart cache and server, installing a cart, the
+log tails, the plan, local developer registrations, the
 save check, and the summary. On Linux also the real sampler against a
 process that leaks and one that doesn't.
 
@@ -9,10 +9,11 @@ The sampler tests need /proc: in the sim (from the repo root),
   docker run --rm -v "$PWD":/repo:ro couchmix-sim python3 /repo/console/tests/test_soak.py
 """
 
-import hashlib
 import json
 import math
 import os
+from pathlib import Path
+import shutil
 import random
 import socket
 import subprocess
@@ -22,8 +23,6 @@ import threading
 import time
 import types
 import unittest
-import urllib.error
-import urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
@@ -37,11 +36,6 @@ HOUR = 3600.0
 def read(path):
     with open(path, "rb") as f:
         return f.read()
-
-
-def fetch(url):
-    with urllib.request.urlopen(url) as r:
-        return r.read()
 
 
 def series(fn, minutes, every=1.0, seed=0, noise=0.0, strata=None):
@@ -296,9 +290,10 @@ class Disk(unittest.TestCase):
         put("results/runs/000001-abc.frames", 500)
         put("results/runs/000002-abc.log", 7)
         put("results/soak-1/samples.jsonl", 3000)
-        put("library/abc/root/bin/game", 4000)
+        put("github/abc/xyz/bin/game", 3000)
+        put("dev/probe/bin/game", 1000)
         put("saves/default/abc/game.sav", 64)
-        d = soak.disk_sample(*(os.path.join(tmp.name, x) for x in ("results", "library", "downloads", "saves")))
+        d = soak.disk_sample(*(os.path.join(tmp.name, x) for x in ("results", "dev", "github", "data", "saves")))
         self.assertEqual(d["files"], {"events.jsonl": 100, "reboot.log": 10})
         self.assertEqual((d["runs"], d["runs_bytes"]), (2, 1507))
         self.assertEqual(d["logs_bytes"], 110 + 1507)
@@ -331,7 +326,7 @@ class Plan(unittest.TestCase):
             self.assertEqual(set(p["after_home"]) - {"browse", "resume"}, set())
         share = lambda pred: sum(1 for p in plans if pred(p)) / len(plans)  # noqa: E731
         self.assertAlmostEqual(share(lambda p: "browse" in p["after_home"]), 0.3, delta=0.04)
-        self.assertEqual({p["cart"] for p in plans}, set(self.NAMES))
+        self.assertEqual({p["slug"] for p in plans}, set(self.NAMES))
 
     def test_intervals(self):
         e = soak.intervals(10, ["churn=90"])
@@ -355,122 +350,49 @@ class Plan(unittest.TestCase):
         self.assertLessEqual(int(60 // every) + 1, 3)
 
 
-class Carts(unittest.TestCase):
+class Projects(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.src = os.path.join(self.tmp.name, "fake.cmx")
-        with open(self.src, "wb") as f:
-            f.write(b"PK fake cart " * 100)
-        with open(self.src + ".json", "w") as f:
-            f.write('{"name": "fake"}')
-        self.cache = os.path.join(self.tmp.name, "cache")
-        self.logged = []
-
-    def cache_it(self):
-        soak.ensure_cache(self.cache, ["fake"], self.tmp.name, log=self.logged.append)
-
-    def test_a_cart_comes_from_the_dev_carts(self):
-        self.cache_it()
-        self.assertEqual(read(os.path.join(self.cache, "fake.cmx")), read(self.src))
-
-    def test_the_same_build_isnt_copied_again_and_a_new_one_is(self):
-        self.cache_it()
-        self.cache_it()
-        self.assertEqual(len(self.logged), 2)
-        with open(self.src, "wb") as f:
-            f.write(b"a new build")
-        self.cache_it()
-        self.assertEqual(len(self.logged), 3)
-        self.assertEqual(read(os.path.join(self.cache, "fake.cmx")), b"a new build")
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "publisher session uses Linux peer credentials")
-    def test_the_server_serves_the_cart_and_manifest_under_both_urls(self):
-        carts = os.path.join(soak.CONSOLE, "carts", "out")
-        soak.ensure_cache(self.cache, ["probe"], carts, log=self.logged.append)
-        os.mkdir(os.path.join(self.tmp.name, "couchmix"))
-        with mock.patch.dict(os.environ, HOME=self.tmp.name):
-            srv = soak.CartServer(self.cache, 0, ["probe"])
-        self.addCleanup(srv.close)
-        for prefix in ("", "churn/"):
-            url = f"{srv.base}/{prefix}probe.cmx.json"
-            gid = soak.urls.game_id(soak.urls.normalize(url))
-            library = os.path.join(self.tmp.name, "library")
-            os.makedirs(os.path.join(library, gid))
-            result = subprocess.run(
-                [sys.executable, os.path.join(soak.CONSOLE, "library", "fetch.py"),
-                 "--url", url, "--id", gid, "--library", library,
-                 "--downloads", os.path.join(self.tmp.name, "downloads"), "--reserve", "0"],
-                timeout=15, capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertTrue(os.path.isfile(os.path.join(library, gid, "root", "bin", "probe")))
-        with self.assertRaises(urllib.error.HTTPError):
-            fetch(srv.base + "/nope.cmx")
-
-
-class FakeLibrary:
-    """The supervisor's add, game and remove as install uses them. Like the
-    real one, the library's list has no URLs: add says a URL is known."""
-
-    def __init__(self, rec, sha):
-        self.games = {"g1": rec} if rec else {}
-        self.sha, self.calls = sha, []
-
-    def call(self, cmd, timeout=5, **kw):
-        self.calls.append(cmd)
-        if cmd == "add":
-            if "g1" in self.games:
-                return {"ok": True, "id": "g1", "duplicate": True}
-            self.games["g1"] = {"id": "g1", "state": "installed", "sha256": self.sha}
-            return {"ok": True, "id": "g1", "duplicate": False}
-        if cmd == "game":
-            return {"ok": True, "game": self.games[kw["id"]]}
-        if cmd == "remove":
-            del self.games[kw["id"]]
-        return {"ok": True}
-
-
-class Install(unittest.TestCase):
-    """A game the library has from the soak's URL already is played only
-    if it's the cache's build: otherwise a new build would never come in."""
-
-    SHA = hashlib.sha256(b"the cart").hexdigest()
-
-    def install(self, rec):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        with open(os.path.join(tmp.name, "x.cmx"), "wb") as f:
-            f.write(b"the cart")
-        with open(os.path.join(tmp.name, "x.cmx.json"), "w") as f:
-            json.dump({}, f)
-        lib = FakeLibrary(rec, self.SHA)
-        fake = types.SimpleNamespace(a=types.SimpleNamespace(cache=tmp.name, deadline_scale=1.0), con=lib,
-                                     log=lambda m: None)
-        fake.wait_game = lambda gid, states, until: lib.games[gid]
-        return lib, soak.Soak.install(fake, "x", "http://127.0.0.1:8710/x.cmx")
+        self.dev = Path(tmp.name, "dev")
+        self.src = Path(tmp.name, "build", "probe")
+        self.src.mkdir(parents=True)
+        (self.src / "couchmix.json").write_text('{"exec":["game"]}')
+        (self.src / "game").write_bytes(b"version one")
+        self.games = {}
+        self.con = mock.Mock()
+        self.con.call.side_effect = self.command
 
-    def test_another_build_comes_in_again(self):
-        lib, gid = self.install({"id": "g1", "state": "installed", "sha256": "old"})
-        self.assertIn("remove", lib.calls)
-        self.assertEqual((gid, lib.games["g1"]["sha256"]), ("g1", self.SHA))
+    def command(self, cmd, **args):
+        if cmd == "dev_register":
+            name = args["slug"]
+            gid = "dev:" + name
+            self.games[gid] = self.dev / name
+            return {"ok": True, "id": gid}
+        if cmd == "remove":
+            shutil.rmtree(self.games.pop(args["id"]))
+            return {"ok": True}
+        if cmd == "library":
+            return {"ok": True, "games": [{"id": gid} for gid in self.games]}
+        self.fail(f"unexpected command {cmd}")
 
-    def test_the_same_build_stays(self):
-        lib, gid = self.install({"id": "g1", "state": "installed", "sha256": self.SHA,
-                                 "manifest_sha256": soak.manifest.manifest_sha256({})})
-        self.assertNotIn("remove", lib.calls)
-        self.assertEqual(gid, "g1")
+    def test_register_and_replace_the_built_folder(self):
+        gid = soak.register_project(self.con, self.src, self.dev, "soak-probe")
+        self.assertEqual(gid, "dev:soak-probe")
+        self.assertEqual((self.games[gid] / "game").read_bytes(), b"version one")
+        (self.src / "game").write_bytes(b"version two")
+        soak.register_project(self.con, self.src, self.dev, "soak-probe")
+        self.assertEqual((self.games[gid] / "game").read_bytes(), b"version two")
+        self.assertFalse((self.src / soak.SOAK_MARKER).exists())
 
-    def test_one_that_didnt_install_comes_in_again(self):
-        """Even this build: a refusal may have been the console's, since
-        fixed (a library the runtime lacked)."""
-        lib, _ = self.install({"id": "g1", "state": "unplayable", "sha256": self.SHA})
-        self.assertIn("remove", lib.calls)
-        self.assertEqual(lib.games["g1"]["state"], "installed")
-
-    def test_a_new_game(self):
-        lib, gid = self.install(None)
-        self.assertEqual((gid, lib.calls.count("add")), ("g1", 1))
+    def test_another_project_with_the_same_name_is_untouched(self):
+        project = self.dev / "soak-probe"
+        project.mkdir(parents=True)
+        (project / "game").write_bytes(b"mine")
+        with self.assertRaises(RuntimeError):
+            soak.register_project(self.con, self.src, self.dev, "soak-probe")
+        self.assertEqual((project / "game").read_bytes(), b"mine")
+        self.con.call.assert_not_called()
 
 
 class CheckSave(unittest.TestCase):
@@ -563,7 +485,7 @@ def sample(t, services, game=False, **extra):
     s = {"t": t, "wall": 1e9 + t, "elapsed": t, "state": "running" if game else "idle",
          "services": {n: {"pss_kb": v * 1024, "rss_kb": v * 1024, "anon_kb": v * 512, "uss_kb": v * 800,
                           "fds": 12, "threads": 4, "procs": 1} for n, v in services.items()},
-         "game": {"pss_kb": 200 * 1024, "cart": "probe"} if game else None,
+         "game": {"pss_kb": 200 * 1024, "slug": "probe"} if game else None,
          "units": {"couchmix-supervisor.service": {"active": "active", "nrestarts": 0},
                    "couchmix-launcher.service": {"active": "active", "nrestarts": 0}},
          "disk": {"logs_bytes": 10 << 20, "runs_bytes": 5 << 20, "runs": 3, "files": {"events.jsonl": 1 << 20},
@@ -902,7 +824,7 @@ class FakeSupervisor:
 
     def __init__(self, path, state="running", games=None):
         self.state, self.got = state, []
-        self.games = dict(games or {})  # id -> normalized url
+        self.games = dict(games or {})  # id -> title
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.srv.bind(path)
         self.srv.listen(4)
@@ -927,7 +849,7 @@ class FakeSupervisor:
                 elif msg["cmd"] == "library":
                     reply["games"] = [{"id": gid} for gid in self.games]
                 elif msg["cmd"] == "game":
-                    reply["game"] = {"id": msg["id"], "name": msg["id"], "normalized_url": self.games[msg["id"]]}
+                    reply["game"] = {"id": msg["id"], "name": msg["id"], "title": self.games[msg["id"]]}
                 elif msg["cmd"] == "remove":
                     del self.games[msg["id"]]
                 c.sendall((json.dumps(reply) + "\n").encode())
@@ -957,10 +879,10 @@ class EndingWell(unittest.TestCase):
             stop=None, end=0, dir=self.tmp.name, log=self.logged.append, con=types.SimpleNamespace(sup=object()),
             ensure_idle=lambda: calls.append("idle"), hands=types.SimpleNamespace(unplug=raises(OSError("gone"))),
             sampler=types.SimpleNamespace(finish=lambda: calls.append("sampler")),
-            stop_leak=lambda: calls.append("leak"), server=types.SimpleNamespace(close=lambda: calls.append("server")),
+            stop_leak=lambda: calls.append("leak"),
             write_run=lambda **kw: calls.append("run.json"))
         soak.Soak.teardown(fake)
-        self.assertEqual(calls, ["idle", "sampler", "leak", "server", "run.json"])
+        self.assertEqual(calls, ["idle", "sampler", "leak", "run.json"])
         self.assertTrue(any("pad: OSError: gone" in m for m in self.logged), self.logged)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "soak.md")))
 
@@ -1004,27 +926,22 @@ time.sleep(30)
 
     def test_clean_removes_the_soaks_games_only(self):
         path = os.path.join(self.tmp.name, "s.sock")
-        token = soak.lan_serve.project_token(self.tmp.name, self.tmp.name)
-        base = f"http://127.0.0.1:8710/cmx/{token}"
-        sup = FakeSupervisor(path, state="idle", games={
-            "a": base + "/probe.cmx.json", "b": base + "/churn/probe.cmx.json",
-            "other-project": "http://127.0.0.1:8710/cmx/" + "a" * 32 + "/other.cmx.json",
-            "c": "https://github.com/x/y/releases/download/v1/probe.cmx", "d": "http://127.0.0.1:9000/z.cmx"})
+        dev = Path(self.tmp.name, "dev")
+        mine, other = dev / "soak-probe", dev / "soak-player-project"
+        mine.mkdir(parents=True)
+        other.mkdir()
+        (mine / soak.SOAK_MARKER).touch()
+        sup = FakeSupervisor(path, state="idle", games={"dev:soak-probe": "Probe",
+                            "dev:soak-player-project": "Test", "github:x/y": "Y"})
         self.addCleanup(sup.close)
         with mock.patch("builtins.print"):
-            soak.main(["clean", "--socket", path, "--cache", self.tmp.name])
-        self.assertEqual(sorted(sup.games), ["c", "d", "other-project"])
-
-    def test_clean_leaves_an_unused_cache_empty(self):
-        con = mock.Mock()
-        self.assertEqual(soak.soak_games(con, 8710, self.tmp.name), [])
-        self.assertEqual(os.listdir(self.tmp.name), [])
-        con.call.assert_not_called()
+            soak.main(["clean", "--socket", path, "--dev", str(dev)])
+        self.assertEqual(set(sup.games), {"dev:soak-player-project", "github:x/y"})
 
     def test_recovery_without_a_pad_doesnt_end_the_run(self):
         hands = soak.Hands(random.Random(1))
         hands.plug = raises(OSError("no /dev/uinput"))
-        fake = types.SimpleNamespace(game={"cart": "probe"}, state="running", systemd=False, units=[],
+        fake = types.SimpleNamespace(game={"slug": "probe"}, state="running", systemd=False, units=[],
                                      counts=soak.Counter(), log=self.logged.append, hands=hands,
                                      con=types.SimpleNamespace(alive=lambda: True, call=lambda *a, **k: {"state": "idle"}),
                                      ensure_idle=lambda: True, sleep=lambda s: None)
@@ -1100,7 +1017,7 @@ time.sleep(30)
         # couldn't clear or freeze: a freeze_without_clear_frame after every
         # supervisor kill in the library.
         out, waited = self.kill_supervisor(launcher_back=True)
-        self.assertEqual(waited, [("events", "cmd", {"cmd": "list"})])
+        self.assertEqual(waited, [("events", "cmd", {"cmd": "profiles"})])
         self.assertTrue(out.get("ok", True), out)
         self.assertGreater(out["launcher_back_ms"], 0)
         out, _ = self.kill_supervisor(launcher_back=False)
@@ -1143,9 +1060,9 @@ class RealSampler(unittest.TestCase):
         time.sleep(1.0)  # past the interpreter's start
         t0 = time.monotonic()
         fake = types.SimpleNamespace(
-            a=types.SimpleNamespace(sample_every=0.25, results=res, library=os.path.join(tmp.name, "lib"),
-                                    downloads=os.path.join(tmp.name, "dl")),
-            dir=out, t0=t0, state="idle", systemd=False, units=[], game=None, frames_of={}, cart_names={},
+            a=types.SimpleNamespace(sample_every=0.25, results=res, dev=os.path.join(tmp.name, "dev"), github=os.path.join(tmp.name, "github"),
+                                    data=os.path.join(tmp.name, "data"), saves=os.path.join(tmp.name, "saves")),
+            dir=out, t0=t0, state="idle", systemd=False, units=[], game=None, frames_of={}, game_names={},
             watch=[("planted-leak", None, f"pid:{procs[0].pid}"), ("flat", None, f"pid:{procs[1].pid}")])
         sampler = soak.Sampler(fake)
         sampler.start()

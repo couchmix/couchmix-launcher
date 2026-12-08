@@ -1,8 +1,8 @@
 # Packages (see lib.sh). The launcher's own (PySide6, Qt Quick) are in
 # launcher/packages.txt, which its install-pi.sh installs.
 
-# The couchmix-1 runtime (docs/DEVELOPING.md, "What a cart can count on"):
-# the libraries a cart's program may take for granted, at trixie's
+# The couchmix-1 runtime (docs/DEVELOPING.md, "Runtime libraries"):
+# the libraries a game's program may take for granted, at trixie's
 # versions. Anything else a game needs it ships in its lib/.
 PKGS_RUNTIME=(
   libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0
@@ -14,7 +14,7 @@ PKGS_RUNTIME=(
   # to PulseAudio.
   libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0 libxkbcommon0
   # What GLFW links on Linux (and engines built on it): X11 even on
-  # Wayland, and OpenGL ES 1 beside 2. Listed for themselves: carts
+  # Wayland, and OpenGL ES 1 beside 2. Listed for themselves: games
   # count on them, whatever else pulls them in.
   libx11-6 libxext6 libxi6 libgles1
 )
@@ -26,7 +26,7 @@ PKGS_CONSOLE=(
   pipewire pipewire-pulse wireplumber pipewire-bin
   bluez
   bubblewrap python3-seccomp passt libnftables1
-  # addr2line: the supervisor symbolizes a developer cart's crash for couchmix dev.
+  # addr2line: the supervisor symbolizes a local game's crash for couchmix dev.
   binutils
   "${PKGS_RUNTIME[@]}"
 )

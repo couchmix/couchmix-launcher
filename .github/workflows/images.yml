@@ -50,6 +50,12 @@ jobs:
             /usr/local/share/boost
           df -h
 
+      - name: Prepare loop devices and check board setup
+        run: |
+          if [[ ! -c /dev/loop-control ]]; then sudo modprobe loop; fi
+          sudo losetup --find
+          python3 -m unittest discover -s image/tests
+
       - uses: actions/cache@v4
         with:
           path: image/cache

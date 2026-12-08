@@ -16,6 +16,7 @@ image/check-rootfs.sh and image/test-firstboot.sh.
 """
 
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -122,6 +123,22 @@ class Steps(unittest.TestCase):
         body = text[text.index("step_packages() {"):]
         self.assertEqual(len(re.findall(r'apt-get "\$\{APT_LOCK\[@\]\}"', body)), 2)
 
+    def test_deploy_checks_the_board_and_userspace_before_copying(self):
+        deploy = read("console", "pi", "deploy.sh")
+        self.assertLess(deploy.index("require_arm_console"), deploy.index("rsync -az"))
+        with tempfile.TemporaryDirectory() as tmp:
+            dpkg = Path(tmp, "dpkg")
+            dpkg.write_text('#!/bin/sh\ntest "$1" = --print-architecture && echo "$TEST_ARCH"\n')
+            dpkg.chmod(0o755)
+            for arch, board, ok in (("arm64", "pi5", True), ("arm64", "rock5c", True),
+                                    ("arm64", "unknown", False), ("armhf", "pi5", False)):
+                with self.subTest(arch=arch, board=board):
+                    env = {**os.environ, "CM_BOARD": board, "TEST_ARCH": arch,
+                           "PATH": tmp + os.pathsep + os.environ["PATH"]}
+                    rc = subprocess.run(["bash", "-ec", f'. "{STEPS}/lib.sh"; require_arm_console'],
+                                        env=env, capture_output=True).returncode
+                    self.assertEqual(rc == 0, ok)
+
     def test_the_calls_written_down(self):
         """image/check/setup-calls.sh's (Docker) record: devpi and rock5c
         marked, a console from the image not."""
@@ -219,7 +236,7 @@ class Layout(unittest.TestCase):
         import check_rootfs
 
         cases = ("runtime.py", "bt/test_bt.py", "bt/Dockerfile.test", "bt/run-tests.sh",
-                 "input/test_input.py", "bench/soak.py", "carts/game.cmx", "runner/tests/test.py",
+                 "input/test_input.py", "bench/soak.py", "carts/probe/couchmix.json", "runner/tests/test.py",
                  "runner/couchmix-shim.so", "nested/__pycache__/compiled.pyc",
                  "tests/test_ui.py", "sim/Dockerfile", "pi/check_display.py", "results/log")
         script = read("image", "customize.sh")
@@ -913,7 +930,6 @@ class RootfsChecksTest(unittest.TestCase):
     def test_game_network_checks_builtins_and_shipped_modules_per_kernel(self):
         from contextlib import redirect_stdout
         from io import StringIO
-        from pathlib import Path
         root = Path(self.tmp)
         conf = root / "etc/modules-load.d/couchmix-network.conf"
         conf.parent.mkdir(parents=True)

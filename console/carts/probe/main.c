@@ -1,4 +1,4 @@
-/* probe: a cart for measuring what the player sees, hears and presses.
+/* probe: a diagnostic game for measuring what the player sees, hears and presses.
  *
  * - Plays a steady 440 Hz tone (an SDL audio callback, 48 kHz), so any gap
  *   or pop on pause and resume is audible and shows up in a recording.
@@ -113,7 +113,7 @@ static double now_ms(void)
     return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
 }
 
-static double cart_ms(void)
+static double elapsed_ms(void)
 {
     return now_ms() - start_ms;
 }
@@ -193,7 +193,7 @@ static void update(int slot)
     uint32_t now = p->pad_buttons | (slot == 0 ? keyboard() : 0);
     if (now == p->buttons)
         return;
-    printf("probe: edge pad=%d frame=%ld t=%.1f buttons=0x%04x was=0x%04x\n", slot, frame, cart_ms(), now,
+    printf("probe: edge pad=%d frame=%ld t=%.1f buttons=0x%04x was=0x%04x\n", slot, frame, elapsed_ms(), now,
            p->buttons);
     p->buttons = now;
 }
@@ -356,7 +356,7 @@ int main(void)
             printf("probe: no audio: %s\n", SDL_GetError());
     }
 
-    double last = cart_ms();
+    double last = elapsed_ms();
     for (;; frame++) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -387,7 +387,7 @@ int main(void)
             }
         }
         rumble();
-        double t = cart_ms();
+        double t = elapsed_ms();
         if (frame % 60 == 0)
             printf("probe: alive frame=%ld t=%.1f delta=%.2f\n", frame, t, t - last);
         last = t;

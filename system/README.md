@@ -408,11 +408,11 @@ python3 -m couchmix_system --send '{"cmd": "time_zone"}'          # the zone, an
 ```
 
 For hardware diagnostics, hold the Pi's claim and copy the checks from the
-repository root. The sound check's default source also uses the probe cart.
+repository root. Build the native probe using the [console diagnostics guide](../console/README.md#native-diagnostics).
 
 ```sh
 rsync -a --exclude '__pycache__/' system/pi couchmix@couchmix.local:couchmix-system/
-rsync -a console/carts/out/probe.cmx* couchmix@couchmix.local:couchmix/carts/
+couchmix push ~/couchmix-diagnostics/probe
 ```
 
 Then, on the Pi:
@@ -421,7 +421,7 @@ Then, on the Pi:
 python3 ~/couchmix-system/pi/check_sound.py           # the probe's tone at 80, 40 and muted
 python3 ~/couchmix-system/pi/check_sound.py --source tone   # the same sine from pw-play
 python3 ~/couchmix-system/pi/check_tick.py            # one tick per volume step, none stacked when held
-python3 ~/couchmix-system/pi/check_restart.py press   # with countcart running; it restarts
+python3 ~/couchmix-system/pi/check_restart.py press   # with the Local Dev probe running, restarts the console
 python3 ~/couchmix-system/pi/check_restart.py after   # once it's back
 ```
 

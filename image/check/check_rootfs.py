@@ -404,6 +404,19 @@ def check_code(img):
                     caches.append(os.path.relpath(full, img.root))
     check("everything in the home is the user's", not not_users, ", ".join(not_users[:10]))
     check("no caches in the home", not caches, ", ".join(caches[:10]))
+    for source in ("dev", "github"):
+        directory = img.p(f"{HOME}/couchmix/{source}")
+        check(f"empty {source} game directory", os.path.isdir(directory) and not os.listdir(directory))
+    check("development diagnostics excluded", not img.exists(f"{HOME}/couchmix-console/carts"))
+    r = img.run("python3", "-B", "-c",
+                "import sqlite3, ssl, tarfile, zipfile, zlib; "
+                "assert ssl.create_default_context().get_ca_certs(); "
+                "sqlite3.connect(':memory:').execute('SELECT 1')")
+    check("GitHub release HTTPS, SQLite cache and unpacking libraries", r.returncode == 0, r.stderr.strip())
+    check("Git absent from the console image", not img.exists("/usr/bin/git"))
+    r = img.run("python3", "-B", f"{HOME}/couchmix-console/supervisor/couchmix_supervisor.py", "--help")
+    check("the installed supervisor imports and accepts --home",
+          r.returncode == 0 and "--home" in r.stdout, r.stderr.strip())
     shim = img.p(f"{HOME}/couchmix/lib/couchmix-shim.so")
     check("the runner's shim built", os.path.isfile(shim) and os.stat(shim).st_uid == UID)
     r = img.run("ldd", f"{HOME}/couchmix/lib/couchmix-shim.so")
@@ -414,7 +427,7 @@ def check_code(img):
         check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))
     r = img.run("sh", "-c", "command -v bwrap && python3 -c 'import seccomp'")
     check("the jail's bwrap and python3-seccomp", r.returncode == 0, r.stderr.strip()[-200:])
-    check("addr2line, for developer carts' crash backtraces", os.path.exists(img.p("/usr/bin/addr2line")))
+    check("addr2line, for local games' crash backtraces", os.path.exists(img.p("/usr/bin/addr2line")))
     lsto = img.p("/usr/local/libexec/couchmix-lsto")
     try:
         st = os.stat(lsto)

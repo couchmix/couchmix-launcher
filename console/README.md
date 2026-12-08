@@ -1,14 +1,17 @@
-# Couchmix Launcher console services and console tooling
+# Couchmix console services
 
-This directory holds Couchmix Launcher's supervisor, sandboxed runner, library, input and
-Bluetooth services, device setup (`pi/`, for Raspberry Pi 5 and Radxa ROCK 5C), and test infrastructure. The cart format is in [Making games for Couchmix](../docs/DEVELOPING.md).
+The supervisor launches a native aarch64 game from its installed folder in
+a systemd scope using bubblewrap, seccomp, and the Couchmix shim. The
+library manages public GitHub releases and developer builds. Input and
+Bluetooth services route controllers and handle the Home button.
+[Making games for Couchmix](../docs/DEVELOPING.md)
 
-The library validates, installs and tracks carts: each a game's own
-aarch64 program, from any engine (`couchmix-1`). The supervisor runs them
-in systemd scopes using the runner's bubblewrap jail. `carts/` has the
-test carts (C, built in the sim image by its `Makefile` and committed in
-`carts/out/`). The input and Bluetooth services route controllers and
-handle the Home button.
+The supervisor's data directory defaults to `~/couchmix` and can be set
+with `--home`. A local build at `dev/<slug>` has the ID `dev:<slug>`.
+A GitHub installation lives under `github/<owner>/<repo>` and has the ID
+`github:<owner>/<repo>`. Each profile's progress lives under
+`saves/<profile>/dev/<slug>` or `saves/<profile>/github/<owner>/<repo>`.
+Shared game downloads live under `data/` with the same source and game path.
 
 ## Failure evidence
 
@@ -31,7 +34,7 @@ Deadline kills use that cached sample. They never read proc files or wait for
 sampling. A `tasks_max` kill sends SIGTERM first and has no deadline, so it
 takes one bounded sample after the trigger and before the signal. The signal precedes diagnostic serialization and log submission.
 The `kill` event includes the thread sample in `diagnostics.threads`.
-Its identity includes the launch, cart, profile, wrapper PID, game PID, and
+Its identity includes the launch, game ID, profile, wrapper PID, game PID, and
 scope. Observation, completion, and signal-request timestamps use monotonic
 nanoseconds. `signal_ns` names the signal-request boundary, not kernel delivery.
 
@@ -155,15 +158,35 @@ Pi that would take it later. `system/pi/check_restart.py` (which restarts
 the Pi) doesn't look at the claim: hold yours while you run it. `pi/claim.py` has the rest, and
 `tests/test_pi_claim.py` tries it all against a fake ssh.
 
-To run the soak, hold the Pi's claim and copy the bench and its probe to the
-development console. From the repository root:
+## Native diagnostics
+
+The test projects in `carts/` exercise SDL2 input, sound and saves
+(`probe`), GLES rendering (`hello-gl`), and SDL3 (`hello-sdl3`). Build them
+with the ARM64 simulator from the repository root. The output is three
+ordinary game folders, each containing `couchmix.json` and `bin/game`.
 
 ```sh
+docker build --platform linux/arm64 -t couchmix-sim -f console/sim/Dockerfile console
+mkdir -p "$HOME/couchmix-diagnostics"
+docker run --rm --platform linux/arm64 --user "$(id -u):$(id -g)" \
+  -v "$PWD/console/carts":/src:ro -v "$HOME/couchmix-diagnostics":/out \
+  couchmix-sim make -C /src OUT=/out
+```
+
+For an interactive check, run `couchmix push ~/couchmix-diagnostics/probe --launch`
+from a paired laptop. To run the soak, hold the console's claim and copy the
+built fixtures and bench to the development console.
+
+```sh
+ssh couchmix@couchmix.local 'mkdir -p couchmix-console/carts/out'
 rsync -a console/bench couchmix@couchmix.local:couchmix-console/
-rsync -a dev/lan_serve.py couchmix@couchmix.local:couchmix-console/bench/
-rsync -a console/carts/out/ couchmix@couchmix.local:couchmix/carts/
+rsync -a ~/couchmix-diagnostics/ couchmix@couchmix.local:couchmix-console/carts/out/
 ssh -t couchmix@couchmix.local 'python3 ~/couchmix-console/bench/soak.py run --who "<who>"'
 ```
+
+The soak copies each selected build into its own Local Dev folder and calls
+`dev_register`. Pass `--games probe,hello-gl,hello-sdl3` to exercise all
+three. Afterward, `soak.py clean --who "<who>"` removes the marked copies.
 
 ## Bluetooth manager
 

@@ -1,0 +1,7 @@
+{
+  "title": "probe",
+  "description": "Measures what the player sees, hears and presses: logs every pad edge, plays a steady tone, draws a moving bar.",
+  "exec": [
+    "bin/game"
+  ]
+}

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Restart for real, over a game with a save.
 
-On the Pi, with the console up and a game with a save running (the test
-kit's countcart, whose /save/counter is a number in text):
+On the Pi, with the diagnostic probe running:
 
   python3 check_restart.py press     notes the save's counter, the time and
                                      the launcher's place, then asks
@@ -21,6 +20,7 @@ however much NTP still has to step it.
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -47,30 +47,28 @@ def call(sock, msg, timeout=10):
 
 
 def save_path(st):
-    # The game's profile is the active one. A game's saves are a
-    # directory, its /save, which is its $HOME; countcart keeps
-    # /save/counter.
-    saves = os.path.join(HOME, "couchmix", "saves", st.get("profile") or "default")
-    if st.get("game"):
-        d = os.path.join(saves, st["game"])
-    elif st.get("cart"):
-        d = os.path.join(saves, "dev-" + st["cart"].rsplit(".", 1)[0])
-    else:
+    game = st.get("game")
+    if game not in ("dev:probe", "dev:soak-run-probe"):
         return None
-    return os.path.join(d, "counter")
+    return os.path.join(HOME, "couchmix", "saves", st.get("profile") or "default",
+                        "dev", game.removeprefix("dev:"), "probe.sav")
+
+
+def saved_count(data):
+    """The probe writes an eight-byte little-endian signature and frame count on quit."""
+    if not isinstance(data, bytes) or len(data) != 8:
+        return None
+    signature, frames = struct.unpack("<II", data)
+    return frames if signature == 0x5A5EDA7A else None
 
 
 def counter(path):
-    try:
-        with open(path, "rb") as f:
-            raw = f.read(65536)
-    except (OSError, TypeError):
-        return None
-    try:
-        n = int(raw.decode().strip())
-    except (ValueError, UnicodeDecodeError):
-        return None
-    return n if n >= 0 else None
+    if path:
+        try:
+            with open(path, "rb") as f:
+                return saved_count(f.read(9))
+        except OSError:
+            return None
 
 
 def text(cmd):
@@ -130,13 +128,13 @@ def boot_id():
 def press():
     st = call("couchmix.sock", {"cmd": "status"})
     path = save_path(st)
+    if not path or st.get("state") not in ("running", "paused"):
+        sys.exit("Start the Local Dev diagnostic probe before running this restart check.")
     rec = {"boot_id": boot_id(), "supervisor": st, "save": path, "save_counter_before": counter(path),
            "save_mtime_before": os.path.getmtime(path) if path and os.path.exists(path) else None,
            "launcher_state": read_json(os.path.join(HOME, "couchmix", "launcher-state.json")),
            "settings": read_json(os.path.join(HOME, "couchmix", "settings.json")),
            "mode": current_mode(), "volume": text(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])}
-    if st.get("state") not in ("running", "paused"):
-        print("no game is running: the restart wouldn't have a save to write", file=sys.stderr)
     rec["press_realtime"], rec["press_monotonic"] = time.time(), time.monotonic()
     os.makedirs(os.path.dirname(PRESS), exist_ok=True)
     with open(PRESS, "w") as f:
@@ -172,8 +170,7 @@ def after():
                    if r.get("kind") in ("kill", "saved", "terminated")]
     now = counter(p["save"])
     out["save"] = {"before": p["save_counter_before"], "after": now,
-                   "kept": now is not None and p["save_counter_before"] is not None
-                   and now >= p["save_counter_before"],
+                   "kept": now is not None and now > (p["save_counter_before"] or 0),
                    "written_after_press_s": round(os.path.getmtime(p["save"]) - p["press_realtime"], 3)
                    if p["save"] and os.path.exists(p["save"]) else None}
     out["services"] = {s: text(["systemctl", "--user", "is-active", s]) for s in SERVICES}
