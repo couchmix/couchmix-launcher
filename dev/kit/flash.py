@@ -5,7 +5,6 @@ import lzma
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -16,6 +15,7 @@ from cli_common import Fail, clean_text, say
 from . import card, fat, flash_host, flash_image, flash_tools
 
 CHUNK = 1024 * 1024
+PROGRESS_PREFLIGHT = 256 * CHUNK
 CONNECT = ("Pi 5: remove power, hold Power, and plug a USB-C data cable into the computer.\n"
            "ROCK 5C: install the eMMC, remove microSD, short the MaskROM pins, connect the top blue "
            "USB-A OTG port to the computer and apply USB-C power. Release the short after detection.")
@@ -282,12 +282,26 @@ def opened_image(path, raw_required, work, downloaded=False):
             # A local image may already carry credentials. Official downloads
             # are stock and the personalized slice is staged separately.
             raw = stack.enter_context(private_file(work, "board.img", scrub=not downloaded))
+            size = shown = 0
             with raw.open("wb") as dest:
-                shutil.copyfileobj(source, dest, CHUNK)
+                while chunk := source.read(CHUNK):
+                    dest.write(chunk)
+                    size += len(chunk)
+                    if size - shown >= PROGRESS_PREFLIGHT:
+                        say(f"Decompressing {size // CHUNK} MiB …", stream=sys.stderr)
+                        shown = size
             source = stack.enter_context(raw.open("rb"))
         else:
             raw = None
-        size = source.seek(0, os.SEEK_END)
+            if path.suffix == ".xz":
+                size = shown = 0
+                while chunk := source.read(CHUNK):
+                    size += len(chunk)
+                    if size - shown >= PROGRESS_PREFLIGHT:
+                        say(f"Checking {size // CHUNK} MiB …", stream=sys.stderr)
+                        shown = size
+            else:
+                size = source.seek(0, os.SEEK_END)
         if size <= 0 or size % 512:
             raise Fail("board image length must be a positive multiple of 512 bytes")
         part = fat.locate(source, size)
@@ -312,7 +326,10 @@ def run(args, command, pair_key):
     board = args.board or (recovery.board if recovery else None)
     if not args.image and board is None:
         if not args.yes and sys.stdin.isatty():
-            board = input("Board for this drive (pi5 or rock5c): ").strip()
+            try:
+                board = input("Board for this drive (pi5 or rock5c): ").strip().lower()
+            except EOFError:
+                board = None
         if board not in flash_image.BOARDS:
             raise Fail("specify --board pi5 or --board rock5c for an external drive, or supply --image PATH")
     if path is None:
@@ -344,6 +361,8 @@ def run(args, command, pair_key):
                 native(tools.executable, ["-d", tools.payload], still_connected(recovery), work, capture=False)
                 disk = flash_host.wait_pi_disk(before, location=recovery.location)
         if disk:
+            if disk.sector != 512:
+                raise Fail("Couchmix board images require a disk with 512-byte logical sectors")
             capacity = disk.size
             label = disk_label(disk)
         if total > capacity:

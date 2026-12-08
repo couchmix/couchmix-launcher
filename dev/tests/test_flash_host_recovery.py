@@ -16,14 +16,24 @@ from kit import flash_host as host, flash_host_windows as windows
 
 
 class RecoveryTests(unittest.TestCase):
-    def test_sudo_validates_once_and_subcommands_cannot_prompt(self):
-        with (mock.patch.object(host, "_sudo_validated", False),
-              mock.patch.object(host.sys.stdin, "isatty", return_value=True),
+    def test_sudo_refreshes_expired_credentials_and_skips_prompt_when_cached(self):
+        calls = [
+            subprocess.CompletedProcess([], 1),  # first call: cache expired
+            subprocess.CompletedProcess([], 0),  # sudo -v succeeds
+            subprocess.CompletedProcess([], 0),  # second call: still cached
+            subprocess.CompletedProcess([], 1),  # third call: expired after long write
+            subprocess.CompletedProcess([], 0),  # sudo -v refreshes
+        ]
+        with (mock.patch.object(host.sys.stdin, "isatty", return_value=True),
               mock.patch.object(host.shutil, "which", return_value="/bin/sudo"),
-              mock.patch.object(host.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run):
-            for argv in (["rpiboot", "-V"], ["writer"]):
+              mock.patch.object(host.subprocess, "run", side_effect=calls) as run):
+            for argv in (["rpiboot", "-V"], ["writer"], ["rkdeveloptool", "wl"]):
                 self.assertEqual(host.sudo_argv(argv), ["/bin/sudo", "-n", "--", *argv])
-            run.assert_called_once_with(["/bin/sudo", "-v"])
+            self.assertEqual([c.args[0] for c in run.call_args_list], [
+                ["/bin/sudo", "-n", "true"], ["/bin/sudo", "-v"],
+                ["/bin/sudo", "-n", "true"],
+                ["/bin/sudo", "-n", "true"], ["/bin/sudo", "-v"],
+            ])
 
     def test_sudo_in_scripts_and_missing_sudo(self):
         with (mock.patch.object(host.sys.stdin, "isatty", return_value=False),
@@ -79,9 +89,50 @@ class RecoveryTests(unittest.TestCase):
         with mock.patch.object(windows, "_powershell", return_value=[row]) as inventory:
             with self.assertRaises(host.DiscoveryPending):
                 windows.recovery()
+            inventory.return_value = [{**row, "problem": 1, "location": "USB(1)"}]
+            with self.assertRaises(host.DiscoveryPending):
+                windows.recovery()
+            inventory.return_value = [{**row, "problem": 14, "location": "USB(1)"}]
+            with self.assertRaisesRegex(Fail, "restart"):
+                windows.recovery()
             inventory.return_value = [{**row, "problem": 22, "location": "USB(1)"}]
             with self.assertRaisesRegex(Fail, "problem 22"):
                 windows.recovery()
+
+    def test_mac_empty_usb_tree_and_internal_removable_sd_readers(self):
+        with mock.patch.object(host, "command", return_value=b""):
+            self.assertEqual(host._mac_usb_tree(), ([], {}))
+        fake_stat = mock.Mock(st_ino=99, st_birthtime=1234)
+        infos = {
+            "physical": {"WholeDisks": ["disk0", "disk2", "disk3"]},
+            "disk2": {"WholeDisk": True, "Writable": True, "TotalSize": 65536, "DeviceBlockSize": 512,
+                      "Internal": True, "BusProtocol": "USB", "RemovableMedia": True, "MediaName": "SD Reader"},
+            "disk3": {"WholeDisk": True, "Writable": True, "TotalSize": 65536, "DeviceBlockSize": 512,
+                      "Internal": True, "BusProtocol": "Apple Fabric", "RemovableMedia": False, "MediaName": "SSD"},
+        }
+        with (mock.patch.object(host, "_mac_system_disks", return_value={"disk0"}),
+              mock.patch.object(host, "_mac_usb_tree", return_value=([], {})),
+              mock.patch.object(host, "_mac_plist", side_effect=lambda *args: infos[args[-1]]),
+              mock.patch.object(host.os, "stat", return_value=fake_stat)):
+            found = host._mac_disks()
+        self.assertEqual([d.path for d in found], ["/dev/disk2"])
+
+    @unittest.skipUnless(os.name == "posix", "uses POSIX disk file descriptors")
+    def test_linux_mmcblk_skips_absent_scsi_delete_without_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mmcblk0"
+            path.touch()
+            disk = host.Disk(str(path), 512, "SD", "179:0||1|")
+            warning = io.StringIO()
+            real_open = os.open
+            with (mock.patch.object(sys, "platform", "linux"),
+                  mock.patch.object(host, "_same_disk", return_value=disk),
+                  mock.patch.object(host.stat, "S_ISBLK", return_value=True),
+                  mock.patch.object(host.os, "open", side_effect=lambda p, f: real_open(p, f & ~os.O_EXCL)),
+                  contextlib.redirect_stderr(warning)):
+                with host._unix_target(disk) as output:
+                    output.write(bytes(512))
+            self.assertEqual(warning.getvalue(), "")
 
     def test_unidentified_mac_recovery_device_blocks_the_snapshot(self):
         tree = [{"idVendor": 0x2207, "idProduct": 0x350b, "locationID": 888},
