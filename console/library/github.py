@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import sqlite3
 import tempfile
 import threading
@@ -16,7 +15,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .archives import MAX_DOWNLOAD, RESERVE
+from runner.saves import available_space
+
 from .registry import repository
 
 API = "https://api.github.com"
@@ -91,7 +91,7 @@ def asset_for(release, repo):
             or parsed.netloc != "github.com"
             or not parsed.path.lower().startswith("/" + repo.lower() + "/releases/download/")
             or type(asset.get("size")) is not int
-            or not 0 < asset["size"] <= MAX_DOWNLOAD
+            or asset["size"] <= 0
         ):
             continue
         assets.append(asset)
@@ -342,9 +342,13 @@ class GitHub:
 
     def download(self, asset, path, progress=None):
         size = asset["size"]
-        if size + RESERVE > shutil.disk_usage(path.parent).free:
-            raise ReleaseError("no_space", "Insufficient space for the release download.")
         remaining = size
+
+        def check_space():
+            if remaining > available_space(path.parent):
+                raise ReleaseError("no_space", "Insufficient space for the release download.")
+
+        check_space()
         digest = hashlib.sha256()
         if progress:
             progress("downloading", 0, size)
@@ -354,6 +358,7 @@ class GitHub:
                 chunk = response.read(min(1 << 20, remaining))
                 if not chunk:
                     raise ReleaseError("offline", "Incomplete GitHub Release download.")
+                check_space()
                 out.write(chunk)
                 digest.update(chunk)
                 remaining -= len(chunk)
@@ -363,5 +368,6 @@ class GitHub:
                     last_report = now
             if response.read(1):
                 raise ReleaseError("bad_archive", "GitHub Release exceeds its published size.")
+        check_space()  # Account for the final buffered write and filesystem block rounding.
         if asset.get("digest") and asset["digest"] != "sha256:" + digest.hexdigest():
             raise ReleaseError("bad_archive", "GitHub Release digest mismatch.")

@@ -83,6 +83,11 @@ defaults to the repository or local folder name.
    game page when a newer release is available. Profile saves and shared
    data stay with the repository across releases.
 
+The console needs room for both the downloaded archive and the unpacked
+game, plus 256 MiB of free space. During an update, the installed version
+also stays on disk until the new one is ready. A release can contain up to
+32,768 entries, including directories.
+
 ## Runtime libraries
 
 Couchmix provides Debian trixie's aarch64 SDL2, SDL3, EGL, GLES, desktop GL,
@@ -107,14 +112,16 @@ can load its crash tracer into dynamically linked Local Dev games.
 | `/data` | Writable downloads for this game, shared by its profiles. Also `$COUCHMIX_DATA_DIR`. |
 | `/tmp` | Temporary storage for this launch. Mesa's persistent shader cache is managed separately. |
 
-Couchmix syncs settled saves to disk. Saves have no per-game size or file
-limit. Players can clear saves and shared downloads independently on the game
-page. The console stops a game if its saves or shader cache grow while less
-than 256 MiB is free. An oversized shader cache can be cleared after exit.
+Couchmix syncs settled saves to disk. Store progress in `/save` and downloaded
+assets in `/data`. Both can grow with available disk space. Saves have no
+file-count limit. Shared downloads can contain up to 100,000 entries per game.
+Players can clear saves and shared downloads independently on the game page.
 
-Store progress in `/save` and large downloaded assets in `/data`. The
-shared-data limit is 16 GiB or 100,000 entries. Downloads should handle interruptions,
-including the player pressing Home during a transfer.
+The console stops a game if it detects growth in saves, shared downloads, or
+shader cache while less than 256 MiB is free. To budget a download, use
+`statvfs("/data")` and subtract that reserve from `f_bavail * f_frsize`.
+Downloads should handle interruptions, including the player pressing Home
+during a transfer. An oversized shader cache can be cleared after exit.
 
 The game runs in bubblewrap with a seccomp filter. Its internet setting
 controls outbound public IPv4 TCP and UDP with isolated DNS. Set `internet`

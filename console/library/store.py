@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from runner.saves import DISK_RESERVE
+
 from . import archives
 from .game_data import GameData, remove_tree
 from .github import GitHub, ReleaseError
@@ -776,7 +778,7 @@ class Store:
         return {
             "free": fs.f_bavail * fs.f_frsize,
             "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
-            "reserve": archives.RESERVE,
+            "reserve": DISK_RESERVE,
             "games_bytes": size,
             "games": count,
             "saves_bytes": tree_size(self.saves),

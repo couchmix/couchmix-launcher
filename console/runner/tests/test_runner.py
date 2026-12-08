@@ -202,7 +202,7 @@ class Saves(unittest.TestCase):
         with mock.patch.object(saves, "below_reserve", return_value=True):
             self.assertIn("shader cache grew", saves.growth_over_reserve(self.save, usage, initial, "shader cache"))
 
-    def test_downloaded_data_quota_and_low_space_only_after_growth(self):
+    def test_downloaded_data_entry_limit_and_low_space_only_after_growth(self):
         self.write("levels", b"")
         self.write("dlc/receipt", b"paid")
         initial = saves.data_usage(self.save)
@@ -215,8 +215,9 @@ class Saves(unittest.TestCase):
         with mock.patch.object(saves, "DATA_FILES_CAP", 1):
             usage = saves.data_usage(self.save)
             self.assertIn("files and directories", saves.data_over(self.save, usage, initial))
-        with mock.patch.object(saves, "DATA_CAP", 1):
-            self.assertIn("downloaded data is over", saves.data_over(self.save, initial, initial))
+        large = saves.DataUsage(bytes=20 << 30, entries=3, allocated=20 << 30, unreadable=False)
+        with mock.patch.object(saves, "_free_bytes", return_value=saves.DISK_RESERVE):
+            self.assertIsNone(saves.data_over(self.save, large, initial))
         os.chmod(os.path.join(self.save, "dlc"), 0o300)
         self.addCleanup(os.chmod, os.path.join(self.save, "dlc"), 0o700)
         usage = saves.data_usage(self.save)
@@ -650,7 +651,7 @@ class Command(unittest.TestCase):
         offline = self.jail(network=False, data_dir="/games-data/x")
         self.assertIn("--bind /games-data/x /data", " ".join(offline.argv(10, 11, 12, 13)))
         self.assertEqual(offline.env()["COUCHMIX_DATA_DIR"], "/data")
-        self.assertEqual(offline.env()["COUCHMIX_DATA_MAX"], str(saves.DATA_CAP))
+        self.assertNotIn("COUCHMIX_DATA_MAX", offline.env())
 
     def test_private_network_namespace(self):
         args = self.jail().argv(10, 11, 12, 13)

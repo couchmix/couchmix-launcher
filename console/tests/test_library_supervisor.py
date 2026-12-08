@@ -1023,7 +1023,7 @@ class TasksCount(unittest.TestCase):
 
     def game(self, **kw):
         g = dict(pid=os.getpid(), game_pid=None, unit="couchmix-game-12-3", cgroup=self.scope, tasks_refused=0,
-                 tasks_where=None, tasks_base=0, tasks_peak=None, tasks_rebased=False)
+                 tasks_where=None, tasks_base=0, tasks_peak=None, tasks_rebased=False, tasks_limit=None)
         g.update(kw)
         return types.SimpleNamespace(**g)
 
@@ -1036,8 +1036,18 @@ class TasksCount(unittest.TestCase):
         self.assertEqual(self.sup.tasks_refused_in(self.scope), 0)
         self.assertEqual(self.sup.tasks_refused_in(None), 0)
 
+    def test_tasks_max_override_must_be_positive(self):
+        parser = self.sup.arg_parser()
+        self.assertEqual(parser.parse_args(["--tasks-max", "1"]).tasks_max, 1)
+        for value in ("0", "-1"):
+            with self.subTest(value=value), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                with self.assertRaises(SystemExit):
+                    parser.parse_args(["--tasks-max", value])
+                self.assertIn("argument --tasks-max: expected a positive integer", err.getvalue())
+
     def test_the_scopes_refusals_and_peak(self):
         g = self.game()
+        Path(self.scope, "pids.max").write_text("1024\n")
         self.put(self.scope, refused=0, peak=11)
         self.sup.Supervisor.read_tasks(None, g)
         self.assertEqual((g.tasks_refused, g.tasks_peak), (0, 11))
@@ -1048,6 +1058,7 @@ class TasksCount(unittest.TestCase):
         g.pid = None  # and so is its process: our own threads aren't its peak
         self.sup.Supervisor.read_tasks(None, g)
         self.assertEqual((g.tasks_refused, g.tasks_peak), (2, 64))
+        self.assertEqual(self.sup.Supervisor.tasks_detail(None, g), "a new thread was refused at TasksMax=1024")
 
     def test_without_a_scope_counted_from_the_launch(self):
         self.put(self.ours, refused=5)  # an earlier game's, in our cgroup
@@ -1105,9 +1116,12 @@ class TasksCount(unittest.TestCase):
         self.assertIsNone(g.tasks_where)
 
     def test_the_reason(self):
-        fake = types.SimpleNamespace(args=types.SimpleNamespace(tasks_max=64))
+        fake = types.SimpleNamespace(args=types.SimpleNamespace(tasks_max=None))
         fake.tasks_detail = lambda game: self.sup.Supervisor.tasks_detail(fake, game)
         g = self.game(tasks_refused=1)
+        self.assertEqual(fake.tasks_detail(g), "a new thread was refused by the cgroup task limit")
+        # An explicit override is known even if the scope disappeared before sampling.
+        fake.args.tasks_max = 64
         why = self.sup.Supervisor.tasks_reason
         self.assertEqual(why(fake, g, "crashed", "signal SIGABRT"),
                          ("tasks_max", "a new thread was refused at TasksMax=64; then crashed (signal SIGABRT)",
@@ -1125,7 +1139,7 @@ SCOPES = os.environ.get("COUCHMIX_TEST_SCOPE") == "1"
 
 @unittest.skipUnless(SCOPES, "needs a systemd user manager for scopes (tests/run-scope-tests.sh)")
 class MemoryMax(Base):
-    """The real CLI default and override reach the game's kernel scope.
+    """The real CLI memory settings and the 15% task limit reach the game's kernel scope.
 
     Only the installed settings are checked: the systemd sim's parent cgroup
     can have a lower limit, so these small fake games do not prove an OOM
@@ -1147,6 +1161,7 @@ class MemoryMax(Base):
                          [f"MemoryMax={expected}"])
         self.assertEqual([a for a in launch["cmd"] if a.startswith("MemorySwapMax=")],
                          ["MemorySwapMax=0"])
+        self.assertEqual([a for a in launch["cmd"] if a.startswith("TasksMax=")], ["TasksMax=15%"])
         group = subprocess.run(["systemctl", "--user", "show", unit, "--property=ControlGroup", "--value"],
                                check=True, capture_output=True, text=True, timeout=5).stdout.strip()
         self.assertTrue(group.startswith("/") and group.endswith("/" + unit), group)
@@ -1155,6 +1170,7 @@ class MemoryMax(Base):
             self.assertEqual(f.read().strip(), str(expected))
         with open(os.path.join(cgroup, "memory.swap.max")) as f:
             self.assertEqual(f.read().strip(), "0")
+        self.assertGreater(int(Path(cgroup, "pids.max").read_text()), 0)
         # Give the supervisor two watchdog ticks to sample the live scope.
         time.sleep(0.15)
         self.assertTrue(self.c.call("quit")["ok"])
@@ -1390,7 +1406,7 @@ class GameStorage(Base):
         set_fake_mode(self.root, "run")
         self.assertEqual(self.launch_and_quit(gid, run_for=0.2)["reason"], "quit")
 
-    def test_download_limit_and_player_recovery_across_relaunch(self):
+    def test_large_download_survives_relaunch_and_unreadable_data_can_be_cleared(self):
         gid = self.install(manifest={"internet": True})
         mark = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -1406,9 +1422,16 @@ class GameStorage(Base):
         self.assertEqual(self.c.call("set_internet", id=gid, enabled=False)["error"], "running")
         self.assertEqual(self.c.call("clear_data", id=gid)["error"], "running")
         self.assertTrue(self.c.call("resume")["ok"])
-        # A sparse file exercises the real watchdog without filling the test volume.
+        # Check growth and the next launch with a large pack on a small test volume.
         with open(os.path.join(data, "large.pack"), "wb") as f:
-            f.truncate(int(start["env"]["COUCHMIX_DATA_MAX"]) + 1)
+            f.truncate(20 << 30)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(mark)["reason"], "quit")
+        self.assertEqual(self.game(gid)["data_bytes"], 20 << 30)
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", mark, 10, state="running"))
+        os.mkdir(os.path.join(data, "unreadable"), 0o000)
         self.assertEqual(self.ended(mark)["reason"], "data_too_large")
         self.assertTrue(self.game(gid)["has_data"])
         self.assertEqual(self.c.call("launch", game=gid)["reason"], "data_too_large")

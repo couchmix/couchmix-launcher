@@ -1,10 +1,13 @@
 """Anonymous discovery and bounded release archives through the production interfaces."""
 
+import errno
+import gzip
 import hashlib
 import io
 import json
 import sqlite3
 import stat
+import struct
 import sys
 import tarfile
 import tempfile
@@ -18,6 +21,7 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library import archives, github
 from library.registry import tree_size
+from runner.saves import DISK_RESERVE
 
 
 class Response(io.BytesIO):
@@ -178,6 +182,30 @@ class Discovery(unittest.TestCase):
         ]
         self.assertIsNone(github.asset_for({"assets": assets}, REPO))
 
+    def test_large_release_keeps_its_published_download_size(self):
+        artifact = {**asset(b"x"), "size": (1 << 30) + 1}
+        self.network.routes[github.API + f"/repos/{REPO}/releases/latest"] = {"tag_name": "v1", "assets": [artifact]}
+        game = self.client.preview(REPO)
+        self.assertTrue(game["installable"])
+        self.assertEqual(game["download_total"], artifact["size"])
+        for invalid in (0, -1, True, "123"):
+            self.assertIsNone(github.asset_for({"assets": [{**artifact, "size": invalid}]}, REPO))
+
+    def test_download_rechecks_space_after_the_first_chunk(self):
+        chunk = 1 << 20
+        data = bytes(chunk + 1)
+        artifact = asset(data)
+        self.network.routes[artifact["browser_download_url"]] = data
+        path = Path(self.tmp.name) / "download"
+
+        def space(_):
+            return 0 if path.exists() and path.stat().st_size else len(data)
+
+        with patch.object(github, "available_space", space), self.assertRaises(github.ReleaseError) as exc:
+            self.client.download(artifact, path)
+        self.assertEqual(exc.exception.kind, "no_space")
+        self.assertEqual(path.stat().st_size, chunk)
+
 
 class Archives(unittest.TestCase):
     def setUp(self):
@@ -220,17 +248,129 @@ class Archives(unittest.TestCase):
                 reads.append(n)
             return read(source, n)
 
-        with patch.object(zipfile.ZipExtFile, "read", observe):
+        # The hard-linked alias occupies no extra payload bytes.
+        with (
+            patch.object(zipfile.ZipExtFile, "read", observe),
+            patch.object(archives, "available_space", return_value=4),
+        ):
             self.unpack(out.getvalue(), "release.zip")
         self.assertEqual(reads, [4097])
         self.assertTrue((self.root / "alias").samefile(self.root / "asset"))
         self.assertEqual(tree_size(self.root), 4)
 
-    def test_zip_permissions_and_declared_budget(self):
+    def test_zip_permissions_and_free_space_reserve(self):
         self.unpack(zip_game(), "game.zip")
         self.assertEqual(stat.S_IMODE((self.root / "bin/game").stat().st_mode), 0o755)
-        with patch.object(archives, "MAX_UNPACKED", 4), self.assertRaisesRegex(ValueError, "size limit"):
-            self.unpack(zip_game(name="other"), "game.zip")
+        with patch("runner.saves._free_bytes", return_value=DISK_RESERVE + 4):
+            with self.assertRaises(OSError) as exc:
+                self.unpack(zip_game(body=b"12345", name="other"), "game.zip")
+        self.assertEqual(exc.exception.errno, errno.ENOSPC)
+        self.assertFalse((self.root / "other").exists())
+
+    def test_zip_checks_total_space_before_extracting_the_first_file(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("levels/one", bytes(4096))
+            archive.writestr("levels/two", bytes(4096))
+        with patch.object(archives, "available_space", return_value=8191), self.assertRaises(OSError) as exc:
+            self.unpack(buf.getvalue(), "game.zip")
+        self.assertEqual(exc.exception.errno, errno.ENOSPC)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_unpack_rechecks_space_during_a_file(self):
+        chunk = 1 << 20
+        size = chunk + 1
+        path = self.root / "asset"
+
+        def space(_):
+            return 0 if path.exists() and path.stat().st_size else size
+
+        with patch.object(archives, "available_space", space), self.assertRaises(OSError) as exc:
+            self.unpack(zip_game(body=bytes(size), name="asset"), "game.zip")
+        self.assertEqual(exc.exception.errno, errno.ENOSPC)
+        self.assertEqual(path.stat().st_size, chunk)
+
+    def test_large_tar_member_is_read_when_disk_space_allows(self):
+        # Omit the body to exercise admission of a multi-GiB file without writing it.
+        member = tarfile.TarInfo("large")
+        member.size = 3 << 30
+        with patch.object(archives, "available_space", return_value=member.size):
+            with self.assertRaisesRegex(tarfile.ReadError, "unexpected end of data"):
+                self.unpack(gzip.compress(member.tobuf()), "game.tar.gz")
+
+    def test_tar_can_use_space_freed_between_members(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name, size in (("first", 8), ("second", 8192)):
+                item = tarfile.TarInfo(name)
+                item.size = size
+                tar.addfile(item, io.BytesIO(bytes(size)))
+
+        def space(_):
+            return 8192 if (self.root / "first").exists() else 8
+
+        with patch.object(archives, "MAX_FILES", 2), patch.object(archives, "available_space", space):
+            self.unpack(buf.getvalue(), "game.tar.gz")
+        self.assertEqual((self.root / "second").stat().st_size, 8192)
+
+    def test_tar_metadata_and_padding_are_bounded_separately_from_payload(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            item = tarfile.TarInfo("empty")
+            item.pax_headers = {"comment": "a" * 4096}
+            tar.addfile(item)
+        with patch.object(archives, "MAX_FILES", 1), self.assertRaisesRegex(ValueError, "headers or padding"):
+            self.unpack(buf.getvalue(), "game.tar.gz")
+        self.assertFalse((self.root / "empty").exists())
+        self.unpack(buf.getvalue(), "game.tar.gz")
+        self.assertTrue((self.root / "empty").is_file())
+
+    def test_zip64_is_subject_to_the_same_directory_bounds(self):
+        buf = io.BytesIO()
+        # Force the real ZIP64 footer on a small, otherwise ordinary archive.
+        with patch.object(zipfile, "ZIP64_LIMIT", 16), zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("a", bytes(32))
+            archive.writestr("b", bytes(32))
+            archive.comment = b"release notes"
+        # Writers may use sentinel values for the fields supplied by ZIP64.
+        data = bytearray(buf.getvalue())
+        struct.pack_into("<HHII", data, data.rindex(b"PK\x05\x06") + 8, 0xffff, 0xffff, 0xffffffff, 0xffffffff)
+        with patch.object(archives, "MAX_FILES", 1), self.assertRaisesRegex(ValueError, "ZIP directory"):
+            self.unpack(data, "game.zip")
+        self.unpack(data, "game.zip")
+        self.assertEqual((self.root / "b").read_bytes(), bytes(32))
+
+    def test_zip64_directory_with_long_comment_prefix_or_extensible_data(self):
+        buf = io.BytesIO()
+        with patch.object(zipfile, "ZIP64_LIMIT", 16), zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("level", bytes(32))
+            archive.comment = b"x" * 65535
+        original = buf.getvalue()
+        self.unpack(b"prefix" + original, "game.zip")
+        self.assertEqual((self.root / "level").stat().st_size, 32)
+        # ZIP64 permits extra fields between the fixed end record and locator.
+        extended = bytearray(original)
+        end = extended.index(b"PK\x06\x06")
+        locator = extended.index(b"PK\x06\x07")
+        extra = struct.pack("<HI", 1, 0)
+        struct.pack_into("<Q", extended, end + 4, 44 + len(extra))
+        extended[locator:locator] = extra
+        source = self.root.parent / "extended.zip"
+        source.write_bytes(extended)
+        archives.check_directory_size(source)
+
+    def test_split_zip_and_truncated_comment_are_rejected_at_preflight(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("level", b"")
+            archive.comment = b"release notes"
+        original = buf.getvalue()
+        split = bytearray(original)
+        struct.pack_into("<H", split, split.rindex(b"PK\x05\x06") + 4, 1)
+        for invalid in (split, original[:-1]):
+            with self.assertRaises(ValueError):
+                self.unpack(invalid, "game.zip")
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_windows_zip_without_unix_mode_preserves_launchability(self):
         out = io.BytesIO()

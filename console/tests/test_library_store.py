@@ -241,8 +241,7 @@ class DirectoryGames(unittest.TestCase):
             with self.assertRaises(github.ReleaseError) as failure:
                 self.store.install(GID)
         self.assertEqual(failure.exception.kind, "bad_archive")
-        with patch("library.github.shutil.disk_usage") as usage:
-            usage.return_value.free = 0
+        with patch("runner.saves._free_bytes", return_value=0):
             with self.assertRaises(github.ReleaseError) as failure:
                 self.store.install(GID)
         self.assertEqual(failure.exception.kind, "no_space")

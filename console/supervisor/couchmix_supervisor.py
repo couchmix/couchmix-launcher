@@ -186,6 +186,13 @@ def parse_bytes(s):
     return int(s)
 
 
+def positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
+
+
 def resolve_memory_max(spec, meminfo="/proc/meminfo"):
     if str(spec).strip().lower() != "auto":
         return max(0, parse_bytes(spec))
@@ -481,6 +488,7 @@ class Game:
         self.tasks_where = None
         self.tasks_base = 0
         self.tasks_rebased = False  # tasks_where moved to its scope's parent
+        self.tasks_limit = None  # retain the scope's pids.max after it disappears
         self.tasks_peak = None  # the scope's pids.peak, or the most threads seen
         # The jail: bwrap is proc; the game itself is
         # game_pid, found from bwrap's info fd, and jail_pid is the jail's
@@ -1040,12 +1048,12 @@ class Supervisor:
             cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
                    "-p", f"MemoryMax={self.mem_max}",
                    "-p", "MemorySwapMax=0",
-                   "-p", f"TasksMax={self.args.tasks_max}",
+                   "-p", f"TasksMax={self.args.tasks_max or '15%'}",
                    "-p", "CPUWeight=50",
                    # A stale scope's stop (reap_stale): SIGTERM, then
                    # SIGKILL this long after, not systemd's 90 s.
                    "-p", f"TimeoutStopSec={max(1, round(self.args.quit_grace))}s",
-                   "--"] + cmd
+                   "--", *jail_cmd]
         # Without a scope the game shares our cgroup, whose OOM count
         # has every earlier game's kills in it: count from here.
         ours = self.cgroup_of(os.getpid())
@@ -1682,6 +1690,7 @@ class Supervisor:
                 # whatever it counted before, less the scope's own so far,
                 # was someone else's.
                 game.tasks_rebased = True
+                game.tasks_limit = read_number(os.path.join(game.cgroup, "pids.max"))
                 parent = os.path.dirname(game.cgroup)
                 game.tasks_where = parent if pids_hierarchical(parent) else None
                 if game.tasks_where:
@@ -1707,8 +1716,12 @@ class Supervisor:
                 reason)
 
     def tasks_detail(self, game):
-        limit = self.args.tasks_max if game.unit else read_number(os.path.join(game.cgroup or "", "pids.max"))
-        return f"a new thread was refused at TasksMax={limit or 'max'}"
+        limit = read_number(os.path.join(game.cgroup, "pids.max")) if game.cgroup else None
+        if limit is None and game.unit:
+            limit = game.tasks_limit if game.tasks_limit is not None else self.args.tasks_max
+        if limit is None:
+            return "a new thread was refused by the cgroup task limit"
+        return f"a new thread was refused at TasksMax={limit}"
 
     def wait_game(self, game):
         def log_err(phase, exc):
@@ -2849,9 +2862,8 @@ def arg_parser():
     p.add_argument("--oom-score-adj", type=int, default=300,
                    help="oom_score_adj written to /proc/<pid>/oom_score_adj for game processes (0 leaves "
                         "unchanged)")
-    p.add_argument("--tasks-max", type=int, default=64,
-                   help="each game scope's TasksMax, bwrap and its jail included: room for several "
-                        "times what a game uses")
+    p.add_argument("--tasks-max", type=positive_int, metavar="N",
+                   help="set a positive task count for each game scope (default: 15%% of the system-wide task limit)")
     p.add_argument("--quit-grace", type=float, default=3.0)
     p.add_argument("--save-sync-wait", type=float, default=5.0,
                    help="the longest a game's end waits for its last save to be synced before terminated")

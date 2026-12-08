@@ -27,7 +27,6 @@ import threading
 import time
 
 from runner import hardware, network as game_network, wayland
-from runner.saves import DATA_CAP
 
 try:
     import seccomp
@@ -307,7 +306,6 @@ class Jail:
         })
         if self.data_dir:
             e["COUCHMIX_DATA_DIR"] = "/data"
-            e["COUCHMIX_DATA_MAX"] = str(DATA_CAP)
         if self.shim:
             e["LD_PRELOAD"] = JAIL_SHIM
         if self.cache_dir:

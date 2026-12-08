@@ -9,7 +9,6 @@ import stat
 import threading
 import time
 
-DATA_CAP = 16 << 30
 DATA_FILES_CAP = 100_000
 CACHE_FILES_CAP = 10_000
 SAVE_SCAN_GUARD = 100_000
@@ -207,13 +206,11 @@ def data_usage(path):
 
 
 def data_over(path, usage, initial_usage):
-    """A sentence if the game exceeded a cap, or grew into the disk reserve."""
+    """Explain unreadable downloads, excess entries, or growth into the reserve."""
     if usage.unreadable:
         return "its downloaded data contains an unreadable directory or file"
     if usage.entries > DATA_FILES_CAP:
         return f"its downloaded data is over {DATA_FILES_CAP} files and directories"
-    if max(usage.bytes, usage.allocated) > DATA_CAP:
-        return f"its downloaded data is over {size(DATA_CAP)}"
     try:
         return growth_over_reserve(path, usage, initial_usage, "downloaded data")
     except OSError:
@@ -225,8 +222,13 @@ def _free_bytes(path):
     return st.f_bavail * st.f_frsize
 
 
+def available_space(path):
+    """Bytes available to games, negative if the volume is below the reserve."""
+    return _free_bytes(path) - DISK_RESERVE
+
+
 def below_reserve(path):
-    return _free_bytes(path) < DISK_RESERVE
+    return available_space(path) < 0
 
 
 def growth_over_reserve(path, usage, initial, label):

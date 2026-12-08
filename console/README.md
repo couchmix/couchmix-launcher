@@ -13,6 +13,11 @@ A GitHub installation lives under `github/<owner>/<repo>` and has the ID
 `saves/<profile>/dev/<slug>` or `saves/<profile>/github/<owner>/<repo>`.
 Shared game downloads live under `data/` with the same source and game path.
 
+Each game scope requests `TasksMax=15%` of the system-wide task limit.
+Each thread in the game, bubblewrap, and their helper processes counts
+toward it. To set an absolute limit, pass a positive integer with
+`--tasks-max N`.
+
 ## Failure evidence
 
 Launch replies and events include a `launch_id` and a source fingerprint. The
