@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -22,6 +23,25 @@ from cli_common import Fail, clean_text, say
 BOOT_IDS = {("0a5c", "2712"): "pi5", ("2207", "350b"): "rock5c"}
 GADGET = ("0a5c", "0104")
 BLOCK = 1024 * 1024
+_sudo_validated = False
+
+
+def sudo_argv(argv):
+    """Obtain credentials on the terminal once. Child stdin is reserved for data."""
+    global _sudo_validated
+    sudo = shutil.which("sudo")
+    if not sudo:
+        raise Fail("Raw USB/disk access requires sudo on this host. Install sudo or grant USB access "
+                   "with a udev rule for a board in recovery mode.")
+    if sys.stdin.isatty() and not _sudo_validated:
+        if subprocess.run([sudo, "-v"]).returncode:
+            raise Fail("sudo could not authorize the flash. Check the account's sudo access and retry.")
+        _sudo_validated = True
+    return [sudo, "-n", "--", *argv]
+
+
+class DiscoveryPending(Fail):
+    """A recognized recovery device hasn't acquired its full OS identity yet."""
 
 
 @dataclass(frozen=True)
@@ -69,8 +89,8 @@ def _linux_recovery():
         if board:
             try:
                 bus, dev = (int((node / key).read_text()) for key in ("busnum", "devnum"))
-            except FileNotFoundError:  # Device renumbered during the snapshot.
-                continue
+            except (FileNotFoundError, ValueError):
+                raise DiscoveryPending(f"Waiting for Linux to enumerate the {board} USB device") from None
             path = f"/dev/bus/usb/{bus:03}/{dev:03}"
             found.append(Recovery(board, node.name, os.access(path, os.R_OK | os.W_OK)))
     return found
@@ -79,23 +99,43 @@ def _linux_recovery():
 def _linux_disks():
     rows = json.loads(command("lsblk", "--json", "--bytes", "--tree", "--output",
                               "NAME,KNAME,PATH,TYPE,RM,RO,SIZE,MODEL,TRAN,SERIAL,MOUNTPOINTS,MAJ:MIN,LOG-SEC"))["blockdevices"]
-    return list(filter(None, (_linux_disk(row) for row in rows)))
+    disks = []
+    for row in rows:
+        try:
+            disk = _linux_disk(row)
+        except FileNotFoundError:
+            continue  # Device left between lsblk and sysfs inspection.
+        if disk:
+            disks.append(disk)
+    return disks
 
 
 def _linux_disk(row):
-    if (row["type"] != "disk" or row["ro"] or not row["size"]
-            or (row["tran"] != "usb" and not (row["rm"] and row["tran"] in ("mmc", None)))):
+    if (row["type"] != "disk" or row["ro"] not in (False, "0") or not row["size"]
+            or row["tran"] not in ("usb", "mmc", None)):
         return None
     mounts = []
     parts = [row, *row.get("children", [])]
     for part in parts:
         if part is not row and (part["type"] != "part" or part.get("children")):
             return None  # Device mapper, RAID or another stacked consumer.
+        if not isinstance(part.get("mountpoints"), list):
+            return None
         for mount in filter(None, part["mountpoints"]):
             if not mount.startswith(("/media/", "/run/media/", "/mnt/")):
                 return None  # /, /boot, /home, swap, bind mounts, or other live system use.
             mounts.append(mount)
+    if not row.get("maj:min") or not row.get("log-sec") or not row.get("path"):
+        return None
     node = (Path("/sys/dev/block") / row["maj:min"]).resolve(strict=True)
+    if row["tran"] != "usb":
+        # mmcblk names are shared by soldered eMMC and removable SD, and
+        # native SD controllers can report RM=0. Use the kernel's card type.
+        try:
+            if (node / "device/type").read_text().strip() != "SD":
+                return None
+        except FileNotFoundError:
+            return None
     try:
         seq = (node / "diskseq").read_text().strip()
     except FileNotFoundError:
@@ -125,10 +165,12 @@ def _mac_usb_tree():
     recovery, media = {}, {}
 
     def visit(node, port="", vidpid=None):
-        if "idVendor" in node and "idProduct" in node and node.get("locationID") is not None:
-            port = str(node["locationID"])
+        if "idVendor" in node and "idProduct" in node:
+            port = str(node["locationID"]) if node.get("locationID") is not None else ""
             vidpid = (f"{node['idVendor']:04x}", f"{node['idProduct']:04x}")
             if vidpid in BOOT_IDS:
+                if not port:
+                    raise DiscoveryPending("Waiting for macOS to identify the recovery device's USB port")
                 recovery[port] = Recovery(BOOT_IDS[vidpid], port, True)
         if node.get("Whole") and node.get("BSD Name"):
             media[node["BSD Name"]] = (port, vidpid, node.get("IORegistryEntryID"))
@@ -167,16 +209,24 @@ def _mac_disks():
     for name in inventory["WholeDisks"]:
         if name in system or not re.fullmatch(r"disk\d+", name):
             continue
-        info = _mac_plist("diskutil", "info", "-plist", name)
+        try:
+            info = _mac_plist("diskutil", "info", "-plist", name)
+        except Fail:
+            if not os.path.exists("/dev/" + name):
+                continue  # Disk removed while diskutil was listing it.
+            raise
         if (not info.get("WholeDisk", info.get("Whole")) or info.get("Writable") is not True
-                or info.get("TotalSize", 0) <= 0):
+                or not info.get("TotalSize") or not info.get("DeviceBlockSize")):
             continue
         if info.get("Internal") is not False and not (info.get("BusProtocol") == "Secure Digital"
                                                       and info.get("RemovableMedia") is True):
             continue
         port, vidpid, entry = media.get(name, ("", None, None))
         # devfs regenerates the raw device node when media are replaced.
-        node = os.stat("/dev/r" + name)
+        try:
+            node = os.stat("/dev/r" + name)
+        except FileNotFoundError:
+            continue
         identity = f"{node.st_ino}|{getattr(node, 'st_birthtime', '')}|{entry}|{info.get('DeviceTreePath', '')}"
         disks.append(Disk("/dev/" + name, info["TotalSize"], clean_text(info.get("MediaName") or name, 100),
                           identity, port, vidpid == GADGET, sector=int(info["DeviceBlockSize"])))
@@ -184,6 +234,18 @@ def _mac_disks():
 
 
 def recovery_devices():
+    # A partly enumerated companion board makes *the entire snapshot*
+    # unusable: a native tool could otherwise select the wrong endpoint.
+    for attempt in range(4):
+        try:
+            return _recovery_snapshot()
+        except DiscoveryPending:
+            if attempt == 3:
+                raise
+            time.sleep(0.3)
+
+
+def _recovery_snapshot():
     if sys.platform.startswith("linux"):
         return _linux_recovery()
     if sys.platform == "darwin":
@@ -252,6 +314,16 @@ def _same_disk(expected):
 
 
 @contextlib.contextmanager
+def best_effort_eject():
+    """The image is durable at this point. Keep its provisioning receipt."""
+    try:
+        yield
+    except (OSError, Fail) as exc:
+        say(f"Image written and flushed. Eject the drive in your operating system before unplugging it. "
+            f"Automatic eject: {clean_text(exc, 200)}", stream=sys.stderr)
+
+
+@contextlib.contextmanager
 def _unix_target(disk):
     # Re-enumerate immediately before unmount and again after opening. On
     # Linux the exclusive block-device open also rejects mounts/holders that
@@ -284,15 +356,20 @@ def _unix_target(disk):
         _same_disk(disk)
         yield drive
         os.fsync(fd)
-    # A successful sync is sufficient on embedded SD readers without an
-    # eject mechanism. USB mass storage has a SCSI device we can detach.
-    _same_disk(disk)
+        if not mac:
+            # Retain the exclusive disk handle through detach: udev may
+            # otherwise remount the freshly written partitions first.
+            with best_effort_eject():
+                node = Path("/sys/class/block") / Path(disk.path).name / "device/delete"
+                # Revalidate *after* opening the attribute. A USB disconnect
+                # then can't redirect this write to the next drive at sdb.
+                with os.fdopen(os.open(node, os.O_WRONLY | os.O_NOFOLLOW), "w") as detach:
+                    _same_disk(disk)
+                    detach.write("1\n")
     if mac:
-        command("diskutil", "eject", disk.path)
-    else:
-        node = Path("/sys/class/block") / Path(disk.path).name / "device/delete"
-        if node.is_file():
-            node.write_text("1\n")
+        with best_effort_eject():
+            _same_disk(disk)
+            command("diskutil", "eject", disk.path)
 
 
 def _write_all(destination, data):
@@ -379,7 +456,7 @@ def write_disk(disk, chunks, total):
     if os.geteuid() != 0:
         # Elevate precisely this writer. sudo reads a password from the
         # terminal; stdin remains exclusively the binary image stream.
-        argv = ["sudo", "--", *argv]
+        argv = sudo_argv(argv)
     with subprocess.Popen(argv, stdin=subprocess.PIPE) as proc:
         try:
             with proc.stdin as sink:

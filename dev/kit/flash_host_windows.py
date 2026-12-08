@@ -6,9 +6,11 @@ import json
 import os
 import re
 import subprocess
+import sys
+import time
 
-from cli_common import Fail, clean_text
-from kit.flash_host import BLOCK, BOOT_IDS, GADGET, Disk, Recovery, command, _same_disk
+from cli_common import Fail, clean_text, say
+from kit.flash_host import BLOCK, BOOT_IDS, GADGET, Disk, DiscoveryPending, Recovery, best_effort_eject, command, _same_disk
 
 
 def _powershell(script):
@@ -17,7 +19,7 @@ def _powershell(script):
               "-ErrorAction SilentlyContinue).Data }; ")
     executable = os.path.join(os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     data = command(executable, "-NoProfile", "-NonInteractive", "-Command",
-                   prefix + "$rows=@(& { " + script + " }); ConvertTo-Json -Compress -InputObject $rows")
+                   prefix + "$rows=@(& { " + script + " }); ConvertTo-Json -Depth 5 -Compress -InputObject $rows")
     return json.loads(data.decode("utf-8-sig"))
 
 
@@ -36,12 +38,18 @@ def recovery():
         ids = re.match(r"USB\\VID_(\w{4})&PID_(\w{4})\\", row["id"], re.I)
         board = BOOT_IDS[tuple(s.lower() for s in ids.groups())]
         service = str(row["service"] or "").casefold()
-        missing = row["problem"] == 28 or not service
-        if not missing and (service not in {"winusb", "libusbk", "libusb0"} or row["problem"] not in (0, None)):
+        problem = row["problem"]
+        if problem not in (None, 0, 28):
+            raise Fail(f"The {board} recovery device reports Windows problem {problem}. "
+                       "Resolve it in Device Manager and reconnect the board.")
+        if problem is None and not service:
+            raise DiscoveryPending("Waiting for Windows to identify the recovery device's driver")
+        missing = problem == 28 or not service
+        if service and service not in {"winusb", "libusbk", "libusb0"}:
             raise Fail(f"Windows has {clean_text(service)} bound to the {board} recovery device "
                        f"(problem {row['problem']}). Select a working WinUSB driver in Device Manager.")
         if not row["location"]:
-            raise Fail("Windows couldn't identify the recovery device's USB port")
+            raise DiscoveryPending("Waiting for Windows to identify the recovery device's USB port")
         found.append(Recovery(board, row["location"], not missing, missing))
     return found
 
@@ -63,18 +71,25 @@ def disks():
         $osParts = @(Get-CimAssociatedInstance -InputObject $os -Association Win32_LogicalDiskToPartition)
         if (!$osParts.Count) { throw 'Cannot identify the Windows system drive' }
         $boot = @($osParts.DiskIndex)
-        $boot += @(Get-CimInstance Win32_DiskPartition -Filter 'BootPartition=TRUE' |
-                   ForEach-Object { $_.DiskIndex })
+        # BootPartition can mean an active MBR partition on a USB stick.
+        # The elevated writer independently checks the system/boot disk flags.
     }
     $hardware | ForEach-Object {
         $hw = $_; $number = [int]$hw.Index
-        if (!$hw.PNPDeviceID) { return }
+        if (!$hw.PNPDeviceID -or $null -eq $hw.Index) { return }
         $parts = @()
         if ($admin) {
             $d = $storage[$number]
             if (!$d -or $d.BusType -notin ('USB','SD','MMC') -or $d.IsBoot -or $d.IsSystem -or
                 $d.IsReadOnly -or $d.IsOffline -or $d.IsClustered -or !$d.Size) { return }
-            if ($d.NumberOfPartitions -gt 0) { $parts = @(Get-Partition -DiskNumber $number) }
+            if ($d.NumberOfPartitions -gt 0) {
+                try { $parts = @(Get-Partition -DiskNumber $number) }
+                catch {
+                    if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return }
+                    throw
+                }
+                if ($parts.Count -ne $d.NumberOfPartitions) { return }
+            }
             if ($parts | Where-Object { $_.IsBoot -or $_.IsSystem -or $_.DriveLetter -eq $env:SystemDrive[0] }) {
                 return
             }
@@ -105,7 +120,11 @@ def disks():
     }""")
     found = []
     for row in rows:
-        usb = re.match(r"USB\\VID_(\w{4})&PID_(\w{4})\\", row["usb"], re.I)
+        if (not row.get("size") or not row.get("sector") or row.get("number") is None
+                or not row.get("instance") or not row.get("arrival") or not isinstance(row.get("volumes"), list)
+                or (row.get("usb") and not row.get("location"))):
+            continue
+        usb = re.match(r"USB\\VID_(\w{4})&PID_(\w{4})\\", row.get("usb") or "", re.I)
         gadget = usb is not None and tuple(s.lower() for s in usb.groups()) == GADGET
         identity = json.dumps([row["instance"], row["serial"], row["arrival"]], separators=(",", ":"))
         found.append(Disk(r"\\.\PhysicalDrive" + str(int(row["number"])), int(row["size"]),
@@ -151,6 +170,28 @@ def _open_device(path):
     return handle
 
 
+def _lock_volume(path):
+    # Explorer and antivirus can briefly hold a new volume during automount.
+    # Retry only busy/access failures and keep the successfully locked handle.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            handle = _open_device(path)
+            try:
+                _control(handle, 0x00090018)  # FSCTL_LOCK_VOLUME
+            except BaseException:
+                _close(handle)
+                raise
+            return handle
+        except OSError as exc:
+            if exc.winerror not in (5, 32, 33):
+                raise
+            if time.monotonic() >= deadline:
+                raise Fail("Windows couldn't lock a volume on the target. Close File Explorer windows "
+                           "and any applications using the drive, then retry.") from exc
+            time.sleep(0.25)
+
+
 @contextlib.contextmanager
 def target(disk):
     current = _same_disk(disk)
@@ -158,9 +199,8 @@ def target(disk):
         for volume in current.mounts:
             if not re.fullmatch(r"\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}\\", volume):
                 raise Fail("Windows returned an unrecognized volume path")
-            handle = _open_device(volume.rstrip("\\"))
+            handle = _lock_volume(volume.rstrip("\\"))
             stack.callback(_close, handle)
-            _control(handle, 0x00090018)  # FSCTL_LOCK_VOLUME; hold until all disk writes finish.
             _control(handle, 0x00090020)  # FSCTL_DISMOUNT_VOLUME
         raw = _open_device(disk.path)
         stack.callback(_close, raw)
@@ -189,13 +229,8 @@ def target(disk):
 
         yield RawWriter()
         _checked(_api(_kernel(), "FlushFileBuffers", wt.BOOL, wt.HANDLE)(raw))
-        try:
+        with best_effort_eject():
             _control(raw, 0x002d4808)  # IOCTL_STORAGE_EJECT_MEDIA
-        except OSError as exc:
-            # Fixed-media USB enclosures commonly do not support tray eject.
-            # The disk is flushed and its volumes are still locked here.
-            if exc.winerror not in (1, 50):
-                raise
 
 
 class _ShellExecuteInfo(ctypes.Structure):
@@ -204,6 +239,56 @@ class _ShellExecuteInfo(ctypes.Structure):
                 ("lpDirectory", wt.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wt.HINSTANCE),
                 ("lpIDList", wt.LPVOID), ("lpClass", wt.LPCWSTR), ("hkeyClass", wt.HKEY),
                 ("dwHotKey", wt.DWORD), ("hIcon", wt.HANDLE), ("hProcess", wt.HANDLE)]
+
+
+class _Trustee(ctypes.Structure):
+    _fields_ = [("multiple", wt.LPVOID), ("operation", wt.DWORD), ("form", wt.DWORD),
+                ("kind", wt.DWORD), ("sid", wt.LPVOID)]
+
+
+class _Access(ctypes.Structure):
+    _fields_ = [("permissions", wt.DWORD), ("mode", wt.DWORD), ("inheritance", wt.DWORD),
+                ("trustee", _Trustee)]
+
+
+@contextlib.contextmanager
+def _allow_admin_pipe_handoff():
+    """Allow the UAC-approved administrator to duplicate our pipe handles,
+    including when UAC uses another account. Restore our process DACL as
+    soon as the helper acknowledges. No machine-wide privilege is needed.
+    """
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    ptr = ctypes.POINTER(wt.LPVOID)
+    get = _api(advapi, "GetSecurityInfo", wt.DWORD, wt.HANDLE, wt.DWORD, wt.DWORD,
+               ptr, ptr, ptr, ptr, ptr)
+    add = _api(advapi, "SetEntriesInAclW", wt.DWORD, wt.ULONG, ctypes.POINTER(_Access), wt.LPVOID, ptr)
+    set_acl = _api(advapi, "SetSecurityInfo", wt.DWORD, wt.HANDLE, wt.DWORD, wt.DWORD,
+                   wt.LPVOID, wt.LPVOID, wt.LPVOID, wt.LPVOID)
+    free = _api(_kernel(), "LocalFree", wt.HANDLE, wt.HANDLE)
+    proc = wt.HANDLE(-1)  # GetCurrentProcess()
+    old, descriptor, updated = wt.LPVOID(), wt.LPVOID(), wt.LPVOID()
+
+    def success(error):
+        if error:
+            raise ctypes.WinError(error)
+
+    with contextlib.ExitStack() as stack:
+        # SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION
+        success(get(proc, 6, 4, None, None, ctypes.byref(old), None, ctypes.byref(descriptor)))
+        stack.callback(free, descriptor)
+        if old:  # A NULL DACL already allows access.
+            sid = ctypes.create_string_buffer(68)  # SECURITY_MAX_SID_SIZE
+            size = wt.DWORD(ctypes.sizeof(sid))
+            create = _api(advapi, "CreateWellKnownSid", wt.BOOL, wt.DWORD, wt.LPVOID,
+                          wt.LPVOID, ctypes.POINTER(wt.DWORD))
+            _checked(create(26, None, sid, ctypes.byref(size)))  # WinBuiltinAdministratorsSid
+            trustee = _Trustee(None, 0, 0, 5, ctypes.cast(sid, wt.LPVOID))
+            grant = _Access(0x0040, 1, 0, trustee)  # GRANT_ACCESS: PROCESS_DUP_HANDLE only
+            success(add(1, ctypes.byref(grant), old, ctypes.byref(updated)))
+            stack.callback(free, updated)
+            success(set_acl(proc, 6, 4, None, None, updated, None))
+            stack.callback(lambda: success(set_acl(proc, 6, 4, None, None, old, None)))
+        yield
 
 
 @contextlib.contextmanager
@@ -232,14 +317,16 @@ def elevated_pipe(argv):
         info.nShow = 0
         execute = _api(ctypes.WinDLL("shell32", use_last_error=True), "ShellExecuteExW", wt.BOOL,
                        ctypes.POINTER(_ShellExecuteInfo))
-        _checked(execute(ctypes.byref(info)))
-        process = _checked(info.hProcess)
-        stack.callback(_close, process)
-        objects = (wt.HANDLE * 2)(process, event)
-        wait_many = _api(k, "WaitForMultipleObjects", wt.DWORD, wt.DWORD, ctypes.POINTER(wt.HANDLE),
-                         wt.BOOL, wt.DWORD)
-        if wait_many(2, objects, False, 60_000) != 1:
-            raise Fail("The elevated disk writer didn't start")
+        with _allow_admin_pipe_handoff():
+            _checked(execute(ctypes.byref(info)))
+            process = _checked(info.hProcess)
+            stack.callback(_close, process)
+            # Prefer the acknowledgement if a short-lived helper has already exited.
+            objects = (wt.HANDLE * 2)(event, process)
+            wait_many = _api(k, "WaitForMultipleObjects", wt.DWORD, wt.DWORD, ctypes.POINTER(wt.HANDLE),
+                             wt.BOOL, wt.DWORD)
+            if wait_many(2, objects, False, 60_000) != 0:
+                raise Fail("The elevated disk writer couldn't open the calling process's pipe handles")
         reader.close()
         err.close()
         try:
@@ -254,9 +341,11 @@ def elevated_pipe(argv):
         code = wt.DWORD()
         get_exit = _api(k, "GetExitCodeProcess", wt.BOOL, wt.HANDLE, ctypes.POINTER(wt.DWORD))
         _checked(get_exit(process, ctypes.byref(code)))
+        detail = clean_text(diagnostics.read(2048).decode("utf8", "replace"), 800)
         if code.value:
-            detail = clean_text(diagnostics.read(2048).decode("utf8", "replace"), 400)
             raise Fail(f"The elevated disk writer failed: {detail or code.value}")
+        if detail:  # Eject warning after a successful flush in the hidden UAC helper.
+            say(detail, stream=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -278,10 +367,12 @@ def worker_pipe(parent_pid, pipe, event, err):
         ready = duplicate(event)
         stack.callback(_close, ready)
         source = stack.enter_context(os.fdopen(msvcrt.open_osfhandle(duplicate(pipe), os.O_RDONLY | os.O_BINARY), "rb"))
-        errors = stack.enter_context(os.fdopen(msvcrt.open_osfhandle(duplicate(err), os.O_WRONLY | os.O_BINARY), "wb"))
+        errors = stack.enter_context(os.fdopen(msvcrt.open_osfhandle(duplicate(err), os.O_WRONLY | os.O_BINARY),
+                                               "w", encoding="utf-8"))
         _checked(_api(k, "SetEvent", wt.BOOL, wt.HANDLE)(ready))
         try:
-            yield source
+            with contextlib.redirect_stderr(errors):
+                yield source
         except Exception as exc:
-            errors.write(str(exc).encode("utf-8", "replace")[:2000])
+            errors.write(clean_text(exc, 400))
             raise
