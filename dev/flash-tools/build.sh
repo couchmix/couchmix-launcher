@@ -34,17 +34,24 @@ if [[ "$target" == common ]]; then
     cp pi/mass-storage-gadget64/boot.img "$out/pi5-boot.img"
     cp pi/mass-storage-gadget64/config.txt "$out/pi5-config.txt"
     cp pi/firmware/bootfiles.bin "$out/pi5-bootfiles.bin"
-    cp pi/win32/redist/wdi-simple.exe "$out/wdi-simple.exe"
+    # Extract Pi's signed driver catalog and unmodified INF from the official
+    # Imager installer. This build never executes the installer.
+    download imager.exe https://github.com/raspberrypi/rpi-imager/releases/download/v2.0.12/imager-v2.0.12.exe \
+        98bff90afe23339d0768915f6f68d35ac254740ec1eac2082ebeaa9ba41bc8e3
+    source_tree inno russellbanks/inno 28093a681b94c74d24eb3ca9ca5b420a75f2b74c
+    cargo run --quiet --locked --manifest-path inno/Cargo.toml -- imager.exe -e "$out" -f 'rpiboot-winusb\.(cat|inf)$'
+    test -s "$out/rpiboot-winusb.cat" && test -s "$out/rpiboot-winusb.inf"
     # This version is byte-identical to Radxa's ROCK 5C recommended loader.
     download "$out/rk3588_spl_loader_v1.22.114.bin" \
         "https://raw.githubusercontent.com/radxa/rkbin/$radxa_rev/bin/rk35/rk3588_spl_loader_v1.22.114.bin" \
         a18c9a2f50df132242e3fb1d770672d829872a6bfffae1997e64cb6cfeb1d932
     source_tree rkbin radxa/rkbin "$radxa_rev"
-    cat pi/LICENSE pi/LICENSE.firmware pi/win32/LICENSE.txt rk/license.txt libusb-1.0.29/COPYING rkbin/LICENSE > "$out/LICENSES.txt"
+    cat pi/LICENSE pi/LICENSE.firmware rk/license.txt libusb-1.0.29/COPYING rkbin/LICENSE > "$out/LICENSES.txt"
+    printf '\nRaspberry Pi Imager WinUSB driver files, Copyright (C) 2025 Raspberry Pi Ltd, Apache-2.0.\n' >> "$out/LICENSES.txt"
     mkdir sources
     git -C pi archive --prefix=usbboot/ HEAD -- '*.c' '*.h' LICENSE LICENSE.firmware Makefile msd/bootcode.bin msd/start.elf | tar x -C sources
     git -C rk archive --prefix=rkdeveloptool/ HEAD | tar x -C sources
-    cp libusb.tar.bz2 "$recipe"/*.patch "$recipe/build.sh" "$recipe/windows-stream.h" "$recipe/windows.manifest" sources/
+    cp libusb.tar.bz2 "$recipe"/*.patch "$recipe/build.sh" "$recipe/windows-stream.h" "$recipe/windows.manifest" "$recipe/bind-rockusb.c" sources/
     tar czf "$out/flash-tools-source.tar.gz" -C sources .
     exit
 fi
@@ -78,6 +85,8 @@ case "$target" in
         echo '1 24 "windows.manifest"' > manifest.rc
         "$host-windres" manifest.rc -o manifest.o
         resource+=("$PWD/manifest.o")
+        "$CC" -municode -O2 -Wall -Wextra -static "$recipe/bind-rockusb.c" manifest.o \
+            -lsetupapi -lcfgmgr32 -lnewdev -ladvapi32 -o "$out/bind-rockusb-$target.exe"
         ;;
     *) exit 2 ;;
 esac

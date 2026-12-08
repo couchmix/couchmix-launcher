@@ -55,6 +55,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: flash-tools-${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: flash-tools-common
+          path: common
       - name: Exercise native Windows binaries
         env:
           TARGET: ${{ matrix.target }}
@@ -65,3 +69,11 @@ jobs:
           & ".\rkdeveloptool-$env:TARGET.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (!(& ".\rkdeveloptool-$env:TARGET.exe" --help | Select-String ChangeStorage)) { exit 1 }
+          & ".\bind-rockusb-$env:TARGET.exe" --check-driver
+          if ($LASTEXITCODE -ne 0) { throw "No matching model in Microsoft's inbox winusb.inf" }
+          $cat = Get-AuthenticodeSignature common/rpiboot-winusb.cat
+          if ($cat.Status -ne 'Valid' -or $cat.SignerCertificate.Subject -notmatch 'Raspberry Pi') {
+            throw "Unexpected Raspberry Pi WinUSB catalog signature: $($cat.Status)"
+          }
+          pnputil.exe /add-driver common/rpiboot-winusb.inf
+          if ($LASTEXITCODE -ne 0) { throw "Unable to stage Raspberry Pi's signed WinUSB package" }
