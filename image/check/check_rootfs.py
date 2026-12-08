@@ -418,7 +418,7 @@ def check_code(img):
     r = img.run("python3", "-B", f"{HOME}/couchmix-console/supervisor/couchmix_supervisor.py", "--help")
     check("the installed supervisor imports and accepts --home",
           r.returncode == 0 and "--home" in r.stdout, r.stderr.strip())
-    for helper in ("couchmix-shim.so", "couchmix-wlproxy"):
+    for helper in ("couchmix-shim.so", "couchmix-wlproxy", "couchmix-audio-fader"):
         path = f"{HOME}/couchmix/lib/{helper}"
         check(f"{helper} installed", os.path.isfile(img.p(path)) and os.stat(img.p(path)).st_uid == UID)
         r = img.run("ldd", path)
@@ -459,6 +459,8 @@ def check_system(img, repo, family):
         ("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf",
          "console/pi/wireplumber/50-couchmix-no-capture.conf",
          "WirePlumber capture disabled (50-couchmix-no-capture.conf, root's 0644)"),
+        ("/etc/pipewire/pipewire.conf.d/50-couchmix-game-bus.conf",
+         "console/pi/pipewire/50-couchmix-game-bus.conf", "dedicated game playback bus"),
         ("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf",
          "console/pi/pipewire/50-couchmix-no-record.conf",
          "pipewire-pulse record streams and module loading blocked (50-couchmix-no-record.conf, root's 0644)"),
@@ -689,7 +691,7 @@ def packaged(path):
         if name.startswith("test_") and name.endswith(".py"):
             return False
         return path not in ("console/bt/Dockerfile.test", "console/bt/run-tests.sh", "console/runner/couchmix-shim.so",
-                            "console/runner/couchmix-wlproxy")
+                            "console/runner/couchmix-wlproxy", "console/runner/couchmix-audio-fader")
     return True
 
 

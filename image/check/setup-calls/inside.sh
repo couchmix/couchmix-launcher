@@ -52,7 +52,8 @@ rm -rf "$H/couchmix-console/results" "$H/couchmix-launcher/results"
 mkdir -p "$H/couchmix/lib"
 touch "$H/couchmix/lib/couchmix-shim.so"
 install -m 755 /dev/null "$H/couchmix/lib/couchmix-wlproxy"
-cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/shim_pulse.c" "$H/couchmix-console/runner/shim_pulse.h" "$H/couchmix-console/runner/wlproxy.c" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
+install -m 755 /dev/null "$H/couchmix/lib/couchmix-audio-fader"
+cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/audio_fader.c" "$H/couchmix-console/runner/wlproxy.c" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
   > "$H/couchmix/lib/couchmix-shim.stamp"
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud

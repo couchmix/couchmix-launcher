@@ -29,11 +29,11 @@ from supervisor.library_service import LibraryService, LIBRARY_COMMANDS  # noqa:
 from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import (SaveWatch, below_reserve, cache_over, cache_usage, data_over, data_usage,  # noqa: E402
                           growth_over_reserve)
+from runner.audio_fader import GameAudioFader
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 SCOPE_QUERY_SECONDS = 1.0
-AUDIO_FADE_GRACE = 0.15  # time after shim S heartbeat so audio_pause(1, 0) finishes fading before freeze
 
 
 # Client output backlogs: past LAGGING, download progress is skipped for
@@ -551,7 +551,8 @@ class Client:
 
 
 class Supervisor:
-    def __init__(self, args):
+    def __init__(self, args, audio_fader=None):
+        self.audio_fader = audio_fader if audio_fader is not None else GameAudioFader()
         self.args = args
         args.results = args.results or os.path.join(args.home, "results")
         self.events = EventLog(os.path.join(args.results, "events.jsonl"), parse_bytes(args.log_max))
@@ -1089,6 +1090,7 @@ class Supervisor:
         tasks_where = self.tasks_fallback(unit, ours)
         tasks_base = tasks_refused_in(tasks_where) if tasks_where else 0
         # Appending, so cut_run_log can truncate it under the game.
+        self.audio_fader.reset_open()
         logf = open(g.log_path, "a")
         try:
             proc = subprocess.Popen(cmd, env=env, pass_fds=fds, stdin=subprocess.DEVNULL,
@@ -2342,15 +2344,15 @@ class Supervisor:
         capture = reason in ("quit_timeout", "launch_timeout", "tasks_max") or (
             reason in ("cancelled", "quit") and sig == signal.SIGKILL
         )
-        if getattr(game, "cgroup_frozen", False):
-            self._thaw_game_cgroup(game)
-            self.continued(game)
         if sig == signal.SIGTERM and game.term_at is None:
+            if reason in ("quit", "cancelled"):
+                if game.paused:
+                    self.audio_fader.silence()
+                else:
+                    self.audio_fader.fade_out()
             game.term_at = time.monotonic()
-            if game.suspended and not game.sigstop_fallback:
-                # The shim leaves a cooperative pause for quit without sending R.
-                # Give loads during shutdown their usual time after the pause.
-                game.frame_beat = game.term_at
+        if game.cgroup_frozen or game.sigstop_fallback:
+            self._continue_game_process(game)
         # A game closed already is closing: a second quit (the power button
         # during Close game) lets it
         # finish. Its window may be down while it saves, and wlrctl, finding
@@ -2370,9 +2372,6 @@ class Supervisor:
         try:
             if not closed:
                 self.to_game(game, sig)
-            if game.paused and sig != signal.SIGKILL and game.sigstop_fallback:
-                self.to_game(game, signal.SIGCONT)
-                self.continued(game)
         except ProcessLookupError:
             pass
         finally:
@@ -2462,6 +2461,33 @@ class Supervisor:
                     pass
         return ok
 
+    def _pause_game_process(self, game):
+        if game.unit:
+            if not self._freeze_game_cgroup(game):
+                # The scope can vanish as the game exits. The Home menu stays
+                # accessible even when the kernel refuses a freeze.
+                self.events.write("pause_freeze_failed", cart=game.cart, unit=game.unit)
+                return "failed"
+            game.cgroup_frozen = True
+            mode = "cgroup_freeze"
+        else:
+            self.to_game(game, signal.SIGSTOP)
+            game.sigstop_fallback = True
+            mode = "sigstop"
+        game.stopped_at = time.monotonic()
+        return mode
+
+    def _continue_game_process(self, game):
+        if game.cgroup_frozen:
+            if not self._thaw_game_cgroup(game):
+                game.cgroup_frozen = True  # keep the menu available for retry/quit
+                return False
+        elif game.sigstop_fallback:
+            self.to_game(game, signal.SIGCONT)
+            game.sigstop_fallback = False
+        self.continued(game)
+        return True
+
     def home(self, t_press=None):
         with self.lock:
             game = self.game
@@ -2470,20 +2496,19 @@ class Supervisor:
             if game.exited.is_set():
                 return {"ok": False, "error": "the game has ended"}  # terminated is on its way
             t0 = time.monotonic()
-            game.suspended = False
-            game.suspended_at = None
-            game.sigstop_fallback = False
-            game.cgroup_frozen = False
-            game.cgroup_freeze_failed = False
-            game.rumble_muted = False
-            self.to_game(game, signal.SIGUSR1)
+            self.focus("couchmix-launcher")
             game.paused = True
+            played = self.behind(game)
+            # RoomGlass can paint while the audio fades. The lock keeps an
+            # immediate Resume or Close ordered after the process freeze.
+            self.set_state("paused")
+            pads = self.mute_rumble(True)
+            game.rumble_muted = True
+            self.audio_fader.fade_out()
+            mode = self._pause_game_process(game)
             game.paused_at = time.monotonic()
             game.save_scan.set()
-            played = self.behind(game)
-            self.events.write("pause", t_press=t_press)
-            self.set_state("paused")
-            self.focus("couchmix-launcher")
+            self.events.write("pause", t_press=t_press, mode=mode, pads=pads)
             self.events.write("home_done", t_press=t_press, took=time.monotonic() - t0)
             # The playtime after the menu is up too: it's a record to write.
             self.add_playtime(game, played)
@@ -2503,29 +2528,19 @@ class Supervisor:
                 # would be told it's running.
                 return {"ok": False, "error": f"the game is closing ({game.kill_reason})"}
             self.focus("couchmix-game")
-            was_fallback = game.sigstop_fallback
-            was_frozen = game.cgroup_frozen
-            was_muted = game.rumble_muted
-            if was_frozen:
-                self._thaw_game_cgroup(game)
-            self.to_game(game, signal.SIGUSR2)
-            if was_fallback:
-                self.to_game(game, signal.SIGCONT)
-            self.continued(game)
+            if not self._continue_game_process(game):
+                self.focus("couchmix-launcher")
+                return {"ok": False, "error": "could not thaw the game's scope"}
             game.paused = False
             game.paused_at = None
-            game.cgroup_frozen = False
-            game.cgroup_freeze_failed = False
-            game.rumble_muted = False
-            game.sigstop_fallback = False
-            game.suspended = False
-            game.suspended_at = None
+            if game.rumble_muted:
+                self.mute_rumble(False)
+                game.rumble_muted = False
+            self.audio_fader.fade_in()
             self.display_lost_since = None
             self.events.write("resume", t_press=t_press)
             self.set_state("running")
             self.front(game)
-            if was_muted or was_fallback:
-                self.mute_rumble(False)
             return {"ok": True}
 
     def quit(self):
@@ -2710,36 +2725,6 @@ class Supervisor:
                 elif not display_lost and now - effective_started > limit:
                     detail = f"no frame within {limit}s"
                     self.kill_game("launch_timeout", self.load_stopped(game, detail))
-            elif (self.state == "paused" and not game.kill_reason
-                  and game.paused_at is not None and now - game.paused_at >= a.coop_pause_fallback):
-                if not game.suspended and not game.sigstop_fallback and not game.cgroup_frozen:
-                    if self._freeze_game_cgroup(game):
-                        game.cgroup_frozen = True
-                        game.stopped_at = now
-                        pads = self.mute_rumble(True)
-                        game.rumble_muted = True
-                        self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
-                                          mode="cgroup_freeze", waited=round(now - game.paused_at, 4), pads=pads)
-                    else:
-                        self.to_game(game, signal.SIGSTOP)
-                        game.sigstop_fallback = True
-                        game.stopped_at = now
-                        pads = self.mute_rumble(True)
-                        game.rumble_muted = True
-                        self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
-                                          mode="sigstop", waited=round(now - game.paused_at, 4), pads=pads)
-                elif (game.suspended and not game.cgroup_frozen and not game.sigstop_fallback
-                      and not getattr(game, "cgroup_freeze_failed", False)):
-                    suspended_at = getattr(game, "suspended_at", None)
-                    fade_ready = (suspended_at if suspended_at is not None else game.paused_at) + AUDIO_FADE_GRACE
-                    if now >= fade_ready:
-                        if self._freeze_game_cgroup(game):
-                            game.cgroup_frozen = True
-                            game.stopped_at = game.stopped_at or now
-                            self.events.write("pause_freeze", cart=game.cart, game=game.game_id,
-                                              waited=round(now - game.paused_at, 4))
-                        elif game.cgroup is not None:
-                            game.cgroup_freeze_failed = True
 
     # ── stale games from a previous supervisor ──
     def pidfile(self):
@@ -3133,8 +3118,6 @@ def arg_parser():
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")
     p.add_argument("--video-driver", default="wayland" if os.environ.get("WAYLAND_DISPLAY") else "",
                    help="SDL video driver for games (default: wayland when WAYLAND_DISPLAY is set)")
-    p.add_argument("--coop-pause-fallback", type=float, default=0.3,
-                   help="seconds Home waits for cooperative pause before falling back to SIGSTOP")
     p.add_argument("--focus", choices=["wlrctl", "none"], default="wlrctl")
     p.add_argument("--pads-wait", type=float, default=1.0,
                    help="the longest a launch waits for couchmix-input's pads_ready before bwrap starts "
@@ -3220,6 +3203,7 @@ def main():
                         or (getattr(sup.game, "paused", False) and getattr(sup.game, "sigstop_fallback", False))):
                     sup.mute_rumble(False)
                     sup.game.rumble_muted = False
+        sup.audio_fader.close()
         sup.library.close()
         sup.events.close()  # what it had queued is in events.jsonl
 

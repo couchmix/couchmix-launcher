@@ -79,6 +79,10 @@ check_pulse_hardening() {
   fi
   echo "ok   paplay playback on pulse/native succeeded"
 
+  if [ -n "${COUCHMIX_TEST_FADER:-}" ]; then
+    python3 "$HERE/check_game_bus.py"
+  fi
+
   for mod in module-null-sink module-native-protocol-tcp; do
     set +e
     err=$(pactl load-module "$mod" 2>&1)
@@ -130,6 +134,16 @@ check_pulse_hardening() {
   trap - EXIT
 }
 
+if [ -r /repo/console/pi/pipewire/50-couchmix-game-bus.conf ]; then
+  install -D -m 644 /repo/console/pi/pipewire/50-couchmix-game-bus.conf \
+    "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/50-couchmix-game-bus.conf"
+  if [ -z "${COUCHMIX_TEST_FADER:-}" ]; then
+    COUCHMIX_TEST_FADER=/tmp/couchmix-audio-fader
+    cc -O2 -I/usr/include/pipewire-0.3 -I/usr/include/spa-0.2 /repo/console/runner/audio_fader.c \
+      -o "$COUCHMIX_TEST_FADER" -lpipewire-0.3
+  fi
+  export COUCHMIX_TEST_FADER
+fi
 start
 python3 "$HERE/check.py" first  # ends by stopping PipeWire
 sleep 1

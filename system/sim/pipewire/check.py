@@ -56,7 +56,7 @@ def drain(p, seconds):
 def first():
     w = Wpctl()
     sinks, default = w.state()
-    expect("sinks", sorted(s.card for s in sinks), ["vc4-hdmi-0", "vc4-hdmi-1"])
+    expect("sinks", sorted(s.card for s in sinks if s.hdmi), ["vc4-hdmi-0", "vc4-hdmi-1"])
     expect("default before", default != HDMI0, True)
     s = Sound(w, Settings(80), lambda *a, **k: None)
     expect("sync changed something", s.sync("HDMI-A-1"), True)

@@ -11,8 +11,6 @@ tests/shim_scale_test
 tests/local/
 tests/shim_local_test
 tests/shim_idle_test
-tests/libpulse-stub.so
-tests/shim_pulse_test
 tests/shim_vulkan_test
 tests/shim_vulkan_direct_test
 tests/vulkan/
@@ -20,3 +18,4 @@ tests/toplevel/
 tests/density/
 couchmix-wlproxy
 tests/wlproxy_test
+couchmix-audio-fader

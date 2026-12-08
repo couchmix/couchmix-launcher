@@ -6,5 +6,5 @@
 #   docker run --rm -v "$PWD/system":/system:ro -v "$PWD":/repo:ro couchmix-pipewire-test sh /system/sim/pipewire/check.sh
 FROM debian:trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils dbus python3 coreutils procps \
+      pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils dbus python3 coreutils procps gcc libc6-dev libpipewire-0.3-dev \
     && rm -rf /var/lib/apt/lists/*

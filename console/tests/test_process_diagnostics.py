@@ -67,7 +67,7 @@ class CrashTrace(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shim = root / "shim.so"
-            subprocess.run(["cc", "-shared", "-fPIC", str(runner / "shim.c"), str(runner / "shim_pulse.c"),
+            subprocess.run(["cc", "-shared", "-fPIC", str(runner / "shim.c"),
                             "-ldl", "-lpthread", "-o", shim], check=True)
             probe = root / "buffering"
             program = "#include <stdio.h>\n#include <stdio_ext.h>\nint main(void) { puts(\"ready\"); return !!__flbf(stdout); }"
@@ -97,7 +97,7 @@ class CrashTrace(unittest.TestCase):
                             str(source), "-o", str(root / "game")], check=True)
             shim = root / "shim.so"
             subprocess.run([compiler, "-O2", "-shared", "-fPIC", "-fvisibility=hidden", str(runner / "shim.c"),
-                            str(runner / "shim_pulse.c"), "-ldl", "-lpthread", "-o", str(shim)], check=True)
+                            "-ldl", "-lpthread", "-o", str(shim)], check=True)
             # The manifest can launch a wrapper that execs the game's ELF.
             wrapper = root / "launch"
             wrapper.write_text(f"#!/bin/sh\nexec {launcher} /app/game\n")

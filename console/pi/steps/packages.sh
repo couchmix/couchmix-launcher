@@ -30,7 +30,7 @@ PKGS_CONSOLE=(
   binutils
   "${PKGS_RUNTIME[@]}"
 )
-PKGS_BUILD=(make gcc libc6-dev)
+PKGS_BUILD=(make gcc libc6-dev libpipewire-0.3-dev)
 # The ROCK 5C needs GPT partitioning tools for first-boot rootfs
 # expansion, and base system services omitted from Armbian's minimal image;
 # Mali-G610 CSF firmware comes from armbian-firmware on Armbian or

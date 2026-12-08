@@ -129,7 +129,7 @@ class SupervisorTests(unittest.TestCase):
             "--memory-max", "1024M",
         ]
         args = sup_mod.arg_parser().parse_args(base + list(extra_args))
-        sup = sup_mod.Supervisor(args)
+        sup = sup_mod.Supervisor(args, audio_fader=mock.Mock())
         sup.proc_root = self.proc_root
         self.sups.append(sup)
         return sup

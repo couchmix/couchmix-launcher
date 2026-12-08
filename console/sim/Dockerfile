@@ -12,7 +12,7 @@ FROM debian:trixie
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl make gcc libc6-dev pkg-config \
-      libsdl2-dev libsdl3-dev libgles-dev libegl-dev \
+      libpipewire-0.3-dev libsdl2-dev libsdl3-dev libgles-dev libegl-dev \
       labwc wlrctl grim \
       libgl1-mesa-dri libegl-mesa0 libgles2 \
       python3 python3-dbus-fast python3-evdev python3-seccomp fonts-dejavu-core \
@@ -26,9 +26,10 @@ RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
 
 # The shim, where the runner looks for it when it isn't beside runner/ (the
 # repo is mounted read-only for some suites).
-COPY runner/shim.c runner/shim_pulse.c runner/shim_pulse.h runner/wlproxy.c runner/Makefile /build/shim/
+COPY runner/shim.c runner/audio_fader.c runner/wlproxy.c runner/Makefile /build/shim/
 RUN make -C /build/shim all \
     && install -D -m 755 /build/shim/couchmix-wlproxy /usr/local/lib/couchmix/couchmix-wlproxy \
+    && install -D -m 755 /build/shim/couchmix-audio-fader /usr/local/lib/couchmix/couchmix-audio-fader \
     && install -D -m 644 /build/shim/couchmix-shim.so /usr/local/lib/couchmix/couchmix-shim.so
 RUN useradd -m couch
 USER couch

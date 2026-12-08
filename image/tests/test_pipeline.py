@@ -237,7 +237,7 @@ class Layout(unittest.TestCase):
 
         cases = ("runtime.py", "bt/test_bt.py", "bt/Dockerfile.test", "bt/run-tests.sh",
                  "input/test_input.py", "bench/soak.py", "carts/probe/couchmix.json", "runner/tests/test.py",
-                 "runner/couchmix-shim.so", "runner/couchmix-wlproxy", "nested/__pycache__/compiled.pyc",
+                 "runner/couchmix-shim.so", "runner/couchmix-wlproxy", "runner/couchmix-audio-fader", "nested/__pycache__/compiled.pyc",
                  "tests/test_ui.py", "sim/Dockerfile", "pi/check_display.py", "results/log")
         script = read("image", "customize.sh")
         with tempfile.TemporaryDirectory() as tmp:
@@ -820,7 +820,7 @@ class HardeningAndAudioTest(unittest.TestCase):
         runtime = check_rootfs.shell_array(pkgs_text, "PKGS_RUNTIME")
         self.assertIn("libgles1", runtime)
         self.assertIn("libgles1", check_rootfs.shell_array(pkgs_text, "PKGS_CONSOLE"))
-        self.assertEqual(check_rootfs.shell_array(pkgs_text, "PKGS_BUILD"), ["make", "gcc", "libc6-dev"])
+        self.assertEqual(check_rootfs.shell_array(pkgs_text, "PKGS_BUILD"), ["make", "gcc", "libc6-dev", "libpipewire-0.3-dev"])
         self.assertEqual(check_rootfs.shell_array("A=(\n  x # (y)\n  z\n)\nB=(w)\n", "A"), ["x", "z"])
         check_src = read("image", "check", "check_rootfs.py")
         self.assertIn("50-couchmix-no-capture.conf", check_src)

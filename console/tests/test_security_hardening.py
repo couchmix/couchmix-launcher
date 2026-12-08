@@ -33,7 +33,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             "--home", self.tmp, "--no-scope", "--focus", "none", "--drm", "",
             "--runtime-dir", self.run_dir, "--socket", os.path.join(self.run_dir, "couchmix.sock"),
         ])
-        self.sup = sup_mod.Supervisor(self.args)
+        self.sup = sup_mod.Supervisor(self.args, audio_fader=mock.Mock())
         self.addCleanup(self.sup.events.close)
         self.addCleanup(self.sup.library.close)
         self.addCleanup(os.close, self.sup.wake_r)
@@ -211,6 +211,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             runner_saves.chmod_dirs_nofollow(cache_path)
 
     def test_spawn_failure_closes_the_control_and_heartbeat_descriptors(self):
+        self.sup.audio_fader = mock.Mock()
         self.sup.args.dev_backtraces = True
         tree = stage_game(Path(self.tmp, "dev"), "probe")
         gid = "dev:probe"
@@ -383,97 +384,6 @@ class SupervisorHardeningTests(unittest.TestCase):
 
         return g, cg_dir, sup_cg_dir, fake_cgroup_of
 
-    def test_cgroup_freeze_coop_lying_game_and_resume(self):
-        g, cg_dir, sup_cg_dir, fake_cgroup_of = self._setup_cgroup_game()
-        now = [100.0]
-        signals = []
-        with (mock.patch.object(sup_mod.time, "monotonic", side_effect=lambda: now[0]),
-              mock.patch.object(self.sup, "cgroup_of", side_effect=fake_cgroup_of),
-              mock.patch.object(self.sup, "to_game", side_effect=lambda _g, s: signals.append(s)),
-              mock.patch.object(self.sup, "mute_rumble", return_value=2) as mute_mock,
-              mock.patch.object(self.sup, "focus"),
-              mock.patch.object(self.sup, "front")):
-            self.assertTrue(self.sup.home()["ok"])
-            self.assertEqual(signals, [signal.SIGUSR1])
-
-            # Lying/slow-audio cooperative game emits S at 100.05s.
-            now[0] = 100.05
-            with mock.patch.object(self.sup, "heartbeat_lines", return_value=iter(["S 10 500000\n"])):
-                self.sup.read_heartbeat(g)
-            self.assertTrue(g.suspended)
-
-            # Before coop_pause_fallback (0.3s): must NOT freeze yet (allows audio fade-out).
-            now[0] = 100.20
-            self.sup.watchdog_tick(now=now[0])
-            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
-            self.assertFalse(g.cgroup_frozen)
-
-            # Past coop_pause_fallback: freezes cgroup and emits pause_freeze without pause_fallback or rumble mute.
-            now[0] = 100.35
-            self.sup.watchdog_tick(now=now[0])
-            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "1")
-            self.assertEqual(Path(sup_cg_dir, "cgroup.freeze").read_text(), "0")
-            self.assertTrue(g.cgroup_frozen)
-            self.assertFalse(g.sigstop_fallback)
-            self.assertFalse(g.rumble_muted)
-            self.assertEqual(g.stopped_at, 100.35)
-            self.assertEqual(signals, [signal.SIGUSR1])
-            mute_mock.assert_not_called()
-
-            evs = self._read_events()
-            self.assertEqual([e for e in evs if e["kind"] == "pause_fallback"], [])
-            freezes = [e for e in evs if e["kind"] == "pause_freeze"]
-            self.assertEqual(len(freezes), 1)
-            self.assertEqual(freezes[0]["waited"], 0.35)
-
-            # resume() writes "0", clears frozen state, sends SIGUSR2 (no SIGCONT), and adjusts frame_beat.
-            g.frame_beat = 99.0
-            now[0] = 105.35
-            self.assertTrue(self.sup.resume()["ok"])
-            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
-            self.assertFalse(g.cgroup_frozen)
-            self.assertFalse(g.suspended)
-            self.assertIsNone(g.stopped_at)
-            self.assertAlmostEqual(g.frame_beat, 99.0 + 5.0)
-            self.assertEqual(signals, [signal.SIGUSR1, signal.SIGUSR2])
-            mute_mock.assert_not_called()
-
-    def test_quit_after_case2_cgroup_freeze_thaws_and_preserves_shutdown_frame_beat(self):
-        g, cg_dir, _, fake_cgroup_of = self._setup_cgroup_game()
-        g.frame_beat = 95.0
-        now = [100.0]
-        with (mock.patch.object(sup_mod.time, "monotonic", side_effect=lambda: now[0]),
-              mock.patch.object(self.sup, "cgroup_of", side_effect=fake_cgroup_of),
-              mock.patch.object(self.sup, "to_game"),
-              mock.patch.object(self.sup, "close_window", return_value=False),
-              mock.patch.object(self.sup, "mute_rumble"),
-              mock.patch.object(self.sup, "focus"),
-              mock.patch.object(self.sup, "front"),
-              mock.patch.object(sup_mod, "later")):
-            self.assertTrue(self.sup.home()["ok"])
-            now[0] = 100.05
-            with mock.patch.object(self.sup, "heartbeat_lines", return_value=iter(["S 10 500000\n"])):
-                self.sup.read_heartbeat(g)
-            self.assertTrue(g.suspended)
-
-            # Case 2 freezes the lying cooperative game once coop_pause_fallback elapses.
-            now[0] = 100.35
-            self.sup.watchdog_tick(now=now[0])
-            self.assertTrue(g.cgroup_frozen)
-            self.assertFalse(g.sigstop_fallback)
-            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "1")
-
-            # Quitting 60s later thaws cgroup, clears stopped_at, and sets frame_beat == term_at
-            # (never double-adding freeze time onto term_at).
-            now[0] = 160.35
-            reply = self.sup.quit()
-            self.assertTrue(reply["ok"])
-            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
-            self.assertFalse(g.cgroup_frozen)
-            self.assertIsNone(g.stopped_at)
-            self.assertEqual(g.term_at, 160.35)
-            self.assertEqual(g.frame_beat, g.term_at)
-
     def test_cgroup_freeze_unresponsive_game_mutes_rumble_and_thaws_on_resume_and_kill(self):
         g, cg_dir, _, fake_cgroup_of = self._setup_cgroup_game()
         now = [100.0]
@@ -502,7 +412,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             self.assertFalse(g.sigstop_fallback)
             self.assertTrue(g.rumble_muted)
             mute_mock.assert_called_once_with(True)
-            fb = [e for e in self._read_events() if e["kind"] == "pause_fallback"]
+            fb = [e for e in self._read_events() if e["kind"] == "pause"]
             self.assertEqual(len(fb), 1)
             self.assertEqual((fb[0]["mode"], fb[0]["pads"]), ("cgroup_freeze", 2))
 
@@ -514,7 +424,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
             self.assertFalse(g.cgroup_frozen)
             self.assertFalse(g.rumble_muted)
-            self.assertAlmostEqual(g.frame_beat, 98.0 + 4.0)
+            self.assertAlmostEqual(g.frame_beat, 98.0 + 4.35)
             mute_mock.assert_called_once_with(False)
 
             # Freeze again, then quit() -> kill_game(SIGTERM) must thaw BEFORE close_window and to_game.
@@ -640,35 +550,6 @@ class SupervisorHardeningTests(unittest.TestCase):
         cuts = [e for e in self._read_events() if e["kind"] == "run_log_cut"]
         self.assertEqual(len(cuts), 1)
         self.assertEqual(cuts[0]["log"], log_path)
-
-    def test_late_s_waits_for_audio_fade_grace_before_case2_freeze(self):
-        g, cg_dir, _, fake_cgroup_of = self._setup_cgroup_game()
-        now = [100.0]
-        with (mock.patch.object(sup_mod.time, "monotonic", side_effect=lambda: now[0]),
-              mock.patch.object(self.sup, "cgroup_of", side_effect=fake_cgroup_of),
-              mock.patch.object(self.sup, "to_game"),
-              mock.patch.object(self.sup, "mute_rumble"),
-              mock.patch.object(self.sup, "focus"),
-              mock.patch.object(self.sup, "front")):
-            self.assertTrue(self.sup.home()["ok"])
-            # Late S arrives at paused_at + 0.28s.
-            now[0] = 100.28
-            with mock.patch.object(self.sup, "heartbeat_lines", return_value=iter(["S 10 500000\n"])):
-                self.sup.read_heartbeat(g)
-            self.assertTrue(g.suspended)
-            self.assertEqual(g.suspended_at, 100.28)
-
-            # At 100.35 (past coop_pause_fallback=0.3, only 0.07s after S): must still wait for audio fade grace.
-            now[0] = 100.35
-            self.sup.watchdog_tick(now=now[0])
-            self.assertFalse(g.cgroup_frozen)
-            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
-
-            # Past suspended_at + AUDIO_FADE_GRACE: freezes cleanly.
-            now[0] = 100.28 + sup_mod.AUDIO_FADE_GRACE + 0.01
-            self.sup.watchdog_tick(now=now[0])
-            self.assertTrue(g.cgroup_frozen)
-            self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "1")
 
     def test_reap_stale_thaws_frozen_scope_before_stop(self):
         cg_root = os.path.join(self.tmp, "cgroup")

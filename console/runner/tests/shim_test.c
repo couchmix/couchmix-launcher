@@ -1,7 +1,4 @@
-/* The shim against the stub SDL: heartbeat lines, the pause, the audio
- * fade, the input guard and fullscreen.
- *   make -C console/runner test */
-#define _GNU_SOURCE
+/* SDL2 present, pause and input event checkpoints. */
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,20 +11,8 @@
 #include <time.h>
 #include <unistd.h>
 
-typedef void (*audio_cb)(void *, uint8_t *, int);
-typedef struct {
-    int freq;
-    uint16_t format;
-    uint8_t channels, silence;
-    uint16_t samples, padding;
-    uint32_t size;
-    audio_cb callback;
-    void *userdata;
-} spec_t;
-
 void SDL_GL_SwapWindow(void *w);
 void *SDL_CreateWindow(const char *t, int x, int y, int w, int h, uint32_t flags);
-uint32_t SDL_OpenAudioDevice(const char *d, int cap, const spec_t *want, spec_t *got, int changes);
 void *SDL_GameControllerOpen(int i);
 uint8_t SDL_GameControllerGetButton(void *gc, int b);
 int SDL_PollEvent(void *ev);
@@ -37,8 +22,6 @@ extern int stub_swaps, stub_pumps, stub_flushes, stub_queue_up_a, stub_events, s
 extern int stub_wait_fail_immediate;
 extern const char *stub_error;
 extern uint32_t stub_flush_lo, stub_flush_hi, stub_window_flags;
-extern audio_cb stub_cb;
-extern void *stub_userdata;
 extern uint8_t stub_buttons[32];
 
 static int fails;
@@ -104,39 +87,6 @@ static void *wait_thread(void *arg)
     return NULL;
 }
 
-static int game_cb_calls;
-static void game_cb(void *ud, uint8_t *stream, int len)
-{
-    game_cb_calls++;
-    float *s = (float *)stream;
-    for (int i = 0; i < len / 4; i++)
-        s[i] = 1.0f;
-}
-
-/* A quit while the game plays: its callback's next buffer ramped down,
- * then silence, the callback still called (it may wait for its sound to
- * drain), as the game closes. */
-static int quit_playing(void)
-{
-    spec_t want = {.freq = 48000, .format = 0x8120, .channels = 2, .samples = 64, .callback = game_cb};
-    spec_t got;
-    SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
-    SDL_GL_SwapWindow(NULL);
-    float stream[128];
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 1 && stream[127] == 1.0f, "playing");
-    send_ctl('Q');
-    usleep(50000);
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 2 && stream[0] == 1.0f && stream[126] == 0.0f && stream[127] == 0.0f,
-          "faded out for the quit: %g .. %g", stream[0], stream[127]);
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 3 && stream[0] == 0.0f && stream[127] == 0.0f, "then quiet, still called: %d, %g",
-          game_cb_calls, stream[0]);
-    printf(fails ? "shim test (quit while playing): %d failed\n" : "shim test (quit while playing): ok\n", fails);
-    return fails != 0;
-}
-
 int main(int argc, char **argv)
 {
     if (!getenv("COUCHMIX_HEARTBEAT_FD")) {
@@ -159,9 +109,6 @@ int main(int argc, char **argv)
     }
     hb = atoi(getenv("TEST_HB_READ"));
     ctl = atoi(getenv("TEST_CTL_WRITE"));
-    if (argc > 1 && !strcmp(argv[1], "quit-playing"))
-        return quit_playing();
-
     /* Frames: I before the first, then F with a count. */
     SDL_GL_SwapWindow(NULL);
     SDL_GL_SwapWindow(NULL);
@@ -194,16 +141,6 @@ int main(int argc, char **argv)
     SDL_CreateWindow("t", 0, 0, 800, 600, 0x2 | 0x1);
     CHECK(stub_window_flags == (0x2 | 0x1), "the game's own fullscreen: %#x", stub_window_flags);
 
-    /* Audio: the shim wraps the game's callback. */
-    spec_t want = {.freq = 48000, .format = 0x8120, .channels = 2, .samples = 64, .callback = game_cb};
-    spec_t got;
-    SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
-    CHECK(stub_cb && stub_cb != game_cb, "callback not wrapped");
-    CHECK(got.callback == game_cb, "the game sees its own callback");
-    float stream[128];
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 1 && stream[127] == 1.0f, "playing: passed through");
-
     /* Pause: the next present stops in the shim. */
     send_ctl('S');
     usleep(50000);
@@ -213,12 +150,6 @@ int main(int argc, char **argv)
     CHECK(strncmp(l, "F 4 ", 4) == 0, "frame before the pause %s", l);
     l = line(1000);
     CHECK(strncmp(l, "S 4 ", 4) == 0, "pause line %s", l);
-    usleep(50000); /* the S line goes out just before the fade is set */
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 2 && stream[0] == 1.0f && stream[126] == 0.0f && stream[127] == 0.0f,
-          "fading out: %g .. %g", stream[0], stream[127]);
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 2 && stream[0] == 0.0f, "muted: the game's callback isn't called");
     usleep(250000);
     CHECK(stub_pumps > 0, "events pumped while paused");
 
@@ -227,10 +158,6 @@ int main(int argc, char **argv)
     l = line(1000);
     CHECK(strncmp(l, "R 4 ", 4) == 0, "resume line %s", l);
     CHECK(stub_flushes == 0, "input isn't flushed: couchmix-input lets the pads go");
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 3 && stream[0] == 0.0f && stream[127] == 1.0f, "fading in: %g .. %g", stream[0],
-          stream[127]);
-
     /* A still screen: nothing presented, events pumped: alive. */
     for (int i = 0; i < 60; i++) {
         SDL_PollEvent(NULL);
@@ -308,18 +235,10 @@ int main(int argc, char **argv)
     l = line(1000);
     CHECK(l[0] == 'S', "paused again %s", l);
     usleep(50000);
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream); /* the pause's fade: SDL calls on */
-    CHECK(game_cb_calls == 4 && stream[127] == 0.0f, "faded out for the pause");
     send_ctl('Q');
     pthread_join(t, NULL);
     l = line(300);
     CHECK(l[0] == 0, "no R after a quit: %s", l);
-    /* Its sound let go silent: the game's callback called (it may wait for
-     * its sound to drain), nothing heard behind the Home menu. */
-    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 5 && stream[0] == 0.0f && stream[127] == 0.0f, "quiet after a quit: %d, %g .. %g",
-          game_cb_calls, stream[0], stream[127]);
-
     /* The supervisor gone: no reader on the heartbeat. A present mustn't
      * die of SIGPIPE (the next supervisor SIGTERMs the game to save it). */
     close(hb);

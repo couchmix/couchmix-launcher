@@ -738,7 +738,7 @@ class ShimIdle(unittest.TestCase):
                 self.assertEqual(r.stderr, "")
 
             cc("-fvisibility=hidden", "-shared", "-o", shim_so,
-               os.path.join(runner_dir, "shim.c"), os.path.join(runner_dir, "shim_pulse.c"),
+               os.path.join(runner_dir, "shim.c"),
                "-ldl", "-lpthread")
             cc("-shared", "-o", stub_so, os.path.join(runner_dir, "tests", "native_stub.c"))
             cc("-o", idle_bin, os.path.join(runner_dir, "tests", "shim_idle_test.c"),
@@ -793,7 +793,7 @@ class ShimAuditFixes(unittest.TestCase):
                 self.assertEqual(r.stderr, "")
 
             cc("-fvisibility=hidden", "-shared", "-o", shim_so,
-               os.path.join(runner_dir, "shim.c"), os.path.join(runner_dir, "shim_pulse.c"),
+               os.path.join(runner_dir, "shim.c"),
                "-ldl", "-lpthread")
             cc("-shared", "-o", sdl2_stub, os.path.join(runner_dir, "tests", "sdl_stub.c"))
             cc("-shared", "-o", sdl3_stub, os.path.join(runner_dir, "tests", "sdl3_stub.c"))
@@ -801,9 +801,8 @@ class ShimAuditFixes(unittest.TestCase):
                f"-L{build}", "-lSDL2-stub", f"-Wl,-rpath,{build}", "-lpthread", "-ldl")
             cc("-o", shim3_test, os.path.join(runner_dir, "tests", "shim3_test.c"),
                f"-L{build}", "-lSDL3-stub", f"-Wl,-rpath,{build}", "-lpthread")
-            for soname in ("libwayland-client.so.0", "libopenal.so.1", "libopenal.so.0"):
-                cc("-shared", f"-Wl,-soname,{soname}", "-o", os.path.join(local_dir, soname),
-                   os.path.join(runner_dir, "tests", "native_stub.c"))
+            cc("-shared", "-Wl,-soname,libwayland-client.so.0", "-o", os.path.join(local_dir, "libwayland-client.so.0"),
+               os.path.join(runner_dir, "tests", "native_stub.c"))
             cc("-shared", "-Wl,-soname,libSDL2-2.0.so.0", "-o", os.path.join(local_dir, "libSDL2-2.0.so.0"),
                os.path.join(runner_dir, "tests", "sdl_stub.c"))
             cc("-shared", "-Wl,-soname,libSDL3.so.0", "-o", os.path.join(local_dir, "libSDL3.so.0"),
@@ -814,11 +813,9 @@ class ShimAuditFixes(unittest.TestCase):
             env = dict(os.environ, LD_PRELOAD=shim_so)
             for cmd in (
                 [shim_test],
-                [shim_test, "quit-playing"],
                 [shim3_test],
-                [shim3_test, "quit-playing"],
-                [shim_local_test, local_dir, "libopenal.so.1"],
-                [shim_local_test, local_dir, "libopenal.so.0"],
+                [shim_local_test, local_dir, "sdl2"],
+                [shim_local_test, local_dir, "sdl3"],
             ):
                 r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
                 self.assertEqual(r.returncode, 0, f"{cmd}: {r.stdout}{r.stderr}")
@@ -862,7 +859,7 @@ class ShimVram(unittest.TestCase):
             cflags = ["-O2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-fPIC"]
             subprocess.run(
                 ["cc", *cflags, "-fvisibility=hidden", "-shared", "-o", shim_so,
-                 os.path.join(runner_dir, "shim.c"), os.path.join(runner_dir, "shim_pulse.c"),
+                 os.path.join(runner_dir, "shim.c"),
                  "-ldl", "-lpthread"],
                 check=True, capture_output=True, text=True,
             )

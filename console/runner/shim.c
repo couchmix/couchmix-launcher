@@ -26,18 +26,12 @@
  *   - a pause: COUCHMIX_CONTROL_FD carries one byte at a time from the
  *     supervisor, S (pause), R (resume), Q (quitting: let a paused game
  *     go, to the SIGTERM that follows, or the close of its window that
- *     went before; a playing one's sound faded out). A thread reads it;
+ *     went before). A thread reads it;
  *     the next present blocks while paused, or on a still screen the
  *     next event pump. SDL's events are pumped while it waits, so the
  *     game's Wayland connection stays drained, and an SDL_QUIT (SIGTERM)
  *     lets it go. Pads need nothing here: couchmix-input lets the game's
  *     pads go at a pause and passes on only what changes after.
- *   - audio faded out at a pause and in at the resume: SDL2's callbacks
- *     aren't called while paused (the device plays silence); SDL3's
- *     devices, and OpenAL's (by their contexts' listener gain), have
- *     their gain ramped, then are paused. PulseAudio S16LE writes are
- *     ramped and their producer waits. A quit lets them go silent, and
- *     a quit while the game plays fades them out first, as the Q comes.
  *   - COUCHMIX_APP_ID: every xdg_toplevel the game makes has it as its
  *     app id (wl_proxy_marshal_array_flags), whether or not the game sets
  *     one (GLFW doesn't), so the compositor's rules and the supervisor's
@@ -64,10 +58,6 @@
  *     VK_EXT_memory_budget heapBudget to at most <bytes>, so Vulkan
  *     allocators on unified-memory boards size pools to the game's budget
  *     instead of total board RAM.
- *
- * SDL2 and SDL3 share some names with other arguments (SDL_CreateWindow,
- * SDL_OpenAudioDevice): those hooks take the arguments as raw registers
- * and look at which library they pass the call to.
  *
  * Without COUCHMIX_HEARTBEAT_FD it does nothing but pass the calls on,
  * give windows the app id in COUCHMIX_APP_ID if there is one, hide the
@@ -221,26 +211,6 @@ EXPORT void couchmix_test_clamp_memory_properties2(struct vk_physical_device_mem
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include "shim_pulse.h"
-
-/* ── SDL2's ABI, as much as the shim needs ─────────────────────────────── */
-
-typedef void (*audio_cb)(void *userdata, uint8_t *stream, int len);
-typedef struct {
-    int freq;
-    uint16_t format;
-    uint8_t channels;
-    uint8_t silence;
-    uint16_t samples;
-    uint16_t padding;
-    uint32_t size;
-    audio_cb callback;
-    void *userdata;
-} sdl_audio_spec;
-
-#define AUDIO_S16LSB 0x8010
-#define AUDIO_S32LSB 0x8020
-#define AUDIO_F32LSB 0x8120
 #define SDL_WINDOW_FULLSCREEN 0x00000001u
 #define SDL_WINDOW_FULLSCREEN_DESKTOP 0x00001001u
 
@@ -561,7 +531,6 @@ __attribute__((constructor)) static void shim_init(void)
         setvbuf(stdout, NULL, _IOLBF, 0);
     atomic_store(&hb_fd, fd);
     atomic_store(&raw_clock_enabled, fd >= 0);
-    cm_pulse_enable(fd >= 0);
     ctl_fd = (int)envnum("COUCHMIX_CONTROL_FD", -1);
     fullscreen = envnum("COUCHMIX_FULLSCREEN", 0) == 1;
     const char *aid = getenv("COUCHMIX_APP_ID");
@@ -672,7 +641,6 @@ static void *real_in(const char *soname, const char *name)
  * is dlopen()ed with RTLD_LOCAL, or via RTLD_NEXT on direct link). */
 typedef uint64_t (*raw1)(uint64_t);
 typedef uint64_t (*raw2)(uint64_t, uint64_t);
-typedef uint64_t (*raw5)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef void *(*raw6)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static int (*SDL_GL_SwapWindow_next)(void *);
@@ -680,11 +648,6 @@ static int (*SDL_RenderPresent_next)(void *);
 static int (*SDL_UpdateWindowSurface_next)(void *);
 static int (*SDL_UpdateWindowSurfaceRects_next)(void *, const void *, int);
 static raw6 SDL_CreateWindow_next;
-static raw5 SDL_OpenAudioDevice_next;
-static int (*SDL_OpenAudio_next)(sdl_audio_spec *, sdl_audio_spec *);
-static void (*SDL_CloseAudioDevice_next)(uint32_t);
-static void (*SDL_CloseAudio_next)(void);
-static void *(*SDL_OpenAudioDeviceStream_next)(uint32_t, const void *, void *, void *);
 static raw1 SDL_PollEvent_next;
 static void (*SDL_PumpEvents_next)(void);
 static raw1 SDL_WaitEvent_next;
@@ -707,11 +670,6 @@ static void *sdl_find(const char *name)
         (void *)__atomic_load_n(&SDL_RenderPresent_next, __ATOMIC_ACQUIRE),
         (void *)__atomic_load_n(&SDL_UpdateWindowSurface_next, __ATOMIC_ACQUIRE),
         (void *)__atomic_load_n(&SDL_UpdateWindowSurfaceRects_next, __ATOMIC_ACQUIRE),
-        (void *)__atomic_load_n(&SDL_OpenAudioDevice_next, __ATOMIC_ACQUIRE),
-        (void *)__atomic_load_n(&SDL_OpenAudioDeviceStream_next, __ATOMIC_ACQUIRE),
-        (void *)__atomic_load_n(&SDL_OpenAudio_next, __ATOMIC_ACQUIRE),
-        (void *)__atomic_load_n(&SDL_CloseAudioDevice_next, __ATOMIC_ACQUIRE),
-        (void *)__atomic_load_n(&SDL_CloseAudio_next, __ATOMIC_ACQUIRE),
     };
     for (size_t i = 0; i < sizeof anchors / sizeof anchors[0]; i++) {
         if (anchors[i] && (p = beside(anchors[i], name)))
@@ -722,8 +680,6 @@ static void *sdl_find(const char *name)
 
 /* ── the control thread ────────────────────────────────────────────────── */
 
-static void audio_quit(void);
-
 static void *control(void *arg)
 {
     char c;
@@ -733,7 +689,6 @@ static void *control(void *arg)
             continue;
         if (n <= 0)
             break; /* the supervisor is gone: the next one SIGTERMs the game */
-        int fade_now = 0;
         pthread_mutex_lock(&mu);
         if (c == 'S') {
             if (!pause_wanted && !quitting)
@@ -742,642 +697,12 @@ static void *control(void *arg)
         } else if (c == 'R')
             pause_wanted = 0;
         else if (c == 'Q') {
-            fade_now = !quitting && !stopped; /* playing: no pause to let go silent */
             quitting = 1, pause_wanted = 0;
         }
         pthread_cond_broadcast(&cv);
         pthread_mutex_unlock(&mu);
-        if (fade_now)
-            audio_quit();
     }
     return NULL;
-}
-
-/* ── audio: fades around a pause ───────────────────────────────────────── */
-
-/* QUIET: resumed for a quit, the game's callback called (a game may wait
- * for its sound to drain as it goes) and its sound not played; FADING_QUIET,
- * a quit while it plays, the next callback ramped down on the way there. */
-enum { PLAYING, FADING_OUT, MUTED, FADING_IN, QUIET, FADING_QUIET };
-
-struct device {
-    uint32_t id; /* 0: free */
-    audio_cb cb;
-    void *userdata;
-    uint16_t format;
-    uint8_t channels;
-    uint8_t silence;
-    _Atomic int state;
-};
-
-#define MAX_DEVICES 8
-static struct device devices[MAX_DEVICES];
-static pthread_mutex_t dev_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static void ramp(struct device *d, uint8_t *stream, int len, int up)
-{
-    int ch = d->channels ? d->channels : 1;
-    if (d->format == AUDIO_F32LSB) {
-        float *s = (float *)stream;
-        int frames = len / (int)(sizeof(float) * ch);
-        for (int i = 0; i < frames; i++) {
-            float g = frames > 1 ? (float)i / (float)(frames - 1) : 1.0f;
-            g = up ? g : 1.0f - g;
-            for (int c = 0; c < ch; c++)
-                s[i * ch + c] *= g;
-        }
-    } else if (d->format == AUDIO_S16LSB) {
-        int16_t *s = (int16_t *)stream;
-        int frames = len / (int)(sizeof(int16_t) * ch);
-        for (int i = 0; i < frames; i++) {
-            float g = frames > 1 ? (float)i / (float)(frames - 1) : 1.0f;
-            g = up ? g : 1.0f - g;
-            for (int c = 0; c < ch; c++)
-                s[i * ch + c] = (int16_t)((float)s[i * ch + c] * g);
-        }
-    } else if (d->format == AUDIO_S32LSB) {
-        int32_t *s = (int32_t *)stream;
-        int frames = len / (int)(sizeof(int32_t) * ch);
-        for (int i = 0; i < frames; i++) {
-            double g = frames > 1 ? (double)i / (double)(frames - 1) : 1.0;
-            g = up ? g : 1.0 - g;
-            for (int c = 0; c < ch; c++)
-                s[i * ch + c] = (int32_t)((double)s[i * ch + c] * g);
-        }
-    } else if (!up) {
-        memset(stream, d->silence, (size_t)len); /* no ramp for this format: a cut */
-    }
-}
-
-static void wrapped_cb(void *userdata, uint8_t *stream, int len)
-{
-    struct device *d = userdata;
-    int st = atomic_load(&d->state);
-    if (st == MUTED) {
-        memset(stream, d->silence, (size_t)len);
-        return;
-    }
-    d->cb(d->userdata, stream, len);
-    if (st == QUIET) {
-        memset(stream, d->silence, (size_t)len);
-    } else if (st == FADING_OUT || st == FADING_QUIET) {
-        ramp(d, stream, len, 0);
-        atomic_store(&d->state, st == FADING_OUT ? MUTED : QUIET);
-    } else if (st == FADING_IN) {
-        ramp(d, stream, len, 1);
-        atomic_store(&d->state, PLAYING);
-    }
-}
-
-static struct device *wrap_spec(const sdl_audio_spec *desired, sdl_audio_spec *copy)
-{
-    if (hb_fd < 0 || !desired || !desired->callback)
-        return NULL; /* inactive, or queued audio: SDL drains the queue */
-    pthread_mutex_lock(&dev_mu);
-    struct device *d = NULL;
-    for (int i = 0; i < MAX_DEVICES && !d; i++)
-        if (devices[i].cb == NULL)
-            d = &devices[i];
-    if (d) {
-        d->cb = desired->callback;
-        d->userdata = desired->userdata;
-        d->format = desired->format;
-        d->channels = desired->channels;
-        d->silence = 0;
-        atomic_store(&d->state, PLAYING);
-        *copy = *desired;
-        copy->callback = wrapped_cb;
-        copy->userdata = d;
-    }
-    pthread_mutex_unlock(&dev_mu);
-    return d;
-}
-
-static void opened(struct device *d, uint32_t id, const sdl_audio_spec *obtained)
-{
-    if (!d)
-        return;
-    if (!id) { /* the open failed: free the slot */
-        d->cb = NULL;
-        return;
-    }
-    d->id = id;
-    if (obtained) {
-        d->format = obtained->format;
-        d->channels = obtained->channels;
-        d->silence = obtained->silence;
-    }
-}
-
-static void track3(uint32_t dev);
-
-EXPORT uint64_t SDL_OpenAudioDevice(uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3, uint64_t r4)
-{
-    static int major;
-    raw5 next = __atomic_load_n(&SDL_OpenAudioDevice_next, __ATOMIC_ACQUIRE);
-    if (!next) {
-        next = (raw5)real("SDL_OpenAudioDevice");
-        __atomic_store_n(&SDL_OpenAudioDevice_next, next, __ATOMIC_RELEASE);
-    }
-    int m = __atomic_load_n(&major, __ATOMIC_ACQUIRE);
-    if (!m) {
-        m = sdl_major((void *)next);
-        __atomic_store_n(&major, m ? m : -1, __ATOMIC_RELEASE);
-    }
-    if (m == 3) { /* (devid, spec): a logical device, ours to pause */
-        uint32_t id = (uint32_t)next(r0, r1, r2, r3, r4);
-        track3(id);
-        return id;
-    }
-    /* SDL2: (device, iscapture, desired, obtained, allowed_changes) */
-    const char *device = (const char *)r0;
-    int iscapture = (int)r1, allowed_changes = (int)r4;
-    const sdl_audio_spec *desired = (const sdl_audio_spec *)r2;
-    sdl_audio_spec *obtained = (sdl_audio_spec *)r3;
-    uint32_t (*next2)(const char *, int, const sdl_audio_spec *, sdl_audio_spec *, int) = (void *)next;
-    sdl_audio_spec copy;
-    struct device *d = iscapture ? NULL : wrap_spec(desired, &copy);
-    sdl_audio_spec got;
-    uint32_t id = next2(device, iscapture, d ? &copy : desired, obtained ? obtained : (d ? &got : NULL),
-                        allowed_changes);
-    opened(d, id, obtained ? obtained : (d ? &got : NULL));
-    if (d && obtained) { /* the game sees its own callback in what it got */
-        obtained->callback = d->cb;
-        obtained->userdata = d->userdata;
-    }
-    return id;
-}
-
-EXPORT int SDL_OpenAudio(sdl_audio_spec *desired, sdl_audio_spec *obtained)
-{
-    int (*next)(sdl_audio_spec *, sdl_audio_spec *) = __atomic_load_n(&SDL_OpenAudio_next, __ATOMIC_ACQUIRE);
-    if (!next) {
-        next = real("SDL_OpenAudio");
-        __atomic_store_n(&SDL_OpenAudio_next, next, __ATOMIC_RELEASE);
-    }
-    sdl_audio_spec copy;
-    struct device *d = wrap_spec(desired, &copy);
-    sdl_audio_spec got;
-    int rc = next(d ? &copy : desired, obtained ? obtained : (d ? &got : NULL));
-    /* SDL_OpenAudio is device 1; with obtained NULL, SDL changed desired. */
-    sdl_audio_spec *spec = obtained ? obtained : (d ? &got : NULL);
-    if (d && !obtained) {
-        desired->format = got.format, desired->channels = got.channels, desired->silence = got.silence;
-        desired->samples = got.samples, desired->size = got.size, desired->freq = got.freq;
-    }
-    opened(d, rc == 0 ? 1 : 0, spec);
-    if (d && obtained) {
-        obtained->callback = d->cb;
-        obtained->userdata = d->userdata;
-    }
-    return rc;
-}
-
-static void untrack3(uint32_t dev);
-
-EXPORT void SDL_CloseAudioDevice(uint32_t id)
-{
-    void (*next)(uint32_t) = __atomic_load_n(&SDL_CloseAudioDevice_next, __ATOMIC_ACQUIRE);
-    if (!next) {
-        next = real("SDL_CloseAudioDevice");
-        __atomic_store_n(&SDL_CloseAudioDevice_next, next, __ATOMIC_RELEASE);
-    }
-    next(id); /* the callback is done once this returns */
-    untrack3(id);
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++)
-        if (devices[i].id == id)
-            devices[i].id = 0, devices[i].cb = NULL;
-    pthread_mutex_unlock(&dev_mu);
-}
-
-EXPORT void SDL_CloseAudio(void)
-{
-    void (*next)(void) = __atomic_load_n(&SDL_CloseAudio_next, __ATOMIC_ACQUIRE);
-    if (!next) {
-        next = real("SDL_CloseAudio");
-        __atomic_store_n(&SDL_CloseAudio_next, next, __ATOMIC_RELEASE);
-    }
-    next();
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++)
-        if (devices[i].id == 1)
-            devices[i].id = 0, devices[i].cb = NULL;
-    pthread_mutex_unlock(&dev_mu);
-}
-
-/* SDL3: logical devices the game opened (SDL_OpenAudioDevice, or the one
- * behind SDL_OpenAudioDeviceStream). A pause ramps each one's gain down
- * over FADE_MS and pauses it, unless the game had paused it itself; the
- * resume undoes that. */
-#define FADE_MS 40
-static struct {
-    uint32_t id;
-    float gain;
-    int paused_by_us;
-} dev3[MAX_DEVICES];
-
-static void track3(uint32_t id)
-{
-    if (!id || hb_fd < 0)
-        return;
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++)
-        if (!dev3[i].id || dev3[i].id == id) {
-            dev3[i].id = id, dev3[i].paused_by_us = 0;
-            break;
-        }
-    pthread_mutex_unlock(&dev_mu);
-}
-
-static void untrack3(uint32_t id)
-{
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++)
-        if (dev3[i].id == id)
-            dev3[i].id = 0;
-    pthread_mutex_unlock(&dev_mu);
-}
-
-EXPORT void *SDL_OpenAudioDeviceStream(uint32_t devid, const void *spec, void *callback, void *userdata)
-{
-    static uint32_t (*device_of)(void *);
-    static int device_of_checked;
-    void *(*next)(uint32_t, const void *, void *, void *) =
-        __atomic_load_n(&SDL_OpenAudioDeviceStream_next, __ATOMIC_ACQUIRE);
-    if (!next) {
-        next = real("SDL_OpenAudioDeviceStream");
-        __atomic_store_n(&SDL_OpenAudioDeviceStream_next, next, __ATOMIC_RELEASE);
-    }
-    uint32_t (*dev_fn)(void *) = __atomic_load_n(&device_of, __ATOMIC_ACQUIRE);
-    if (!dev_fn && !__atomic_load_n(&device_of_checked, __ATOMIC_ACQUIRE)) {
-        dev_fn = beside((void *)next, "SDL_GetAudioStreamDevice");
-        if (!dev_fn)
-            dev_fn = sdl_find("SDL_GetAudioStreamDevice");
-        if (dev_fn)
-            __atomic_store_n(&device_of, dev_fn, __ATOMIC_RELEASE);
-        __atomic_store_n(&device_of_checked, 1, __ATOMIC_RELEASE);
-    }
-    void *stream = next(devid, spec, callback, userdata);
-    if (stream && dev_fn)
-        track3(dev_fn(stream));
-    return stream;
-}
-
-/* OpenAL (OpenAL Soft):
- * the contexts the game made, and their devices. OpenAL mixes on a thread
- * of its own, so a game stopped in a present played on through a pause. A
- * pause ramps each context's listener gain down over FADE_MS and pauses
- * its device (ALC_SOFT_pause_device); the resume undoes that. The gain is
- * set on the pausing thread's own context (ALC_EXT_thread_local_context),
- * so the game's current one is left as it was; without that extension the
- * device is paused with no fade. */
-#define AL_GAIN 0x100A
-typedef char alc_bool;
-static struct {
-    void *ctx, *dev; /* ctx 0: free */
-    float gain;
-    int paused_by_us;
-} al[MAX_DEVICES];
-
-static void al_untrack(void *ctx, void *dev)
-{
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++)
-        if (al[i].ctx && (al[i].ctx == ctx || al[i].dev == dev))
-            al[i].ctx = al[i].dev = NULL;
-    pthread_mutex_unlock(&dev_mu);
-}
-
-#define AL_LIB "libopenal.so.1"
-static void *(*alc_create_next)(void *, const int *);
-static void (*alc_destroy_next)(void *);
-static alc_bool (*alc_close_next)(void *);
-
-/* With no OpenAL loaded (a game that found these by RTLD_DEFAULT, which
- * finds the shim's), each fails as OpenAL's would. */
-EXPORT void *alcCreateContext(void *dev, const int *attrs)
-{
-    void *(*next)(void *, const int *) = __atomic_load_n(&alc_create_next, __ATOMIC_ACQUIRE);
-    if (!next) {
-        next = find_in(AL_LIB, "alcCreateContext");
-        if (!next)
-            return NULL;
-        __atomic_store_n(&alc_create_next, next, __ATOMIC_RELEASE);
-    }
-    void *ctx = next(dev, attrs);
-    if (ctx && hb_fd >= 0) {
-        pthread_mutex_lock(&dev_mu);
-        for (int i = 0; i < MAX_DEVICES; i++)
-            if (!al[i].ctx) {
-                al[i].ctx = ctx, al[i].dev = dev, al[i].paused_by_us = 0;
-                break;
-            }
-        pthread_mutex_unlock(&dev_mu);
-    }
-    return ctx;
-}
-
-EXPORT void alcDestroyContext(void *ctx)
-{
-    void (*next)(void *) = __atomic_load_n(&alc_destroy_next, __ATOMIC_ACQUIRE);
-    if (!next) {
-        next = find_in(AL_LIB, "alcDestroyContext");
-        if (!next)
-            return;
-        __atomic_store_n(&alc_destroy_next, next, __ATOMIC_RELEASE);
-    }
-    next(ctx);
-    al_untrack(ctx, NULL);
-}
-
-EXPORT alc_bool alcCloseDevice(void *dev)
-{
-    alc_bool (*next)(void *) = __atomic_load_n(&alc_close_next, __ATOMIC_ACQUIRE);
-    if (!next) {
-        next = find_in(AL_LIB, "alcCloseDevice");
-        if (!next)
-            return 0;
-        __atomic_store_n(&alc_close_next, next, __ATOMIC_RELEASE);
-    }
-    alc_bool r = next(dev);
-    if (r)
-        al_untrack(NULL, dev); /* OpenAL Soft destroys any contexts left */
-    return r;
-}
-
-static struct {
-    alc_bool (*has_ext)(void *, const char *);
-    void (*pause)(void *), (*resume)(void *);
-    alc_bool (*set_ctx)(void *);
-    void *(*get_ctx)(void);
-    void (*gain)(int, float);
-    void (*get_gain)(int, float *);
-} oal;
-static pthread_once_t oal_once = PTHREAD_ONCE_INIT;
-
-/* The functions of the OpenAL that made the contexts: alc_create_next's
- * library, which may be a cart's own, loaded RTLD_LOCAL or under another
- * soname. Without them OpenAL plays on through the pause, as it did
- * before the shim paused it: never an abort. */
-static void oal_init(void)
-{
-    void *create_fn = (void *)__atomic_load_n(&alc_create_next, __ATOMIC_ACQUIRE);
-    void *(*proc)(void *, const char *) = beside(create_fn, "alcGetProcAddress");
-    alc_bool (*has_ext)(void *, const char *) = beside(create_fn, "alcIsExtensionPresent");
-    if (!proc || !has_ext)
-        return;
-    oal.pause = proc(NULL, "alcDevicePauseSOFT");
-    oal.resume = proc(NULL, "alcDeviceResumeSOFT");
-    if (has_ext(NULL, "ALC_EXT_thread_local_context")) {
-        oal.set_ctx = proc(NULL, "alcSetThreadContext");
-        oal.get_ctx = proc(NULL, "alcGetThreadContext");
-        oal.gain = beside(create_fn, "alListenerf");
-        oal.get_gain = beside(create_fn, "alGetListenerf");
-    }
-    oal.has_ext = has_ext;
-}
-
-/* ctx's listener gain, set (get 0) or read (get 1), on this thread alone.
- * A context another thread destroyed mid-fade can't be made this thread's,
- * and the call, made with none, would reach the game's current context:
- * it's left alone. */
-static float al_gain(void *ctx, float g, int get)
-{
-    if (!oal.set_ctx || !oal.get_ctx || !oal.gain || !oal.get_gain)
-        return 1.0f;
-    void *was = oal.get_ctx();
-    if (!oal.set_ctx(ctx))
-        return get ? 1.0f : g;
-    if (get)
-        oal.get_gain(AL_GAIN, &g);
-    else
-        oal.gain(AL_GAIN, g);
-    oal.set_ctx(was);
-    return g;
-}
-
-/* One fade's devices: SDL3's and OpenAL's, whose gain the shim can set. */
-struct fade {
-    int n3, nal;
-    uint32_t id3[MAX_DEVICES];
-    float full3[MAX_DEVICES];
-    void *ctx[MAX_DEVICES], *dev[MAX_DEVICES];
-    float fullal[MAX_DEVICES];
-};
-
-static struct {
-    float (*get_gain)(uint32_t);
-    _Bool (*set_gain)(uint32_t, float);
-    _Bool (*pause)(uint32_t), (*resume)(uint32_t), (*paused)(uint32_t);
-} sdl3;
-
-/* pause: the devices the game hasn't paused, at their gains (marked
- * paused by us, but for a quit, which pauses nothing); else those marked. */
-static void sdl3_begin(struct fade *f, int pause, int quit)
-{
-    if (!sdl3.set_gain) {
-        sdl3.get_gain = sdl_find("SDL_GetAudioDeviceGain");
-        sdl3.set_gain = sdl_find("SDL_SetAudioDeviceGain");
-        sdl3.pause = sdl_find("SDL_PauseAudioDevice");
-        sdl3.resume = sdl_find("SDL_ResumeAudioDevice");
-        sdl3.paused = sdl_find("SDL_AudioDevicePaused");
-        if (!sdl3.set_gain || !sdl3.get_gain || !sdl3.pause || !sdl3.resume || !sdl3.paused ||
-            sdl_major((void *)sdl3.set_gain) != 3) {
-            sdl3.set_gain = NULL;
-            return;
-        }
-    }
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++) {
-        if (!dev3[i].id)
-            continue;
-        if (pause) {
-            int playing = !sdl3.paused(dev3[i].id);
-            dev3[i].paused_by_us = playing && !quit;
-            if (!playing)
-                continue;
-            dev3[i].gain = sdl3.get_gain(dev3[i].id);
-        } else if (!dev3[i].paused_by_us) {
-            continue;
-        }
-        f->id3[f->n3] = dev3[i].id;
-        f->full3[f->n3++] = dev3[i].gain < 0 ? 1.0f : dev3[i].gain;
-    }
-    pthread_mutex_unlock(&dev_mu);
-}
-
-/* The contexts are taken under dev_mu and OpenAL is asked about them
- * outside it: OpenAL's calls take its own lock, which OpenAL Soft's SDL2
- * backend holds as it opens a device through SDL's, the shim's hooks, which
- * take dev_mu. fade_mu keeps the pausing threads to one at a time. */
-static void al_begin(struct fade *f, int pause, int quit)
-{
-    void *ctx[MAX_DEVICES], *dev[MAX_DEVICES];
-    int n = 0;
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++)
-        if (al[i].ctx && (pause || al[i].paused_by_us))
-            ctx[n] = al[i].ctx, dev[n++] = al[i].dev;
-    pthread_mutex_unlock(&dev_mu);
-    if (!n)
-        return;
-    pthread_once(&oal_once, oal_init);
-    if (!oal.has_ext || (!quit && (!oal.pause || !oal.resume)))
-        return;
-    int can[MAX_DEVICES] = {0};
-    float gain[MAX_DEVICES] = {0};
-    for (int k = 0; pause && k < n; k++) {
-        can[k] = quit || oal.has_ext(dev[k], "ALC_SOFT_pause_device") != 0; /* a quit's fade pauses nothing */
-        gain[k] = can[k] ? al_gain(ctx[k], 0, 1) : 1.0f;
-    }
-    pthread_mutex_lock(&dev_mu);
-    for (int k = 0; k < n; k++)
-        for (int i = 0; i < MAX_DEVICES; i++) {
-            if (al[i].ctx != ctx[k])
-                continue; /* gone meanwhile: nothing to pause */
-            if (pause)
-                al[i].paused_by_us = can[k] && !quit, al[i].gain = gain[k];
-            if (al[i].paused_by_us || (quit && can[k])) {
-                f->ctx[f->nal] = al[i].ctx, f->dev[f->nal] = al[i].dev;
-                f->fullal[f->nal++] = al[i].gain;
-            }
-            break;
-        }
-    pthread_mutex_unlock(&dev_mu);
-}
-
-/* f's devices paused (or resumed), each once, though contexts share one. */
-static void al_devices(struct fade *f, int pause)
-{
-    for (int i = 0; i < f->nal; i++) {
-        int seen = 0;
-        for (int k = 0; k < i && !seen; k++)
-            seen = f->dev[k] == f->dev[i];
-        if (!seen)
-            (pause ? oal.pause : oal.resume)(f->dev[i]);
-    }
-}
-
-/* FADE_PAUSE: gain down, then paused; FADE_RESUME: resumed, then gain up;
- * FADE_RESUME_QUIET (a paused game let go for a quit): resumed, the gain
- * left down; FADE_QUIT (a quit while it plays): gain down, nothing paused.
- * Over FADE_MS. */
-enum { FADE_PAUSE, FADE_RESUME, FADE_RESUME_QUIET, FADE_QUIT };
-static void fade(int mode)
-{
-    int pause = mode == FADE_PAUSE || mode == FADE_QUIT;
-    struct fade f = {0};
-    sdl3_begin(&f, pause, mode == FADE_QUIT);
-    al_begin(&f, pause, mode == FADE_QUIT);
-    if (!f.n3 && !f.nal)
-        return;
-    if (!pause) {
-        for (int i = 0; i < f.n3; i++)
-            sdl3.resume(f.id3[i]);
-        al_devices(&f, 0);
-        if (mode == FADE_RESUME_QUIET)
-            return;
-    }
-    for (int step = 1; step <= 4; step++) {
-        float k = pause ? 1.0f - step / 4.0f : step / 4.0f;
-        for (int i = 0; i < f.n3; i++)
-            sdl3.set_gain(f.id3[i], f.full3[i] * k);
-        for (int i = 0; i < f.nal; i++)
-            al_gain(f.ctx[i], f.fullal[i] * k, 0);
-        usleep(FADE_MS * 1000 / 4);
-    }
-    if (mode == FADE_PAUSE)
-        for (int i = 0; i < f.n3; i++)
-            sdl3.pause(f.id3[i]);
-    /* OpenAL takes a gain at its next mix, ~21 ms apart: one more, so the
-     * silence is mixed before the device stops, or the game tears it down. */
-    if (pause && f.nal)
-        usleep(FADE_MS * 1000 / 2);
-    if (mode == FADE_PAUSE)
-        al_devices(&f, 1);
-}
-
-/* A game may present on one thread and pump SDL's events on another, and
- * each stops in the pause: the first in fades the sound out, the last out
- * fades it in. (A second fade out would take the faded gain for the
- * game's, and its resume bring back silence.) Under fade_mu, held through
- * a fade, so a resume waits for a fade out under way. */
-static pthread_mutex_t fade_mu = PTHREAD_MUTEX_INITIALIZER;
-static int fade_holders;
-
-/* The sound faded out at a pause, in at the resume. Let go for a quit, the
- * devices play on but silent: nothing heard behind the Home menu while the
- * game saves, and a game that waits for its sound to drain still can. */
-static void audio_pause(int pause, int quit)
-{
-    pthread_mutex_lock(&fade_mu);
-    if (pause ? fade_holders++ > 0 : --fade_holders > 0) {
-        pthread_mutex_unlock(&fade_mu);
-        return;
-    }
-    if (!pause && !quit) {
-        /* A Q since the game was let go: audio_quit, finding this pause's
-         * fade held, leaves the silence to it. */
-        pthread_mutex_lock(&mu);
-        quit = quitting;
-        pthread_mutex_unlock(&mu);
-    }
-    cm_pulse_pause(pause, quit);
-    fade(pause ? FADE_PAUSE : quit ? FADE_RESUME_QUIET : FADE_RESUME);
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++) {
-        struct device *d = &devices[i];
-        if (!d->cb)
-            continue;
-        if (pause) {
-            int want = PLAYING;
-            if (!atomic_compare_exchange_strong(&d->state, &want, FADING_OUT)) {
-                want = FADING_IN; /* resumed and paused before a callback */
-                atomic_compare_exchange_strong(&d->state, &want, MUTED);
-            }
-        } else if (quit) {
-            int want = FADING_OUT; /* paused and let go before a callback ramped it */
-            if (!atomic_compare_exchange_strong(&d->state, &want, FADING_QUIET))
-                atomic_store(&d->state, QUIET);
-        } else {
-            int want = MUTED;
-            if (!atomic_compare_exchange_strong(&d->state, &want, FADING_IN)) {
-                want = FADING_OUT; /* paused and resumed before a callback */
-                atomic_compare_exchange_strong(&d->state, &want, PLAYING);
-            }
-        }
-    }
-    pthread_mutex_unlock(&dev_mu);
-    pthread_mutex_unlock(&fade_mu);
-}
-
-/* A quit while the game plays (a restart or the dev tool's quit, which
- * close a GLFW game's window; an SDL game's SIGTERM): its sound faded out
- * at once and left silent, as a paused game's is. The game is about to
- * close its audio, and a sound cut off mid-wave is a click: Defold's
- * engine deletes its OpenAL sources as it goes, at full level, some 0.1 s
- * after its window is closed. The devices play on, silent, so a game that
- * waits for its sound to drain still can. On the control thread, as the
- * Q comes; a pause under way does it as it lets go (audio_pause). */
-static void audio_quit(void)
-{
-    pthread_mutex_lock(&fade_mu);
-    if (fade_holders == 0) {
-        cm_pulse_pause(0, 1);
-        pthread_mutex_lock(&dev_mu);
-        for (int i = 0; i < MAX_DEVICES; i++) {
-            struct device *d = &devices[i];
-            int want = PLAYING;
-            if (d->cb && !atomic_compare_exchange_strong(&d->state, &want, FADING_QUIET)) {
-                want = FADING_IN;
-                atomic_compare_exchange_strong(&d->state, &want, FADING_QUIET);
-            }
-        }
-        pthread_mutex_unlock(&dev_mu);
-        fade(FADE_QUIT);
-    }
-    pthread_mutex_unlock(&fade_mu);
 }
 
 /* ── the pause ─────────────────────────────────────────────────────────── */
@@ -1409,7 +734,6 @@ static void pause_here(void)
     if (first) {
         pthread_mutex_unlock(&mu);
         beat('S', atomic_load(&frame), now_us());
-        audio_pause(1, 0);
         pthread_mutex_lock(&mu);
     }
     while (pause_wanted && !quitting && pause_seq == seq) {
@@ -1451,7 +775,6 @@ static void pause_here(void)
     pthread_mutex_unlock(&mu);
     if (pump)
         pump();
-    audio_pause(0, quit);
     if (!quit)
         beat('R', atomic_load(&frame), now_us());
     pthread_mutex_lock(&mu);
@@ -2856,11 +2179,6 @@ static const struct {
     {"poll", (void *)poll, (void **)&poll_next},
     {"__poll_chk", (void *)__poll_chk, (void **)&poll_chk_next},
     {"SDL_CreateWindow", (void *)SDL_CreateWindow, (void **)&SDL_CreateWindow_next},
-    {"SDL_OpenAudioDevice", (void *)SDL_OpenAudioDevice, (void **)&SDL_OpenAudioDevice_next},
-    {"SDL_OpenAudio", (void *)SDL_OpenAudio, (void **)&SDL_OpenAudio_next},
-    {"SDL_CloseAudioDevice", (void *)SDL_CloseAudioDevice, (void **)&SDL_CloseAudioDevice_next},
-    {"SDL_CloseAudio", (void *)SDL_CloseAudio, (void **)&SDL_CloseAudio_next},
-    {"SDL_OpenAudioDeviceStream", (void *)SDL_OpenAudioDeviceStream, (void **)&SDL_OpenAudioDeviceStream_next},
     {"SDL_PollEvent", (void *)SDL_PollEvent, (void **)&SDL_PollEvent_next},
     {"SDL_PumpEvents", (void *)SDL_PumpEvents, (void **)&SDL_PumpEvents_next},
     {"SDL_WaitEvent", (void *)SDL_WaitEvent, (void **)&SDL_WaitEvent_next},
@@ -2870,9 +2188,6 @@ static const struct {
     {"wl_proxy_add_listener", (void *)wl_proxy_add_listener, (void **)&add_listener_next},
     {"wl_proxy_add_dispatcher", (void *)wl_proxy_add_dispatcher, (void **)&add_dispatcher_next},
     {"wl_proxy_get_listener", (void *)wl_proxy_get_listener, (void **)&get_listener_next},
-    {"alcCreateContext", (void *)alcCreateContext, (void **)&alc_create_next},
-    {"alcDestroyContext", (void *)alcDestroyContext, (void **)&alc_destroy_next},
-    {"alcCloseDevice", (void *)alcCloseDevice, (void **)&alc_close_next},
 };
 
 EXPORT void *dlsym(void *handle, const char *name)
@@ -2884,9 +2199,6 @@ EXPORT void *dlsym(void *handle, const char *name)
     void *vulkan = vulkan_dlsym(p, name);
     if (vulkan != p)
         return vulkan;
-    void *pulse = cm_pulse_hook(p, name);
-    if (pulse != p)
-        return pulse;
     for (size_t i = 0; i < sizeof HOOKS / sizeof HOOKS[0]; i++) {
         if (strcmp(HOOKS[i].name, name) != 0)
             continue;

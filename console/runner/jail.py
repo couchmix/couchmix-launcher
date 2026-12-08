@@ -397,7 +397,7 @@ class Jail:
         # Sound: only PipeWire's PulseAudio socket (pulse/native) is exposed to
         # games (SDL2, SDL3, OpenAL, and libpulse all use or fall back
         # to pulse/native). Raw pipewire-0 is omitted for graph isolation and
-        # guaranteed Home-menu pause/fade via shim_pulse.c.
+        # the loopback bus handles Home-menu fades.
         a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]

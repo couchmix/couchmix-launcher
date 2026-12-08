@@ -327,7 +327,7 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             sup.watchdog_tick(clock.now)
             self.assertIsNone(game.kill_reason)
             self.assertEqual(sup.state, "paused")
-            self.assertEqual(self.read_ctl(game), b"S")
+            self.assertIn(signal.SIGSTOP, sup.sent_signals)
 
     def test_brief_hdmi_flicker_does_not_autopause_and_tracks_reconnect(self):
         clock = FakeClock(500.0)
@@ -416,14 +416,6 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             sup.watchdog_tick(clock.now)
             self.assertEqual(sup.state, "paused")
             self.assertTrue(game.paused)
-            self.assertFalse(game.suspended)  # blocked in Wayland poll: hasn't sent 'S' yet!
-            self.assertFalse(game.sigstop_fallback)
-            self.assertIsNone(game.kill_reason)
-            self.assertEqual(self.read_ctl(game), b"S")
-
-            # 0.35s later (>= 0.3s coop_pause_fallback): SIGSTOP fallback freezes the blocked game cleanly
-            clock.advance(0.35)
-            sup.watchdog_tick(clock.now)
             self.assertTrue(game.sigstop_fallback)
             self.assertIn(signal.SIGSTOP, sup.sent_signals)
 
@@ -435,7 +427,7 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             self.assertEqual(pause_ev[0]["disconnected_s"], 5.0)
             self.assertIn("pause", [e["kind"] for e in events])
             self.assertIn("home_done", [e["kind"] for e in events])
-            self.assertIn("pause_fallback", [e["kind"] for e in events])
+            self.assertIn("pause", [e["kind"] for e in events])
             bcast = [m for m in sup.test_client.messages if m.get("event") == "display_loss_pause"]
             self.assertEqual(len(bcast), 1)
             self.assertEqual(bcast[0]["disconnected_s"], 5.0)
@@ -476,13 +468,8 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             sup.watchdog_tick(clock.now)
             self.assertEqual(sup.state, "paused")
             self.assertIsNone(game.kill_reason)
-            self.assertEqual(self.read_ctl(game), b"S")
-
-            # Game acknowledges cooperative pause immediately -> no SIGSTOP fallback
-            game.suspended = True
-            clock.advance(1.0)
-            sup.watchdog_tick(clock.now)
-            self.assertFalse(game.sigstop_fallback)
+            self.assertTrue(game.sigstop_fallback)
+            self.assertIn(signal.SIGSTOP, sup.sent_signals)
 
     def test_zero_display_loss_pause_disables_autopause_but_keeps_launch_holdoff(self):
         clock = FakeClock(1400.0)
@@ -515,13 +502,13 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             clock.advance(5.0)
             sup.watchdog_tick(clock.now)
             self.assertEqual(sup.state, "paused")
-            self.assertEqual(self.read_ctl(game), b"S")
+            self.assertIn(signal.SIGSTOP, sup.sent_signals)
 
             # Player/tool explicitly resumes while HDMI is still disconnected
             clock.advance(1.0)
             self.assertTrue(sup.resume().get("ok"))
             self.assertEqual(sup.state, "running")
-            self.assertEqual(self.read_ctl(game), b"R")
+            self.assertIn(signal.SIGCONT, sup.sent_signals)
 
             # Should NOT immediately re-pause 0.1s later; gets a fresh 5.0s window
             clock.advance(0.1)
@@ -603,7 +590,7 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             time.sleep(0.03)
         self.assertEqual(sup.state, "paused")
         self.assertIsNone(game.kill_reason)
-        self.assertEqual(self.read_ctl(game), b"S")
+        self.assertIn(signal.SIGSTOP, sup.sent_signals)
 
         # Stay disconnected past 0.5s heartbeat_deadline while paused -> still not killed!
         time.sleep(0.65)

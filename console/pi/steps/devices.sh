@@ -163,8 +163,11 @@ step_no_audio_capture() {
   sudo install -D -o root -g root -m 644 \
     "$CONSOLE/pi/pipewire/50-couchmix-no-record.conf" \
     /etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf
+  sudo install -D -o root -g root -m 644 \
+    "$CONSOLE/pi/pipewire/50-couchmix-game-bus.conf" \
+    /etc/pipewire/pipewire.conf.d/50-couchmix-game-bus.conf
   if live; then
-    systemctl --user try-restart wireplumber.service pipewire-pulse.service 2>/dev/null || true
+    systemctl --user try-restart pipewire.service wireplumber.service pipewire-pulse.service 2>/dev/null || true
   fi
 }
 

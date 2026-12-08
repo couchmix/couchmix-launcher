@@ -130,40 +130,13 @@ def _run_runner_c(fail_fast: bool, sanitize: bool) -> bool:
         if not ok_ubsan and fail_fast:
             return False
 
-        # LD_PRELOAD of ASan-instrumented couchmix-shim.so conflicts with
-        # shim.c's dlsym/pthread hooks during early ASan init, so run ASan+UBSan
-        # on the directly linked PulseAudio shim test (detect_leaks=0 because
-        # pulse_stub.c intentionally retains test stream structs).
+        # The uninstrumented game and its old preload require different
+        # ASan initialization order. Exercise the standalone proxy under both.
         asan_dir = tmp_path / "asan"
         shutil.copytree(runner_src, asan_dir)
-        asan_cflags = (
-            f"{SANITIZE_BASE_CFLAGS} -fsanitize=address,undefined -fno-sanitize-recover=all"
-        )
-        ok_asan = _run_cmd(["make", "-C", str(asan_dir), "clean"], cwd=ROOT) and _run_cmd(
-            [
-                "make",
-                "-B",
-                "-C",
-                str(asan_dir),
-                "tests/shim_pulse_test",
-                f"CFLAGS={asan_cflags}",
-            ],
-            cwd=ROOT,
-        )
-        if ok_asan:
-            asan_env = os.environ.copy()
-            _append_opt(asan_env, "ASAN_OPTIONS", "detect_leaks=0")
-            _append_opt(asan_env, "UBSAN_OPTIONS", "print_stacktrace=1")
-            ok_asan = _run_cmd(
-                [
-                    str(asan_dir / "tests" / "shim_pulse_test"),
-                    str(asan_dir / "tests" / "libpulse-stub.so"),
-                ],
-                cwd=asan_dir,
-                env=asan_env,
-            )
-        ok_proxy = _run_cmd(["make", "-C", str(asan_dir), "test-proxy", f"CFLAGS={asan_cflags}"], cwd=ROOT)
-        all_ok = all_ok and ok_asan and ok_proxy
+        asan_cflags = f"{SANITIZE_BASE_CFLAGS} -fsanitize=address,undefined -fno-sanitize-recover=all"
+        ok_asan = _run_cmd(["make", "-B", "-C", str(asan_dir), "test-proxy", f"CFLAGS={asan_cflags}"], cwd=ROOT)
+        all_ok = all_ok and ok_asan
     return all_ok
 
 
