@@ -14,12 +14,12 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "console", "tests"))
 
-from test_library_kit import DEFAULT_MANIFEST, Supervisor, countcart, jail_works, put_cart  # noqa: E402
+from game_fixture import Supervisor, counter_program, jail_works, stage_game  # noqa: E402
 from test_service import Base  # noqa: E402
 
 
 def saved_count(data):
-    """The frame counter in the count cart's save (text, a whole number and
+    """The frame counter in the counter game's save (text, a whole number and
     a newline), or None for anything else."""
     try:
         text = data.decode("ascii")
@@ -49,28 +49,30 @@ class RestartOverAGame(Base):
         # The game is the profile's that launched it, and
         # its save on the way out is that profile's.
         self.restart_over_a_game("Sam")
-        self.assertFalse(os.path.exists(os.path.join(self.real.dirs["saves"], "default", "dev-savecart")))
+        self.assertFalse(os.path.exists(self.real.save_path("dev:counter")))
 
     def restart_over_a_game(self, profile):
         # The real bwrap; the game on the sim's headless labwc, as on the
         # console (SDL's offscreen driver with Mesa's llvmpipe never
         # finishes exiting, in the jail or out of it).
         real = self.real = Supervisor(os.path.join(self.tmp, "real"), extra=("--video-driver", "wayland"))
-        # countcart, saving only as it quits.
-        manifest = {**DEFAULT_MANIFEST, "name": "Save Cart", "exec": ["bin/game", "--save-every", "0"]}
-        put_cart(real.dirs["carts"], "savecart.cmx", countcart(), manifest)
+        # The counter saves only as it quits.
+        manifest = {"title": "Counter", "exec": ["bin/game", "--save-every", "0"]}
+        stage_game(real.dirs["dev"], "counter", manifest, counter_program())
         self.save_at_logind = "not asked"
-        sup = real.start()
         self.addCleanup(real.cleanup)
+        sup = real.start()
+        registered = sup.call("dev_register", slug="counter", title="Counter", pinned=True)
+        self.assertTrue(registered["ok"], registered)
         pid = "default"
         if profile:
             pid = sup.call("add_profile", name=profile)["id"]
             self.assertTrue(sup.call("set_profile", id=pid)["ok"])
-        self.save = os.path.join(real.dirs["saves"], pid, "dev-savecart", "counter")
+        self.save = os.path.join(real.save_path("dev:counter", pid), "counter")
         os.symlink(real.sock, os.path.join(self.tmp, "sup.sock"))  # where the service looks
 
         n = sup.mark()
-        self.assertTrue(sup.call("launch", cart="savecart.cmx")["ok"])
+        self.assertTrue(sup.call("launch", game="dev:counter")["ok"])
         running = sup.wait(lambda m: m.get("event") == "state" and m.get("state") == "running", n, 20)
         self.assertTrue(running, real.output())
         time.sleep(1)  # some frames to count
