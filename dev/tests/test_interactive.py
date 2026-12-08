@@ -98,9 +98,9 @@ class Interactive(unittest.TestCase):
     def test_all_four_metrics_fit_the_hud(self):
         cli = load_tool()
         hud = cli.dev_hud({"state": "running", "game": "dev:game"},
-                          {"fps": 59.98, "p99_ms": 17.341, "memory": {"current": 312345678}})
+                          {"cpu_seconds": 1.5, "gpu_bytes": 1700000, "memory": {"current": 312345678}})
         self.assertLess(len(hud), 79)
-        for field in ["60.0 fps", "17.3 ms", "312.3 MB", "dev:game"]:
+        for field in ["1.5 CPU s", "1.7 MB GPU", "312.3 MB", "dev:game"]:
             self.assertIn(field, hud)
 
     def test_cancelling_slow_build_interrupts_compiler_child(self):

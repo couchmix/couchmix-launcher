@@ -1,7 +1,7 @@
 """The jail a game runs in: the bwrap
 command line, the seccomp filter, and finding the game's pid.
 
-    j = Jail(root, save_dir, manifest.load_tree(root), heartbeat_fd=w, control_fd=r)
+    j = Jail(root, save_dir, manifest.load_tree(root), control_fd=r)
     argv, fds = j.build()        # run argv with pass_fds=fds, then j.close()
     j.start_network()           # releases the game after the filtered TAP is ready
     pid = j.game_pid(timeout)    # the game's pid outside, once bwrap has said
@@ -211,7 +211,7 @@ class Jail:
     """One launch's jail. build() makes the fds bwrap reads and returns the
     command; close() closes them once bwrap has started (or failed to)."""
 
-    def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
+    def __init__(self, root, save_dir, man, *, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
                  die_with_parent=True, cache_dir=None, allow_software_gpu=None,
                  network=None, data_dir=None):
@@ -229,7 +229,6 @@ class Jail:
         self.net_files = {}
         self.net_inode = None
         self.man = man
-        self.heartbeat_fd = heartbeat_fd
         self.control_fd = control_fd
         self.fullscreen = fullscreen
         self.environ = dict(os.environ if environ is None else environ)
@@ -286,22 +285,10 @@ class Jail:
             # /dev/input with inotify instead.
             "SDL_JOYSTICK_DISABLE_UDEV": "1",
             "COUCHMIX_SAVE_DIR": "/save",
-            # The shim gives every window the game makes this app id, SDL's
-            # or not (GLFW sets none): labwc's rules and the supervisor's
-            # focus and close find the game's window by it.
-            "COUCHMIX_APP_ID": APP_ID,
-            # No pointer on the couch: the shim hides the cursor over the
-            # game's windows, whichever way it sets one.
-            "COUCHMIX_HIDE_CURSOR": "1",
         })
         if self.data_dir:
             e["COUCHMIX_DATA_DIR"] = "/data"
             e["COUCHMIX_DATA_MAX"] = str(DATA_CAP)
-        if not self.man.native_scale:
-            # Every output at scale 1, at its logical size: a 4K TV, which
-            # couchmix-system runs at scale 2, is a 1920x1080 screen to
-            # the game, and labwc scales what it draws up to the TV.
-            e["COUCHMIX_HIDE_SCALE"] = "1"
         if self.shim:
             e["LD_PRELOAD"] = JAIL_SHIM
         if self.cache_dir:
@@ -312,17 +299,21 @@ class Jail:
             e["WAYLAND_DISPLAY"] = "wayland-0"
             e["XDG_SESSION_TYPE"] = "wayland"
             e.setdefault("SDL_VIDEODRIVER", "wayland")
-        if self.heartbeat_fd is not None:
-            e["COUCHMIX_HEARTBEAT_FD"] = str(self.heartbeat_fd)
         if self.control_fd is not None:
             e["COUCHMIX_CONTROL_FD"] = str(self.control_fd)
-        if self.fullscreen:
-            e["COUCHMIX_FULLSCREEN"] = "1"
         # The game's own shared libraries, in its lib/.
         e["LD_LIBRARY_PATH"] = "/app/lib"
         e.update(self.extra_env)
         e.update(self.man.env)  # the manifest can't set any key above (manifest.env_key_allowed)
         return e
+
+    def proxy_flags(self):
+        flags = ["--app-id", APP_ID, "--hide-cursor"]
+        if not self.man.native_scale:
+            flags.append("--hide-scale")
+        if self.fullscreen:
+            flags.append("--fullscreen")
+        return flags
 
     def runtime_dir(self):
         return self.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{self.uid}"
@@ -431,7 +422,7 @@ class Jail:
             binary = find_wlproxy()
             self.wayland = wayland.SecurityContext.open(display, path)
             try:
-                self.proxy = wayland.GameProxy.open(binary, self.wayland, self.runtime_dir())
+                self.proxy = wayland.GameProxy.open(binary, self.wayland, self.runtime_dir(), self.proxy_flags())
             except BaseException:
                 self.wayland.close()
                 self.wayland = None
@@ -463,10 +454,8 @@ class Jail:
         fds = list(self.fds)
         if self.network:
             fds.append(self.block_write)  # retained by the supervisor until startup succeeds
-        for fd in (self.heartbeat_fd, self.control_fd):
-            if fd is not None:
-                os.set_inheritable(fd, True)
-                fds.append(fd)
+        if self.control_fd is not None:
+            fds.append(self.control_fd)
         return argv, fds
 
     def start_network(self):

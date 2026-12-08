@@ -493,8 +493,7 @@ static void *need(void *lib, const char *name)
     return p;
 }
 
-static void run_child_case(const char *loader_path, const char *layer_path, uint64_t expected_budget,
-                           int with_heartbeat)
+static void run_child_case(const char *loader_path, const char *layer_path, uint64_t expected_budget)
 {
     void *layer = dlopen(layer_path, RTLD_NOW | RTLD_LOCAL);
     CHECK(layer != NULL, "dlopen layer failed: %s", dlerror());
@@ -534,12 +533,11 @@ static void run_child_case(const char *loader_path, const char *layer_path, uint
     void *(*get_inst)(void) = need(loader, "stub_vram_instance");
     void *(*get_phys)(void) = need(loader, "stub_vram_phys_dev");
     void *(*get_dev)(void) = need(loader, "stub_vram_device");
-    void *(*get_queue)(void) = need(loader, "stub_vram_queue");
     int *mem_calls = need(loader, "stub_mem_calls");
     int *mem2_calls = need(loader, "stub_mem2_calls");
     int *mem2_khr_calls = need(loader, "stub_mem2_khr_calls");
 
-    void *instance = get_inst(), *phys_dev = get_phys(), *device = get_dev(), *queue = get_queue();
+    void *instance = get_inst(), *phys_dev = get_phys(), *device = get_dev();
     vk_resolver gipa = need(loader, "vkGetInstanceProcAddr");
     vk_resolver gdpa = need(loader, "vkGetDeviceProcAddr");
 
@@ -637,38 +635,17 @@ static void run_child_case(const char *loader_path, const char *layer_path, uint
     verify_props2_chain(&p2, &head, &mb, &tail, expected_budget, "direct-gipa-mp2-khr");
 #endif
 
-    if (with_heartbeat) {
-        vk_present_fn present = (vk_present_fn)gipa(instance, "vkQueuePresentKHR");
-        uint64_t sc = 1;
-        uint32_t idx = 0;
-        struct vk_present_info pi = {1000001001, NULL, 0, NULL, 1, &sc, &idx, NULL};
-        CHECK(present(queue, &pi) == 0, "present failed");
-    }
 }
 
 static void spawn_and_check(const char *self, const char *loader_path, const char *layer_path,
-                            const char *budget_env, uint64_t expected_budget, int with_heartbeat)
+                            const char *budget_env, uint64_t expected_budget)
 {
-    int hb[2] = {-1, -1};
-    if (pipe(hb) != 0) {
-        perror("pipe");
-        exit(2);
-    }
     pid_t pid = fork();
     if (pid < 0) {
         perror("fork");
         exit(2);
     }
     if (pid == 0) {
-        close(hb[0]);
-        if (with_heartbeat) {
-            char fd_str[32];
-            snprintf(fd_str, sizeof fd_str, "%d", hb[1]);
-            setenv("COUCHMIX_HEARTBEAT_FD", fd_str, 1);
-        } else {
-            unsetenv("COUCHMIX_HEARTBEAT_FD");
-        }
-        unsetenv("COUCHMIX_CONTROL_FD");
         if (budget_env)
             setenv("COUCHMIX_VRAM_BUDGET", budget_env, 1);
         else
@@ -676,33 +653,13 @@ static void spawn_and_check(const char *self, const char *loader_path, const cha
         char exp_str[32];
         snprintf(exp_str, sizeof exp_str, "%llu", (unsigned long long)expected_budget);
         setenv("SHIM_VRAM_CHILD_EXPECTED", exp_str, 1);
-        setenv("SHIM_VRAM_CHILD_HB", with_heartbeat ? "1" : "0", 1);
         execl(self, self, loader_path, layer_path, (char *)NULL);
         _exit(2);
     }
-    close(hb[1]);
-    char buf[512];
-    size_t total = 0;
-    while (total < sizeof buf - 1) {
-        ssize_t r = read(hb[0], buf + total, sizeof buf - 1 - total);
-        if (r > 0)
-            total += (size_t)r;
-        else if (r == 0 || errno != EINTR)
-            break;
-    }
-    close(hb[0]);
-    buf[total] = '\0';
     int status = 0;
     waitpid(pid, &status, 0);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-          "child failed for budget=%s hb=%d (status=%d)",
-          budget_env ? budget_env : "<unset>", with_heartbeat, status);
-    if (with_heartbeat) {
-        CHECK(total > 0 && strstr(buf, "I 1 ") != NULL && strstr(buf, "\nF 1 ") != NULL,
-              "expected I+F heartbeat lines when active, got: %s", buf);
-    } else {
-        CHECK(total == 0, "standalone COUCHMIX_VRAM_BUDGET emitted unexpected heartbeat bytes");
-    }
+          "child failed for budget=%s (status=%d)", budget_env ? budget_env : "<unset>", status);
 }
 
 int main(int argc, char **argv)
@@ -712,23 +669,19 @@ int main(int argc, char **argv)
     const char *expected_env = getenv("SHIM_VRAM_CHILD_EXPECTED");
     if (expected_env) {
         uint64_t expected = (uint64_t)strtoull(expected_env, NULL, 10);
-        int with_hb = getenv("SHIM_VRAM_CHILD_HB") && strcmp(getenv("SHIM_VRAM_CHILD_HB"), "1") == 0;
-        run_child_case(argv[1], argv[2], expected, with_hb);
+        run_child_case(argv[1], argv[2], expected);
         return !!fails;
     }
     /* Parent: fork+exec fresh LD_PRELOAD processes for each budget configuration. */
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], NULL, 0, 0);
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], "", 0, 0);
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], "0", 0, 0);
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], "-1", 0, 0);
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], " -100", 0, 0);
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], "1415577600MiB", 0, 0);
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], "18446744073709551616", 0, 0);
-    /* Standalone COUCHMIX_VRAM_BUDGET without COUCHMIX_HEARTBEAT_FD. */
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], "1415577600", TEST_BUDGET_BYTES, 0);
-    /* Combined COUCHMIX_VRAM_BUDGET with active COUCHMIX_HEARTBEAT_FD. */
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], "1415577600", TEST_BUDGET_BYTES, 1);
-    spawn_and_check("/proc/self/exe", argv[1], argv[2], "104857600", UINT64_C(104857600), 1);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], NULL, 0);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], "", 0);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], "0", 0);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], "-1", 0);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], " -100", 0);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], "1415577600MiB", 0);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], "18446744073709551616", 0);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], "1415577600", TEST_BUDGET_BYTES);
+    spawn_and_check("/proc/self/exe", argv[1], argv[2], "104857600", UINT64_C(104857600));
 
     printf("shim vram preload test (%s): %s\n",
 #ifdef SHIM_VRAM_TEST_DIRECT

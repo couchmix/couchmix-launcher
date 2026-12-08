@@ -182,6 +182,7 @@ class GameProxy:
                 with contextlib.ExitStack() as child_ends:
                     ctl_r, ctl_w = os.pipe()
                     child_ends.callback(os.close, ctl_r)
+                    os.set_blocking(ctl_w, False)
                     control = cleanup.enter_context(os.fdopen(ctl_w, "wb", buffering=0))
                     notify_r, notify_w = os.pipe()
                     child_ends.callback(os.close, notify_w)
@@ -193,6 +194,12 @@ class GameProxy:
                     )
             cleanup.pop_all()
             return cls(path, proc, control, notify, directory)
+
+    def set_frozen(self, frozen):
+        try:
+            return self.control.write(b"F" if frozen else b"T") == 1
+        except (OSError, ValueError):
+            return False  # Its process may already have exited.
 
     def take_notification(self):
         """Transfer the pipe to its single reader, which closes it after M or EOF."""

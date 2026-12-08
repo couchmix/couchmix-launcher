@@ -345,19 +345,6 @@ class LowMemoryConsole(Base):
         self.assertIn("511 MiB", refusal["detail"])
 
 
-class HeartbeatDeadline(unittest.TestCase):
-    def test_deadlines_are_finite_positive_seconds(self):
-        mod = load_supervisor()
-        self.assertEqual(mod.heartbeat_deadline("0.125"), 0.125)
-        for value in ("0", "-1", "nan", "inf"):
-            with self.subTest(value=value), self.assertRaises(mod.argparse.ArgumentTypeError):
-                mod.heartbeat_deadline(value)
-
-
-class _StopWatchdog(Exception):
-    pass
-
-
 class PauseUnit(unittest.TestCase):
     """Home, Resume and Close for a game running without a systemd scope."""
 
@@ -366,9 +353,6 @@ class PauseUnit(unittest.TestCase):
         self.sup = self.mod.Supervisor.__new__(self.mod.Supervisor)
         self.sup.lock = threading.RLock()
         self.sup.args = types.SimpleNamespace(
-            heartbeat_deadline=2.0,
-            launch_deadline=15.0,
-            load_deadline=30.0,
             launched_after=10.0,
             quit_grace=3.0,
             save_sync_wait=5.0,
@@ -407,56 +391,14 @@ class PauseUnit(unittest.TestCase):
         self.sup.mute_rumble = mock.Mock(return_value=2)
         self.sup.audio_fader = mock.Mock(spec=self.mod.GameAudioFader)
 
-        self.game = self.mod.Game("dev:test", "unused.log", "unused.frames", game_id="g1", profile="default")
+        self.game = self.mod.Game("dev:test", "unused.log", game_id="g1", profile="default")
         self.game.proc = mock.Mock(returncode=0)
         self.game.pid = 4242
         self.game.game_pid = 4243
         self.game.started = 90.0
-        self.game.first_frame = 91.0
-        self.game.last_beat = 95.0
-        self.game.frame_beat = 95.0
+        self.game.mapped_at = 91.0
         self.game.front_since = 91.0
-        self.game.frames = mock.Mock()
         self.sup.game = self.game
-
-    def tick_watchdog(self):
-        with (mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now),
-              mock.patch.object(self.mod, "sd_notify"),
-              mock.patch.object(self.mod.time, "sleep", side_effect=[None, _StopWatchdog()])):
-            with self.assertRaises(_StopWatchdog):
-                self.sup.watchdog()
-
-    def send_heartbeat(self, line):
-        with (mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now),
-              mock.patch.object(self.sup, "heartbeat_lines", return_value=iter([line]))):
-            self.sup.read_heartbeat(self.game)
-
-    def test_running_game_silent_past_deadlines_is_never_auto_killed(self):
-        # Silent for 20s (> heartbeat_deadline 2s) and in an endless load for 45s (> load_deadline 30s)
-        self.now = 115.0
-        self.tick_watchdog()
-        self.assertIsNone(self.game.kill_reason)
-        self.assertEqual(self.signals, [])
-
-        self.game.in_load = True
-        self.game.load = (1, 1 << 20, 2 << 20)
-        self.now = 145.0
-        self.tick_watchdog()
-        self.assertIsNone(self.game.kill_reason)
-        self.assertEqual(self.signals, [])
-        self.assertEqual(self.sup.state, "running")
-
-    def test_launching_timeout_still_enforced(self):
-        self.sup.state = "launching"
-        self.game.first_frame = None
-        self.game.started = 100.0
-        self.now = self.game.started + self.sup.args.launch_deadline
-        self.tick_watchdog()
-        self.assertEqual(self.signals, [])
-        self.now += 0.001
-        self.tick_watchdog()
-        self.assertEqual(self.game.kill_reason, "launch_timeout")
-        self.assertEqual(self.signals, [signal.SIGKILL])
 
     def test_home_reaches_the_launcher_socket_before_audio_fades(self):
         # Exercise the same nonblocking write that wakes RoomGlass.
@@ -523,11 +465,11 @@ class ClassifyExit(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
         self.sup = types.SimpleNamespace(mem_max=1 << 30, unit_result=lambda unit: "")
 
-    def classify(self, rc, log="", first_frame=None, oom_kills=0):
+    def classify(self, rc, log="", mapped_at=None, oom_kills=0):
         path = os.path.join(self.d, "run.log")
         with open(path, "w") as f:
             f.write(log)
-        game = types.SimpleNamespace(log_path=path, oom_kills=oom_kills, unit=None, first_frame=first_frame)
+        game = types.SimpleNamespace(log_path=path, oom_kills=oom_kills, unit=None, mapped_at=mapped_at)
         return self.mod.Supervisor.classify_exit(self.sup, game, rc)
 
     def test_the_cases(self):
@@ -546,12 +488,12 @@ class ClassifyExit(unittest.TestCase):
                          ("jail_failed", "the jail couldn't be set up: Creating new namespace failed: "
                                          "Operation not permitted"))
         # After a first frame they're the game's own lines: a crash.
-        self.assertEqual(self.classify(127, loader + jail, first_frame=1.0), ("crashed", "exit code 127"))
+        self.assertEqual(self.classify(127, loader + jail, mapped_at=1.0), ("crashed", "exit code 127"))
         self.assertEqual(self.classify(139, oom_kills=1), ("oom", "killed by the kernel OOM killer"))
         # A run log that's gone is no reason.
         os.remove(os.path.join(self.d, "run.log"))
         game = types.SimpleNamespace(log_path=os.path.join(self.d, "run.log"), oom_kills=0, unit=None,
-                                     first_frame=None)
+                                     mapped_at=None)
         self.assertEqual(self.mod.Supervisor.classify_exit(self.sup, game, 139), ("crashed", "signal SIGSEGV"))
 
 
@@ -607,40 +549,6 @@ class SaveWorkerObservations(unittest.TestCase):
             self.assertEqual(summary["progress"]["current"]["event"], "end")
 
 
-class ControlPipeClose(unittest.TestCase):
-    """wait_game closes the game's control pipe, which to_game and
-    close_window write S, R and Q to under the lock, only under the lock:
-    never while one of them has it, when the byte would go to a closed fd
-    or to whatever reused its number."""
-
-    def test_not_while_the_lock_is_held(self):
-        mod = load_supervisor()
-        r, w = os.pipe()
-        self.addCleanup(os.close, r)
-        game = types.SimpleNamespace(proc=types.SimpleNamespace(wait=lambda: 0), pid=1 << 30,
-                                     jail=types.SimpleNamespace(release=lambda: None), ctl_w=w, hb_thread=None,
-                                     exited=threading.Event(), save_scan=threading.Event(), save_thread=None, sync_thread=None, unit=None)
-        ended = threading.Event()
-        sup = types.SimpleNamespace(lock=threading.RLock(), args=types.SimpleNamespace(save_sync_wait=5.0),
-                                    close_network=lambda g: None,
-                                    read_oom_kills=lambda g: None,
-                                    read_mem_peak=lambda g: None, read_tasks=lambda g, ended=False: None,
-                                    behind=lambda g: 0.0, add_playtime=lambda g, s: None,
-                                    game_ended=lambda g, rc: ended.set())
-        sup.finish_game_scope = types.MethodType(mod.Supervisor.finish_game_scope, sup)
-        t = threading.Thread(target=mod.Supervisor.wait_game, args=(sup, game), daemon=True)
-        with sup.lock:
-            t.start()
-            time.sleep(0.3)  # the game has ended, and wait_game is under way
-            self.assertEqual(game.ctl_w, w, "taken while a writer held the lock")
-            os.write(w, b"Q")  # a writer under the lock still has it
-        t.join(5)
-        self.assertTrue(ended.is_set())
-        self.assertIsNone(game.ctl_w)
-        self.assertEqual(os.read(r, 8), b"Q")
-        self.assertEqual(os.read(r, 8), b"", "closed")
-
-
 class ScopeCleanup(unittest.TestCase):
     """An exited wrapper must not leave an active scope behind the idle launcher."""
 
@@ -648,7 +556,7 @@ class ScopeCleanup(unittest.TestCase):
         self.mod = load_supervisor()
         self.sup = self.mod.Supervisor.__new__(self.mod.Supervisor)
         self.sup.lock = threading.RLock()
-        self.sup.args = types.SimpleNamespace(quit_grace=1.0, save_sync_wait=5.0, load_deadline=30.0)
+        self.sup.args = types.SimpleNamespace(quit_grace=1.0, save_sync_wait=5.0)
         self.sup.state = "launching"
         for name in ("close_network", "read_oom_kills", "read_mem_peak", "read_tasks",
                      "add_playtime", "write_pidfile", "broadcast", "game_ended"):
@@ -656,7 +564,7 @@ class ScopeCleanup(unittest.TestCase):
         self.sup.behind = lambda game: False
         self.sup.events = mock.Mock()
         self.sup.mem_max = 1 << 30
-        self.game = self.mod.Game("dev:input", "unused.log", "unused.frames")
+        self.game = self.mod.Game("dev:input", "unused.log")
         self.game.proc = mock.Mock()
         self.game.proc.wait.return_value = self.game.proc.returncode = -signal.SIGKILL
         self.game.pid = 1 << 30
@@ -779,7 +687,7 @@ class ScopeCleanup(unittest.TestCase):
         self.sup.game_ended.assert_called_once()
 
     def test_cleanup_targets_the_old_scope_after_a_same_cart_replacement(self):
-        replacement = self.mod.Game("dev:input", "unused.log", "unused.frames")
+        replacement = self.mod.Game("dev:input", "unused.log")
         replacement.unit = "couchmix-game-12-4"
         self.sup.game = replacement
         with mock.patch.object(self.mod.subprocess, "run", side_effect=self.systemctl):
@@ -816,7 +724,7 @@ class ScopeCleanup(unittest.TestCase):
         self.game.started, self.game.term_at = 90.0, 100.0
         with mock.patch.object(self.mod.time, "monotonic", return_value=100.0):
             self.assertEqual(self.sup.quit_by(self.game), 101.0)
-            self.assertEqual(self.sup.quit_within(self.game), 31.0)
+            self.assertEqual(self.sup.quit_within(self.game), 12.0)
             self.assertEqual(self.sup.quit_by(self.game), 101.0)
         self.assertEqual(self.game.kill_reason, "cancelled")
 
@@ -994,7 +902,7 @@ class TasksCount(unittest.TestCase):
         self.assertEqual(why(fake, g, "crashed", "signal SIGABRT"),
                          ("tasks_max", "a new thread was refused at TasksMax=64; then crashed (signal SIGABRT)",
                           "crashed"))
-        self.assertEqual(why(fake, g, "launch_timeout", "no frame within 15.0s")[0], "tasks_max")
+        self.assertEqual(why(fake, g, "crashed", "exit code 1")[0], "tasks_max")
         self.assertEqual(why(fake, g, "exited", None)[1], "a new thread was refused at TasksMax=64; then exited")
         for kept in ("oom", "quit", "cancelled", "missing_library"):
             self.assertEqual(why(fake, g, kept, "d"), (kept, "d", None))
@@ -1097,8 +1005,7 @@ class TasksMax(Base):
     holds the fake bwrap and its jail's first process too: the game has two
     tasks fewer than the scope."""
     scope = True
-    extra = ("--tasks-max", "12", "--quit-grace", "1.5", "--heartbeat-deadline", "2",
-             "--launch-deadline", "10")
+    extra = ("--tasks-max", "12", "--quit-grace", "1.5")
 
     def ended(self, mode, gid=None):
         gid = gid or self.install()
@@ -1143,7 +1050,7 @@ class TasksMax(Base):
         self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM")])
         self.assertEqual(len(kills[0]["diagnostics"]["threads"]["each"]), 12 - 2, kills[0])
         self.assertEqual(kills[0]["diagnostics"]["sample_status"], "ready", kills[0])
-        first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
+        first = [e for e in self.sup.events() if e["kind"] == "window_mapped"][-1]
         self.assertLess(kills[0]["t"] - first["t"], 2.0)  # frame 30, then within a tick
         self.assertEqual(tterm["rc"], 0)
 
@@ -1151,8 +1058,7 @@ class TasksMax(Base):
         gid, term, tterm, kills, launch = self.ended("threads_hang")
         self.assert_tasks_max(gid, term, tterm, kills)
         # It ignores SIGTERM in its loop: SIGKILL at --quit-grace, the
-        # reason kept; before the heartbeat deadline would have called it a
-        # hang, had the watchdog waited for that.
+        # reason attached to the signal that emptied the scope.
         self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM"),
                                                                     ("tasks_max", "SIGKILL")])
         self.assertIn("still running 1.5s after SIGTERM", term["detail"])
@@ -1162,21 +1068,12 @@ class TasksMax(Base):
         gid, term, tterm, kills, launch = self.ended("threads_abort")
         self.assert_tasks_max(gid, term, tterm, kills)
 
-    def test_one_refused_mid_load_saves_after_the_load(self):
-        # Refused a thread with a 3 s load still to go in its frame: the
-        # SIGKILL waits for the load as a quit's does, so it saves and goes.
-        gid, term, tterm, kills, launch = self.ended("threads_load")
-        self.assert_tasks_max(gid, term, tterm, kills)
-        self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM")])
-        self.assertEqual(tterm["rc"], 0)
-        self.assertGreater(tterm["t"] - kills[0]["t"], 2.5)
-
-    def test_refused_before_its_first_frame(self):
+    def test_refused_before_its_window_maps(self):
         # Gone within milliseconds of the refusal, often before the
         # watchdog has read the scope: the scope's parent still counts it.
         gid, term, tterm, kills, launch = self.ended("threads_at_start")
         self.assert_tasks_max(gid, term, tterm, kills)
-        self.assertEqual([e for e in self.sup.events() if e["kind"] == "first_frame" and e["t"] > launch["t"]], [])
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "window_mapped" and e["t"] > launch["t"]], [])
 
     def test_a_quit_meanwhile_keeps_the_reason(self):
         gid = self.install()
@@ -1198,11 +1095,7 @@ class TasksMax(Base):
 
 @unittest.skipUnless(SCOPES and jail_works(), "needs a user manager for scopes, and the real jail")
 class TasksMaxJail(Base):
-    """The real jail at a TasksMax too low for it: bwrap and its first
-    process take two of the scope's tasks, counter one, and the shim's
-    control thread or SDL's threads are refused. Ended as tasks_max at once,
-    with SIGKILL after --quit-grace if SIGTERM doesn't do it, not as a
-    launch_timeout 15 s on."""
+    """The supervisor reports a kernel task refusal while starting a real game."""
     runner = "bwrap"
     scope = True
     limit = "4"
@@ -1339,10 +1232,10 @@ class Launch(Base):
         env = a["env"]
         self.assertEqual((env["HOME"], env["COUCHMIX_SAVE_DIR"]), ("/save", "/save"))
         self.assertNotIn("COUCHMIX_SAVE_MAX", env)
-        self.assertIn("COUCHMIX_HEARTBEAT_FD", env)
+        self.assertNotIn("COUCHMIX_HEARTBEAT_FD", env)
         self.assertIn("COUCHMIX_CONTROL_FD", env)
         self.assertEqual(env["SDL_AUDIODRIVER"], "dummy")  # --game-env
-        # Its I line: loaded, which the launcher clears its window on.
+        # The compositor observed a mapped window, so the launcher can clear its tile.
         loaded = self.c.events("loaded", m, game=gid)
         self.assertEqual(len(loaded), 1)
         self.assertEqual(loaded[0]["game"], gid)
@@ -1377,53 +1270,6 @@ class Launch(Base):
         self.launch_and_quit(gid, run_for=0.3)
         time.sleep(0.6)
         self.assertEqual(self.c.events("saved", m), [])
-
-    def drawn_events(self):
-        return [(e["width"], e["height"]) for e in self.sup.events() if e["kind"] == "drawn"]
-
-    def test_the_size_the_game_draws_at(self):
-        """The shim's D line: the size of the game's buffers, in status at
-        once and in events.jsonl as "drawn" when it changes, once a second
-        at most (the game holds the fd and could send nothing else): a
-        change inside the second is written a second after the last, while
-        the game runs. Not a frame, and one that isn't numbers is
-        skipped."""
-        gid = self.install()
-        set_fake_mode(self.root, "drawn")
-        m = self.c.mark()
-        self.c.call("launch", game=gid)
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(0.5)
-        self.assertEqual(self.c.call("status")["drawn"], [1280, 720])
-        deadline = time.monotonic() + 5
-        while self.drawn_events() != [(1920, 1080), (1280, 720)] and time.monotonic() < deadline:
-            time.sleep(0.1)
-        self.assertEqual(self.drawn_events(), [(1920, 1080), (1280, 720)])
-        self.assertEqual(self.c.call("status")["state"], "running")
-        evs = self.sup.events()
-        first, second = [e for e in evs if e["kind"] == "drawn"]
-        self.assertGreater(second["t"] - first["t"], 0.99)
-        self.assertLess(first["runner_us"], second["runner_us"])
-        self.c.call("quit")
-        self.ended(m)
-        self.assertIsNone(self.c.call("status")["drawn"])
-        evs = self.sup.events()
-        self.assertEqual(self.drawn_events(), [(1920, 1080), (1280, 720)])
-        with open([e for e in evs if e["kind"] == "launch"][-1]["frames"]) as f:
-            frames = [int(line.split()[0]) for line in f if line.strip()]
-        self.assertEqual(frames, list(range(1, len(frames) + 1)))
-        self.assertGreater(len(frames), 5)
-
-    def test_the_last_size_a_game_draws_at_is_written_as_it_ends(self):
-        """A change inside the second, and then the game ends: the size
-        it last drew at is in events.jsonl before terminated."""
-        gid = self.install()
-        set_fake_mode(self.root, "drawn_exit")
-        m = self.c.mark()
-        self.c.call("launch", game=gid)
-        self.ended(m)
-        kinds = [(e["kind"], e.get("width")) for e in self.sup.events() if e["kind"] in ("drawn", "terminated")]
-        self.assertEqual(kinds, [("drawn", 1920), ("drawn", 1280), ("terminated", None)])
 
     def test_the_pidfile_and_the_game_pid(self):
         """bwrap's pid, its unit, the game's pid and the jail's first
@@ -1514,7 +1360,7 @@ class Launch(Base):
         set_fake_mode(self.root, "run")
         self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
 
-    def test_the_loaders_line_after_the_first_frame_is_a_crash(self):
+    def test_the_loaders_line_after_window_map_is_a_crash(self):
         gid = self.install()
         set_fake_mode(self.root, "crash_after_log")
         m = self.c.mark()
@@ -1589,11 +1435,11 @@ class SaveSync(Base):
     thread beside the save watcher's (sync_loop), never the game's, the
     loop's or the watcher's; one written as the game quits is synced before
     terminated says it's over, but no longer than --save-sync-wait, which
-    here is past both --quit-grace and the heartbeat's deadline: a game
+    here is past --quit-grace: a game
     that has gone is left alone while it waits. COUCHMIX_TEST_FSYNC_LOG
     says what was synced, and COUCHMIX_TEST_FSYNC_GATE holds every fsync,
     as a card behind a big writeback does."""
-    extra = ("--save-sync-wait", "3", "--quit-grace", "1.0", "--heartbeat-deadline", "1.0")
+    extra = ("--save-sync-wait", "3", "--quit-grace", "1.0")
 
     def sup_env(self):
         self.gate = os.path.join(self.root, "fsync-gate")
@@ -1626,10 +1472,8 @@ class SaveSync(Base):
     def kills(self):
         return [(e["reason"], e["sig"]) for e in self.sup.events() if e["kind"] == "kill"]
 
-    def frame_now(self, gid):
-        frames = next(e["frames"] for e in self.sup.events() if e["kind"] == "launch" and e["game"] == gid)
-        with open(frames) as f:
-            return int(f.read().split()[-2])
+    def game_ticks(self):
+        return int(Path(self.root, "fake-ticks").read_text())
 
     def test_a_settled_save_is_synced_file_then_directories(self):
         gid = self.install()
@@ -1670,6 +1514,7 @@ class SaveSync(Base):
         self.assertEqual(self.read(save), b"quitsave")
 
     def test_a_stalled_sync_holds_neither_the_game_nor_the_console(self):
+        set_fake_mode(self.root, "save_sync_probe")
         gid = self.install()
         open(self.gate, "w").close()
         m = self.c.mark()
@@ -1678,7 +1523,7 @@ class SaveSync(Base):
         time.sleep(0.3)
         # The sync waits for the card; the game plays on, pauses and
         # resumes, and the commands are answered at once.
-        before = self.frame_now(gid)
+        before = self.game_ticks()
         took = []
         for cmd in ("status", "home", "status", "resume", "status"):
             t = time.monotonic()
@@ -1686,7 +1531,7 @@ class SaveSync(Base):
             took.append(time.monotonic() - t)
             time.sleep(0.4)
         time.sleep(0.5)
-        self.assertGreater(self.frame_now(gid), before + 30, "frames went on while the sync waited")
+        self.assertGreater(self.game_ticks(), before + 30, "frames went on while the sync waited")
         self.assertLess(max(took), 0.5, took)
         self.assertEqual(self.wait_kind("save_synced", 0, game=gid), [])
         self.assertEqual([e["kind"] for e in self.sup.events() if e["kind"] in ("pause", "resume")],
@@ -1697,7 +1542,7 @@ class SaveSync(Base):
         # quit's within_s has the wait in it (couchmix-system's power-off
         # waits that long for terminated).
         r = self.c.call("quit")
-        self.assertTrue(30.0 + 3.0 - 0.5 <= r["within_s"] <= 30.0 + 3.0, r)  # a load it may yet start, and the wait
+        self.assertAlmostEqual(r["within_s"], 4.0, delta=0.5)  # quit grace and save sync
         self.assertEqual(self.ended(m, timeout=15)["reason"], "quit")
         evs = self.sup.events()
         [term] = [e for e in evs if e["kind"] == "terminated"]
@@ -1734,7 +1579,7 @@ class SaveSync(Base):
         """Its own Quit (exit_early, at frame 12, after its save at frame
         5) while that save's sync waits for the card: it's still the
         console's game until the sync is done or --save-sync-wait is up,
-        but gone. Past the heartbeat's deadline it isn't a hang; Home
+        but gone. Home
         doesn't pause it; a Close game changes nothing; no signal goes to
         its reaped pids. It exited, and it isn't a failure."""
         set_fake_mode(self.root, "exit_early")
@@ -1753,7 +1598,7 @@ class SaveSync(Base):
             except ProcessLookupError:
                 break  # the jail has gone: bwrap's exit is moments away
             time.sleep(0.02)
-        time.sleep(1.5)  # past --heartbeat-deadline, inside --save-sync-wait
+        time.sleep(1.5)  # inside --save-sync-wait
         self.assertEqual([e["kind"] for e in self.sup.events() if e["kind"] in ("kill", "terminated")], [])
         r = self.c.call("home")
         self.assertEqual((r["ok"], r.get("error")), (False, "the game has ended"), r)
@@ -1784,10 +1629,7 @@ class SaveSync(Base):
 
 
 class Pause(Base):
-    """Home and Resume: S and R go to the shim's control pipe, and the
-    paused game waits for resume; the SIGSTOP fallback stops
-    bwrap's whole process group, the jail in it."""
-    extra = ("--heartbeat-deadline", "1.0")
+    """Pause and resume the entire unscoped game process group."""
 
     def running(self):
         gid = self.install()
@@ -1797,10 +1639,8 @@ class Pause(Base):
         time.sleep(0.3)
         return m, r["pid"]
 
-    def test_a_slow_frame_past_fallback_triggers_sigstop_not_hang(self):
-        # slow_present takes 1.8 s before sending S, past --coop-pause-fallback
-        # (0.3 s): Home escalates to SIGSTOP instead of killing the game.
-        set_fake_mode(self.root, "slow_present")
+    def test_pause_stops_the_whole_game_process_group(self):
+        set_fake_mode(self.root, "run")
         m, bwrap = self.running()
         [pids] = fake_pids(self.root)
         everyone = (bwrap, pids["jail"], pids["game"])
@@ -1827,7 +1667,7 @@ class Pause(Base):
 class UnscopedPause(Base):
     """End-to-end verification of console-style Home + SIGSTOP fallback on a
     frozen game."""
-    extra = ("--heartbeat-deadline", "0.8", "--quit-grace", "0.8")
+    extra = ("--quit-grace", "0.8")
 
     def launch_mode(self, mode):
         set_fake_mode(self.root, mode)
@@ -1845,7 +1685,7 @@ class UnscopedPause(Base):
         self.assertEqual(self.c.call("status")["state"], "running")
         self.assertEqual([e for e in self.sup.events() if e["kind"] == "kill"], [])
 
-        # (b) Pressing home() on the frozen game in coop mode triggers SIGSTOP after --coop-pause-fallback.
+        # Home stops a spinning game and all processes in its jail.
         [pids] = fake_pids(self.root)
         everyone = (bwrap, pids["jail"], pids["game"])
         self.assertTrue(self.c.call("home")["ok"])
@@ -1886,7 +1726,7 @@ class CloseFirst(Base):
     --quit-grace (the console's 3 s here), and SIGKILL after is still a
     quit. A game that handles SIGTERM, as SDL's does, gets it as before,
     and so does one with no window yet, or whose close wlrctl can't send."""
-    extra = ("--focus", "wlrctl", "--quit-grace", "3", "--heartbeat-deadline", "1.0")
+    extra = ("--focus", "wlrctl", "--quit-grace", "3")
 
     def sup_env(self):
         return {"PATH": fake_wlrctl(self.root) + os.pathsep + os.environ.get("PATH", "")}
@@ -1896,15 +1736,6 @@ class CloseFirst(Base):
 
     def closes(self):
         return [e["ok"] for e in self.sup.events() if e["kind"] == "close"]
-
-    def q_came(self):
-        """What the fake game saw as the Q came: its window "closed", or
-        still "open"; None if it was gone before it read the Q."""
-        try:
-            with open(os.path.join(self.root, "fake-q")) as f:
-                return f.read()
-        except FileNotFoundError:
-            return None
 
     def running(self, mode):
         gid = self.install()
@@ -1926,7 +1757,6 @@ class CloseFirst(Base):
         self.assertLess(kills[0]["t"] - t, 0.5)
         self.assertEqual(self.closes(), [True])
         self.assertIn("toplevel close app_id:couchmix-game", fake_wlrctl_calls(self.root))
-        self.assertIn(self.q_came(), ("closed", None))
         time.sleep(1.0)
         self.assertEqual(len(self.kills()), 1)
         self.assertEqual(self.failures(gid), 0)
@@ -1955,22 +1785,6 @@ class CloseFirst(Base):
         self.assertFalse(os.path.exists(self.save_file(gid)), "it took no notice")
         self.assertEqual(self.failures(gid), 0)
 
-    def test_a_load_puts_the_kill_off(self):
-        """Closed as a 5 s load starts, which it sees once the load is done,
-        past --quit-grace: the load's moving bytes put the SIGKILL off, as
-        for a SIGTERMed game (quit_by)."""
-        gid, m = self.running("glfw_load")
-        deadline = time.monotonic() + 5
-        while not [e for e in self.sup.events() if e["kind"] == "loading"] and time.monotonic() < deadline:
-            time.sleep(0.05)
-        t = time.monotonic()
-        self.assertTrue(self.c.call("quit")["ok"])
-        term = self.ended(m, 15)
-        self.assertGreater(time.monotonic() - t, 3.5)
-        self.assertEqual((term["reason"], term["detail"]), ("quit", None))
-        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
-        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
-
     def test_a_wlrctl_that_hangs_is_given_up_for_sigterm(self):
         """No answer from wlrctl in a second: the close didn't go, and the
         game gets SIGTERM, with the Q, as before."""
@@ -1997,7 +1811,7 @@ class CloseFirst(Base):
         """A cancel before the first frame: nothing to close (wlrctl finds
         no window), so SIGTERM, which kills it at once, as before."""
         gid = self.install()
-        set_fake_mode(self.root, "stall")  # no SIGTERM handler, and no frame
+        set_fake_mode(self.root, "stall")  # no SIGTERM handler and no mapped window
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
@@ -2017,7 +1831,6 @@ class CloseFirst(Base):
         self.assertEqual(self.ended(m)["reason"], "quit")
         self.assertEqual(self.read(self.save_file(gid)), b"closesave")
         self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
-        self.assertEqual(self.q_came(), "closed", "the Q, which lets it go, after the close")
 
     def test_a_second_quit_leaves_a_closing_game_to_save(self):
         """Close game, then another quit while the game, its window already
@@ -2036,55 +1849,43 @@ class CloseFirst(Base):
         self.assertEqual(self.failures(gid), 0)
 
 
-class LaunchDeadline(Base):
-    """A game that never finishes starting is killed at --launch-deadline,
-    and that counts as a failure."""
-    extra = ("--launch-deadline", "1.5")
-
-    def stalled_launch(self, gid):
-        m = self.c.mark()
+class WindowMapping(Base):
+    def test_stalled_launch_waits_for_player_cancel(self):
+        gid = self.install()
+        set_fake_mode(self.root, "stall")
+        mark = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        return self.ended(m)
-
-    def test_no_frame_by_the_deadline(self):
-        gid = self.install()
-        set_fake_mode(self.root, "stall")
-        term = self.stalled_launch(gid)
-        self.assertEqual((term["reason"], term["detail"]), ("launch_timeout", "no frame within 1.5s"))
-        evs = self.sup.events()
-        launch = [e for e in evs if e["kind"] == "launch"][-1]
-        kill = [e for e in evs if e["kind"] == "kill"][-1]
-        self.assertEqual((kill["reason"], kill["sig"]), ("launch_timeout", "SIGKILL"))
-        # It was waiting, not spinning: the game's main thread asleep.
-        main = kill["diagnostics"]["threads"]["main"]
-        self.assertEqual(main["state"], "S", kill)
-        self.assertNotEqual(main["wchan"], "0", kill)
-        self.assertEqual(kill["diagnostics"]["threads"]["running"], [], kill)
-        # The watchdog starts at process launch and checks every 50 ms.
-        # The launch and kill log entries are both written later.
-        elapsed = kill["diagnostics"]["signal_ns"] / 1e9 - launch["started"]
-        self.assertGreaterEqual(elapsed, 1.5)
-        self.assertLess(elapsed, 2.5)
-        self.assertEqual([e for e in evs if e["kind"] == "first_frame"], [])
-        self.assertEqual(self.c.events("state", 0, state="running"), [])
-        g = self.game(gid)
-        self.assertEqual((g["state"], self.failures(gid)), ("installed", 1))
-
-    def test_three_in_a_row_block_it(self):
-        gid = self.install()
-        set_fake_mode(self.root, "stall")
-        for _ in range(3):
-            self.assertEqual(self.stalled_launch(gid)["reason"], "launch_timeout")
-        r = self.c.call("launch", game=gid)
-        self.assertEqual((r["ok"], r["reason"]), (False, "repeated_failures"))
-
-    def test_a_slow_start_inside_the_deadline_is_fine(self):
-        gid = self.install()
-        set_fake_mode(self.root, "slow_start")  # its first frame after 1 s
-        self.assertEqual(self.launch_and_quit(gid, run_for=2.0)["reason"], "quit")
-        first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
-        self.assertGreater(first["launch_s"], 1.0)
+        self.assertIsNone(self.c.wait_event("loaded", mark, 1.5))
+        self.assertEqual(self.c.call("status")["state"], "launching")
+        self.assertTrue(self.c.call("quit").get("cancelled"))
+        self.assertEqual(self.ended(mark)["reason"], "cancelled")
         self.assertEqual(self.failures(gid), 0)
+
+    def test_late_map_during_cancel_does_not_raise_or_record_a_play(self):
+        gid = self.install()
+        set_fake_mode(self.root, "map_after_term")
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        deadline = time.monotonic() + 5
+        while not Path(self.root, "fake-waiting-for-term").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(Path(self.root, "fake-waiting-for-term").exists())
+        self.assertTrue(self.c.call("quit").get("cancelled"))
+        self.assertEqual(self.ended(mark)["reason"], "cancelled")
+        self.assertEqual(self.c.events("loaded", mark), [])
+        self.assertEqual(self.game(gid)["play_count"], 0)
+
+    def test_slow_map_clears_the_launcher_once(self):
+        gid = self.install()
+        set_fake_mode(self.root, "slow_start")
+        mark = self.c.mark()
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.2)["reason"], "quit")
+        self.assertEqual(len(self.c.events("loaded", mark, game=gid)), 1)
+        mapped = [row for row in self.sup.events() if row["kind"] == "window_mapped"]
+        self.assertEqual(len(mapped), 1)
+        self.assertGreaterEqual(mapped[0]["launch_s"], 1)
+        self.assertFalse(any(file.endswith(".frames") for file in os.listdir(
+            os.path.join(self.sup.dirs["results"], "runs"))))
 
 
 class QuitTimeout(Base):
@@ -2101,8 +1902,7 @@ class QuitTimeout(Base):
         self.assertEqual(term["reason"], "quit_timeout")
         kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
         self.assertEqual((kill["reason"], kill["sig"]), ("quit_timeout", "SIGKILL"))
-        # The fake game's threads, its main one and its control pipe's
-        # reader, asleep: "python3 S <wchan>". The game's, not bwrap's.
+        # The fake game's main thread and its worker are both asleep.
         each = kill["diagnostics"]["threads"]["each"]
         self.assertEqual(len(each), 2, kill)
         for t in each:
@@ -2165,7 +1965,7 @@ class HangThreads(Base):
     stopped drawing in the soak with nothing logged; once the
     player closes a spinning game, the kill evidence shows its main thread
     spinning in the cart, every other thread asleep."""
-    extra = ("--heartbeat-deadline", "1.0", "--quit-grace", "1.0")
+    extra = ("--quit-grace", "1.0")
 
     def test_a_game_spinning_on_the_main_thread(self):
         gid = self.install()
@@ -2183,320 +1983,18 @@ class HangThreads(Base):
         main = kill["diagnostics"]["threads"]["main"]
         self.assertEqual((main["state"], main["wchan"]), ("R", "0"), kill)
         self.assertGreater(main["cpu_s"], 0.5, kill)  # a second of spinning, at least
-        self.assertEqual(kill["diagnostics"]["threads"]["states"], {"R": 1, "S": 1}, kill)  # the control pipe's reader asleep
+        self.assertEqual(kill["diagnostics"]["threads"]["states"], {"R": 1}, kill)
         self.assertEqual(len(kill["diagnostics"]["threads"]["running"]), 1, kill)
-
-
-class LongLoad(Base):
-    """A long asset load. While a game loads without
-    presenting it may write "A <load> <us> <done> <total>" to its heartbeat
-    fd instead of frames. Running games are never auto-killed for silence or
-    long loads; moving loads extend Close game's grace up to --load-deadline
-    (6 s here), while Home falls back to SIGSTOP after --coop-pause-fallback."""
-    extra = ("--heartbeat-deadline", "1.0", "--quit-grace", "1.5", "--load-deadline", "6")
-
-    def start(self, mode):
-        gid = self.install()
-        set_fake_mode(self.root, mode)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, timeout=20, state="running"), self.sup.output())
-        return m
-
-    def frames(self):
-        """The run's frames as (frame, the game's seconds)."""
-        d = os.path.join(self.sup.dirs["results"], "runs")
-        out = []
-        for name in sorted(n for n in os.listdir(d) if n.endswith(".frames")):
-            with open(os.path.join(d, name)) as f:
-                out += [(int(a), int(b) / 1e6) for a, b in (line.split() for line in f)]
-        return out
-
-    def loading(self):
-        return [e for e in self.sup.events() if e["kind"] == "loading"]
-
-    def until_loading(self):
-        deadline = time.monotonic() + 5
-        while not self.loading() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(self.loading(), self.sup.output())
-
-    def quit_timed_out(self, m):
-        """A quit_timeout's terminated event, and how long after the last
-        frame its SIGKILL came."""
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], "quit_timeout", term)
-        kills = [e for e in self.sup.events() if e["kind"] == "kill"]
-        self.assertEqual([k["sig"] for k in kills], ["SIGTERM", "SIGKILL"], kills)
-        return term, kills[-1]["t"] - self.frames()[-1][1]
-
-    def test_a_load_that_moves_is_alive(self):
-        m = self.start("load")
-        time.sleep(4.5)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.c.call("status")["state"], "running")
-        gaps = [b[1] - a[1] for a, b in zip(self.frames(), self.frames()[1:])]
-        self.assertGreater(max(gaps), 2.8)  # the load: three deadlines without a frame
-        ev = self.loading()
-        # About a line a second of the twelve, and the end.
-        self.assertTrue(3 <= len(ev) <= 5, ev)
-        self.assertEqual({(e["load"], e["total"]) for e in ev}, {(1, 256 << 20)})
-        self.assertEqual([e["done"] for e in ev], sorted(e["done"] for e in ev))
-        self.assertEqual(ev[-1]["done"], 256 << 20)
-        self.assertTrue(all(b["t"] - a["t"] >= 0.95 for a, b in zip(ev, ev[1:-1])), ev)
-        self.assertEqual(self.c.call("quit")["ok"], True)
-        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
-
-    def test_two_loads_back_to_back(self):
-        m = self.start("load_twice")
-        time.sleep(5.5)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        gaps = [b[1] - a[1] for a, b in zip(self.frames(), self.frames()[1:])]
-        self.assertGreater(max(gaps), 4.3)
-        self.assertEqual({e["load"] for e in self.loading()}, {1, 2})
-
-    def test_a_load_whose_bytes_stop_is_not_auto_killed(self):
-        # Moving for 1 s, then the same line four times a second: never
-        # auto-killed while running; Close game reports where it stopped.
-        m = self.start("load_stall")
-        self.until_loading()
-        time.sleep(2.5)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.c.call("status")["state"], "running")
-        self.assertTrue(self.c.call("quit")["ok"])
-        term, _ = self.quit_timed_out(m)
-        self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
-
-    def test_a_load_whose_lines_stop_is_not_auto_killed(self):
-        m = self.start("load_quiet")
-        self.until_loading()
-        time.sleep(2.5)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.c.call("status")["state"], "running")
-        self.assertTrue(self.c.call("quit")["ok"])
-        term, _ = self.quit_timed_out(m)
-        self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
-
-    def test_progress_that_never_moves_is_not_logged_or_auto_killed(self):
-        # Lines from the start of the load, every one at 0 bytes: never logged
-        # as progress, and never auto-killed while running.
-        m = self.start("load_flat")
-        time.sleep(2.8)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.loading(), [])
-        self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit_timeout")
-
-    def test_a_game_stuck_in_its_own_code_stays_running_until_quit(self):
-        m = self.start("spin")
-        time.sleep(2.8)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.c.call("status")["state"], "running")
-        self.assertTrue(self.c.call("quit")["ok"])
-        term, _ = self.quit_timed_out(m)
-        self.assertNotIn("loading", term["detail"])
-
-    def test_home_during_a_load(self):
-        # Pressing Home mid-load falls back to SIGSTOP once --coop-pause-fallback
-        # (0.3 s) passes without an S; Resume sends R + SIGCONT so the load
-        # finishes cleanly without ever suspending.
-        m = self.start("load")
-        self.until_loading()
-        self.assertTrue(self.c.call("home")["ok"])
-        sus = self.c.wait(lambda e: e.get("event") == "state" and e.get("state") == "paused", m, 5)
-        self.assertIsNotNone(sus)
-        deadline = time.monotonic() + 3
-        while not [e for e in self.sup.events() if e["kind"] == "pause"] and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause"]), 1)
-        time.sleep(1.5)  # stopped mid-load: no hang kill
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertTrue(self.c.call("resume")["ok"])
-        time.sleep(3.5)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
-        self.assertLess(time.monotonic() - self.frames()[-1][1], 0.5)
-        self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
-
-    def test_quit_during_a_load(self):
-        # Close game a quarter of the way in: the fake, like a game,
-        # quits once the load and its frame are done, 2.25 s later, past
-        # the grace of 1.5 s. The grace runs from the load's progress.
-        m = self.start("load")
-        deadline = time.monotonic() + 5
-        while not self.loading() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        time.sleep(0.5)
-        self.assertTrue(self.c.call("quit")["ok"])
-        term = self.c.wait_event("terminated", m, 10)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], "quit", term)
-        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
-
-    def test_quit_during_a_stalled_load(self):
-        # The bytes stop 1 s in: the grace runs out 1.5 s after the last.
-        m = self.start("load_stall")
-        deadline = time.monotonic() + 5
-        while not self.loading() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(self.c.call("quit")["ok"])
-        term = self.c.wait_event("terminated", m, 10)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], "quit_timeout", term)
-        self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
-        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
-        self.assertTrue(1.45 + 1.0 <= kill["t"] - self.frames()[-1][1] <= 1.5 + 1.0 + 0.6, kill)
-
-    def test_home_during_a_stalled_load(self):
-        m = self.start("load_stall")
-        self.until_loading()
-        self.assertTrue(self.c.call("home")["ok"])
-        deadline = time.monotonic() + 3
-        while not [e for e in self.sup.events() if e["kind"] == "pause"] and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause"]), 1)
-        time.sleep(1.5)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertTrue(self.c.call("quit")["ok"])
-        term, _ = self.quit_timed_out(m)
-        self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
-
-    def test_loads_that_never_end_stay_running_past_the_load_deadline(self):
-        # A game stuck in a loop around a load inside one frame is never
-        # auto-killed while running, even past --load-deadline (6 s).
-        m = self.start("load_endless")
-        self.until_loading()
-        time.sleep(6.5)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.c.call("status")["state"], "running")
-        self.assertGreater(max(e["load"] for e in self.loading()), 12)
-        self.assertTrue(self.c.call("quit")["ok"])
-        term, _ = self.quit_timed_out(m)
-        self.assertIn("loading for ", term["detail"])
-
-    def test_close_game_while_loads_never_end(self):
-        # The quit waits for the load as ever, but no longer than the load
-        # deadline: then SIGKILL, as quit_timeout, which counts.
-        m = self.start("load_endless")
-        self.until_loading()
-        r = self.c.call("quit")
-        self.assertTrue(r["ok"], r)
-        self.assertTrue(1.5 + 5.0 <= r["within_s"] <= 6.0 + 5.0, r)  # and --save-sync-wait's 5 s
-        term, after_frame = self.quit_timed_out(m)
-        self.assertTrue(term["detail"].startswith("did not exit within 1.5s of SIGTERM; loading for "), term)
-        self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)
-        self.assertEqual(self.failures(self.c.events("terminated", m)[0]["game"]), 1)
-
-    def test_home_then_close_game_while_loads_never_end(self):
-        m = self.start("load_endless")
-        self.until_loading()
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(1.0)  # ~0.7 s of SIGSTOP after the 0.3 s coop fallback
-        self.assertEqual(self.c.call("status")["state"], "paused")
-        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause"]), 1)
-        self.assertTrue(self.c.call("quit")["ok"])
-        term, after_frame = self.quit_timed_out(m)
-        self.assertIn("loading for ", term["detail"])
-        self.assertTrue(6.5 <= after_frame <= 7.5, after_frame)
-        # It never got to the end of its frame to suspend.
-        self.assertEqual([e for e in self.sup.events() if e["kind"] == "runner_suspended"], [])
-
-    def test_paused_while_loads_never_end_falls_back_to_sigstop(self):
-        m = self.start("load_endless")
-        self.until_loading()
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(6.5)  # past --load-deadline while SIGSTOPped: not killed
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.c.call("status")["state"], "paused")
-        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause"]), 1)
-        self.assertTrue(self.c.call("quit")["ok"])
-        self.assertIsNotNone(self.c.wait_event("terminated", m, 15), self.sup.output())
-
-    def test_resume_before_the_load_ends(self):
-        # Home, then Resume while the load is still going: the game hasn't
-        # got to the end of its frame, so it never suspends, and plays on
-        # once the load is done.
-        m = self.start("load")
-        self.until_loading()
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(0.3)
-        self.assertTrue(self.c.call("resume")["ok"])
-        time.sleep(4.0)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.c.call("status")["state"], "running")
-        kinds = {e["kind"] for e in self.sup.events()}
-        self.assertNotIn("runner_suspended", kinds)
-        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
-        self.assertLess(time.monotonic() - self.frames()[-1][1], 0.5)  # frames again
-
-
-class LaunchLoad(Base):
-    """Loads before the first frame: moving bytes hold off
-    --launch-deadline (1.5 s here), up to
-    --load-deadline (5 s) from the launch. The fake's load_first is a 3 s
-    load before anything else."""
-    extra = ("--launch-deadline", "1.5", "--heartbeat-deadline", "1.0", "--quit-grace", "1.5",
-             "--load-deadline", "5")
-
-    def launch(self, mode):
-        gid = self.install()
-        set_fake_mode(self.root, mode)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        return gid, m
-
-    def test_a_launch_that_loads_past_the_deadline(self):
-        gid, m = self.launch("load_first")
-        self.assertIsNotNone(self.c.wait_event("state", m, 10, state="running"), self.sup.output())
-        evs = self.sup.events()
-        first = [e for e in evs if e["kind"] == "first_frame"][-1]
-        self.assertGreater(first["launch_s"], 2.9)
-        loads = [e for e in evs if e["kind"] == "loading"]
-        self.assertTrue(loads and all(e["t"] < first["t"] for e in loads), loads)
-        self.assertEqual(loads[-1]["done"], 256 << 20)
-        self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
-
-    def test_a_launch_whose_loads_never_end(self):
-        gid, m = self.launch("load_first_endless")
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual((term["reason"], term["detail"]),
-                         ("launch_timeout", "no frame within 5.0s; still loading (--load-deadline 5.0s)"))
-        evs = self.sup.events()
-        launch = [e for e in evs if e["kind"] == "launch"][-1]
-        kill = [e for e in evs if e["kind"] == "kill"][-1]
-        elapsed = kill["diagnostics"]["signal_ns"] / 1e9 - launch["started"]
-        self.assertTrue(5.0 <= elapsed <= 5.6, kill)
-        self.assertEqual(self.failures(gid), 1)
-
-    def test_cancel_during_a_launch_load(self):
-        # B on the starting screen mid-load: SIGTERM, and the game goes
-        # once its load is done, past the grace. Cancelled, not a failure.
-        gid, m = self.launch("load_first")
-        deadline = time.monotonic() + 5
-        while not [e for e in self.sup.events() if e["kind"] == "loading"] and time.monotonic() < deadline:
-            time.sleep(0.05)
-        r = self.c.call("quit")
-        self.assertTrue(r.get("cancelled"), r)
-        term = self.c.wait_event("terminated", m, 10)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], "cancelled", term)
-        kills = [e for e in self.sup.events() if e["kind"] == "kill"]
-        self.assertEqual([k["sig"] for k in kills], ["SIGTERM"], kills)
-        self.assertEqual(self.failures(gid), 0)
 
 
 class RaiseHold(Base):
     """hold_raise: the launcher's starting screen is over the game's window,
     which maps below it, so the game is raised only once the launcher says
-    "cleared", or --raise-hold after its first frame."""
+    "cleared", or --raise-hold after the window maps."""
     extra = ("--raise-hold", "0.4")
 
     def held_launch(self, gid):
-        set_fake_mode(self.root, "slow_start")  # its first frame after 1 s
+        set_fake_mode(self.root, "slow_start")  # its window maps after 1 s
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertTrue(self.c.call("hold_raise")["ok"])
@@ -2506,7 +2004,7 @@ class RaiseHold(Base):
 
     def raised(self):
         evs = self.sup.events()
-        first = [e for e in evs if e["kind"] == "first_frame"][-1]
+        first = [e for e in evs if e["kind"] == "window_mapped"][-1]
         after = [e for e in evs if e["t"] >= first["t"]]
         return ([e for e in after if e["kind"] == "raise"],
                 [e["app_id"] for e in after if e["kind"] == "focus"])
@@ -2542,7 +2040,7 @@ class RaiseHold(Base):
         self.assertEqual(([r["via"] for r in raises], focus), (["cleared"], ["couchmix-launcher"]))
         self.c.call("quit")
 
-    def test_without_a_hold_the_game_is_raised_with_its_first_frame(self):
+    def test_without_a_hold_the_game_is_raised_when_its_window_maps(self):
         gid = self.install()
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -2954,10 +2452,8 @@ class PadsBeforeTheGame(Base):
 
     def test_hold_raise_and_a_slow_start_while_it_waits(self):
         """The launcher's hold_raise comes as the state goes to launching,
-        before bwrap: it holds. The launch deadline counts from bwrap's
-        start, not the launch: a game that starts slowly isn't short of
-        the time it had."""
-        set_fake_mode(self.root, "slow_start")  # a second before its first frame
+        before bwrap. Launch timing starts when bwrap starts."""
+        set_fake_mode(self.root, "slow_start")  # a second before its first window maps
         m, t = self.send_launch()
         self.assertTrue(self.c.call("hold_raise")["ok"])
         time.sleep(2.0)  # under --pads-wait, and far more than the fake's start takes
@@ -2966,7 +2462,7 @@ class PadsBeforeTheGame(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         self.assertTrue(self.c.call("cleared")["ok"])
         evs = self.sup.events()
-        first = [e for e in evs if e["kind"] == "first_frame"][-1]
+        first = [e for e in evs if e["kind"] == "window_mapped"][-1]
         self.assertGreater(first["launch_s"], 0.9)
         self.assertLess(first["launch_s"], 2.6, "counted from bwrap's start, not the launch (3 s and more)")
         self.assertEqual([e["via"] for e in evs if e["kind"] == "raise"], ["cleared"])
@@ -3003,7 +2499,7 @@ class PadLost(Base):
 
 class Logs(Base):
     """Logs that survive restarts and stay bounded, with small limits."""
-    extra = ("--log-max", "40K", "--runs-keep", "5", "--runs-max-bytes", "200K", "--frames-max", "1K",
+    extra = ("--log-max", "40K", "--runs-keep", "5", "--runs-max-bytes", "200K",
              "--run-log-max", "100K")
 
     def runs(self):
@@ -3050,18 +2546,18 @@ class Logs(Base):
         d = os.path.join(self.sup.dirs["results"], "runs")
         os.makedirs(d, exist_ok=True)
         for n in range(1, 4):
-            with open(os.path.join(d, f"{n:06d}-big.frames"), "wb") as f:
+            with open(os.path.join(d, f"{n:06d}-big.log"), "wb") as f:
                 f.write(b"x" * 90 * 1024)  # 90K each: two fit in 200K
         self.sup.kill()
         self.c = self.sup.start()
         gid = self.install()
         self.launch_and_quit(gid, run_for=0.3)
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and "000001-big.frames" in self.runs():
+        while time.monotonic() < deadline and "000001-big.log" in self.runs():
             time.sleep(0.05)
-        self.assertEqual([n for n in self.runs() if "big" in n], ["000002-big.frames", "000003-big.frames"])
+        self.assertEqual([n for n in self.runs() if "big" in n], ["000002-big.log", "000003-big.log"])
 
-    def test_frames_rotate_and_events_rotate(self):
+    def test_events_rotate(self):
         gid = self.install()
         for _ in range(1000):
             self.c.call("status")
@@ -3069,10 +2565,7 @@ class Logs(Base):
         res = self.sup.dirs["results"]
         self.assertTrue(os.path.exists(os.path.join(res, "events.jsonl.1")))
         self.assertLessEqual(os.path.getsize(os.path.join(res, "events.jsonl")), 40 * 1024)
-        self.launch_and_quit(gid, run_for=2.5)  # about 100 frames of ~18 bytes
-        frames = [n for n in self.runs() if ".frames" in n]
-        self.assertEqual(frames, ["000001-dev-game.frames", "000001-dev-game.frames.1"])
-        self.assertLessEqual(os.path.getsize(os.path.join(res, "runs", frames[0])), 1024)
+        self.launch_and_quit(gid, run_for=0.2)
 
     def test_a_chatty_games_log_is_cut_back_to_its_start(self):
         gid = self.install()
@@ -3086,26 +2579,6 @@ class Logs(Base):
         self.assertLess(len(log), 100 * 1024 + 130 * 1024 + 64 * 1024)
         self.assertTrue([e for e in self.sup.events() if e["kind"] == "run_log_cut"])
         self.assertEqual([e["reason"] for e in self.sup.events() if e["kind"] == "terminated"], ["quit"])
-
-    def test_cut_during_a_long_load(self):
-        # 64 KB every quarter second of a 3 s load, and no frame meanwhile:
-        # the log is cut on the load's progress as on frames.
-        gid = self.install()
-        set_fake_mode(self.root, "load_log")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        deadline = time.monotonic() + 5
-        while not [e for e in self.sup.events() if e["kind"] == "loading"] and time.monotonic() < deadline:
-            time.sleep(0.05)
-        time.sleep(2.0)  # still loading
-        evs = self.sup.events()
-        loads = [e for e in evs if e["kind"] == "loading"]
-        self.assertTrue(loads and loads[-1]["done"] < loads[-1]["total"], loads)
-        self.assertTrue([e for e in evs if e["kind"] == "run_log_cut"], self.sup.output())
-        self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
-
 
 class Restart(Base):
     def test_consecutive_failures_survive_restart_until_a_new_push(self):
@@ -3127,7 +2600,7 @@ class Restart(Base):
 
     def test_a_game_left_running_is_stopped_at_the_next_start(self):
         """A supervisor that died with a game running: the game plays on
-        (it doesn't die of its heartbeat's EPIPE), and the next supervisor
+        and the next supervisor
         sends it SIGTERM (it saves, as on a quit), from the pidfile, then
         its jail SIGKILL."""
         gid = self.install()
@@ -3202,10 +2675,9 @@ class RealJail(Base):
         self.assertEqual(term["reason"], "quit", self.sup.output())
         first = self.counter(gid)
         self.assertGreater(first, 10)
-        # The shim's I line, and the watcher's saved events: every 30
-        # frames, so a few.
+        # The launcher receives loaded and the watcher reports the counter save.
         self.assertEqual([e["game"] for e in self.c.events("loaded", m)], [gid])
-        self.assertGreaterEqual(len(self.c.events("saved", m, game=gid)), 2)
+        self.assertTrue(self.c.events("saved", m, game=gid))
         g = self.game(gid)
         self.assertEqual(g["save"]["state"], "saved")
         self.launch_and_quit(gid, run_for=0.8)
@@ -3271,9 +2743,8 @@ class RealJail(Base):
         self.assertEqual([x for x in (p["bwrap"], p["jail"], p["game"]) if alive(x)], [])
 
     def test_a_game_left_running_saves_as_the_next_supervisor_stops_it(self):
-        """The supervisor killed with a game running: the shim's heartbeat
-        stops, not the game, and the next supervisor's SIGTERM is SDL's
-        quit, so the game saves as it goes."""
+        """The supervisor killed with a game running: the next supervisor's SIGTERM
+        is SDL's quit, so the game saves as it goes."""
         gid = self.install("counter", program=counter_program())
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -3284,7 +2755,7 @@ class RealJail(Base):
         left = self.sup.pidfile()
         log = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
         self.sup.kill()
-        time.sleep(1.0)  # frames meanwhile, each a write to a heartbeat nobody reads
+        time.sleep(1.0)
         self.assertTrue(alive(left["game"]), "the game plays on without its supervisor")
         self.c = self.sup.start()
         self.assertEqual([p for p in (left["bwrap"], left["jail"], left["game"]) if alive(p)], [])
@@ -3317,7 +2788,7 @@ class RealJail(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         time.sleep(0.5)
         self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(3.0)  # past the heartbeat deadline (2 s) while paused
+        time.sleep(3.0)
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         before = self.counter(gid)
         self.assertTrue(self.c.call("resume")["ok"])

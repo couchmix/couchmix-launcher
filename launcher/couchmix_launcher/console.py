@@ -130,7 +130,6 @@ ROOM_BACKGROUNDS = {"auto": "Automatic", "dawn": "Dawn", "midday": "Midday",
 NOT_ANSWERING = "The console isn't answering. Try again in a moment."
 
 REASONS = {
-    "launch_timeout": "took too long to start",
     "oom": "ran out of memory",
     "tasks_max": "tried to run more threads than this console allows",
     "crashed": "crashed",

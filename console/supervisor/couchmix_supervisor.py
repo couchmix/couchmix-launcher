@@ -45,7 +45,6 @@ CLIENT_MAX_LINE = 1024 * 1024  # a command longer than this is junk
 
 RUN_FILE = re.compile(r"^(\d+)-.*\.(log|frames|frames\.1)$")
 RUN_LOG_HEAD = 64 * 1024  # what's kept of a run's .log when it's cut back
-HEARTBEAT_LINE_MAX = 4096  # longer is junk: skipped as it's read (heartbeat_lines)
 
 
 # ─── Small helpers ────────────────────────────────────────────────────────
@@ -262,12 +261,6 @@ def panthor_kernel_bytes(pid, proc_root="/proc"):
     return total
 
 
-def heartbeat_deadline(s):
-    seconds = float(s)
-    if not math.isfinite(seconds) or seconds <= 0:
-        raise argparse.ArgumentTypeError("heartbeat deadline must be positive and finite")
-    return seconds
-
 
 def later(seconds, fn, *args):
     """fn(*args) after a while, on a thread that doesn't hold up the exit.
@@ -300,12 +293,8 @@ class JsonLog:
     path. Every service's log follows the same rule (couchmix-input's
     JsonLog); each has its own copy, as each is deployed on its own.
 
-    Written by a thread of its own: on the Pi, under a big
-    synced write elsewhere (dd conv=fsync), one append waited 3.08 s. The
-    heartbeat's reader logs every frame, and stuck there it read a
-    cooperatively paused game's S line 3.4 s late: the watchdog killed a
-    healthy game as hung. The serve loop logs every command, under the
-    lock. Nothing that logs waits for the card now. Lines are in the file
+    A worker writes the log so a slow card cannot block the serve loop
+    under the supervisor lock. Lines are in the file
     a moment after write_line returns; flush() waits for them, and after()
     runs something once they're there."""
 
@@ -413,8 +402,8 @@ class Game:
     start(): until then (a launch waiting for its pads) proc is None, and
     nothing but a kill's reason is sent its way."""
 
-    def __init__(self, cart, log_path, frames_path, game_id=None, save_path=None,
-                 frames_max=16 << 20, profile=None, man=None, tree=None, stem=None, cache_path=None):
+    def __init__(self, cart, log_path, game_id=None, save_path=None,
+                 profile=None, man=None, tree=None, stem=None, cache_path=None):
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
         self.profile = profile      # the profile it was launched for: its save, playtime and plays
@@ -426,15 +415,13 @@ class Game:
         self.internet = True
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.publication = self.directory_fd = None
-        self.stem = stem  # its run's files in runs/, <stem>.log and .frames
+        self.stem = stem
         self.started_wall = time.time()
         self.launch_id = f"{stem or 'launch'}-{time.monotonic_ns()}"
         self.mem_peak = None        # the scope's memory.peak, when there's a scope
         self.gpu_check_at = 0.0     # when the watchdog next reads its GPU driver memory
         self.proc = None
         self.pid = None             # bwrap's
-        self.hb = None
-        self.hb_thread = None       # read_heartbeat's
         self.waiter = None          # wait_game's, which ends it
         self.unit = None
         self.scope_result = None  # retained before stopping the scope
@@ -445,8 +432,6 @@ class Game:
         self.scope_retry_at = 0.0
         self.scope_retry_delay = 0.5
         self.log_path = log_path
-        self.frames_path, self.frames_max = frames_path, frames_max
-        self.frames = None  # a JsonLog from start(): the bench reads it live
         self.log_checked = 0.0  # when the run's .log size was last looked at
         self.started = time.monotonic()  # from start(), once there's a process
         # A launch waiting for its pads (Supervisor.start_when_ready): set by
@@ -456,27 +441,7 @@ class Game:
         self.pads = None
         self.pad_devs = {}  # node -> the device number pads_ready said it has
         self.pads_due = None
-        self.first_frame = None
-        self.last_beat = None
-        # A long asset load's progress (load_progress): the last A line
-        # whose bytes moved, as (load, done, total); whether the last sign
-        # of life was one; and what was last written to events.jsonl.
-        self.load = None
-        self.in_load = False
-        self.load_at = None  # when its bytes last moved
-        self.load_logged = (None, 0.0)  # (load, when)
-        # The size its buffers are, as the shim's D line says, and its
-        # runner_us; the size last written to events.jsonl, and when
-        # (drawn_line, log_drawn).
-        self.drawn = None
-        self.drawn_us = None
-        self.drawn_written = None
-        self.drawn_logged = 0.0
-        # The last sign of life from between frames (F, H, S or R), from
-        # which --load-deadline counts; when a pause's SIGSTOP fallback began; when the
-        # game was sent SIGTERM.
-        self.frame_beat = None
-        self.stopped_at = None
+        self.mapped_at = None
         self.term_at = None
         self.closed = False  # asked to close its window for a quit (close_window), not SIGTERMed
         self.paused = False
@@ -486,7 +451,7 @@ class Game:
         self.cgroup_freeze_failed = False
         self.rumble_muted = False
         self.log_lock = threading.Lock()
-        self.suspended = False  # this coop pause's S has come: the game has stopped (read_heartbeat)
+        self.suspended = False  # legacy pause state
         self.suspended_at = None
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
@@ -529,14 +494,8 @@ class Game:
         self.played_before = None  # mark_played's: the profile's history before this launch, for a cancel
         self.front_since = None  # running in front since then, its playtime not yet added
 
-    def start(self, proc, hb_read_fd, unit, oom_base=0, tasks_where=None, tasks_base=0):
-        """bwrap has started: the game's process, its heartbeat and its
-        clock from now."""
+    def start(self, proc, unit, oom_base=0, tasks_where=None, tasks_base=0):
         self.proc, self.pid, self.unit = proc, proc.pid, unit
-        # The game can write anything here: bytes that aren't UTF-8 are
-        # replaced, not the end of read_heartbeat.
-        self.hb = os.fdopen(hb_read_fd, "r", buffering=1, errors="replace")
-        self.frames = JsonLog(self.frames_path, self.frames_max)
         self.started = time.monotonic()
         self.oom_base, self.tasks_where, self.tasks_base = oom_base, tasks_where, tasks_base
         self.pending = True
@@ -557,7 +516,6 @@ class Supervisor:
         args.results = args.results or os.path.join(args.home, "results")
         self.events = EventLog(os.path.join(args.results, "events.jsonl"), parse_bytes(args.log_max))
         self.run_dir = os.path.join(args.results, "runs")
-        self.frames_max = parse_bytes(args.frames_max)
         self.run_log_max = parse_bytes(args.run_log_max)
         self.prune_lock = threading.Lock()
         self.thread_sampler = ThreadSampler(
@@ -577,7 +535,6 @@ class Supervisor:
         self.state = "idle"
         self.game = None
         self.display_lost_since = None
-        self.display_resumed_at = None
         self.raise_hold = False  # the launcher asked: see hold_raise()
         # Cart or game id -> consecutive abnormal exits, never 0. On disk
         # (save_failures), and read back at start (load_failures).
@@ -751,7 +708,7 @@ class Supervisor:
                 return  # nor one on its way out (a quit just after its first frame)
             game.raise_pending = False
             self.events.write("raise", cart=game.cart, game=game.game_id, via=via,
-                              waited=time.monotonic() - game.first_frame)
+                              waited=time.monotonic() - game.mapped_at)
             # Home may have come first: the launcher is up, and stays.
             if self.state == "running":
                 self.raise_window(game)
@@ -798,13 +755,12 @@ class Supervisor:
     # ── launch ──
     def new_game(self, key, gid, profile, label, save_dir, cache_dir, man=None, tree=None):
         self.display_lost_since = None
-        self.display_resumed_at = None
         self.launch_seq += 1
         os.makedirs(self.run_dir, exist_ok=True)
         stem = f"{self.launch_seq:06d}-{label}"
         return Game(key, os.path.join(self.run_dir, stem + ".log"),
-                    os.path.join(self.run_dir, stem + ".frames"), game_id=gid, save_path=save_dir,
-                    cache_path=cache_dir, frames_max=self.frames_max,
+                    game_id=gid, save_path=save_dir,
+                    cache_path=cache_dir,
                     profile=profile, man=man, tree=tree, stem=stem)
 
     def precheck_limits(self, key):
@@ -999,8 +955,6 @@ class Supervisor:
             if g.jail is not None:
                 g.jail.release()
             self.release_install(g)
-            if g.frames is not None:
-                g.frames.close()
             if self.game is g:
                 self.game = None
             self.write_pidfile()
@@ -1021,7 +975,6 @@ class Supervisor:
                 return self.abandon(g, "data_too_large", detail)
         if save_dir:
             g.saves = SaveWatch(save_dir, sync_root=self.library.store.root)
-        r, w = os.pipe()
         ctl_r, ctl_w = os.pipe()
         env = dict(os.environ)
         # Explicit, so SDL2 goes to Wayland without trying X11 first: the
@@ -1041,7 +994,6 @@ class Supervisor:
         extra_env.setdefault("COUCHMIX_MEMORY_MAX", str(self.mem_max))
         jail_kwargs = {
             "allow_software_gpu": self.allow_software_gpu,
-            "heartbeat_fd": w,
             "control_fd": ctl_r,
             "fullscreen": self.args.fullscreen,
             "environ": env,
@@ -1059,7 +1011,7 @@ class Supervisor:
             if g.cache_path:
                 g.initial_cache = cache_usage(g.cache_path)
         except (OSError, RuntimeError, ValueError, cartmanifest.Refused) as e:
-            for fd in (r, w, ctl_r, ctl_w):
+            for fd in (ctl_r, ctl_w):
                 try:
                     os.close(fd)
                 except OSError:
@@ -1097,7 +1049,7 @@ class Supervisor:
                                     stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
         except BaseException as e:
             logf.close()
-            for fd in (r, w, ctl_r, ctl_w):
+            for fd in (ctl_r, ctl_w):
                 try:
                     os.close(fd)
                 except OSError:
@@ -1108,14 +1060,13 @@ class Supervisor:
             if isinstance(e, OSError):
                 return self.abandon(g, "jail_failed", f"bwrap didn't start: {e}")
             raise
-        os.close(w)
         os.close(ctl_r)
         j.close()
         logf.close()
         oom_adj = getattr(self.args, "oom_score_adj", 0)
         if oom_adj != 0:
             set_oom_score_adj(proc.pid, oom_adj, getattr(self, "proc_root", "/proc"))
-        g.start(proc, r, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
+        g.start(proc, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
         g.jail, g.ctl_w = j, ctl_w
         self.thread_sampler.watch(g)
         self.write_pidfile()
@@ -1130,7 +1081,6 @@ class Supervisor:
             cmd=cmd,
             video_driver=env.get("SDL_VIDEODRIVER"),
             log=g.log_path,
-            frames=g.frames_path,
             save=save_dir,
             cache=g.cache_path,
             profile=profile,
@@ -1138,9 +1088,10 @@ class Supervisor:
             **self.thread_sampler.identity,
         )
         if j.proxy:
-            threading.Thread(target=self.read_proxy_notify, args=(g, j.proxy.take_notification()), daemon=True).start()
-        g.hb_thread = threading.Thread(target=self.read_heartbeat, args=(g,), daemon=True)
-        g.hb_thread.start()
+            pipe = j.proxy.take_notification()
+            threading.Thread(target=self.read_proxy_notify, args=(g, pipe), daemon=True).start()
+        else:
+            self.window_mapped(g)  # Headless runs have no compositor.
         if g.data_path:
             g.data_thread = threading.Thread(target=self.watch_data, args=(g,), daemon=True)
             g.data_thread.start()
@@ -1499,235 +1450,41 @@ class Supervisor:
                 game.log_checked = now
                 self._cut_run_log_locked(game)
 
-    def heartbeat_lines(self, game):
-        """The heartbeat's lines as they come. The game holds this fd too
-        and can write anything to it: bytes that aren't UTF-8 come as
-        U+FFFD (Game.start), and a line longer than any the shim writes
-        (its A line is under 512 bytes) is skipped as it comes, never held
-        whole: one with no end would take the supervisor's memory, which
-        the game's MemoryMax doesn't cover."""
-        long = False
-        while True:
-            try:
-                line = game.hb.readline(HEARTBEAT_LINE_MAX)
-            except (OSError, ValueError):
-                return
-            if not line:
-                return
-            ended = line.endswith("\n")
-            if long:
-                long = not ended  # its end is the end of the skipping
-                continue
-            if not ended and len(line) >= HEARTBEAT_LINE_MAX:
-                long = True
-                continue
-            yield line
-
     def read_proxy_notify(self, game, pipe):
         with pipe:
-            if pipe.readline() == b"M\n":
-                self.events.write("window_mapped", cart=game.cart, game=game.game_id)
+            if pipe.readline(2) == b"M\n":
+                self.window_mapped(game)
 
-    def read_heartbeat(self, game):
-        for line in self.heartbeat_lines(game):
-            if game.drawn != game.drawn_written:
-                self.log_drawn(game)
-            parts = line.split()
-            if len(parts) == 5 and parts[0] == "A":
-                try:
-                    load, us, done, total = (int(x) for x in parts[1:])
-                except ValueError:
-                    continue
-                self.load_progress(game, load, us, done, total)
-                self.check_log(game, time.monotonic())
-                continue
-            # The shim's D: the size the game draws at, when it changes.
-            # Not a heartbeat either.
-            if len(parts) == 4 and parts[0] == "D":
-                try:
-                    self.drawn_line(game, *(int(x) for x in parts[1:]))
-                except ValueError:
-                    pass
-                continue
-            # The shim's I, the save space it was given, before the first
-            # frame. Not a heartbeat. The game holds this fd and could write
-            # anything, and a line that isn't a kind, a frame and a
-            # time is skipped, not the end of this thread.
-            if parts and parts[0] == "I":
-                try:
-                    self.info_line(game, parts)
-                except (ValueError, IndexError):
-                    pass
-                continue
-            if len(parts) != 3:
-                continue
-            try:
-                kind, frame, us = parts[0], int(parts[1]), int(parts[2])
-            except ValueError:
-                continue
-            now = time.monotonic()
-            game.last_beat = now
-            game.frame_beat = game.stopped_at or now
-            game.in_load = False
-            if kind == "F":
-                game.frames.write_line(f"{frame} {us}\n")
-                if game.first_frame is None:
-                    game.first_frame = now
-                    self.events.write("first_frame", cart=game.cart,
-                                      launch_s=now - game.started, runner_us=us)
-                    with self.lock:
-                        # Not a game on its way out: one cancelled while it
-                        # started stays behind the launcher until it's gone.
-                        if self.game is game and self.state == "launching" and not game.kill_reason:
-                            # Pending before "running" goes out: the
-                            # launcher's "cleared" can come straight back.
-                            if game.publication is not None:
-                                game.publication.close()
-                                game.publication = None
-                            self.library.mark_started(game.game_id, game.profile)
-                            hold = game.raise_pending = self.raise_hold
-                            self.set_state("running")
-                            self.front(game)
-                            if hold:
-                                later(self.args.raise_hold, self.raise_game, game, "timeout")
-                            else:
-                                self.raise_window(game)
-                self.check_log(game, now)
-            elif kind in ("S", "R"):  # not `in "SR"`, which an "SR" line would pass
-                with self.lock:
-                    if kind == "S" and game.paused:
-                        game.suspended = True
-                        if getattr(game, "suspended_at", None) is None:
-                            game.suspended_at = now
-                        if game.stopped_at is not None:
-                            game.frame_beat = game.stopped_at
-                self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
-                                  frame=frame, runner_us=us)
-        self.log_drawn(game, last=True)
-        game.frames.close()
-
-    def info_line(self, game, parts):
-        """The shim's I line: the cart's format, the save space it was
-        given, and when."""
-        if len(parts) < 4:
-            return
-        fmt, save_size, us = int(parts[1]), int(parts[2]), int(parts[3])
-        self.events.write("runner_info", cart=game.cart, game=game.game_id, format=fmt,
-                          save_size=save_size, runner_us=us)
-        # The launcher clears its window on this, while it's still in
-        # front: the game's window is about to cover it.
-        self.broadcast({"event": "loaded", "cart": game.cart, "game": game.game_id})
-
-    def drawn_line(self, game, width, height, us):
-        """The shim's D line: the size of the game's buffers, which a 4K TV
-        at scale 2 makes 1920x1080 (couchmix-system, the shim's
-        COUCHMIX_HIDE_SCALE). In status at once, and in events.jsonl as
-        log_drawn says."""
-        if game.drawn == [width, height]:
-            return
-        game.drawn, game.drawn_us = [width, height], us
-        self.log_drawn(game)
-
-    def log_drawn(self, game, last=False):
-        """The size the game draws at to events.jsonl, if it isn't the one
-        last written there: once a second at most, since the game holds
-        the heartbeat's fd and could send nothing else. A change inside
-        the second waits for the heartbeat's first line after it, or its
-        end (last): hello_sdl3 drew 1280x720 and then, 58 ms later, at
-        the fullscreen size, which the log never had."""
-        if game.drawn is None or game.drawn == game.drawn_written:
-            return
-        now = time.monotonic()
-        if not last and now - game.drawn_logged < 1.0:
-            return
-        game.drawn_logged, game.drawn_written = now, game.drawn
-        width, height = game.drawn
-        self.events.write("drawn", cart=game.cart, game=game.game_id, width=width, height=height,
-                          runner_us=game.drawn_us)
-
-    def load_progress(self, game, load, us, done, total):
-        """An A line: the game is loading without presenting, and says how
-        far it has got instead of sending frames. Life only if the bytes moved: more of
-        the same load, or a new load with some in. One that doesn't move
-        leaves last_beat alone, so a load that stalls (or a runner that
-        sends the same line forever) is a launch_timeout at the usual
-        --launch-deadline."""
-        last = game.load
-        if last is None or load != last[0]:
-            moved = done > 0
-        else:
-            moved = done > last[1]
-        if not moved:
-            return
-        now = time.monotonic()
-        game.last_beat = game.load_at = now
-        game.in_load = True
-        game.load = (load, done, total)
-        logged, when = game.load_logged
-        if now - when >= 1.0 or (done >= total and logged == load):
-            game.load_logged = (load, now)
-            self.events.write("loading", cart=game.cart, game=game.game_id, load=load, done=done,
-                              total=total, runner_us=us)
-
-    @staticmethod
-    def frameless_since(game):
-        """When the game last showed life from between frames: the start of
-        the stretch a load is in."""
-        return game.frame_beat or game.started
-
-    def load_overrun(self, game, now):
-        """A game whose loads have kept it alive past --load-deadline without
-        a frame: the detail, or None."""
-        long = now - self.frameless_since(game)
-        if game.in_load and long > self.args.load_deadline:
-            return f"loading for {long:.1f}s without a frame (--load-deadline {self.args.load_deadline}s)"
-        return None
+    def window_mapped(self, game):
+        with self.lock:
+            if self.game is not game or self.state != "launching" or game.kill_reason or game.exited.is_set():
+                return
+            game.mapped_at = time.monotonic()
+            self.events.write("window_mapped", cart=game.cart, game=game.game_id,
+                              launch_s=game.mapped_at - game.started)
+            if game.publication is not None:
+                game.publication.close()
+                game.publication = None
+            self.library.mark_started(game.game_id, game.profile)
+            game.raise_pending = self.raise_hold
+            self.broadcast({"event": "loaded", "cart": game.cart, "game": game.game_id})
+            self.set_state("running")
+            self.front(game)
+            if game.raise_pending:
+                later(self.args.raise_hold, self.raise_game, game, "timeout")
+            else:
+                self.raise_window(game)
 
     def quit_by(self, game):
-        """When a game sent SIGTERM (a quit, cancel or tasks_max)
-        gets SIGKILL: --quit-grace after the SIGTERM; or, in a load whose
-        bytes move (the runner quits, and saves, once the frame it's in
-        ends), --quit-grace after their last move, but no later than
-        --load-deadline into the stretch without a frame."""
-        a = self.args
-        by = (game.term_at or time.monotonic()) + a.quit_grace
-        if game.in_load and game.load_at is not None:
-            by = max(by, min(game.load_at + a.quit_grace, self.frameless_since(game) + a.load_deadline))
-        return by
+        return (game.term_at or time.monotonic()) + self.args.quit_grace
 
     def quit_within(self, game):
-        """The longest a quit sent now can take, to terminated: the runner
-        may yet start a load in the frame it's in, and what the game saves
-        as it goes is synced, for up to --save-sync-wait after it exits."""
-        a = self.args
-        kill = max(a.quit_grace, self.frameless_since(game) + a.load_deadline - time.monotonic())
         scope = self.scope_cleanup_within() if game.unit else 0
-        return round(kill + a.save_sync_wait + scope, 1)
+        return round(self.args.quit_grace + self.args.save_sync_wait + scope, 1)
 
     def scope_cleanup_within(self):
         """The client wait budget for scope stop and its bounded metadata calls."""
         return max(1, round(self.args.quit_grace)) + 5 * SCOPE_QUERY_SECONDS
-
-    def late_detail(self, game, detail, now):
-        """detail, and why a load didn't let it end in time."""
-        over = self.load_overrun(game, now)
-        return f"{detail}; {over}" if over else self.load_stopped(game, detail)
-
-    def continued(self, game):
-        """A game SIGSTOPped for a pause goes on: the time it was stopped
-        isn't time without a frame."""
-        if game.stopped_at is not None:
-            if game.frame_beat is not None:
-                game.frame_beat += time.monotonic() - game.stopped_at
-            game.stopped_at = None
-
-    @staticmethod
-    def load_stopped(game, detail):
-        """detail, and where the load stopped if the game was in one."""
-        if game.in_load and game.load and game.load[1] < game.load[2]:
-            _, done, total = game.load
-            detail += f"; loading stopped at {done >> 20} of {total >> 20} MiB"
-        return detail
 
     def pad_lost(self, key, why, t_seen=None, game_slot=None):
         """A pad playing this game dropped: pause, as a console does.
@@ -1996,10 +1753,6 @@ class Supervisor:
             # Closed while one of them had it, the S, R or Q would go to a
             # closed fd, or to whatever reused its number.
             step("close_ctl", close_ctl)
-            # Its last lines read, and its frames in .frames, before terminated
-            # goes out: the jail has gone, so the heartbeat's end is moments away.
-            if getattr(game, "hb_thread", None) is not None:
-                step("hb_join", lambda: game.hb_thread.join(1.0))
             # Its playtime ends with it, not after the sync below.
             def _add_pt():
                 with self.lock:
@@ -2173,7 +1926,7 @@ class Supervisor:
             # Nor is a jail bwrap couldn't build: that's the console's
             # trouble, and the same game plays once it's put right.
             unplayable = reason == "missing_library"
-            if normal and game.first_frame is not None:
+            if normal and game.mapped_at is not None:
                 self.failures.pop(game.cart, None)  # a launch that worked
             elif (not normal and not unplayable
                   and reason not in ("cancelled", "jail_failed")
@@ -2215,7 +1968,6 @@ class Supervisor:
     def back_to_idle(self):
         """No game, and none coming: the library's again. Under the lock."""
         self.display_lost_since = None
-        self.display_resumed_at = None
         if self.later_slots is not None:
             # The order set during the game, for the next one, even if
             # couchmix-input isn't there to say it again.
@@ -2293,7 +2045,7 @@ class Supervisor:
             if game.unit:
                 return "oom", f"killed at MemoryMax={self.mem_max >> 20} MiB"
             return "oom", "killed by the kernel OOM killer"
-        if game.first_frame is None:
+        if game.mapped_at is None:
             m = MISSING_LIBRARY.search(log)
             if m:
                 return "missing_library", f"the console doesn't have {m.group(1).strip()}, which the game needs"
@@ -2341,7 +2093,7 @@ class Supervisor:
             )
             game.go.set()
             return
-        capture = reason in ("quit_timeout", "launch_timeout", "tasks_max") or (
+        capture = reason in ("quit_timeout", "tasks_max") or (
             reason in ("cancelled", "quit") and sig == signal.SIGKILL
         )
         if sig == signal.SIGTERM and game.term_at is None:
@@ -2461,11 +2213,18 @@ class Supervisor:
                     pass
         return ok
 
+    def notify_proxy(self, game, frozen):
+        proxy = getattr(getattr(game, "jail", None), "proxy", None)
+        if proxy and not proxy.set_frozen(frozen):
+            self.events.write("proxy_control_failed", cart=game.cart, frozen=frozen)
+
     def _pause_game_process(self, game):
+        self.notify_proxy(game, True)
         if game.unit:
             if not self._freeze_game_cgroup(game):
                 # The scope can vanish as the game exits. The Home menu stays
                 # accessible even when the kernel refuses a freeze.
+                self.notify_proxy(game, False)
                 self.events.write("pause_freeze_failed", cart=game.cart, unit=game.unit)
                 return "failed"
             game.cgroup_frozen = True
@@ -2474,7 +2233,6 @@ class Supervisor:
             self.to_game(game, signal.SIGSTOP)
             game.sigstop_fallback = True
             mode = "sigstop"
-        game.stopped_at = time.monotonic()
         return mode
 
     def _continue_game_process(self, game):
@@ -2485,7 +2243,7 @@ class Supervisor:
         elif game.sigstop_fallback:
             self.to_game(game, signal.SIGCONT)
             game.sigstop_fallback = False
-        self.continued(game)
+        self.notify_proxy(game, False)
         return True
 
     def home(self, t_press=None):
@@ -2558,7 +2316,7 @@ class Supervisor:
                     game.waiter.start()
                 return {"ok": True, "within_s": self.scope_cleanup_within()}
             # Launching with no first frame yet: the player gave up waiting.
-            if (self.state == "launching" and game.first_frame is None
+            if (self.state == "launching" and game.mapped_at is None
                     and game.kill_reason in (None, "cancelled")):
                 return self.cancel(game)
             if self.game.kill_reason in ("oom", "tasks_max"):
@@ -2573,7 +2331,7 @@ class Supervisor:
         """B on the starting screen: the launch stops as Close game would,
         SIGTERM then SIGKILL after --quit-grace, with reason cancelled
         either way. Not a failure, nor a play (wait_game), and the game
-        never comes to the front (read_heartbeat, raise_game)."""
+        never comes to the front (window_mapped, raise_game)."""
         if game.kill_reason != "cancelled":
             self.events.write("cancel", cart=game.cart, game=game.game_id,
                               waited=time.monotonic() - game.started)
@@ -2585,20 +2343,15 @@ class Supervisor:
         with self.lock:
             if self.game is not game or game.proc is None or game.exited.is_set():
                 return  # gone within the grace: a quit, whatever its sync takes
-            # A long asset load when the SIGTERM came: the runner quits, and
-            # saves, once the frame it's in ends, after the load. So Close
-            # game mid-load isn't a quit_timeout while its bytes move, up to
-            # --load-deadline (quit_by); one that stalls is ended
-            # --quit-grace after its last progress.
             now = time.monotonic()
             left = self.quit_by(game) - now
             if left > 0:
                 later(left, self._quit_timeout, game)
                 return
             if game.closed:
-                detail = self.late_detail(game, f"did not close within {self.args.quit_grace}s", now)
+                detail = f"did not close within {self.args.quit_grace}s"
             else:
-                detail = self.late_detail(game, f"did not exit within {self.args.quit_grace}s of SIGTERM", now)
+                detail = f"did not exit within {self.args.quit_grace}s of SIGTERM"
             if game.kill_reason == "cancelled":
                 # Still cancelled: a slow exit isn't the game's failure here.
                 self.kill_game("cancelled", f"cancelled while starting; {detail}")
@@ -2614,8 +2367,7 @@ class Supervisor:
         """The game was refused a thread (or a process). A game refused one
         may wait forever for it (Mesa's disk cache, a library's workers) or
         play on without SDL's audio thread; and the limit
-        has room for several times what any game uses, so it's in trouble. End it now, with the reason, not at
-        the launch deadline as a launch_timeout. SIGTERM first, so
+        has room for several times what any game uses, so it's in trouble. End it with SIGTERM so
         it saves if it can, as Quit does; the watchdog sends SIGKILL after
         --quit-grace, or as a quit waits for a load (quit_by), keeping the
         reason. No timer thread: without a scope
@@ -2628,7 +2380,6 @@ class Supervisor:
         all non-Writeback connectors are currently disconnected."""
         if not game or self.state not in ("launching", "running", "paused"):
             self.display_lost_since = None
-            self.display_resumed_at = None
             return False
         if not has_connected_display(getattr(self.args, "drm", "")):
             if getattr(self, "display_lost_since", None) is None:
@@ -2636,7 +2387,6 @@ class Supervisor:
             return True
         if getattr(self, "display_lost_since", None) is not None:
             self.display_lost_since = None
-            self.display_resumed_at = now
         return False
 
     # ── watchdog ──
@@ -2677,7 +2427,7 @@ class Supervisor:
             if game and game.kill_by and t0 > max(game.kill_by, self.quit_by(game)):
                 game.kill_by = None
                 still = f"{game.kill_detail}; still running {a.quit_grace}s after SIGTERM"
-                self.kill_game("tasks_max", self.late_detail(game, still, t0))
+                self.kill_game("tasks_max", still)
             if game and game.front_since is not None:
                 self.playtime_tick(game, t0)
             if not game or game.kill_reason:
@@ -2699,7 +2449,7 @@ class Supervisor:
             if game.tasks_refused:
                 self.tasks_max_hit(game, now)
                 return
-            if game.pending and game.first_frame is not None and now - game.first_frame >= a.launched_after:
+            if game.pending and game.mapped_at is not None and now - game.mapped_at >= a.launched_after:
                 self.launched(game, now)
             display_lost = self.update_display_loss(game, now)
             pause_after = getattr(a, "display_loss_pause", 0.0)
@@ -2711,20 +2461,6 @@ class Supervisor:
                 if self.home().get("ok"):
                     self.broadcast({"event": "display_loss_pause", "cart": game.cart,
                                     "game": game.game_id, "disconnected_s": disconnected_s})
-            resumed_at = getattr(self, "display_resumed_at", None)
-            effective_started = max(game.started, resumed_at) if resumed_at is not None else game.started
-            if self.state == "launching":
-                # Loads whose bytes move before the first frame hold it off,
-                # up to --load-deadline.
-                moving_load = (game.in_load and game.last_beat is not None
-                               and now - game.last_beat <= a.heartbeat_deadline)
-                limit = max(a.launch_deadline, a.load_deadline) if moving_load else a.launch_deadline
-                if moving_load and now - game.started > limit:
-                    detail = f"no frame within {limit}s; still loading (--load-deadline {a.load_deadline}s)"
-                    self.kill_game("launch_timeout", self.load_stopped(game, detail))
-                elif not display_lost and now - effective_started > limit:
-                    detail = f"no frame within {limit}s"
-                    self.kill_game("launch_timeout", self.load_stopped(game, detail))
 
     # ── stale games from a previous supervisor ──
     def pidfile(self):
@@ -2786,8 +2522,7 @@ class Supervisor:
             pass
 
     def reap_stale(self):
-        """A game left over from a crashed supervisor has no watchdog and no
-        heartbeat reader. Stop it (SIGTERM, so it saves) and start clean."""
+        """Ask a game orphaned by a supervisor crash to save and exit."""
         if self.args.scope:
             r = subprocess.run(["systemctl", "--user", "list-units", "--plain", "--no-legend",
                                 "couchmix-game-*.scope"],
@@ -2942,7 +2677,7 @@ class Supervisor:
                 "slots": self.slots,
                 "later_slots": self.later_slots,
                 "profile": self.library.store.active,
-                "drawn": g.drawn if g else None,
+                "uptime_s": round(time.monotonic() - g.started, 2) if g and g.proc else None,
                 "scope_cleanup_error": g.scope_cleanup_error if g else None,
             }
         if cmd == "pad_lost":
@@ -3142,29 +2877,23 @@ def arg_parser():
     p.add_argument("--tasks-max", type=int, default=64,
                    help="each game scope's TasksMax, bwrap and its jail included: room for several "
                         "times what a game uses")
-    p.add_argument("--heartbeat-deadline", type=heartbeat_deadline, default=2.0)
-    p.add_argument("--launch-deadline", type=float, default=15.0)
     p.add_argument("--quit-grace", type=float, default=3.0)
     p.add_argument("--save-sync-wait", type=float, default=5.0,
                    help="the longest a game's end waits for its last save to be synced before terminated")
-    p.add_argument("--load-deadline", type=float, default=30.0,
-                   help="the longest a game may go without a frame while its loads' bytes move: past it, "
-                        "a launch_timeout; a quit waits for a load no longer")
     p.add_argument("--drm", default="/sys/class/drm",
                    help="sysfs DRM class directory to check connector status (empty disables checks)")
     p.add_argument("--display-loss-pause", type=float, default=5.0,
                    help="seconds with zero connected DRM display connectors before a running game is "
-                        "paused (<= 0 disables auto-pause while still holding off launch timeouts)")
+                        "paused (<= 0 disables auto-pause)")
     p.add_argument("--max-failures", type=int, default=3,
                    help="abnormal exits in a row before a game is refused until reset_failures")
     p.add_argument("--launched-after", type=float, default=10.0,
-                   help="seconds after its first frame at which a launch has worked: the count is cleared")
+                   help="seconds after the game maps before its launch clears the failure count")
     # Tests only: playtime reaches the record each time it passes a whole one of these.
     p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
-    p.add_argument("--frames-max", default="16M", help="a run's .frames rotates to .frames.1 past this")
     p.add_argument("--run-log-max", default="16M", help="a run's .log is cut back past this")
     return p
 

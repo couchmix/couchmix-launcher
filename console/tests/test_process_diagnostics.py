@@ -62,7 +62,7 @@ class CrashTrace(unittest.TestCase):
         flags = ["-mno-omit-leaf-frame-pointer"] if os.uname().machine == "aarch64" else []
         self.check_trace("cc", "env LD_PRELOAD=/app/shim.so", flags)
 
-    def test_heartbeat_alone_preserves_pipe_buffering(self):
+    def test_disabled_dev_trace_preserves_pipe_buffering(self):
         runner = Path(__file__).resolve().parents[1] / "runner"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -72,10 +72,8 @@ class CrashTrace(unittest.TestCase):
             probe = root / "buffering"
             program = "#include <stdio.h>\n#include <stdio_ext.h>\nint main(void) { puts(\"ready\"); return !!__flbf(stdout); }"
             subprocess.run(["cc", "-x", "c", "-", "-o", probe], input=program, text=True, check=True)
-            with open(os.devnull, "w") as heartbeat:
-                env = dict(os.environ, LD_PRELOAD=str(shim), COUCHMIX_DEV_TRACE="0",
-                           COUCHMIX_HEARTBEAT_FD=str(heartbeat.fileno()))
-                result = subprocess.run([probe], env=env, pass_fds=(heartbeat.fileno(),), capture_output=True)
+            env = dict(os.environ, LD_PRELOAD=str(shim), COUCHMIX_DEV_TRACE="0")
+            result = subprocess.run([probe], env=env, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def check_trace(self, compiler, launcher, flags=()):
@@ -388,7 +386,7 @@ class KillDeadlineTests(unittest.TestCase):
         self.module = load_supervisor()
         self.sup = self.module.Supervisor.__new__(self.module.Supervisor)
         self.game = self.module.Game(
-            "game.cmx", "unused.log", "unused.frames", stem="run-01"
+            "game.cmx", "unused.log", stem="run-01"
         )
         self.game.proc, self.game.pid, self.game.game_pid = object(), 100, 101
         self.game.game_start_ticks = 42

@@ -210,8 +210,7 @@ class SupervisorHardeningTests(unittest.TestCase):
         finally:
             runner_saves.chmod_dirs_nofollow(cache_path)
 
-    def test_spawn_failure_closes_the_control_and_heartbeat_descriptors(self):
-        self.sup.audio_fader = mock.Mock()
+    def test_spawn_failure_closes_all_control_descriptors(self):
         self.sup.args.dev_backtraces = True
         tree = stage_game(Path(self.tmp, "dev"), "probe")
         gid = "dev:probe"
@@ -235,7 +234,7 @@ class SupervisorHardeningTests(unittest.TestCase):
         self.assertEqual(create_jail.call_args.kwargs["extra_env"]["COUCHMIX_DEV_TRACE"], "1")
 
         self.assertEqual(spawn.call_args.kwargs["stdin"], subprocess.DEVNULL)
-        self.assertEqual(len(descriptors), 4)
+        self.assertEqual(len(descriptors), 2)
         for fd in descriptors:
             with self.assertRaises(OSError):
                 os.fstat(fd)
@@ -353,7 +352,6 @@ class SupervisorHardeningTests(unittest.TestCase):
         Path(sup_cg_dir, "cgroup.freeze").write_text("0")
 
         log_path = os.path.join(self.results, "runs", "001-test.log")
-        frames_path = os.path.join(self.results, "runs", "001-test.frames")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         g = self.sup.new_game(
             "dev:test", "dev:test", "default", "test",
@@ -361,17 +359,13 @@ class SupervisorHardeningTests(unittest.TestCase):
             os.path.join(self.tmp, "caches", "game-1"),
         )
         g.log_path = log_path
-        g.frames_path = frames_path
         g.proc = mock.Mock(pid=pid, returncode=0)
         g.pid = pid
         g.game_pid = pid + 1
         g.unit = unit
         g.started = 90.0
-        g.first_frame = 91.0
-        g.last_beat = 95.0
-        g.frame_beat = 95.0
+        g.mapped_at = 91.0
         g.front_since = 91.0
-        g.frames = mock.Mock()
         self.sup.game = g
         self.sup.state = "running"
 
@@ -390,10 +384,10 @@ class SupervisorHardeningTests(unittest.TestCase):
         events_order = []
 
         def fake_to_game(_g, sig):
-            events_order.append(("to_game", sig, Path(cg_dir, "cgroup.freeze").read_text(), g.cgroup_frozen, g.stopped_at))
+            events_order.append(("to_game", sig, Path(cg_dir, "cgroup.freeze").read_text(), g.cgroup_frozen))
 
         def fake_close_window(_g):
-            events_order.append(("close_window", Path(cg_dir, "cgroup.freeze").read_text(), g.cgroup_frozen, g.stopped_at))
+            events_order.append(("close_window", Path(cg_dir, "cgroup.freeze").read_text(), g.cgroup_frozen))
             return False
 
         with (mock.patch.object(sup_mod.time, "monotonic", side_effect=lambda: now[0]),
@@ -416,15 +410,12 @@ class SupervisorHardeningTests(unittest.TestCase):
             self.assertEqual(len(fb), 1)
             self.assertEqual((fb[0]["mode"], fb[0]["pads"]), ("cgroup_freeze", 2))
 
-            # resume() thaws, sends SIGUSR2, adjusts frame_beat, and unmutes rumble.
-            g.frame_beat = 98.0
             now[0] = 104.35
             mute_mock.reset_mock()
             self.assertTrue(self.sup.resume()["ok"])
             self.assertEqual(Path(cg_dir, "cgroup.freeze").read_text(), "0")
             self.assertFalse(g.cgroup_frozen)
             self.assertFalse(g.rumble_muted)
-            self.assertAlmostEqual(g.frame_beat, 98.0 + 4.35)
             mute_mock.assert_called_once_with(False)
 
             # Freeze again, then quit() -> kill_game(SIGTERM) must thaw BEFORE close_window and to_game.
@@ -439,8 +430,8 @@ class SupervisorHardeningTests(unittest.TestCase):
             with mock.patch.object(sup_mod, "later"):
                 self.assertTrue(self.sup.quit()["ok"])
             self.assertEqual(events_order, [
-                ("close_window", "0", False, None),
-                ("to_game", signal.SIGTERM, "0", False, None),
+                ("close_window", "0", False),
+                ("to_game", signal.SIGTERM, "0", False),
             ])
             # game_ended() unmutes rumble since game.rumble_muted was still True.
             self.sup.game_ended(g, 0)
@@ -453,7 +444,7 @@ class SupervisorHardeningTests(unittest.TestCase):
         with (mock.patch.object(sup_mod.time, "monotonic", side_effect=lambda: now[0]),
               mock.patch.object(self.sup, "cgroup_of", side_effect=fake_cgroup_of2),
               mock.patch.object(self.sup, "to_game", side_effect=lambda _g, s: kill_order.append(
-                  (s, Path(cg_dir2, "cgroup.freeze").read_text(), g2.cgroup_frozen, g2.stopped_at))),
+                  (s, Path(cg_dir2, "cgroup.freeze").read_text(), g2.cgroup_frozen))),
               mock.patch.object(self.sup, "mute_rumble", return_value=1) as mute_mock2,
               mock.patch.object(self.sup, "focus"),
               mock.patch.object(self.sup, "front")):
@@ -465,7 +456,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             kill_order.clear()
             with self.sup.lock:
                 self.sup.kill_game("oom", "oom", signal.SIGKILL)
-            self.assertEqual(kill_order, [(signal.SIGKILL, "0", False, None)])
+            self.assertEqual(kill_order, [(signal.SIGKILL, "0", False)])
             self.sup.game_ended(g2, -signal.SIGKILL)
             mute_mock2.assert_called_with(False)
 
@@ -518,7 +509,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             self.assertFalse(self.sup._thaw_game_cgroup(g))
             self.assertFalse(g.cgroup_frozen)
 
-    def test_watchdog_check_log_truncates_oversized_run_log_with_zero_heartbeats(self):
+    def test_watchdog_truncates_oversized_run_log(self):
         log_path = os.path.join(self.results, "runs", "001-chatty.log")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         self.sup.run_log_max = 128 * 1024
@@ -534,11 +525,10 @@ class SupervisorHardeningTests(unittest.TestCase):
         g.proc = types.SimpleNamespace(pid=5555, returncode=None, poll=lambda: None)
         g.pid = 5555
         g.started = 100.0
-        g.first_frame = 100.5
+        g.mapped_at = 100.5
         self.sup.game = g
         self.sup.state = "running"
 
-        # Zero heartbeats emitted: watchdog_tick still enforces run_log_max.
         self.sup.watchdog_tick(now=102.0)
 
         new_size = os.path.getsize(log_path)
@@ -597,7 +587,6 @@ class SupervisorHardeningTests(unittest.TestCase):
                 )
                 g.proc = mock.Mock()
                 g.pid = 991234
-                g.frames = mock.Mock()
                 g.jail = mock.Mock()
                 self.sup.game = g
                 self.sup.state = "running"

@@ -1257,10 +1257,12 @@ def card_pair(c, entry, name):
 
 def dev_hud(status, stats):
     fields = [status.get("game") or "", status.get("state") or "idle"]
-    for key, unit in (("fps", "fps"), ("p99_ms", "ms p99")):
-        value = stats.get(key)
-        if value is not None:
-            fields.append(f"{value:.1f} {unit}")
+    if stats.get("cpu_seconds") is not None:
+        fields.append(f"{stats['cpu_seconds']:.1f} CPU s")
+    if stats.get("gpu_bytes") is not None:
+        fields.append(f"{stats['gpu_bytes'] / 1e6:.1f} MB GPU")
+    if status.get("uptime_s") is not None:
+        fields.append(f"{status['uptime_s']:.0f}s up")
     memory = stats.get("memory") or {}
     if memory.get("current") is not None:
         fields.append(f"{memory['current'] / 1e6:.1f} MB")
@@ -1694,10 +1696,10 @@ def cmd_stats(args, target, project):
     with closing(Agent(target)) as agent:
         while True:
             status = checked(agent, "status")
-            stats = agent.op("stats", pid=status.get("pid"), window=args.window)
+            stats = agent.op("stats", pid=status.get("pid"))
             if args.json:
                 report = {"game": status.get("game"), "state": status.get("state"),
-                          **{k: v for k, v in stats.items() if k not in ("r", "ok")}}
+                          "uptime_s": status.get("uptime_s"), **{k: v for k, v in stats.items() if k not in ("r", "ok")}}
                 say(json.dumps(report))
             else:
                 say(dev_hud(status, stats))
@@ -2963,10 +2965,9 @@ def main(argv=None):
     s.add_argument("--no-follow", action="store_true")
     s.set_defaults(fn=cmd_logs)
 
-    s = sub.add_parser("stats", parents=[common], help="frames per second, frame time and game scope resource usage")
+    s = sub.add_parser("stats", parents=[common], help="game state, uptime and resource usage")
     s.add_argument("--once", action="store_true")
     s.add_argument("--json", action="store_true")
-    s.add_argument("--window", type=float, default=5, help="seconds of frame timings to sample")
     s.set_defaults(fn=cmd_stats)
 
     s = sub.add_parser("push", parents=[common], help="keep an unpacked game in the console library")

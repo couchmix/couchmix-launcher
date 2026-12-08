@@ -248,7 +248,7 @@ class DirectoryDeployment(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "the SSH guest runs on the console")
-class FrameStats(unittest.TestCase):
+class ResourceStats(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -256,46 +256,14 @@ class FrameStats(unittest.TestCase):
         self.guest = {"__name__": "guest"}
         exec(cmdev.AGENT, self.guest)
 
-    def test_stats_from_the_newest_run(self):
-        # Called here, at a set time. The Mac's python3 (3.9) starts each
-        # process's time.monotonic() at its first call, so an agent in a
-        # process of its own doesn't read this one's clock. On the console
-        # its time.monotonic() is CLOCK_MONOTONIC, the frames' clock.
-        ns = self.guest
-        ns["CM"] = os.path.join(str(self.root), "couchmix")
-        now = 1000.0
-        ns["time"] = mock.Mock(monotonic=lambda: now)
-        ns["screen_now"] = lambda: None
-        runs = os.path.join(ns["CM"], "results", "runs")
-        os.makedirs(runs)
-        with open(os.path.join(runs, "000009-old.frames"), "w") as f:
-            f.write("1 1\n")
-        # The newest run: 60 fps for 3 s, one 50 ms frame, then the latest.
-        ts = [now - 3.1 + i / 60 for i in range(180)]
-        ts.append(ts[-1] + 0.05)
-        with open(os.path.join(runs, "000010-game.frames"), "w") as f:
-            f.writelines(f"{i} {int(t * 1e6)}\n" for i, t in enumerate(ts))
-        s = ns["op_stats"]({"window": 5})
-        self.assertEqual((s["run"], s["frames"]), ("000010-game.frames", 181))
-        self.assertAlmostEqual(s["fps"], 180 / (179 / 60 + 0.05), delta=0.1)
-        self.assertAlmostEqual(s["p50_ms"], 16.7, delta=0.2)
-        self.assertAlmostEqual(s["max_ms"], 50.0, delta=0.2)
-        self.assertLess(s["last_frame_age"], 1.0)
-        # A window is the last so many seconds of frames.
-        self.assertLess(ns["op_stats"]({"window": 1})["frames"], 70)
-
-        # Concurrent presents can share a microsecond or arrive out of order.
-        # A future/corrupt timestamp cannot provide a valid frame-rate sample.
-        path = os.path.join(runs, "000010-game.frames")
-        with open(path, "w") as f:
-            f.write("1 999000000\n2 999000000\n3 9999999999\n4 " + "9" * 5000 + "\n")
-        single_time = ns["op_stats"]({})
-        self.assertEqual(single_time["frames"], 2)
-        self.assertEqual(single_time["last_frame_age"], 1)
-        self.assertNotIn("fps", single_time)
-        with open(path, "a") as f:
-            f.write("5 998500000\n")
-        self.assertEqual(ns["op_stats"]({})["fps"], 4.0)
+    def test_scope_cpu_is_cumulative_process_time(self):
+        proc, cg = self.root / "proc", self.root / "cg"
+        (proc / "42").mkdir(parents=True)
+        (proc / "42/cgroup").write_text("0::/couchmix-game-1.scope\n")
+        scope = cg / "couchmix-game-1.scope"
+        scope.mkdir(parents=True)
+        (scope / "cpu.stat").write_text("usage_usec 1200000\n")
+        self.assertEqual(self.guest["scope_cpu"](42, proc, str(cg)), 1.2)
 
     def test_memory_from_the_scope_or_the_resident_set(self):
         game_memory = self.guest["game_memory"]

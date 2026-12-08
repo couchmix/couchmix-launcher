@@ -151,11 +151,10 @@ or Vulkan 1.2.
   is A. Use normal SDL controller and rumble APIs. Sound goes to
   PipeWire through its PulseAudio interface.
 - Home pauses the game and shows RoomGlass. A controller disconnect also
-  pauses play. The next present or event pump resumes when the player
-  returns.
-- Present a frame within 15 seconds of launch. For longer loads, send
-  progress on `COUCHMIX_HEARTBEAT_FD` as `A <load> <us> <done> <total>`.
-  The supervisor watches graphics presents and event pumping for hangs.
+  pauses play. The console fades game audio and freezes the game processes.
+  On resume, allow for time spent paused when computing elapsed time.
+- RoomGlass clears the launching screen when the game's first window maps.
+  Players can cancel a slow launch with B or close a stalled game from Home.
 - On Close game, handle SDL's quit event or a window close, save, and
   exit promptly. Test the save path by closing and relaunching, and test
   Home and Resume with audio playing.

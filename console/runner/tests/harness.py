@@ -3,6 +3,7 @@
 import argparse
 import os
 import resource
+import select
 import shutil
 import signal
 import subprocess
@@ -40,24 +41,23 @@ def main(argv=None):
     p.add_argument("--save-dir", help="the game's saves (default: a temporary directory)")
     p.add_argument("--cache-dir", help="the game's shader cache, kept between runs (default: none, Mesa's "
                                        "cache is in the jail's /tmp)")
+    p.add_argument("--require-map", action="store_true",
+                   help="require the proxy to have observed a mapped game surface before exit")
     p.add_argument("--fullscreen", action="store_true")
     p.add_argument("--print", action="store_true", help="print the bwrap command and exit")
     a = p.parse_args(argv)
 
     tmp = tempfile.mkdtemp(prefix="couchmix-run-")
     j = proc = None
-    ctl_r = ctl_w = None
     handlers = {}
     try:
         root = a.game
         man = manifest.load_tree(root)
         save = a.save_dir or os.path.join(tmp, "save")
         os.makedirs(save, exist_ok=True)
-        hb = os.environ.get("COUCHMIX_HEARTBEAT_FD")
-        ctl_r, ctl_w = os.pipe()
         if a.cache_dir:
             os.makedirs(a.cache_dir, exist_ok=True)
-        j = jail.Jail(root, save, man, heartbeat_fd=int(hb) if hb else None, control_fd=ctl_r,
+        j = jail.Jail(root, save, man,
                       fullscreen=a.fullscreen, cache_dir=a.cache_dir,
                       data_dir=os.path.join(tmp, "data"))
         args, fds = j.build()
@@ -65,34 +65,19 @@ def main(argv=None):
             print(" ".join(args))
             return 0
 
-        game = {"pid": None}
-
-        def pid():
-            if game["pid"] is None:
-                game["pid"] = j.game_pid(timeout=0.5)
-            return game["pid"]
-
-        def relay(signum, _frame):
+        def relay(_signum, _frame):
             try:
-                if signum == signal.SIGUSR1:
-                    os.write(ctl_w, b"S")
-                elif signum == signal.SIGUSR2:
-                    os.write(ctl_w, b"R")
+                game_pid = j.game_pid(timeout=0.5)
+                if game_pid:
+                    os.kill(game_pid, signal.SIGTERM)
                 else:
-                    os.write(ctl_w, b"Q")
-                    gp = pid()
-                    if gp:
-                        os.kill(gp, signal.SIGTERM)
-                    else:
-                        kill_jail(proc, j)
-            except OSError:
+                    kill_jail(proc, j)
+            except ProcessLookupError:
                 pass
 
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, pass_fds=fds, start_new_session=True)
         j.close()
-        os.close(ctl_r)
-        ctl_r = None
-        for s in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGTERM, signal.SIGINT):
+        for s in (signal.SIGTERM, signal.SIGINT):
             handlers[s] = signal.signal(s, relay)
         j.start_network()
         while True:
@@ -101,6 +86,12 @@ def main(argv=None):
                 break
             except InterruptedError:
                 continue
+        if a.require_map and rc == 0:
+            if j.proxy is None:
+                raise RuntimeError("no Wayland proxy for the game")
+            with j.proxy.take_notification() as notify:
+                if not select.select([notify], [], [], 2)[0] or notify.read(2) != b"M\n":
+                    raise RuntimeError("the Wayland proxy did not observe a mapped game surface")
     except (manifest.Refused, OSError, RuntimeError) as error:
         reason = getattr(error, "reason", "jail_failed" if j is not None else "bad_tree")
         print(f"couchmix-run: refused {reason}: {getattr(error, 'detail', error)}", file=sys.stderr)
@@ -113,9 +104,6 @@ def main(argv=None):
         finally:
             if j is not None:
                 j.release()
-            for fd in (ctl_r, ctl_w):
-                if fd is not None:
-                    os.close(fd)
             for signum, previous in handlers.items():
                 signal.signal(signum, previous)
             shutil.rmtree(tmp, ignore_errors=True)

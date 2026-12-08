@@ -197,8 +197,8 @@ class Manifest:
                 raise Refused("bad_env", f"\"env\": {k} isn't a string of at most {MAX_ARG_LEN} bytes")
         self.env = dict(env)
 
-        # A 4K TV is a 1920x1080 screen to a game: the shim hides its
-        # scale (COUCHMIX_HIDE_SCALE, jail.py). With this, nothing is
+        # A 4K TV is a 1920x1080 screen to a game: the Wayland proxy hides its
+        # scale (jail.py). With this, nothing is
         # hidden, and a game that draws at its window's size in pixels
         # draws at the TV's.
         native = obj.get("native_scale", False)

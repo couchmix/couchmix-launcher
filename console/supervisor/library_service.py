@@ -46,7 +46,7 @@ class LibraryService:
 
     @contextmanager
     def write_run_state(self):
-        # Heartbeat, wait and startup threads live for one game. Release their
+        # Window notification, wait and startup threads live for one game. Release their
         # thread-local SQLite handles after each infrequent history write.
         try:
             with self.store.db as db:

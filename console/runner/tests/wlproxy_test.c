@@ -75,7 +75,7 @@ static int make_listener(struct sockaddr_un *addr)
     return fd;
 }
 
-static void start(const char *proxy)
+static void start(const char *proxy, int policy)
 {
     int notify[2], control[2];
     assert(pipe2(notify, O_CLOEXEC) == 0 && pipe2(control, O_CLOEXEC) == 0);
@@ -91,7 +91,12 @@ static void start(const char *proxy)
         snprintf(l, sizeof(l), "%d", client_listener);
         snprintf(n, sizeof(n), "%d", notify[1]);
         snprintf(c, sizeof(c), "%d", control[0]);
-        execl(proxy, proxy, "--listen-fd", l, "--upstream", server_addr.sun_path,
+        if (policy)
+            execl(proxy, proxy, "--listen-fd", l, "--upstream", server_addr.sun_path,
+                  "--control-fd", c, "--notify-fd", n, "--app-id", "couchmix-game",
+                  "--hide-cursor", "--fullscreen", policy == 2 ? NULL : "--hide-scale",
+                  (char *)NULL);
+        else execl(proxy, proxy, "--listen-fd", l, "--upstream", server_addr.sun_path,
               "--control-fd", c, "--notify-fd", n, (char *)NULL);
         _exit(127);
     }
@@ -234,6 +239,104 @@ static void backpressure(int client, int server, int other_client, int other_ser
     assert(waitpid(writer, &status, 0) == writer && status == 0);
 }
 
+static void policy_test(const char *proxy, int native)
+{
+    start(proxy, native ? 2 : 1);
+    int a, b;
+    pair(&a, &b);
+    registry(a, b);
+    /* Advertised versions and binds are clamped independently. */
+    uint32_t global[8] = {2, HEADER(0, 8), 500, 10};
+    memcpy(global + 4, "wl_output", 10);
+    global[7] = 99;
+    write_all(b, global, sizeof(global));
+    global[7] = 4;
+    expect(a, global, sizeof(global));
+    uint32_t bind[9];
+    memcpy(bind, global, sizeof(global));
+    bind[1] = HEADER(0, 9);
+    bind[7] = 99;
+    bind[8] = 10;
+    write_all(a, bind, sizeof(bind));
+    bind[7] = 4;
+    expect(b, bind, sizeof(bind));
+    bind_global(a, b, 11, "wl_seat", 8);
+    bind_global(a, b, 12, "wp_cursor_shape_manager_v1", 1);
+    bind_global(a, b, 13, "wp_fractional_scale_manager_v1", 1);
+    TRANSMIT(a, b, 3, HEADER(0, 3), 5);
+    TRANSMIT(a, b, 4, HEADER(2, 4), 7, 5);
+    TRANSMIT(a, b, 7, HEADER(1, 3), 8);
+    uint32_t forced[7] = {8, HEADER(3, 7), 14};
+    memcpy(forced + 3, "couchmix-game", 14);
+    expect(b, forced, sizeof(forced));
+    EMIT(a, 8, HEADER(3, 4), 2, 'x');
+    EMIT(a, 8, HEADER(12, 2));
+    EMIT(a, 5, HEADER(6, 2));
+    expect(b, (uint32_t[]){8, HEADER(11, 3), 0, 5, HEADER(6, 2)}, 20);
+    TRANSMIT(a, b, 5, HEADER(1, 5), 101, 0, 0);
+    TRANSMIT(a, b, 5, HEADER(6, 2));
+    expect(notify_fd, "M\n", 2);
+
+    TRANSMIT(a, b, 11, HEADER(0, 3), 20);
+    EMIT(a, 20, HEADER(0, 6), 234, 5, 12, 34);
+    expect(b, (uint32_t[]){20, HEADER(0, 6), 234, 0, 0, 0}, 24);
+    TRANSMIT(a, b, 12, HEADER(1, 4), 21, 20);
+    EMIT(a, 21, HEADER(1, 4), 235, 4);
+    expect(b, (uint32_t[]){20, HEADER(0, 6), 235, 0, 0, 0}, 24);
+    TRANSMIT(a, b, 20, HEADER(1, 2)); /* released pointer */
+    TRANSMIT(b, a, 1, HEADER(1, 3), 20);
+    TRANSMIT(a, b, 11, HEADER(0, 3), 20); /* ID reused for a new pointer */
+    EMIT(a, 21, HEADER(1, 4), 236, 4); /* the old device stays inert */
+    TRANSMIT(a, b, 13, HEADER(1, 4), 22, 5);
+    EMIT(b, 5, HEADER(2, 3), 2);
+    expect(a, (uint32_t[]){5, HEADER(2, 3), native ? 2 : 1}, 12);
+    EMIT(b, 22, HEADER(0, 3), 240);
+    expect(a, (uint32_t[]){22, HEADER(0, 3), native ? 240 : 120}, 12);
+
+    EMIT(b, 10, HEADER(1, 6), 3, 3840, 2160, 60000);
+    EMIT(b, 10, HEADER(3, 3), 2);
+    if (!native) quiet(a);
+    EMIT(b, 10, HEADER(2, 2));
+    expect(a, (uint32_t[]){10, HEADER(1, 6), 3, native ? 3840 : 1920,
+                            native ? 2160 : 1080, 60000,
+                            10, HEADER(3, 3), native ? 2 : 1, 10, HEADER(2, 2)}, 44);
+    EMIT(b, 10, HEADER(3, 3), 1);
+    EMIT(b, 10, HEADER(2, 2));
+    if (!native) expect(a, (uint32_t[]){10, HEADER(1, 6), 3, 3840, 2160, 60000}, 24);
+    expect(a, (uint32_t[]){10, HEADER(3, 3), 1, 10, HEADER(2, 2)}, 20);
+    bind_global(a, b, 23, "wl_output", 1);
+    TRANSMIT(b, a, 23, HEADER(1, 6), 3, 1280, 720, 60000); /* v1 has no done */
+    /* A client-selected fullscreen output is respected, without a second request. */
+    TRANSMIT(a, b, 3, HEADER(0, 3), 24);
+    TRANSMIT(a, b, 4, HEADER(2, 4), 25, 24);
+    TRANSMIT(a, b, 25, HEADER(1, 3), 26);
+    forced[0] = 26;
+    expect(b, forced, sizeof(forced));
+    TRANSMIT(a, b, 26, HEADER(11, 3), 10);
+    TRANSMIT(a, b, 24, HEADER(6, 2));
+
+    /* The ping already delivered to the game is outstanding at freeze time.
+     * During freeze the compositor receives pongs, while stateful events are
+     * delivered to the game in their original order only after thaw. */
+    TRANSMIT(b, a, 4, HEADER(0, 3), 101);
+    write_all(control_fd, "F", 1);
+    expect(b, (uint32_t[]){4, HEADER(3, 3), 101}, 12);
+    EMIT(b, 7, HEADER(0, 3), 1234);
+    EMIT(b, 4, HEADER(0, 3), 102);
+    expect(b, (uint32_t[]){4, HEADER(3, 3), 102}, 12);
+    EMIT(b, 1, HEADER(1, 3), 123);
+    quiet(a);
+    write_all(control_fd, "T", 1);
+    expect(a, (uint32_t[]){7, HEADER(0, 3), 1234, 1, HEADER(1, 3), 123}, 24);
+    EMIT(a, 4, HEADER(3, 3), 101);
+    TRANSMIT(a, b, 7, HEADER(4, 3), 1234);
+    TRANSMIT(b, a, 4, HEADER(0, 3), 103);
+    TRANSMIT(a, b, 4, HEADER(3, 3), 103);
+    close(a);
+    close(b);
+    stop_proxy();
+}
+
 int main(int argc, char **argv)
 {
     const char *proxy = argc >= 2 ? argv[1] : "./couchmix-wlproxy";
@@ -241,7 +344,7 @@ int main(int argc, char **argv)
     assert(mkdtemp(dir));
     snprintf(client_addr.sun_path, sizeof(client_addr.sun_path), "%s/client", dir);
     snprintf(server_addr.sun_path, sizeof(server_addr.sun_path), "%s/server", dir);
-    start(proxy);
+    start(proxy, 0);
     int a, b, x, y;
     pair(&a, &b);
     pair(&x, &y);
@@ -271,6 +374,8 @@ int main(int argc, char **argv)
     assert(read(a, &byte, 1) == 0);
     close(a);
     stop_proxy();
+    policy_test(proxy, 0);
+    policy_test(proxy, 1);
     assert(!rmdir(dir));
     puts("Wayland proxy tests passed");
 }

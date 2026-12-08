@@ -1055,19 +1055,6 @@ class Launching(Base):
         self.assertEqual(c.look(), "content")
         self.assertEqual(c.toasts_said[-1], "Alpha isn't installed.")
 
-    def test_a_game_that_takes_too_long_to_start(self):
-        """The supervisor's launch deadline: killed before its first frame,
-        back on home with why."""
-        c = self.connect()
-        self.press("confirm")
-        c.send_launch("frame")
-        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
-        c.on_sup({"event": "terminated", "game": "a1", "reason": "launch_timeout",
-                  "detail": "no frame within 15.0s"})
-        c.on_sup({"event": "state", "state": "idle"})
-        self.assertEqual((c.look(), c.screen, c.row_index()), ("content", "home", 0))
-        self.assertEqual(c.toasts_said, ["Alpha took too long to start. (no frame within 15.0s)"])
-
     def test_no_supervisor_no_launch(self):
         c = self.connect()
         self.sup.up = False

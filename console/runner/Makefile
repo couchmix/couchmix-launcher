@@ -1,12 +1,4 @@
-# The runner's one compiled piece: couchmix-shim.so, preloaded into games.
-# Built beside jail.py, which binds it into the jail.
-#
-#   make -C console/runner          (needs gcc; no other libraries)
-#   make -C console/runner test     (the shim's own tests, against stub SDL2, SDL3, and the
-#                                  EGL, Wayland and OpenAL a GLFW game links, linked
-#                                  or dlopen()ed; PulseAudio, idle checkpoints,
-#                                  the pause clock, Vulkan resolver dispatch,
-#                                  and the scale it hides)
+# Native components of the game runner. Only the audio fader needs PipeWire headers.
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 
@@ -28,78 +20,11 @@ test-proxy: couchmix-wlproxy tests/wlproxy_test
 couchmix-shim.so: shim.c
 	$(CC) $(CFLAGS) -fvisibility=hidden -shared -o $@ shim.c -ldl -lpthread
 
-tests/libSDL2-stub.so: tests/sdl_stub.c
-	$(CC) $(CFLAGS) -shared -o $@ $<
+tests/shim_vram_portable: shim.c tests/shim_vram_test.c
+	$(CC) $(CFLAGS) -DCOUCHMIX_VRAM_PORTABLE_TEST -DSHIM_VRAM_PORTABLE_MAIN -o $@ $^
 
-tests/shim_test: tests/shim_test.c tests/libSDL2-stub.so
-	$(CC) $(CFLAGS) -o $@ $< -Ltests -lSDL2-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
-
-tests/libSDL3-stub.so: tests/sdl3_stub.c
-	$(CC) $(CFLAGS) -shared -o $@ $<
-
-tests/shim3_test: tests/shim3_test.c tests/libSDL3-stub.so
-	$(CC) $(CFLAGS) -o $@ $< -Ltests -lSDL3-stub -Wl,-rpath,'$$ORIGIN' -lpthread
-
-tests/libnative-stub.so: tests/native_stub.c
-	$(CC) $(CFLAGS) -shared -o $@ $<
-
-tests/shim_native_test: tests/shim_native_test.c tests/libnative-stub.so
-	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
-
-tests/shim_idle_test: tests/shim_idle_test.c tests/libnative-stub.so
-	$(CC) $(CFLAGS) -o $@ $< -lpthread -ldl
-
-tests/shim_scale_test: tests/shim_scale_test.c tests/libnative-stub.so
-	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -ldl
-
-tests/vulkan/libvulkan.so.1: tests/vulkan_stub.c tests/vulkan_fixture.h
-	mkdir -p tests/vulkan
-	$(CC) $(CFLAGS) -shared -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic-functions -o $@ $<
-
-tests/vulkan/layer.so: tests/vulkan_layer_stub.c tests/vulkan_fixture.h
-	mkdir -p tests/vulkan
-	$(CC) $(CFLAGS) -shared -Wl,-Bsymbolic-functions -o $@ $<
-
-tests/shim_vulkan_test: tests/shim_vulkan_test.c tests/vulkan_fixture.h
-	$(CC) $(CFLAGS) -o $@ $< -ldl -lpthread
-
-tests/shim_vulkan_direct_test: tests/shim_vulkan_test.c tests/vulkan_fixture.h tests/vulkan/libvulkan.so.1
-	$(CC) $(CFLAGS) -DVULKAN_TEST_DIRECT -o $@ $< -Ltests/vulkan -l:libvulkan.so.1 -Wl,-rpath,'$$ORIGIN/vulkan' -ldl -lpthread
-
-# The same stub under the sonames of what a game dlopen()s, RTLD_LOCAL.
-LOCAL_LIBS = tests/local/libwayland-client.so.0 \
-             tests/local/libSDL2-2.0.so.0 tests/local/libSDL3.so.0
-
-tests/local/libSDL2-2.0.so.0: tests/sdl_stub.c
-	mkdir -p tests/local
-	$(CC) $(CFLAGS) -shared -Wl,-soname,libSDL2-2.0.so.0 -o $@ $<
-
-tests/local/libSDL3.so.0: tests/sdl3_stub.c
-	mkdir -p tests/local
-	$(CC) $(CFLAGS) -shared -Wl,-soname,libSDL3.so.0 -o $@ $<
-
-tests/local/%: tests/native_stub.c
-	mkdir -p tests/local
-	$(CC) $(CFLAGS) -shared -Wl,-soname,$* -o $@ $<
-
-tests/shim_local_test: tests/shim_local_test.c
-	$(CC) $(CFLAGS) -o $@ $< -lpthread -ldl
-
-test: test-proxy couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test \
-      tests/shim_scale_test tests/shim_local_test tests/shim_idle_test \
-      tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan/layer.so $(LOCAL_LIBS)
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_native_test
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_scale_test
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_scale_test native
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local sdl2
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local sdl3
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_idle_test tests/libnative-stub.so
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_direct_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so inactive
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_direct_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so inactive
+test: test-proxy couchmix-shim.so tests/shim_vram_portable
+	tests/shim_vram_portable
 
 # The walls fixture (tests/test_runner.py, Walls): needs libsdl2-dev.
 tests/walls/bin/walls: tests/walls.c
@@ -125,10 +50,7 @@ tests/density/bin/density: tests/density.c
 density: tests/density/bin/density
 
 clean:
-	rm -rf couchmix-audio-fader couchmix-wlproxy tests/wlproxy_test couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
-	  tests/libnative-stub.so tests/shim_native_test tests/shim_scale_test tests/local \
-	  tests/shim_idle_test \
-	  tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan \
-	  tests/shim_local_test tests/walls tests/toplevel tests/density
+	rm -rf couchmix-wlproxy tests/wlproxy_test couchmix-shim.so couchmix-audio-fader \
+	  tests/shim_vram_portable tests/walls tests/toplevel tests/density
 
 .PHONY: all test test-proxy walls toplevel density clean

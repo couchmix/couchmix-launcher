@@ -6,7 +6,7 @@ a game is told of a 4K output (Density, which needs wlr-randr).
 
   python3 -m unittest discover -s console/runner/tests       (the Mac: the walls test skips)
   docker run --rm --privileged -v "$PWD":/repo -w /repo/console couchmix-sim \\
-    sh -c 'make -s -C runner couchmix-shim.so walls toplevel density && export CONSOLE=$PWD \\
+    sh -c 'make -s -C runner all walls toplevel density && export CONSOLE=$PWD \\
            && . sim/start-labwc.sh && python3 -m unittest discover -s runner/tests -v'
 """
 
@@ -462,31 +462,23 @@ class Command(unittest.TestCase):
                                "save": {"max_bytes": 4096}})
         env = {"WAYLAND_DISPLAY": "wayland-9", "XDG_RUNTIME_DIR": "/nonexistent", "SDL_AUDIODRIVER": "dummy",
                "LIBGL_ALWAYS_SOFTWARE": "1", "LD_PRELOAD": "/evil.so", "HOME": "/home/x", "SECRET": "s"}
-        return jail.Jail("/games/x", "/saves/x", m, heartbeat_fd=7, control_fd=8, environ=env,
+        return jail.Jail("/games/x", "/saves/x", m, environ=env,
                          dri=["/dev/dri/card1", "/dev/dri/renderD128"], shim="/opt/shim.so", **kw)
 
-    def test_the_scale_is_hidden_unless_the_game_says(self):
-        """A 4K TV is a 1920x1080 screen to a game (the shim's
-        COUCHMIX_HIDE_SCALE), unless its manifest says native_scale."""
-        self.assertEqual(self.jail().env()["COUCHMIX_HIDE_SCALE"], "1")
+    def test_proxy_policy_uses_native_scale_only_when_requested(self):
+        self.assertIn("--hide-scale", self.jail().proxy_flags())
         m = manifest.Manifest({"exec": ["bin/game"], "native_scale": True})
-        e = jail.Jail("/games/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so").env()
-        self.assertNotIn("COUCHMIX_HIDE_SCALE", e)
+        self.assertNotIn("--hide-scale", jail.Jail("/games/x", "/saves/x", m).proxy_flags())
 
     def test_env(self):
         e = self.jail(fullscreen=True).env()
         self.assertEqual(e["HOME"], "/save")
         self.assertEqual(e["LD_PRELOAD"], jail.JAIL_SHIM)
         self.assertEqual(e["LD_LIBRARY_PATH"], "/app/lib")
-        self.assertEqual((e["COUCHMIX_HEARTBEAT_FD"], e["COUCHMIX_CONTROL_FD"]), ("7", "8"))
         self.assertNotIn("COUCHMIX_SAVE_MAX", e)
-        self.assertEqual(e["COUCHMIX_FULLSCREEN"], "1")
         self.assertEqual((e["SDL_AUDIODRIVER"], e["LIBGL_ALWAYS_SOFTWARE"], e["GAME_X"]), ("dummy", "1", "y"))
         self.assertNotIn("SECRET", e)
         self.assertNotIn("WAYLAND_DISPLAY", e)  # its socket doesn't exist here
-        self.assertEqual(e["SDL_VIDEO_WAYLAND_WMCLASS"], "couchmix-game")
-        self.assertEqual(e["COUCHMIX_APP_ID"], "couchmix-game")  # the shim's, for every window
-        self.assertEqual(e["COUCHMIX_HIDE_CURSOR"], "1")  # the shim's: no pointer over the game
         self.assertNotIn("COUCHMIX_HIDE_SHADER_CACHE", e)
         self.assertNotIn("MESA_SHADER_CACHE_DIR", e)  # no cache given: Mesa's is in /tmp, with XDG_CACHE_HOME
         self.assertEqual(e["XDG_CACHE_HOME"], "/tmp/.cache")
@@ -702,125 +694,6 @@ class DirectoryHarness(unittest.TestCase):
             build.assert_not_called()
 
 
-def libwayland_client():
-    for d in ("/usr/lib/aarch64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"):
-        p = os.path.join(d, "libwayland-client.so.0")
-        if os.path.exists(p):
-            return p
-    return None
-
-
-@unittest.skipUnless(libwayland_client() and shutil.which("readelf"), "needs libwayland-client and readelf")
-class WaylandRequests(unittest.TestCase):
-    def test_every_request_reaches_the_array_call_through_the_plt(self):
-        """The shim gives every window the game's app id from
-        wl_proxy_marshal_array_flags. A request from the protocol's inline
-        functions goes to libwayland-client's own wl_proxy_marshal_flags
-        (GLFW takes it by name from its own handle), and only reaches the
-        shim if that calls the array call through the PLT, as Debian's
-        build does. A build linked -Bsymbolic wouldn't."""
-        r = subprocess.run(["readelf", "-rW", libwayland_client()], capture_output=True, text=True)
-        self.assertRegex(r.stdout, r"JUMP_SLOT\s+\S+\s+wl_proxy_marshal_array_flags")
-
-
-@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
-class ShimIdle(unittest.TestCase):
-    def _run_shim_idle(self, cflags, check_poll_chk=False):
-        runner_dir = os.path.join(CONSOLE, "runner")
-        with tempfile.TemporaryDirectory() as build:
-            shim_so = os.path.join(build, "couchmix-shim.so")
-            stub_so = os.path.join(build, "libnative-stub.so")
-            idle_bin = os.path.join(build, "shim_idle_test")
-
-            def cc(*args):
-                r = subprocess.run(["cc", *cflags, *args], capture_output=True, text=True)
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertEqual(r.stderr, "")
-
-            cc("-fvisibility=hidden", "-shared", "-o", shim_so,
-               os.path.join(runner_dir, "shim.c"),
-               "-ldl", "-lpthread")
-            cc("-shared", "-o", stub_so, os.path.join(runner_dir, "tests", "native_stub.c"))
-            cc("-o", idle_bin, os.path.join(runner_dir, "tests", "shim_idle_test.c"),
-               "-lpthread", "-ldl")
-            if check_poll_chk and shutil.which("nm"):
-                nm = subprocess.run(["nm", "-u", idle_bin], check=True, capture_output=True, text=True)
-                self.assertIn("__poll_chk", nm.stdout)
-            env = dict(os.environ, LD_PRELOAD=shim_so)
-            r = subprocess.run([idle_bin, stub_so], env=env, capture_output=True, text=True, timeout=120)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("shim idle test: ok", r.stdout)
-
-    def test_idle_and_separate_render_thread_pause(self):
-        """The shim's idle checkpoints and cooperative pause work both when
-        the main thread presents directly and when a dedicated render thread
-        presents while the initial main thread runs the event/sleep loop."""
-        self._run_shim_idle(["-O2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-fPIC"])
-
-    def test_fortified_poll_chk_checkpoint(self):
-        """Under _FORTIFY_SOURCE, poll() lowers to __poll_chk() and must still
-        trigger idle checkpoints and cooperative pauses."""
-        self._run_shim_idle(
-            ["-O1", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=2", "-g", "-Wall", "-Wextra",
-             "-Wno-unused-parameter", "-Werror", "-fPIC", "-fno-omit-frame-pointer",
-             "-fsanitize=undefined", "-fno-sanitize-recover=all"],
-            check_poll_chk=True,
-        )
-
-
-@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
-class ShimAuditFixes(unittest.TestCase):
-    def test_sdl2_sdl3_and_rtld_local_hooks_and_wait_sliced_errors(self):
-        """Compiles shim.c and SDL2/SDL3/RTLD_LOCAL tests cleanly without warnings
-        and verifies RTLD_LOCAL dlsym hook storage, SDL_WaitEvent error bailout,
-        SDL3 _Bool return masking, COUCHMIX_APP_ID strdup anti-spoofing, and
-        CLOCK_MONOTONIC pause condvar."""
-        runner_dir = os.path.join(CONSOLE, "runner")
-        with tempfile.TemporaryDirectory() as build:
-            local_dir = os.path.join(build, "local")
-            os.mkdir(local_dir)
-            shim_so = os.path.join(build, "couchmix-shim.so")
-            sdl2_stub = os.path.join(build, "libSDL2-stub.so")
-            sdl3_stub = os.path.join(build, "libSDL3-stub.so")
-            shim_test = os.path.join(build, "shim_test")
-            shim3_test = os.path.join(build, "shim3_test")
-            shim_local_test = os.path.join(build, "shim_local_test")
-            cflags = ["-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-fPIC"]
-
-            def cc(*args):
-                r = subprocess.run(["cc", *cflags, *args], capture_output=True, text=True)
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertEqual(r.stderr, "")
-
-            cc("-fvisibility=hidden", "-shared", "-o", shim_so,
-               os.path.join(runner_dir, "shim.c"),
-               "-ldl", "-lpthread")
-            cc("-shared", "-o", sdl2_stub, os.path.join(runner_dir, "tests", "sdl_stub.c"))
-            cc("-shared", "-o", sdl3_stub, os.path.join(runner_dir, "tests", "sdl3_stub.c"))
-            cc("-o", shim_test, os.path.join(runner_dir, "tests", "shim_test.c"),
-               f"-L{build}", "-lSDL2-stub", f"-Wl,-rpath,{build}", "-lpthread", "-ldl")
-            cc("-o", shim3_test, os.path.join(runner_dir, "tests", "shim3_test.c"),
-               f"-L{build}", "-lSDL3-stub", f"-Wl,-rpath,{build}", "-lpthread")
-            cc("-shared", "-Wl,-soname,libwayland-client.so.0", "-o", os.path.join(local_dir, "libwayland-client.so.0"),
-               os.path.join(runner_dir, "tests", "native_stub.c"))
-            cc("-shared", "-Wl,-soname,libSDL2-2.0.so.0", "-o", os.path.join(local_dir, "libSDL2-2.0.so.0"),
-               os.path.join(runner_dir, "tests", "sdl_stub.c"))
-            cc("-shared", "-Wl,-soname,libSDL3.so.0", "-o", os.path.join(local_dir, "libSDL3.so.0"),
-               os.path.join(runner_dir, "tests", "sdl3_stub.c"))
-            cc("-o", shim_local_test, os.path.join(runner_dir, "tests", "shim_local_test.c"),
-               "-lpthread", "-ldl")
-
-            env = dict(os.environ, LD_PRELOAD=shim_so)
-            for cmd in (
-                [shim_test],
-                [shim3_test],
-                [shim_local_test, local_dir, "sdl2"],
-                [shim_local_test, local_dir, "sdl3"],
-            ):
-                r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
-                self.assertEqual(r.returncode, 0, f"{cmd}: {r.stdout}{r.stderr}")
-
-
 class ShimVram(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "needs C compiler")
     def test_portable_vram_budget_parsing_and_clamping(self):
@@ -845,7 +718,7 @@ class ShimVram(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
     def test_vulkan_loader_preload_vram_clamping(self):
         """Exercises LD_PRELOAD Vulkan heap clamping across unset/0/invalid,
-        standalone COUCHMIX_VRAM_BUDGET, heartbeat-active COUCHMIX_VRAM_BUDGET,
+        a configured COUCHMIX_VRAM_BUDGET,
         RTLD_LOCAL dlopen, dlsym, vkGetInstanceProcAddr (including hidden KHR),
         direct PLT symbol calls, and layer/ICD pass-through."""
         runner_dir = os.path.join(CONSOLE, "runner")
@@ -931,23 +804,20 @@ def jail_works():
                                    "(make -C console/runner walls), as in the sim image with --privileged")
 class Walls(unittest.TestCase):
     def test_walls(self):
-        save = tempfile.mkdtemp()
-        hb_r, hb_w = os.pipe()
-        env = dict(os.environ, COUCHMIX_HEARTBEAT_FD=str(hb_w), SDL_VIDEODRIVER="offscreen")
-        env.pop("WAYLAND_DISPLAY", None)
-        r = subprocess.run([sys.executable, "-m", "runner.tests.harness", WALLS, "--save-dir", save], cwd=CONSOLE, env=env,
-                           pass_fds=(hb_w,), capture_output=True, text=True, timeout=60)
-        os.close(hb_w)
-        beats = os.read(hb_r, 1 << 16).decode().splitlines()
-        os.close(hb_r)
+        with tempfile.TemporaryDirectory() as save:
+            cmd = [sys.executable, "-m", "runner.tests.harness", WALLS, "--save-dir", save]
+            env = dict(os.environ)
+            if env.get("WAYLAND_DISPLAY"):
+                cmd.append("--require-map")
+                env["SDL_VIDEODRIVER"] = "wayland"
+            else:
+                env["SDL_VIDEODRIVER"] = "offscreen"
+            r = subprocess.run(cmd, cwd=CONSOLE, env=env, capture_output=True, text=True, timeout=60)
         lines = [line.split(" ", 3) for line in r.stdout.splitlines() if line.startswith("walls: ")]
         opened = [" ".join(x[1:]) for x in lines if len(x) > 2 and x[2] == "OPEN" and x[1] != "input"]
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(opened, [], "walls that let it through")
         self.assertIn("walls: done", r.stdout)
-        self.assertTrue(beats and beats[0].startswith("I 1 "), beats[:3])
-        self.assertTrue(any(b.startswith("F ") for b in beats), beats[:3])
-        shutil.rmtree(save)
 
 
 @unittest.skipUnless(jail_works() and os.path.isfile(DENSITY) and os.environ.get("WAYLAND_DISPLAY"),
@@ -1032,14 +902,8 @@ def red_pixels():
                      "needs the jail (as Walls does), the toplevel game (make -C console/runner toplevel), wlrctl "
                      "and the sim's labwc (. sim/start-labwc.sh)")
 class Toplevel(unittest.TestCase):
-    """A window made as GLFW makes one (Defold's, many a port's: its
-    libwayland-client dlopen()ed RTLD_LOCAL, no app id), in the jail under
-    labwc. The shim gives it the console's app id, which labwc's rules,
-    the supervisor's focus and close, and the bench find the game's window
-    by, and so does one that sets its own; WaylandRequests checks only that
-    the routing it relies on is there. A close by that app id ends it, as
-    Close game does a game without a SIGTERM handler. And no pointer shows
-    over it, though it sets a cursor of its own as GLFW does."""
+    """The proxy assigns the console app ID, reports the window as mapped, and
+    hides the game's cursor for clients loading Wayland through RTLD_LOCAL."""
 
     def run_game(self, *args):
         game, save = tempfile.mkdtemp(), tempfile.mkdtemp()
@@ -1049,7 +913,7 @@ class Toplevel(unittest.TestCase):
         shutil.copy(TOPLEVEL, os.path.join(game, "bin", "toplevel"))
         with open(os.path.join(game, "couchmix.json"), "w") as f:
             json.dump({"title": "Toplevel", "exec": ["bin/toplevel", *args]}, f)
-        p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save], cwd=CONSOLE,
+        p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save, "--require-map"], cwd=CONSOLE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             mapped, end = "", time.monotonic() + 20

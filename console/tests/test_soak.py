@@ -254,27 +254,6 @@ class Tails(unittest.TestCase):
         self.assertEqual(rec.find("slot", 2, key="b", connected=True)["t"], 6)
         self.assertIsNone(rec.find("slot", 7))
 
-    def test_frames_and_their_stats(self):
-        path = os.path.join(self.tmp.name, "1-x.frames")
-        with open(path, "w") as f:
-            # 20 ms frames, one late by two frames, then a pause of 3 s (Home)
-            us = 0
-            for i in range(50):
-                us += 60000 if i == 25 else 20000
-                f.write(f"{i} {us}\n")
-            us += 3_000_000
-            f.write(f"50 {us}\n")
-        ft = soak.FramesTail(path, from_start=True)
-        times = ft.read()
-        self.assertEqual(len(times), 51)
-        st = soak.frame_stats(times)
-        self.assertEqual(st["n"], 49)  # the pause isn't a frame time
-        self.assertEqual(st["drops"], 2)
-        self.assertEqual(st["max_ms"], 60.0)
-        self.assertEqual(ft.read(), [])
-
-
-class Disk(unittest.TestCase):
     def test_results_split_and_the_library_downloads_and_saves(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -1058,7 +1037,7 @@ class RealSampler(unittest.TestCase):
         fake = types.SimpleNamespace(
             a=types.SimpleNamespace(sample_every=0.25, results=res, dev=os.path.join(tmp.name, "dev"), github=os.path.join(tmp.name, "github"),
                                     data=os.path.join(tmp.name, "data"), saves=os.path.join(tmp.name, "saves")),
-            dir=out, t0=t0, state="idle", systemd=False, units=[], game=None, frames_of={}, game_names={},
+            dir=out, t0=t0, state="idle", systemd=False, units=[], game=None,
             watch=[("planted-leak", None, f"pid:{procs[0].pid}"), ("flat", None, f"pid:{procs[1].pid}")])
         sampler = soak.Sampler(fake)
         sampler.start()

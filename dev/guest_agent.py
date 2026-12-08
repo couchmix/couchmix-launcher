@@ -14,9 +14,7 @@ import stat
 import sys
 import tempfile
 import threading
-import time
 
-RUN = re.compile(r"^(\d+)-(.+)\.(log|frames)$")
 CM = Path.home() / "couchmix"
 RESERVE_BYTES = 256 << 20
 lock = threading.Lock()
@@ -74,20 +72,6 @@ class Sup:
             except OSError:
                 pass
             emit({"sup": {"event": "disconnected"}})
-
-
-def newest_run(kind):
-    try:
-        names = os.listdir(os.path.join(CM, "results", "runs"))
-    except OSError:
-        return None
-    runs = [(int(m.group(1)), n) for n in names for m in [RUN.match(n)] if m and m.group(3) == kind]
-    return max(runs)[1] if runs else None
-
-
-def pct(xs, p):
-    xs = sorted(xs)
-    return xs[min(len(xs) - 1, max(0, int(round(p / 100.0 * (len(xs) - 1)))))]
 
 
 def family(pid, proc="/proc"):
@@ -149,27 +133,6 @@ def game_memory(pid, proc="/proc", cgroot="/sys/fs/cgroup"):
     return {"source": "rss", "current": total["VmRSS"], "peak": total["VmHWM"]} if seen else None
 
 
-def frame_times(path, since, through):
-    """The game's frame times (CLOCK_MONOTONIC seconds) in the sample window,
-    from the end of a run's .frames ("frame us" a line)."""
-    with open(path, "rb") as f:
-        f.seek(0, 2)
-        size = f.tell()
-        start = max(0, size - 256 * 1024)
-        f.seek(start)
-        lines = f.read().split(b"\n")
-    if start:
-        lines = lines[1:]  # cut through
-    out = []
-    for line in lines:
-        p = line.split()
-        if len(p) == 2 and len(p[1]) <= 20 and p[1].isdigit():
-            t = int(p[1]) / 1e6
-            if since <= t <= through:
-                out.append(t)
-    return sorted(out)
-
-
 def screen_now(path=None, timeout=1.0):
     """The first output's mode and scale, as couchmix-system says them on
     connect: {"mode": "3840x2160", "scale": 2.0}, or None without it."""
@@ -193,25 +156,44 @@ def screen_now(path=None, timeout=1.0):
     return None
 
 
+def scope_cpu(pid, proc="/proc", cgroot="/sys/fs/cgroup"):
+    try:
+        rel = next(line[3:].strip() for line in Path(proc, str(pid), "cgroup").read_text().splitlines()
+                   if line.startswith("0::"))
+        if "/couchmix-game-" in rel:
+            values = dict(line.split() for line in Path(cgroot + rel, "cpu.stat").read_text().splitlines())
+            return int(values["usage_usec"]) / 1e6
+    except (OSError, StopIteration, ValueError, KeyError):
+        pass
+    return None
+
+
+def game_gpu_memory(pid, proc="/proc"):
+    """Sum resident bytes by DRM client and region, counting duplicated fds once."""
+    clients = {}
+    for child in family(pid, proc):
+        for fd in Path(proc, str(child), "fdinfo").glob("*"):
+            try:
+                fields = dict(line.split(":", 1) for line in fd.read_text().splitlines() if ":" in line)
+                identity = (fields.get("drm-driver"), fields["drm-client-id"].strip())
+                if identity in clients:
+                    continue
+                total = 0
+                for key, value in fields.items():
+                    if key.startswith("drm-resident-") or key == "panthor-resident-memory":
+                        count, *unit = value.split()
+                        total += int(count) * {"B": 1, "KiB": 1024, "MiB": 1 << 20}[unit[0] if unit else "B"]
+                clients[identity] = total
+            except (OSError, KeyError, ValueError):
+                continue
+    return sum(clients.values()) if clients else None
+
+
 def op_stats(m):
-    window = float(m.get("window") or 5.0)
-    run = newest_run("frames")
-    out = {"ok": True, "run": run, "window": window, "memory": game_memory(m.get("pid")),
-           "screen": screen_now()}
-    if not run:
-        return out
-    now = time.monotonic()
-    ts = frame_times(os.path.join(CM, "results", "runs", run), now - window, now)
-    out["frames"] = len(ts)
-    if ts:
-        out["last_frame_age"] = now - ts[-1]
-    if ts and ts[-1] > ts[0]:
-        dts = [b - a for a, b in zip(ts, ts[1:])]
-        out["fps"] = (len(ts) - 1) / (ts[-1] - ts[0])
-        out["p50_ms"] = pct(dts, 50) * 1000
-        out["p99_ms"] = pct(dts, 99) * 1000
-        out["max_ms"] = max(dts) * 1000
-    return out
+    pid = m.get("pid")
+    return {"ok": True, "memory": game_memory(pid), "screen": screen_now(),
+            "cpu_seconds": scope_cpu(pid) if pid else None,
+            "gpu_bytes": game_gpu_memory(pid) if pid else None}
 
 
 def exchange(a, b):

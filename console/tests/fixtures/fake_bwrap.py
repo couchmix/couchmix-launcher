@@ -3,42 +3,9 @@
 # arguments the supervisor gives bwrap, says the jail's first process on
 # --info-fd as bwrap does, and runs a fake game under a fake reaper there,
 # as bwrap's reaper runs the game. The game does what <dir>/fake-mode says:
-# the shim's heartbeat lines (I, F, S, R) on COUCHMIX_HEARTBEAT_FD, a
-# pause on S from COUCHMIX_CONTROL_FD until R, a save into the directory
-# bound at /save, and load progress (A) as a game may send it. Each start
-# is recorded in fake-argv.jsonl (bwrap's arguments), and its jail's pids
-# in fake-pids.jsonl. bwrap exits as the game did, a signal as 128 + n.
-#
-# Modes: run; stall (no frame, dies on SIGTERM); stall_deaf (ignores it);
-# frame_after_term; slow_start (1 s before its first frame); chatty (2 KB of
-# log a frame); crash, or trap (SIGSEGV after frame 1); crash_after_log
-# (the loader's and bwrap's lines after its frames, then exit 127);
-# missing_library (the loader's line, exit 127, before anything);
-# jail_failed (bwrap's own failure, exit 1, no game); no_save; save_on_quit
-# (its one save as it quits, not at frame 5); big_save (a
-# 257 MiB sparse save at frame 10; big_save_late at frame 90); many_saves (10,001 files at
-# frame 10); cache (128 KiB into its shader cache, bound at
-# /var/cache/mesa, at frame 3, as Mesa writes it); big_cache (a file past
-# the cache's 256 MiB cap there at frame 10); exit_early (exit 0 at frame
-# 12); stuck_exit (never exits after a quit); spin (a loop at frame 30);
-# load, load_log, load_twice, load_stall, load_flat, load_quiet,
-# load_endless (at frame 30), load_first, load_first_endless (before the
-# first frame); threads_play, threads_hang, threads_abort, threads_load
-# (threads until one is refused, at frame 30), threads_at_start; slow_info
-# (bwrap says the jail's pid 2 s late; the game stalls, as in stall);
-# glfw (no SIGTERM handler, as GLFW has none: SIGTERM kills it; it saves
-# and exits when its window is closed, which the kit's wlrctl says with
-# <dir>/fake-closed; its window is <dir>/fake-window from its first frame;
-# a Q writes <dir>/fake-q, "closed" or "open", as the window was then);
-# glfw_deaf (the same, but it takes no notice of the close); glfw_slow
-# (2.4 s to save once closed); glfw_load (a 5 s load at frame 30, which
-# the close waits for); glfw_gone (closed, it takes its window down first,
-# then saves 1.5 s later); slow_present (a game taking 1.8 s to present,
-# before it stops at an S); stuck_paused (ignores resume and quit);
-# drawn (the shim's D lines, the size it draws at, at frames 2 to 5:
-# 1920x1080 twice, then 1280x720, then one that isn't numbers);
-# drawn_exit (1920x1080 at frame 2, 1280x720 at frame 3, and an exit at
-# frame 4).
+# a compositor notification when its first window maps, saves in /save, and the
+# selected crash, signal, thread, or storage behavior for that test.
+from pathlib import Path
 import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
@@ -46,10 +13,11 @@ mode = open(mpath).read().strip() if os.path.exists(mpath) else "run"
 argv = sys.argv[1:]
 with open(os.path.join(here, "fake-argv.jsonl"), "a") as f:
     f.write(json.dumps(argv) + "\n")
-ARITY = {"--setenv": 2, "--bind": 2, "--ro-bind": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--dev-bind-try": 2,
+ARITY = {"--fixture-map-fd": 1, "--setenv": 2, "--bind": 2, "--ro-bind": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--dev-bind-try": 2,
          "--symlink": 2, "--file": 2, "--perms": 1, "--size": 1, "--tmpfs": 1, "--dir": 1, "--proc": 1,
          "--dev": 1, "--chdir": 1, "--hostname": 1, "--seccomp": 1, "--info-fd": 1, "--remount-ro": 1,
          "--ro-bind-data": 2, "--block-fd": 1, "--sync-fd": 1}
+map_fd = None
 env, binds, info_fd, cmd, i = {}, {}, None, [], 0
 while i < len(argv):
     a = argv[i]
@@ -61,6 +29,8 @@ while i < len(argv):
         env[argv[i + 1]] = argv[i + 2]
     elif a in ("--bind", "--ro-bind", "--dev-bind"):
         binds[argv[i + 2]] = argv[i + 1]
+    elif a == "--fixture-map-fd":
+        map_fd = int(argv[i + 1])
     elif a == "--info-fd":
         info_fd = int(argv[i + 1])
     i += 1 + n
@@ -70,7 +40,7 @@ if mode == "jail_failed":
 save_dir = binds.get("/save")
 cache_dir = binds.get("/var/cache/mesa")
 xdg_cache_dir = binds.get("/var/cache/xdg")
-us = lambda: int(time.monotonic() * 1e6)
+
 
 
 def die_with(sig=signal.SIGKILL):
@@ -91,45 +61,20 @@ def game():
         print(f"{cmd[0]}: error while loading shared libraries: libfoo.so.1: cannot open shared object file: "
               "No such file or directory", file=sys.stderr, flush=True)
         os._exit(127)
-    fd = int(env.get("COUCHMIX_HEARTBEAT_FD", "-1"))
+    def map_window():
+        if map_fd is None:
+            return  # An offscreen test can run without a compositor.
+        try:
+            os.write(map_fd, b"M\n")
+        except BrokenPipeError:
+            pass  # A detached game can outlive the supervisor.
+        os.close(map_fd)
 
-    class Heartbeat:
-        """As the shim's: a supervisor that's gone (EPIPE) doesn't end the
-        game, which plays on until the next supervisor stops it."""
-        def __init__(self, f):
-            self.f = f
-
-        def write(self, line):
-            try:
-                self.f.write(line)
-            except OSError:
-                pass
-    hb = Heartbeat(os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w"))
-    glfw = mode in ("glfw", "glfw_deaf", "glfw_slow", "glfw_load", "glfw_gone")
+    glfw = mode in ("glfw", "glfw_deaf", "glfw_slow", "glfw_gone")
     window, closed = os.path.join(here, "fake-window"), os.path.join(here, "fake-closed")
-    for f in (window, closed, os.path.join(here, "fake-q")):
+    for f in (window, closed):
         if os.path.exists(f):
             os.remove(f)
-    ctl = int(env.get("COUCHMIX_CONTROL_FD", "-1"))
-    held, quitting = [], []
-
-    def control():
-        while ctl >= 0:
-            c = os.read(ctl, 1)
-            if not c:
-                return
-            if c == b"S":
-                held.append(1)
-            elif c == b"R":
-                held.clear()
-            elif c == b"Q":
-                if glfw:
-                    with open(os.path.join(here, "fake-q"), "w") as f:
-                        f.write("closed" if os.path.exists(closed) else "open")
-                held.clear()
-                quitting.append(1)
-    threading.Thread(target=control, daemon=True).start()
-
     def spawn_until_refused(limit=512):
         gate = threading.Event()
         n = 0
@@ -155,16 +100,14 @@ def game():
         print("fake: starting", flush=True)
         while True:
             time.sleep(1)
-    if mode == "frame_after_term":
+    if mode == "map_after_term":
         term = []
         signal.signal(signal.SIGTERM, lambda *_: term.append(1))
         print("fake: starting", flush=True)
+        Path(here, "fake-waiting-for-term").touch()
         while not term:
             time.sleep(0.02)
-        hb.write(f"I 1 {16 << 20} {us()}\n")
-        for frame in range(1, 6):
-            hb.write(f"F {frame} {us()}\n")
-            time.sleep(1 / 60)
+        map_window()
         time.sleep(0.3)
         os._exit(0)
     if mode == "slow_start":
@@ -175,49 +118,13 @@ def game():
     if not glfw:
         signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 
-    def big_load(n=1, size=256 << 20, steps=12):
-        for k in range(1, steps + 1):
-            time.sleep(0.25)
-            if mode == "load_log":
-                print(f"load {n} step {k} " + "x" * 65536, flush=True)
-            hb.write(f"A {n} {us()} {size * k // steps} {size}\n")
-
-    def endless_loads():
-        n = 1
-        while True:
-            time.sleep(0.25)
-            hb.write(f"A {n} {us()} {1 << 20} {1 << 20}\n")
-            n += 1
-    if mode == "load_first":
-        big_load()
-    if mode == "load_first_endless":
-        endless_loads()
-    hb.write(f"I 1 0 {us()}\n")
+    if mode == "stuck_exit":
+        # A sleeping worker in the game lets the quit-timeout sampler see both threads.
+        threading.Thread(target=threading.Event().wait, daemon=True).start()
+    map_window()
     frame = 0
-    suspended = noticed = False
     while not stop:
-        if held and mode == "slow_present" and not suspended and not noticed:
-            # A slow frame (saving or compiling a shader) delays the next pause checkpoint.
-            noticed = True
-            time.sleep(1.8)
-            frame += 1
-            hb.write(f"F {frame} {us()}\n")
-            continue
-        if held:
-            if not suspended:
-                suspended = True
-                hb.write(f"S {frame} {us()}\n")
-            while mode == "stuck_paused":
-                time.sleep(1)
-            time.sleep(0.25)
-            continue
-        noticed = False
-        if suspended:
-            suspended = False
-            if not quitting:
-                hb.write(f"R {frame} {us()}\n")
         frame += 1
-        hb.write(f"F {frame} {us()}\n")
         if frame == 1 and glfw:
             open(window, "w").close()
         if glfw and mode != "glfw_deaf" and os.path.exists(closed):
@@ -229,13 +136,6 @@ def game():
                   "file: No such file or directory", flush=True)
             print("bwrap: not the jail's: a line of the game's own", flush=True)
             os._exit(127)
-        if mode == "drawn" and 2 <= frame <= 5:
-            hb.write({2: f"D 1920 1080 {us()}\n", 3: f"D 1920 1080 {us()}\n", 4: f"D 1280 720 {us()}\n",
-                      5: f"D wide high {us()}\n"}[frame])
-        if mode == "drawn_exit" and 2 <= frame <= 4:
-            if frame == 4:
-                os._exit(0)
-            hb.write({2: f"D 1920 1080 {us()}\n", 3: f"D 1280 720 {us()}\n"}[frame])
         if frame == 5 and save_dir and mode not in ("no_save", "save_on_quit") and not glfw:
             with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
                 f.write(b"fakesave")
@@ -260,31 +160,12 @@ def game():
             os.makedirs(os.path.join(save_dir, "many"), exist_ok=True)
             for n in range(10001):
                 open(os.path.join(save_dir, "many", str(n)), "w").close()
+        if mode == "save_sync_probe" and frame % 10 == 0:
+            pending = Path(here, "fake-ticks.tmp")
+            pending.write_text(str(frame))
+            pending.replace(Path(here, "fake-ticks"))
         if mode == "chatty":
             print(f"chatty {frame} " + "x" * 2000, flush=True)
-        if frame == 30 and mode == "load_endless":
-            endless_loads()
-        if frame == 30 and mode in ("load", "load_log"):
-            big_load()
-        if frame == 30 and mode == "glfw_load":
-            big_load(steps=20)
-        if frame == 30 and mode in ("load_twice", "load_stall", "load_flat", "load_quiet"):
-            loads = [(1, 256 << 20, 12)] + ([(2, 128 << 20, 6)] if mode == "load_twice" else [])
-            for n, size, steps in loads:
-                for k in range(1, steps + 1):
-                    time.sleep(0.25)
-                    if mode == "load_quiet" and k > 4:
-                        while True:
-                            time.sleep(1)
-                    done = size * k // steps
-                    if mode == "load_stall":
-                        done = min(done, size // 3)
-                    if mode == "load_flat":
-                        done = 0
-                    hb.write(f"A {n} {us()} {done} {size}\n")
-            while mode in ("load_stall", "load_flat"):
-                time.sleep(0.25)
-                hb.write(f"A 1 {us()} {done} {size}\n")
         if frame == 30 and mode == "spin":
             while True:
                 pass
@@ -293,7 +174,7 @@ def game():
             if mode == "threads_abort":
                 os.abort()
             if mode == "threads_load":
-                big_load()
+                time.sleep(3)
             while mode == "threads_hang":
                 time.sleep(1)
         if frame == 12 and mode == "exit_early":

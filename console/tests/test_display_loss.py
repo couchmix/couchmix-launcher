@@ -108,9 +108,6 @@ class SupervisorDisplayLossBase(unittest.TestCase):
             "--focus", "none",
             "--no-scope",
             "--drm", self.drm_dir,
-            "--heartbeat-deadline", "2.0",
-            "--launch-deadline", "15.0",
-            "--load-deadline", "30.0",
             "--display-loss-pause", "5.0",
         ]
         args = sup_mod.arg_parser().parse_args(base + list(extra_args))
@@ -122,14 +119,6 @@ class SupervisorDisplayLossBase(unittest.TestCase):
             if game.proc is None or game.exited.is_set():
                 return
             sup.sent_signals.append(sig)
-            if sig in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGTERM) and game.ctl_w is not None:
-                try:
-                    os.write(
-                        game.ctl_w,
-                        {signal.SIGUSR1: b"S", signal.SIGUSR2: b"R", signal.SIGTERM: b"Q"}[sig],
-                    )
-                except OSError:
-                    pass
 
         sup.to_game = fake_to_game
         sup.flush_client = lambda c: c.decode_new()
@@ -148,38 +137,23 @@ class SupervisorDisplayLossBase(unittest.TestCase):
             save_dir=os.path.join(self.root, "saves", "default", "testcart"),
             cache_dir=os.path.join(self.root, "saves", "cache"),
         )
-        ctl_r, ctl_w = os.pipe()
-        os.set_blocking(ctl_r, False)
-        self.pipes.extend([ctl_r, ctl_w])
         game.proc = types.SimpleNamespace(pid=999991, poll=lambda: None, returncode=None)
         game.pid = 999991
         game.game_pid = 999992
-        game.jail = types.SimpleNamespace(child_pid=999991)
-        game.ctl_w = ctl_w
-        game.ctl_r = ctl_r
+        game.jail = types.SimpleNamespace(proxy=None, child_pid=999991)
         game.cgroup = ""
         game.started = clock.now - (25.0 if warmup_done else 0.0)
         if state == "launching":
-            game.first_frame = None
-            game.last_beat = None
-            game.frame_beat = None
+            game.mapped_at = None
             game.pending = True
         else:
             first = clock.now - (20.0 if warmup_done else 1.0)
-            game.first_frame = first
-            game.last_beat = clock.now
-            game.frame_beat = clock.now
+            game.mapped_at = first
             game.pending = not warmup_done
             game.front_since = clock.now
         sup.game = game
         sup.state = state
         return game
-
-    def read_ctl(self, game):
-        try:
-            return os.read(game.ctl_r, 64)
-        except BlockingIOError:
-            return b""
 
     def read_events(self, sup):
         sup.events.flush(timeout=2.0)
@@ -257,53 +231,28 @@ class CliAndConnectorCheckTests(unittest.TestCase):
 
 
 class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
-    def test_no_connector_files_or_disabled_drm_preserves_normal_launch_timeouts(self):
+    def test_launch_waits_for_a_map_with_or_without_drm(self):
         clock = FakeClock(200.0)
         with mock.patch.object(sup_mod.time, "monotonic", clock):
-            # Empty drm_dir (zero card*-*/status files) -> normal 15.0s launch_timeout
-            sup = self.make_supervisor()
-            game = self.attach_game(sup, clock, state="launching", warmup_done=False)
-            clock.advance(14.9)
-            sup.watchdog_tick(clock.now)
-            self.assertIsNone(game.kill_reason)
-            clock.advance(0.2)  # 15.1s > 15.0s launch_deadline
-            sup.watchdog_tick(clock.now)
-            self.assertEqual(game.kill_reason, "launch_timeout")
-            self.assertIn("no frame within 15.0s", game.kill_detail)
-
-            # Disabled --drm "" with disconnected file present -> neither pauses running game nor holds off launch_timeout
-            write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
-            sup_disabled = self.make_supervisor(["--drm", ""])
-            game2 = self.attach_game(sup_disabled, clock, state="running")
-            clock.advance(10.0)  # > 5.0s display_loss_pause, but --drm is disabled
-            sup_disabled.watchdog_tick(clock.now)
-            self.assertEqual(sup_disabled.state, "running")
-            self.assertIsNone(game2.kill_reason)
-
-            sup_disabled_launch = self.make_supervisor(["--drm", ""])
-            game2b = self.attach_game(sup_disabled_launch, clock, state="launching", warmup_done=False)
-            clock.advance(15.1)
-            sup_disabled_launch.watchdog_tick(clock.now)
-            self.assertEqual(game2b.kill_reason, "launch_timeout")
-
-            # Missing --drm path during launching -> normal 15.0s launch_timeout
-            sup_missing = self.make_supervisor(["--drm", os.path.join(self.root, "no-such-drm")])
-            game3 = self.attach_game(sup_missing, clock, state="launching", warmup_done=False)
-            clock.advance(15.1)
-            sup_missing.watchdog_tick(clock.now)
-            self.assertEqual(game3.kill_reason, "launch_timeout")
-            self.assertIn("no frame within 15.0s", game3.kill_detail)
+            for path in (self.drm_dir, "", os.path.join(self.root, "no-such-drm")):
+                with self.subTest(path=path):
+                    sup = self.make_supervisor(["--drm", path])
+                    game = self.attach_game(sup, clock, state="launching", warmup_done=False)
+                    clock.advance(60)
+                    sup.watchdog_tick(clock.now)
+                    self.assertEqual(sup.state, "launching")
+                    self.assertIsNone(game.kill_reason)
 
     def test_writeback_ignored_in_supervisor_watchdog(self):
         clock = FakeClock(300.0)
         with mock.patch.object(sup_mod.time, "monotonic", clock):
-            # Case 1: Writeback is the ONLY connector (status=disconnected) -> treated as headless -> 15s launch_timeout works, running never auto-pauses
+            # A writeback-only machine behaves like a headless console.
             write_connector(self.drm_dir, "card0-Writeback-1", "disconnected")
             sup_wb_launch = self.make_supervisor()
             game_wb_launch = self.attach_game(sup_wb_launch, clock, state="launching", warmup_done=False)
             clock.advance(15.1)
             sup_wb_launch.watchdog_tick(clock.now)
-            self.assertEqual(game_wb_launch.kill_reason, "launch_timeout")
+            self.assertIsNone(game_wb_launch.kill_reason)
 
             sup_wb_run = self.make_supervisor()
             game_wb_run = self.attach_game(sup_wb_run, clock, state="running")
@@ -349,12 +298,10 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
                 self.assertIsNone(game.kill_reason)
                 self.assertEqual(sup.state, "running")
 
-            # At t = 503.05, HDMI reconnects -> display_lost_since cleared, display_resumed_at recorded
             write_connector(self.drm_dir, "card0-HDMI-A-1", "connected")
             clock.advance(0.05)
             sup.watchdog_tick(clock.now)
             self.assertIsNone(sup.display_lost_since)
-            self.assertEqual(sup.display_resumed_at, 503.05)
             self.assertIsNone(game.kill_reason)
             self.assertEqual(sup.state, "running")
 
@@ -369,35 +316,21 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             kinds = [e["kind"] for e in self.read_events(sup)]
             self.assertNotIn("display_loss_pause", kinds)
 
-    def test_launching_display_loss_holds_off_launch_timeout_and_grants_reconnect_grace(self):
+    def test_unmapped_game_can_wait_through_a_tv_reconnect(self):
         clock = FakeClock(700.0)
         with mock.patch.object(sup_mod.time, "monotonic", clock):
-            write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
             sup = self.make_supervisor()
             game = self.attach_game(sup, clock, state="launching", warmup_done=False)
-            sup.watchdog_tick(clock.now)  # t = 700.0
-
-            # 20s with TV off (> 15s launch_deadline, > 5s display_loss_pause): launching neither times out nor pauses
-            clock.advance(20.0)
-            sup.watchdog_tick(clock.now)
-            self.assertIsNone(game.kill_reason)
-            self.assertEqual(sup.state, "launching")
-
-            # TV wakes at t = 720.0 -> game gets full 15s launch_deadline from reconnect
-            write_connector(self.drm_dir, "card0-HDMI-A-1", "connected")
-            sup.watchdog_tick(clock.now)
-            clock.advance(14.5)  # t = 734.5 (34.5s since proc start, 14.5s since TV wake)
-            sup.watchdog_tick(clock.now)
-            self.assertIsNone(game.kill_reason)
-
-            # Exceeding 15s after TV wake without a frame -> launch_timeout
-            clock.advance(0.6)  # t = 735.1 (15.1s since TV wake)
-            sup.watchdog_tick(clock.now)
-            self.assertEqual(game.kill_reason, "launch_timeout")
+            for status in ("disconnected", "connected"):
+                write_connector(self.drm_dir, "card0-HDMI-A-1", status)
+                sup.watchdog_tick(clock.now)
+                clock.advance(60)
+                sup.watchdog_tick(clock.now)
+                self.assertEqual(sup.state, "launching")
+                self.assertIsNone(game.kill_reason)
 
     def test_sustained_hdmi_loss_autopauses_wayland_blocked_game_and_escalates_sigstop_fallback(self):
-        """Simulates Defold on Wayland: blocked inside wl_surface.frame when HDMI is off, so it
-        cannot emit S cooperatively; auto-pauses at 5.0s and escalates to SIGSTOP via coop_pause_fallback."""
+        """Pause a game blocked in Wayland when HDMI disconnects."""
         clock = FakeClock(1000.0)
         with mock.patch.object(sup_mod.time, "monotonic", clock):
             write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
@@ -448,8 +381,7 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             self.assertIn(signal.SIGCONT, sup.sent_signals)
 
     def test_sustained_hdmi_loss_autopauses_uncapped_presenting_game(self):
-        """Simulates Godot uncapped: keeps presenting at 145 FPS while TV is off, auto-pauses at
-        5.0s so gameplay does not run blind, and stays cooperatively paused when S arrives promptly."""
+        """The disconnect timer pauses the process even if it continues executing."""
         clock = FakeClock(1200.0)
         with mock.patch.object(sup_mod.time, "monotonic", clock):
             write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
@@ -459,19 +391,17 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
 
             for _ in range(49):
                 clock.advance(0.1)
-                game.last_beat = game.frame_beat = clock.now  # keeps presenting blind
                 sup.watchdog_tick(clock.now)
                 self.assertEqual(sup.state, "running")
 
             clock.advance(0.15)  # 5.05s disconnected
-            game.last_beat = game.frame_beat = clock.now
             sup.watchdog_tick(clock.now)
             self.assertEqual(sup.state, "paused")
             self.assertIsNone(game.kill_reason)
             self.assertTrue(game.sigstop_fallback)
             self.assertIn(signal.SIGSTOP, sup.sent_signals)
 
-    def test_zero_display_loss_pause_disables_autopause_but_keeps_launch_holdoff(self):
+    def test_zero_display_loss_pause_disables_autopause_for_running_games(self):
         clock = FakeClock(1400.0)
         with mock.patch.object(sup_mod.time, "monotonic", clock):
             write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
@@ -521,23 +451,10 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             sup.watchdog_tick(clock.now)
             self.assertEqual(sup.state, "paused")
 
-    def test_launching_load_deadline_and_tasks_max_still_enforced_during_display_loss(self):
+    def test_tasks_max_enforced_during_display_loss(self):
         clock = FakeClock(1600.0)
         with mock.patch.object(sup_mod.time, "monotonic", clock):
             write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
-            sup = self.make_supervisor(["--display-loss-pause", "0"])
-            game = self.attach_game(sup, clock, state="launching", warmup_done=False)
-            game.in_load = True
-            game.load = (1, 10 << 20, 100 << 20)
-            sup.watchdog_tick(clock.now)
-
-            # Moving load during launch past --load-deadline (30s) still kills as launch_timeout even with HDMI disconnected
-            clock.advance(30.5)
-            game.last_beat = game.load_at = clock.now
-            sup.watchdog_tick(clock.now)
-            self.assertEqual(game.kill_reason, "launch_timeout")
-            self.assertIn("still loading (--load-deadline 30.0s)", game.kill_detail)
-
             # tasks_max refusal still triggers SIGTERM kill even with HDMI disconnected
             sup2 = self.make_supervisor(["--display-loss-pause", "0"])
             game2 = self.attach_game(sup2, clock, state="running")
@@ -546,11 +463,10 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             self.assertEqual(game2.kill_reason, "tasks_max")
 
     def test_live_watchdog_thread_flicker_and_autopause_end_to_end(self):
-        """End-to-end check with a real child process, real heartbeat pipe, and real watchdog thread."""
+        """End-to-end check with a real child process and watchdog thread."""
         write_connector(self.drm_dir, "card0-Writeback-1", "unknown")
         write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
         sup = self.make_supervisor([
-            "--heartbeat-deadline", "0.5",
             "--display-loss-pause", "0.35",
         ])
         proc = subprocess.Popen(
@@ -558,11 +474,6 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             start_new_session=True,
         )
         self.procs.append(proc)
-        hb_r, hb_w = os.pipe()
-        ctl_r, ctl_w = os.pipe()
-        os.set_blocking(ctl_r, False)
-        self.pipes.extend([hb_r, hb_w, ctl_r, ctl_w])
-
         game = sup.new_game(
             key="dev:live-game",
             gid="dev:live-game",
@@ -571,14 +482,9 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             save_dir=os.path.join(self.root, "saves", "default", "livecart"),
             cache_dir=os.path.join(self.root, "saves", "cache"),
         )
-        # game.start takes ownership of hb_r via os.fdopen
-        self.pipes.remove(hb_r)
-        game.start(proc, hb_r, unit=None)
-        game.ctl_w = ctl_w
-        game.ctl_r = ctl_r
-        game.jail = types.SimpleNamespace(child_pid=proc.pid)
-        game.first_frame = time.monotonic() - 1.0
-        game.last_beat = game.frame_beat = time.monotonic()
+        game.start(proc, unit=None)
+        game.jail = types.SimpleNamespace(proxy=None, child_pid=proc.pid)
+        game.mapped_at = time.monotonic() - 1.0
         sup.game = game
         sup.state = "running"
 
@@ -592,7 +498,7 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
         self.assertIsNone(game.kill_reason)
         self.assertIn(signal.SIGSTOP, sup.sent_signals)
 
-        # Stay disconnected past 0.5s heartbeat_deadline while paused -> still not killed!
+        # A continuing disconnect keeps the game paused.
         time.sleep(0.65)
         self.assertEqual(sup.state, "paused")
         self.assertIsNone(game.kill_reason)
@@ -600,7 +506,6 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
         # Mark game exited so daemon watchdog goes idle cleanly before teardown
         with sup.lock:
             game.exited.set()
-        game.hb.close()
 
 
 if __name__ == "__main__":

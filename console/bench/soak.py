@@ -250,47 +250,6 @@ class Recent:
         return found[0] if found else None
 
 
-class FramesTail:
-    """A game's .frames file ("frame us" a line, CLOCK_MONOTONIC us), from
-    where it ended when the tail was made."""
-
-    def __init__(self, path, from_start=False):
-        self.path = path
-        st = _stat(path) if path else None
-        self.off = st.st_size if st and not from_start else 0
-        self.last = None  # the last frame's time read, in s
-
-    def read(self):
-        """Times (s) of the frames written since the last read."""
-        try:
-            with open(self.path, "rb") as f:
-                f.seek(self.off)
-                data = f.read()
-        except (OSError, TypeError):
-            return []
-        end = data.rfind(b"\n") + 1
-        self.off += end
-        out = []
-        for line in data[:end].split(b"\n"):
-            p = line.split()
-            if len(p) == 2 and p[1].isdigit():
-                out.append(int(p[1]) / 1e6)
-        return out
-
-
-def frame_stats(times, last=None):
-    """Frame times over the frames at times (s), the one before them at
-    last. Gaps of a second or more are pauses (Home), not frames."""
-    seq = ([last] if last is not None else []) + times
-    dts = [b - a for a, b in zip(seq, seq[1:]) if 0 < b - a < 1.0]
-    if not dts:
-        return None
-    period = statistics.median(dts)
-    drops = sum(max(0, round(dt / period) - 1) for dt in dts) if period > 0 else 0
-    return {"n": len(dts), "p50_ms": ms(pct(dts, 50)), "p99_ms": ms(pct(dts, 99)), "max_ms": ms(max(dts)),
-            "drops": drops}
-
-
 def tail_lines(path, n=25, width=400):
     """The last n lines of a text file, each cut to width."""
     try:
@@ -617,7 +576,6 @@ class Sampler(threading.Thread):
         # couchmix-reboot@'s log: a line is the reboot fallback firing (or,
         # in dry run, saying it would have).
         self.reboots = Tail(os.path.join(a.results, "reboot.log"), parse=text_line)
-        self.frames = {}  # frames path -> [FramesTail, label, ended]
         self.oom_path = oom_events_path()
         self.heat = {}
         self.done = threading.Event()
@@ -709,12 +667,6 @@ class Sampler(threading.Thread):
                         saves[k] += 1
                     elif k == "terminated":
                         ends[r.get("reason")] += 1
-                        f = self.frames.get(self.s.frames_of.get(r.get("game")))
-                        if f:
-                            f[2] = True
-                    elif k == "launch" and r.get("frames"):
-                        self.frames[r["frames"]] = [FramesTail(r["frames"], from_start=True), r.get("game"), False]
-                        self.s.frames_of[r.get("game")] = r["frames"]
                 elif name == "launcher" and k == "frames":
                     lf["records"] += 1
                     lf["n"] += r.get("n") or 0
@@ -728,21 +680,6 @@ class Sampler(threading.Thread):
         rec["saves"] = dict(saves)
         rec["terminated"] = dict(ends)
         rec["launcher_frames"] = lf
-        games = []
-        for path, (ft, label, ended) in list(self.frames.items()):
-            last = ft.last
-            times = ft.read()
-            if times:
-                ft.last = times[-1]
-            st = frame_stats(times, last)
-            if st:
-                st["slug"] = self.s.game_names.get(label, label)
-                games.append(st)
-            if ended:
-                del self.frames[path]
-        while len(self.frames) > 4:  # games whose end we never saw (a killed supervisor)
-            del self.frames[next(iter(self.frames))]
-        rec["game_frames"] = games
 
 
 def owned_project(path):
@@ -1037,7 +974,6 @@ class Soak:
         self.beat_t = now()
         self.state = "starting"
         self.game = None  # {"slug", "gid", "t", "launch"} while one runs
-        self.frames_of, self.game_names = {}, {}
         self.kills = Counter()
         self.counts = Counter()
         self.snapshots = 0
@@ -1135,16 +1071,6 @@ class Soak:
                 raise Stop()
             self.beat()
             time.sleep(0.03)
-
-    def first_frame_after(self, ft, t, until):
-        while True:
-            for x in ft.read():
-                if x > t:
-                    return x
-            if now() >= until:
-                return None
-            self.beat()
-            time.sleep(0.01)
 
     def bad_event(self, mark, allow=()):
         """A supervisor event since mark that means the game isn't playing
@@ -1304,7 +1230,6 @@ class Soak:
         self.games = {}
         for name in self.names:
             self.games[name] = register_project(self.con, Path(a.games_dir, name), Path(a.dev), "soak-run-" + name)
-            self.game_names[self.games[name]] = name
             self.beat()
         self.churn_slug = "soak-churn-" + self.names[0]
         self.churn_gid = "dev:" + self.churn_slug
@@ -1530,15 +1455,13 @@ class Soak:
             return {"ok": False, "reason": "missed the deadline: no first frame"}
         if e.get("event") != "state":
             self.state = "idle"
-            return {"ok": False, "reason": f"ended before its first frame: {e.get('event')} {e.get('reason')}"}
+            return {"ok": False, "reason": f"ended before its window mapped: {e.get('event')} {e.get('reason')}"}
         launch = self.wait_rec("events", "launch", t, until, game=gid)
         self.game = {"slug": slug, "gid": gid, "t": t, "launch": launch or {}}
         self.state = "running"
         return {"latency_ms": ms(e["t_recv"] - t), "pid": r.get("pid")}
 
     def do_play(self, until, seconds, slug):
-        g = self.game
-        ft = FramesTail(g["launch"].get("frames"))
         m = self.con.mark()
         t = now()
         stop_at = min(t + seconds, until - 10)
@@ -1556,10 +1479,7 @@ class Soak:
             while now() < stop_at and ok():
                 self.beat()
                 time.sleep(0.1)
-        frames = ft.read()
-        out = {"presses": presses, "frames": len(frames), "played_s": round(now() - t, 1)}
-        if frames and len(frames) > 1:
-            out["fps"] = round((len(frames) - 1) / max(0.001, frames[-1] - frames[0]), 1)
+        out = {"presses": presses, "played_s": round(now() - t, 1)}
         if bad:
             e = bad[0]
             if e.get("event") == "terminated" or e.get("event") == "disconnected":
@@ -1570,8 +1490,6 @@ class Soak:
                     f"{e.get('state') or e.get('reason') or ''} {e.get('detail') or ''}".strip()}
         if self.stop.is_set():
             return {**out, "cut": "stopped"}
-        if now() - t >= 3 and len(frames) < (now() - t - 1) * 5:
-            return {**out, "ok": False, "reason": f"{len(frames)} frames in {now() - t:.1f} s"}
         return out
 
     def press_home(self):
@@ -1595,25 +1513,22 @@ class Soak:
         out["latency_ms"] = ms(p["t"] - t)
         return out
 
-    def resumed(self, until, m, t, ft):
+    def resumed(self, until, m, t):
         e = self.wait_state("running", m, until)
         if not e:
             return {"ok": False, "reason": "the game never ran again"}
         self.state = "running"
-        f = self.first_frame_after(ft, t, until)
-        return {"latency_ms": ms(e["t_recv"] - t), "frame_ms": ms(f - t if f else None),
-                **({} if f else {"ok": False, "reason": "no frame after Resume"})}
+        return {"latency_ms": ms(e["t_recv"] - t)}
 
     def do_resume(self, until, slug):
         self.human(0.3, 1.5)
-        ft = FramesTail(self.game["launch"].get("frames"))
         m = self.con.mark()
         if self.hands:
             t = self.hands.tap("a")  # the suspended game, first and focused on home
         else:
             t = now()
             self.con.call("resume", t=t)
-        return self.resumed(until, m, t, ft)
+        return self.resumed(until, m, t)
 
     def do_browse(self, until, slug):
         """Along home's row and back (Home shows home, the suspended game
@@ -1628,10 +1543,9 @@ class Soak:
         if not moved:
             return {"ok": False, "reason": "home's focus didn't move"}
         self.human(0.5, 2.0)
-        ft = FramesTail(self.game["launch"].get("frames"))
         m = self.con.mark()
         t_res = self.hands.tap("a")
-        out = self.resumed(until, m, t_res, ft)
+        out = self.resumed(until, m, t_res)
         press = self.wait_rec("launcher", "resume_press", t, min(until, now() + 1.0))
         out["source"] = press and press.get("source")
         if out.get("ok", True) and out["source"] != "tile":
@@ -1715,10 +1629,9 @@ class Soak:
                 return {**out, "ok": False, "reason": "the pad didn't get its slot back"}
             out.update(slot=back.get("slot"), back_ms=ms(back["t"] - t2))
             out["pairing_screen"] = self.close_pairing_screen(t, until)
-            ft = FramesTail(self.game["launch"].get("frames"))
             m = self.con.mark()
             t3 = self.hands.tap("a")
-            r = self.resumed(until, m, t3, ft)
+            r = self.resumed(until, m, t3)
             out["resume_ms"] = r.get("latency_ms")
             if not r.get("ok", True):
                 return {**out, "ok": False, "reason": f"Resume after the pad came back: {r['reason']}"}
@@ -2311,21 +2224,6 @@ def summarize(d):
     if lf_first[2] is not None and lf_last[2] is not None and lf_last[2] > 2 * lf_first[2] + 5:
         flags.append(f"the launcher drops more frames: {lf_first[2]} per 1000 in the first {wname}, "
                      f"{lf_last[2]} in the last")
-    game_rows = []
-    by_game = {}
-    for s in samples:
-        for g in s.get("game_frames") or []:
-            by_game.setdefault(g.get("slug") or g.get("cart"), []).append((s["t"], g))
-    for label, gs in sorted(by_game.items(), key=lambda kv: str(kv[0])):
-        n = sum(g["n"] for _, g in gs)
-        drops = sum(g["drops"] for _, g in gs)
-        p99s = [g["p99_ms"] for _, g in gs if g.get("p99_ms") is not None]
-        fp = [g["p99_ms"] for t, g in gs if f0 <= t < f1 and g.get("p99_ms") is not None]
-        lp = [g["p99_ms"] for t, g in gs if l0 <= t <= l1 and g.get("p99_ms") is not None]
-        game_rows.append(f"| {label} | {len(gs)} | {n} | {fmt(statistics.median(p99s) if p99s else None)} | "
-                         f"{fmt(max(p99s) if p99s else None)} | {fmt(statistics.median(fp) if fp else None)} | "
-                         f"{fmt(statistics.median(lp) if lp else None)} | "
-                         f"{round(1000 * drops / n, 1) if n else ''} |")
     game_mem = {}
     for s in samples:
         g = s.get("game")
@@ -2414,9 +2312,7 @@ def summarize(d):
     L += ["", "## Frames", "",
           f"Launcher (while animating): {lf_all[0]} frames, {lf_all[1]} dropped ({lf_all[2]} per 1000); first "
           f"{wname} {lf_first[2]} per 1000, last {lf_last[2]}. Its records: "
-          f"{sum(x.get('records', 0) for x in lf)}.", "",
-          f"| Game | Samples | Frames | p99 ms, median | p99 max | First {wname} | Last {wname} | Drops per 1000 |",
-          "|---|---|---|---|---|---|---|---|"] + game_rows
+          f"{sum(x.get('records', 0) for x in lf)}."]
     if game_mem:
         L += ["", "Games' PSS (MB, median and max over samples): " +
               ", ".join(f"{label} {statistics.median(v):.0f}/{max(v):.0f}"

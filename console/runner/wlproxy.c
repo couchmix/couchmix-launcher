@@ -45,26 +45,45 @@ struct endpoint {
 };
 
 enum iface { OTHER, DISPLAY, REGISTRY, COMPOSITOR, SURFACE, WM_BASE,
-             XDG_SURFACE, TOPLEVEL };
+             XDG_SURFACE, TOPLEVEL, OUTPUT, SEAT, POINTER, CURSOR_MANAGER,
+             CURSOR_DEVICE, FRACTIONAL_MANAGER, FRACTIONAL };
+
+struct output {
+    uint32_t (*modes)[4]; /* flags, width, height, refresh */
+    size_t count, capacity;
+    uint32_t scale, sent_scale;
+    bool fresh_modes, fresh_scale;
+};
+
+struct ping {
+    struct ping *next;
+    uint32_t wm, serial;
+    bool answered;
+};
 
 struct object {
     struct object *next;
-    uint32_t id, surface, toplevel;
+    uint32_t id, surface, toplevel, pointer, version;
+    uint64_t pointer_generation; /* do not address a released or recycled wl_pointer */
+    struct output *output;
     enum iface type;
-    bool attached;
+    bool attached, fullscreen;
 };
 
 struct connection {
     struct endpoint end[SIDES];
     struct object *objects[BUCKETS];
-    unsigned count;
+    unsigned count, num_pings;
+    uint64_t next_pointer;
+    struct ping *pings;
 };
 
 static struct connection *clients[MAX_CLIENTS];
 static struct sockaddr_un upstream = {.sun_family = AF_UNIX};
 static int listener = -1, notify = -1, control = -1;
 static volatile sig_atomic_t stopping;
-static bool mapped;
+static bool mapped, frozen, hide_cursor, hide_scale, fullscreen;
+static const char *app_id;
 
 static void stop(int sig) { (void)sig; stopping = 1; }
 
@@ -73,6 +92,11 @@ static uint32_t word(const uint8_t *p)
     uint32_t value;
     memcpy(&value, p, sizeof(value));
     return value;
+}
+
+static void set_word(uint8_t *p, uint32_t value)
+{
+    memcpy(p, &value, sizeof(value));
 }
 
 static int nonblocking(int fd)
@@ -112,6 +136,10 @@ static void forget(struct connection *c, uint32_t id)
         if (o->id == id) {
             *slot = o->next;
             c->count--;
+            if (o->output) {
+                free(o->output->modes);
+                free(o->output);
+            }
             free(o);
             return;
         }
@@ -202,20 +230,148 @@ static bool flush(struct endpoint *e)
     return true;
 }
 
-/* wl_registry.bind is the sole core request with a dynamic new_id. The name
- * field is already validated by the compositor when it handles the bind. */
-static bool bind_object(struct connection *c, const uint8_t *p, size_t size)
+/* Both registry.global and registry.bind start with the global name and
+ * interface string. Only bind carries a trailing new_id. */
+static const struct {
+    const char *name;
+    enum iface type;
+    uint32_t version;
+} globals[] = {
+    {"wl_compositor", COMPOSITOR, 6}, {"xdg_wm_base", WM_BASE, 6},
+    {"wl_seat", SEAT, 9}, {"wl_output", OUTPUT, 4},
+    {"wp_cursor_shape_manager_v1", CURSOR_MANAGER, 1},
+    {"wp_fractional_scale_manager_v1", FRACTIONAL_MANAGER, 1},
+};
+
+static bool registry_message(struct connection *c, uint8_t *p, size_t size, bool bind)
 {
-    if (size < 28) return false;
+    size_t fixed = bind ? 24 : 20;
+    if (size < fixed + 4) return false;
     uint32_t len = word(p + 12);
-    if (len == 0 || len > size - 24 || ((len + 3u) & ~3u) != size - 24 ||
-        p[16 + len - 1] != 0 || memchr(p + 16, 0, len - 1))
+    if (!len || len > size - fixed || ((len + 3u) & ~3u) != size - fixed ||
+        p[16 + len - 1] || memchr(p + 16, 0, len - 1))
         return false;
-    const char *name = (const char *)(p + 16);
-    enum iface type = OTHER;
-    if (!strcmp(name, "wl_compositor")) type = COMPOSITOR;
-    if (!strcmp(name, "xdg_wm_base")) type = WM_BASE;
-    return type == OTHER || create(c, word(p + size - 4), type);
+    uint8_t *version = p + size - (bind ? 8 : 4);
+    for (size_t i = 0; i < sizeof(globals)/sizeof(globals[0]); i++) {
+        if (strcmp((const char *)p + 16, globals[i].name)) continue;
+        if ((app_id || hide_cursor || hide_scale || fullscreen) && word(version) > globals[i].version)
+            set_word(version, globals[i].version);
+        if (!bind) break;
+        struct object *o = create(c, word(p + size - 4), globals[i].type);
+        if (!o) return false;
+        o->version = word(version);
+        if (hide_scale && o->type == OUTPUT && o->version >= 2) {
+            o->output = calloc(1, sizeof(*o->output));
+            if (!o->output) return false;
+            o->output->scale = o->output->sent_scale = 1;
+        }
+        break;
+    }
+    return true;
+}
+
+static bool emit(struct endpoint *to, uint32_t id, unsigned op, const uint32_t *args,
+                 size_t n, struct rights *rights)
+{
+    uint32_t m[8] = {id, ((n + 2) * 4u << 16) | op};
+    if (n > 6) return false;
+    if (n) memcpy(m + 2, args, n * 4);
+    return enqueue(to, (const uint8_t *)m, (n + 2) * 4, rights, false);
+}
+
+static bool send_app_id(struct endpoint *to, uint32_t id)
+{
+    uint8_t m[268] = {0};
+    size_t len = strlen(app_id) + 1;
+    size_t size = 12 + ((len + 3) & ~3u);
+    if (size > sizeof(m)) return false;
+    set_word(m, id);
+    set_word(m + 4, (uint32_t)(size << 16) | 3);
+    set_word(m + 8, len);
+    memcpy(m + 12, app_id, len);
+    return enqueue(to, m, size, NULL, false);
+}
+
+/* wl_output may announce modes before scale. Keep the physical modes across
+ * done events so a later scale-only change also updates the visible size. */
+static bool output_event(struct object *o, unsigned op, const uint8_t *p, size_t size,
+                         struct endpoint *to, struct rights *rights)
+{
+    struct output *out = o->output;
+    if (op == 1) {
+        if (size != 24) return false;
+        if (!out->fresh_modes) out->count = 0;
+        if (out->count == out->capacity) {
+            size_t capacity = out->capacity ? out->capacity * 2 : 4;
+            if (capacity > 1024) return false;
+            void *modes = realloc(out->modes, capacity * sizeof(*out->modes));
+            if (!modes) return false;
+            out->modes = modes;
+            out->capacity = capacity;
+        }
+        memcpy(out->modes[out->count++], p + 8, sizeof(*out->modes));
+        out->fresh_modes = true;
+        return true;
+    }
+    if (op == 3) {
+        if (size != 12) return false;
+        int32_t scale = (int32_t)word(p + 8);
+        out->scale = scale > 1 ? (uint32_t)scale : 1;
+        out->fresh_scale = true;
+        return true;
+    }
+    if (size != 8) return false; /* done */
+    if (out->fresh_modes || out->sent_scale != out->scale) {
+        for (size_t i = 0; i < out->count; i++) {
+            uint32_t m[4];
+            memcpy(m, out->modes[i], sizeof(m));
+            m[1] /= out->scale;
+            m[2] /= out->scale;
+            if (!emit(to, o->id, 1, m, 4, rights)) return false;
+        }
+    }
+    if (out->fresh_scale && !emit(to, o->id, 3, (uint32_t[]){1}, 1, rights)) return false;
+    out->sent_scale = out->scale;
+    out->fresh_modes = out->fresh_scale = false;
+    return enqueue(to, p, size, rights, false);
+}
+
+/* Handle the race where a ping was already on its way to the game when
+ * freeze arrived. Reply once on its behalf and consume its delayed pong. */
+static bool answer(struct connection *c, uint32_t wm, uint32_t serial)
+{
+    return emit(&c->end[SERVER], wm, 3, &serial, 1, NULL);
+}
+
+static bool freeze_clients(void)
+{
+    frozen = true;
+    for (unsigned i = 0; i < MAX_CLIENTS; i++) {
+        struct connection *c = clients[i];
+        if (!c) continue;
+        for (struct ping *p = c->pings; p; p = p->next) {
+            if (!p->answered && !answer(c, p->wm, p->serial)) return false;
+            p->answered = true;
+        }
+    }
+    return true;
+}
+
+static bool consume_pong(struct connection *c, uint32_t wm, uint32_t serial)
+{
+    struct ping **slot = &c->pings;
+    while (*slot) {
+        struct ping *p = *slot;
+        if (p->wm == wm && p->serial == serial) {
+            bool answered = p->answered;
+            *slot = p->next;
+            free(p);
+            c->num_pings--;
+            return answered;
+        }
+        slot = &p->next;
+    }
+    return false;
 }
 
 static bool message(struct connection *c, int from, uint8_t *p, size_t size)
@@ -224,12 +380,13 @@ static bool message(struct connection *c, int from, uint8_t *p, size_t size)
     struct object *o = lookup(c, word(p));
     unsigned op = word(p + 4) & 0xffff;
     enum iface type = o ? o->type : OTHER;
+    struct rights *rights = &c->end[from].rights;
     bool map = false;
     if (from == CLIENT) {
         if (type == DISPLAY && op == 1) {
             if (size != 12 || !create(c, word(p + 8), REGISTRY)) return false;
         } else if (type == REGISTRY && op == 0) {
-            if (!bind_object(c, p, size)) return false;
+            if (!registry_message(c, p, size, true)) return false;
         } else if (type == COMPOSITOR && op == 0) {
             if (size != 12 || !create(c, word(p + 8), SURFACE)) return false;
         } else if (type == WM_BASE && op == 2) {
@@ -244,21 +401,86 @@ static bool message(struct connection *c, int from, uint8_t *p, size_t size)
             if (!top || !surface || surface->type != SURFACE) return false;
             surface->toplevel = top->id;
             top->surface = surface->id;
+            if (app_id)
+                return enqueue(to, p, size, rights, false) && send_app_id(to, top->id);
         } else if (type == TOPLEVEL && op == 0) {
             struct object *surface = lookup(c, o->surface);
             if (surface && surface->toplevel == o->id) surface->toplevel = 0;
+        } else if (type == TOPLEVEL && op == 3 && app_id) {
+            return true; /* the forced app ID was sent on creation */
+        } else if (type == TOPLEVEL && op == 11) {
+            o->fullscreen = true;
+        } else if (type == TOPLEVEL && op == 12 && fullscreen) {
+            return true;
+        } else if (type == WM_BASE && op == 3) {
+            if (size != 12) return false;
+            if (consume_pong(c, o->id, word(p + 8))) return true;
+        } else if (type == SEAT && op == 0) {
+            if (size != 12) return false;
+            struct object *pointer = create(c, word(p + 8), POINTER);
+            if (!pointer) return false;
+            pointer->pointer_generation = ++c->next_pointer;
+        } else if (type == POINTER && op == 1) {
+            o->pointer_generation = 0;
+        } else if (type == POINTER && op == 0 && hide_cursor) {
+            if (size != 24) return false;
+            memset(p + 12, 0, 12); /* NULL surface, zero hotspot */
+        } else if (type == CURSOR_MANAGER && (op == 1 || op == 2)) {
+            if (size != 16) return false;
+            struct object *dev = create(c, word(p + 8), CURSOR_DEVICE);
+            if (!dev) return false;
+            if (op == 1) {
+                struct object *pointer = lookup(c, word(p + 12));
+                if (!pointer || pointer->type != POINTER) return false;
+                dev->pointer = pointer->id;
+                dev->pointer_generation = pointer->pointer_generation;
+            }
+        } else if (type == CURSOR_DEVICE && op == 1 && hide_cursor) {
+            if (size != 16) return false;
+            struct object *pointer = lookup(c, o->pointer);
+            if (!pointer || !pointer->pointer_generation ||
+                pointer->pointer_generation != o->pointer_generation) return true;
+            return emit(to, o->pointer, 0, (uint32_t[]){word(p + 8), 0, 0, 0}, 4, rights);
+        } else if (type == FRACTIONAL_MANAGER && op == 1) {
+            if (size != 16 || !create(c, word(p + 8), FRACTIONAL)) return false;
         } else if (type == SURFACE && op == 1) {
             if (size != 20) return false;
             o->attached = word(p + 8) != 0;
         } else if (type == SURFACE && op == 6) {
+            if (size != 8) return false;
+            if (fullscreen && o->toplevel) {
+                struct object *top = lookup(c, o->toplevel);
+                if (!top || top->type != TOPLEVEL) return false;
+                if (!top->fullscreen) {
+                    if (!emit(to, top->id, 11, (uint32_t[]){0}, 1, rights)) return false;
+                    top->fullscreen = true;
+                }
+            }
             map = !mapped && o->attached && o->toplevel;
             o->attached = false;
         }
     } else if (type == DISPLAY && op == 1) {
         if (size != 12) return false;
         forget(c, word(p + 8));
+    } else if (type == REGISTRY && op == 0) {
+        if (!registry_message(c, p, size, false)) return false;
+    } else if (type == OUTPUT && o->output && (op == 1 || op == 2 || op == 3)) {
+        return output_event(o, op, p, size, to, rights);
+    } else if (hide_scale && ((type == SURFACE && op == 2) || (type == FRACTIONAL && op == 0))) {
+        if (size != 12) return false;
+        set_word(p + 8, type == SURFACE ? 1 : 120);
+    } else if (type == WM_BASE && op == 0) {
+        if (size != 12) return false;
+        uint32_t serial = word(p + 8);
+        if (frozen) return answer(c, o->id, serial);
+        if (c->num_pings >= 256) return false;
+        struct ping *ping = malloc(sizeof(*ping));
+        if (!ping) return false;
+        *ping = (struct ping){.next = c->pings, .wm = o->id, .serial = serial};
+        c->pings = ping;
+        c->num_pings++;
     }
-    return enqueue(to, p, size, &c->end[from].rights, map);
+    return enqueue(to, p, size, rights, map);
 }
 
 static bool receive_messages(struct connection *c, int from)
@@ -317,6 +539,11 @@ static void disconnect(unsigned index)
     }
     for (unsigned i = 0; i < BUCKETS; i++)
         while (c->objects[i]) forget(c, c->objects[i]->id);
+    while (c->pings) {
+        struct ping *next = c->pings->next;
+        free(c->pings);
+        c->pings = next;
+    }
     free(c);
     clients[index] = NULL;
 }
@@ -347,7 +574,8 @@ static bool service(struct connection *c, int side, short events)
 {
     struct endpoint *e = &c->end[side];
     if (events & (POLLERR | POLLNVAL)) return false;
-    if ((events & POLLOUT) && e->first && !flush(e)) return false;
+    if ((events & POLLOUT) && e->first && !(side == CLIENT && frozen) && !flush(e))
+        return false;
     if (!e->eof && (events & (POLLIN | POLLHUP)) && !receive_messages(c, side))
         return false;
     return true;
@@ -382,7 +610,7 @@ static int run(void)
                 struct endpoint *dest = &c->end[1-s];
                 if (!e->eof && dest->allocated < MAX_QUEUE && dest->queued_fds < MAX_RIGHTS)
                     p->events |= POLLIN;
-                if (e->first) p->events |= POLLOUT;
+                if (e->first && !(s == CLIENT && frozen)) p->events |= POLLOUT;
                 if (p->events) p->fd = e->fd;
             }
         }
@@ -394,6 +622,10 @@ static int run(void)
             char commands[64];
             ssize_t n = read(control, commands, sizeof(commands));
             if (n == 0) break;
+            for (ssize_t i = 0; i < n; ++i) {
+                if (commands[i] == 'F' && !freeze_clients()) return 1;
+                if (commands[i] == 'T') frozen = false;
+            }
             if (n < 0 && errno != EAGAIN && errno != EINTR) return 1;
         }
         for (unsigned i = 0; i < MAX_CLIENTS; i++) {
@@ -421,10 +653,15 @@ int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
+        if (!strcmp(arg, "--hide-cursor")) { hide_cursor = true; continue; }
+        if (!strcmp(arg, "--hide-scale")) { hide_scale = true; continue; }
+        if (!strcmp(arg, "--fullscreen")) { fullscreen = true; continue; }
         if (++i == argc) return 2;
         if (!strcmp(arg, "--listen-fd")) listener = fd_arg(argv[i]);
         else if (!strcmp(arg, "--notify-fd")) notify = fd_arg(argv[i]);
         else if (!strcmp(arg, "--control-fd")) control = fd_arg(argv[i]);
+        else if (!strcmp(arg, "--app-id") && *argv[i] && strlen(argv[i]) <= 255)
+            app_id = argv[i];
         else if (!strcmp(arg, "--upstream") && strlen(argv[i]) < sizeof(upstream.sun_path))
             strcpy(upstream.sun_path, argv[i]);
         else return 2;

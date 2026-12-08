@@ -58,7 +58,6 @@ jobs:
             bash -ec '
               export USER="$(id -un)"
               /usr/bin/python3 -c "import seccomp, evdev"
-              readelf -rW /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 | grep -q "JUMP_SLOT.*wl_proxy_marshal_array_flags"
               /usr/bin/python3 ./test --sanitize
             '
 

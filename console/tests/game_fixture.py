@@ -192,7 +192,7 @@ class Supervisor:
                     "--home", str(root), "--socket", self.sock, "--runtime-dir", self.dirs["run"],
                     "--bwrap", runner, "--drm", "", "--video-driver", "offscreen",
                     "--game-env", "SDL_AUDIODRIVER=dummy", "--game-env", "LP_NUM_THREADS=0",
-                    "--launch-deadline", "20", *extra]
+                    *extra]
         self.proc = None
         self.clients = []
         self.log_client = None
@@ -393,6 +393,25 @@ def jail_works():
     return ok
 
 
+class FixtureProxy:
+    """A fake compositor for fake_bwrap. Its one notification follows the game's window map."""
+
+    def __init__(self):
+        reader, self.writer = os.pipe()
+        self.reader = os.fdopen(reader, "rb")
+
+    def take_notification(self):
+        reader, self.reader = self.reader, None
+        return reader
+
+    def set_frozen(self, frozen):
+        return True
+
+    def close(self):
+        if self.reader is not None:
+            self.reader.close()
+
+
 if __name__ == "__main__":
     # The fake bwrap records the mounts and flags but creates no namespace.
     # Only the fake runner uses this entry point. Real-jail cases exercise
@@ -400,5 +419,18 @@ if __name__ == "__main__":
     from unittest.mock import patch
     from supervisor import couchmix_supervisor
     from runner import jail
-    with patch.object(jail.Jail, "start_network", lambda self: None):
+    build = jail.Jail.build
+
+    def fake_build(self):
+        args, fds = build(self)
+        self.proxy = FixtureProxy()
+        # The extra option and descriptor exist only between this fake compositor
+        # and fake_bwrap, which simulates both the compositor and the game.
+        args[1:1] = ["--fixture-map-fd", str(self.proxy.writer)]
+        self.fds.append(self.proxy.writer)
+        return args, [*fds, self.proxy.writer]
+
+    with (patch.object(jail.Jail, "display_socket", lambda self: None),
+          patch.object(jail.Jail, "build", fake_build),
+          patch.object(jail.Jail, "start_network", lambda self: None)):
         couchmix_supervisor.main()
