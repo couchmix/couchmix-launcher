@@ -277,6 +277,16 @@ class Store:
         # The SSH guest may have exited after publishing the folder, before registration.
         # Reading its published directory under the same lock also refreshes old metadata.
         for path in self.dev.iterdir():
+            # A completed live reload can leave the old tree pinned until the game exits.
+            slug, stage, _ = path.name.removeprefix(".").rpartition(".stage-")
+            if path.name.startswith(".") and stage and SLUG.fullmatch(slug):
+                try:
+                    with self._publication("dev:" + slug):
+                        if path.is_dir() and not path.is_symlink():
+                            self._retire(path)
+                except (ValueError, FileNotFoundError):
+                    pass  # Another publication owns this staging directory.
+                continue
             if path.name.startswith(".removed-") and path.is_dir() and not path.is_symlink():
                 self._retire(path)
                 continue
@@ -518,8 +528,12 @@ class Store:
                 self.db.execute("DELETE FROM game_settings WHERE game=?", (gid,))
             if source == "github":
                 self._cleanup(gid)
-            elif path.is_dir():
-                self._retire(path)
+            else:
+                if path.is_dir():
+                    self._retire(path)
+                for old in self.dev.glob("." + slug + ".stage-*"):
+                    if old.is_dir() and not old.is_symlink():
+                        self._retire(old)
             self.downloads.retire(self.data_dir(gid))
             for p in self.profiles():
                 cache = self.cache_dir(gid, p["id"])

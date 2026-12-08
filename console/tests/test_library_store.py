@@ -129,6 +129,24 @@ class DirectoryGames(unittest.TestCase):
         self.assertEqual((store.data_dir("dev:demo") / "level-pack").read_bytes(), b"levels")
         self.assertTrue((old_game / "unmapped").exists())
 
+    def test_reclaims_staged_dev_trees_after_reload_and_uninstall(self):
+        game = self.store.dev / "demo"
+        game.mkdir()
+        program = game / "play"
+        program.write_text("#!/bin/sh\nexit 0\n")
+        program.chmod(0o755)
+        self.store.register("demo")
+        staged = self.store.dev / ".demo.stage-test"
+        staged.mkdir()
+        with self.store._publication("dev:demo"):
+            self.store.reconcile()
+            self.assertTrue(staged.exists())
+        self.store.reconcile()
+        self.assertFalse(staged.exists())
+        staged.mkdir()
+        self.store.remove("dev:demo")
+        self.assertFalse(staged.exists())
+
     def test_no_release_does_not_install_source_code(self):
         with self.assertRaisesRegex(ValueError, "latest GitHub Release"):
             self.store.install(GID)
