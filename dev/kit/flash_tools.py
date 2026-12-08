@@ -17,7 +17,6 @@ from .flash_tools_pins import RELEASE, SHA256
 REPO = "couchmix/couchmix-launcher"
 LOADER = "rk3588_spl_loader_v1.22.114.bin"
 PI_FILES = ("boot.img", "bootfiles.bin", "config.txt")
-USB_IDS = {"pi5": ("0x0a5c", "0x2712"), "rock5c": ("0x2207", "0x350b")}
 
 
 @dataclass(frozen=True)
@@ -118,30 +117,34 @@ def resolve(board):
     return FlashTools(binary, payload)
 
 
-def _driver_helper():
+def _driver_command(board, location):
     override = os.environ.get("COUCHMIX_FLASH_TOOLS_DIR")
-    if override:
-        return _override_file(override, "wdi-simple.exe", executable=True)
-    return _install("wdi-simple.exe", cache_dir() / "wdi-simple.exe", executable=True)
+    system32 = Path(os.environ["SystemRoot"]) / "System32"
+    if board == "pi5":
+        for extension in ("cat", "inf"):
+            name = f"rpiboot-winusb.{extension}"
+            path = _override_file(override, name) if override else _install(name, cache_dir() / "drivers" / name)
+        return [str(system32 / "pnputil.exe"), "/add-driver", str(path), "/install"]
+    target = _target()
+    asset = f"bind-rockusb-{target}.exe"
+    path = (_override_file(override, "bind-rockusb.exe", executable=True) if override
+            else _install(asset, cache_dir() / target / "bind-rockusb.exe", executable=True))
+    return [str(path), "--location", location]
 
 
-def _install_windows_driver(board, helper):
-    # libwdi builds a device-specific catalog for the Microsoft inbox WinUSB
-    # driver, as in Raspberry Pi's own installer. Only the helper runs as admin.
-    vendor, product = USB_IDS[board]
-    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    with tempfile.TemporaryDirectory(prefix="couchmix-winusb-") as tmp:
-        args = ["-n", f"Couchmix {board} USB boot", "-v", vendor, "-p", product, "-t", "0", "-d", tmp]
-        env = {**os.environ, "COUCHMIX_WDI_HELPER": str(helper),
-               "COUCHMIX_WDI_ARGS": subprocess.list2cmdline(args), "COUCHMIX_WDI_WORK": tmp}
-        # Paths stay in environment values; PowerShell only evaluates fixed code.
-        script = ("$ErrorActionPreference='Stop'; "
-                  "$p = Start-Process -Verb RunAs -Wait -PassThru -FilePath $env:COUCHMIX_WDI_HELPER "
-                  "-ArgumentList $env:COUCHMIX_WDI_ARGS -WorkingDirectory $env:COUCHMIX_WDI_WORK; "
-                  "exit $p.ExitCode")
-        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script], env=env)
-        if result.returncode:
-            raise Fail(f"Windows could not bind WinUSB for {board} (installer exit {result.returncode})")
+def _install_windows_driver(command):
+    # PowerShell evaluates only fixed code. The executable and its arguments
+    # are supplied separately, preserving Unicode, spaces and location-path '#'.
+    system32 = Path(os.environ["SystemRoot"]) / "System32"
+    powershell = system32 / "WindowsPowerShell/v1.0/powershell.exe"
+    env = {**os.environ, "COUCHMIX_DRIVER_COMMAND": command[0],
+           "COUCHMIX_DRIVER_ARGS": subprocess.list2cmdline(command[1:])}
+    script = ("$ErrorActionPreference='Stop'; "
+              "$p=Start-Process -Verb RunAs -Wait -PassThru -FilePath $env:COUCHMIX_DRIVER_COMMAND "
+              "-ArgumentList $env:COUCHMIX_DRIVER_ARGS -WorkingDirectory $env:SystemRoot; exit $p.ExitCode")
+    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script], env=env)
+    if result.returncode:
+        raise Fail(f"Windows could not install WinUSB (installer exit {result.returncode})")
 
 
 def ensure_windows_driver(board):
@@ -154,11 +157,11 @@ def ensure_windows_driver(board):
     device = devices[0]
     if not device.needs_driver:
         return
-    helper = _driver_helper()
+    command = _driver_command(board, device.location)
     if recovery_devices() != devices:
         raise Fail("USB recovery device changed before driver installation")
     say(f"Windows needs its WinUSB driver for {board}. Approve the driver installation prompt.")
-    _install_windows_driver(board, helper)
+    _install_windows_driver(command)
     for _ in range(20):
         found = recovery_devices()
         if found and (len(found) != 1 or (found[0].board, found[0].location) != (board, device.location)):

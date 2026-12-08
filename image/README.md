@@ -40,8 +40,8 @@ The workflow caches `image/cache` per board config, writes `.info` and `.check.t
 Use the dev kit to flash the Pi 5 over USB-C or a ROCK 5C eMMC over its upper USB-A OTG port. The CLI verifies the image, confirms the target, and provisions SSH pairing and optional Wi-Fi before the first boot.
 
 ```sh
-couchmix flash --board pi5 --image OUT/<pi5-image>.img.xz --wifi "Home Wi-Fi"
-couchmix flash --board rock5c --image OUT/<rock5c-image>.img.xz
+couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz --wifi "Home Wi-Fi"
+couchmix flash --board rock5c --image ./couchmix-launcher-rock5c.img.xz
 ```
 
 For cable setup, removable drive selection and the stock-image option, see the [dev kit flashing instructions](../dev/README.md#flash-a-console-over-usb).

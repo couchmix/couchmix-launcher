@@ -30,7 +30,13 @@ couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz
 
 `--image` accepts local `.img` and `.img.xz` files. Keep the matching `.sha256` beside the file for verification. Without `--image`, the CLI looks up the latest published image for the board. Pass `--no-prepare` for a stock image, or `--system` to grant the console user passwordless sudo. Scripts can pass `--yes` and read Wi-Fi credentials with `--wifi-psk-stdin`. Specify `--board rock5c` when scripting direct eMMC flashing.
 
-The CLI caches native tools separately from the Python kit. A raw disk write may prompt for sudo or UAC, and Windows may request permission to bind a recovery driver. ROCK 5C USB flashing also needs temporary space for the **uncompressed image**. The Pi and card-reader paths stream the image and stage only its FAT partition for provisioning.
+The first flash downloads the USB tool and firmware for your board. The kit verifies their pinned SHA-256 on download and on cache reuse. macOS and Linux store them under `$XDG_CACHE_HOME/couchmix/flash-tools` (default `~/.cache/couchmix/flash-tools`). Windows uses `%LOCALAPPDATA%\couchmix\flash-tools`. After the first download, use `--image` with a local image for an offline flash.
+
+Raw disk writes use a scoped sudo or UAC prompt. On Windows, an unbound Pi recovery device uses Raspberry Pi’s signed WinUSB package. An unbound ROCK 5C uses the Microsoft WinUSB driver included with Windows. Linux may also request sudo for USB recovery access. ROCK 5C USB flashing needs temporary space for the **uncompressed image**. Pi and card-reader flashing stream the image and stage its FAT partition for provisioning.
+
+For an offline tool installation, point `COUCHMIX_FLASH_TOOLS_DIR` at a trusted directory with `rpiboot` and `mass-storage-gadget64/{boot.img,bootfiles.bin,config.txt}` for Pi 5, or `rkdeveloptool` and `rk3588_spl_loader_v1.22.114.bin` for ROCK 5C. Windows executable names end in `.exe`; a first-time driver bind also needs `rpiboot-winusb.inf` and its `.cat`, or `bind-rockusb.exe`, respectively. To use a compatible USB tool already installed on PATH with the kit’s verified firmware, set `COUCHMIX_FLASH_USE_PATH=1`.
+
+For board-specific photos and recovery instructions, see the [Raspberry Pi USB boot guide](https://github.com/raspberrypi/usbboot#raspberry-pi-5-pi-500-and-pi-500) and [Radxa’s ROCK 5C MaskROM guide](https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux#enter-to-maskrom).
 
 ## Start a game
 

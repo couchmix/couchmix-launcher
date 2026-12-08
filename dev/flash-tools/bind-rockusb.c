@@ -40,7 +40,7 @@ static BOOL inbox_driver(HDEVINFO set, PSP_DEVINFO_DATA device, PSP_DRVINFO_DATA
         if (!detail) return FALSE;
         detail->cbSize = sizeof(*detail);
         BOOL match = SetupDiGetDriverInfoDetailW(set, device, driver, detail, bytes, NULL)
-            && !_wcsicmp(detail->HardwareID, L"USB\\MS_COMP_WINUSB");
+            && (!_wcsicmp(detail->SectionName, L"WINUSB") || !_wcsnicmp(detail->SectionName, L"WINUSB.NT", 9));
         free(detail);
         if (match) return TRUE;
     }
@@ -80,7 +80,9 @@ static BOOL find_unbound(HDEVINFO set, const wchar_t *location, SP_DEVINFO_DATA 
     return GetLastError() == ERROR_NO_MORE_ITEMS && count == 1;
 }
 
-static BOOL bind_device(HDEVINFO set, SP_DEVINFO_DATA *device)
+typedef BOOL (WINAPI *InstallDeviceFn)(HWND, HDEVINFO, PSP_DEVINFO_DATA, PSP_DRVINFO_DATA_W, DWORD, PBOOL);
+
+static BOOL bind_device(HDEVINFO set, SP_DEVINFO_DATA *device, InstallDeviceFn install_device)
 {
     wchar_t previous_class[64];
     DWORD size = 0;
@@ -113,7 +115,7 @@ static BOOL bind_device(HDEVINFO set, SP_DEVINFO_DATA *device)
     } else if (err != ERROR_SUCCESS || type != REG_MULTI_SZ || len < sizeof(interface_guid)) {
         goto done;
     }
-    installed = DiInstallDevice(NULL, set, device, &driver, DIIDFLAG_NOFINISHINSTALLUI, &reboot);
+    installed = install_device(NULL, set, device, &driver, DIIDFLAG_NOFINISHINSTALLUI, &reboot);
 done:
     if (!installed) {
         if (added_guid) RegDeleteValueW(key, L"DeviceInterfaceGUIDs");
@@ -140,7 +142,9 @@ int wmain(int argc, wchar_t **argv)
     HDEVINFO set = SetupDiGetClassDevsW(NULL, L"USB", NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
     if (set == INVALID_HANDLE_VALUE) return 1;
     SP_DEVINFO_DATA target = {.cbSize = sizeof(target)};
-    BOOL ok = find_unbound(set, argv[2], &target) && bind_device(set, &target);
+    HMODULE newdev = LoadLibraryExW(L"newdev.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    InstallDeviceFn install_device = newdev ? (InstallDeviceFn)GetProcAddress(newdev, "DiInstallDevice") : NULL;
+    BOOL ok = install_device && find_unbound(set, argv[2], &target) && bind_device(set, &target, install_device);
     if (!ok) fwprintf(stderr, L"Could not bind WinUSB to the unbound ROCK 5C on its selected USB port (%lu).\n", GetLastError());
     SetupDiDestroyDeviceInfoList(set);
     return ok ? 0 : 1;

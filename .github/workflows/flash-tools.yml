@@ -3,10 +3,16 @@ on:
   push:
     branches: [verify/flash-tools-candidate]
   workflow_dispatch:
+    inputs:
+      publish_run:
+        description: Successful tested build run whose hashes are pinned on main (empty builds a candidate).
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
   build:
+    if: inputs.publish_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -77,3 +83,22 @@ jobs:
           }
           pnputil.exe /add-driver common/rpiboot-winusb.inf
           if ($LASTEXITCODE -ne 0) { throw "Unable to stage Raspberry Pi's signed WinUSB package" }
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_run != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: publish-flash-tools
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the tested artifacts matching the checked-in hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.publish_run }}
+        run: python3 dev/flash-tools/release.py --run "$BUILD_RUN" --publish

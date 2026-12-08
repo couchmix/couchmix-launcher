@@ -48,6 +48,8 @@ if [[ "$target" == common ]]; then
     source_tree rkbin radxa/rkbin "$radxa_rev"
     cat pi/LICENSE pi/LICENSE.firmware rk/license.txt libusb-1.0.29/COPYING rkbin/LICENSE > "$out/LICENSES.txt"
     printf '\nRaspberry Pi Imager WinUSB driver files, Copyright (C) 2025 Raspberry Pi Ltd, Apache-2.0.\n' >> "$out/LICENSES.txt"
+    cp pi/mass-storage-gadget64/README.md "$out/firmware-sources.txt"
+    printf '\nPi firmware and blobs: https://github.com/raspberrypi/usbboot/tree/%s\nRadxa RK3588 loader: https://github.com/radxa/rkbin/tree/%s\n' "$pi_rev" "$radxa_rev" >> "$out/firmware-sources.txt"
     mkdir sources
     git -C pi archive --prefix=usbboot/ HEAD -- '*.c' '*.h' LICENSE LICENSE.firmware Makefile msd/bootcode.bin msd/start.elf | tar x -C sources
     git -C rk archive --prefix=rkdeveloptool/ HEAD | tar x -C sources
@@ -86,7 +88,7 @@ case "$target" in
         "$host-windres" manifest.rc -o manifest.o
         resource+=("$PWD/manifest.o")
         "$CC" -municode -O2 -Wall -Wextra -static "$recipe/bind-rockusb.c" manifest.o \
-            -lsetupapi -lcfgmgr32 -lnewdev -ladvapi32 -o "$out/bind-rockusb-$target.exe"
+            -lsetupapi -lcfgmgr32 -ladvapi32 -o "$out/bind-rockusb-$target.exe"
         ;;
     *) exit 2 ;;
 esac
