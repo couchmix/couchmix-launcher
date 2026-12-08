@@ -1114,6 +1114,7 @@ class Supervisor:
         self.save_failures(key)  # the launch is pending
         self.events.write(
             "launch",
+            started=g.started,
             cart=key,
             game=gid,
             pid=proc.pid,
