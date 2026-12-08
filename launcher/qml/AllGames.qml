@@ -28,7 +28,7 @@ Fader {
     readonly property real peek: Math.round(tile / u / 4) * u
     readonly property real focusInset: grow + 18 * u
     readonly property real viewTop: rowTop - focusInset
-    readonly property int lastVisibleRow: Math.max(0, rowOf((backend.allGames.count || 0) - 1) - firstRow)
+    readonly property int lastVisibleRow: Math.max(0, rowOf(tiles.count - 1) - firstRow)
     readonly property real lastTileBottom: rowTop + lastVisibleRow * pitch + tile
     readonly property real peekBottom: rowTop + 2 * pitch + peek
     readonly property real viewBottom: Math.min(peekBottom, lastTileBottom + focusInset)
@@ -43,21 +43,7 @@ Fader {
         anchors.right: parent.right
         anchors.rightMargin: all.edge
         y: root.pagePaneTop - height - 12 * all.u
-        text: (backend.allGames.filterButton || "") + "  " + (backend.allGames.filter || "")
-                + "      " + (backend.allGames.sortButton || "") + "  " + (backend.allGames.sort || "")
-        textFormat: Text.PlainText
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.semibold
-        font.pixelSize: 24 * all.u
-    }
-
-    Text {
-        anchors.left: parent.left
-        anchors.leftMargin: all.edge
-        y: root.pagePaneTop - height - 12 * all.u
-        text: backend.allGames.queue || ""
-        visible: text !== ""
+        text: (backend.allGames.filter || "") + "  ·  " + (backend.allGames.sort || "")
         textFormat: Text.PlainText
         color: Theme.text
         font.family: Theme.sans
@@ -69,19 +55,6 @@ Fader {
         id: surface
         sharedGlass: true
         contentBottom: Math.min(all.peekBottom, all.lastTileBottom)
-    }
-
-    Text {
-        visible: backend.allGames.keyboardGamesHidden === true
-        x: all.edge
-        y: all.rowTop
-        width: all.width - 2 * all.edge
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-        text: "Games that require a mouse and keyboard are hidden. Show them in Settings → Steam."
-        color: Theme.muted
-        font.family: Theme.sans
-        font.pixelSize: 30 * all.u
     }
 
     // Keep the selected game clear above the menu backdrop.
@@ -117,9 +90,8 @@ Fader {
                     id: t
                     required property int index
                     required property var model
-                    readonly property int cellIndex: (backend.allGames.firstItem || 0) + index
-                    readonly property bool focused: root.tabFocus === "" && cellIndex === all.sel
-                    readonly property int r: all.rowOf(cellIndex)
+                    readonly property bool focused: root.tabFocus === "" && index === all.sel
+                    readonly property int r: all.rowOf(index)
                     readonly property bool peeking: r === all.firstRow + 2
 
                     objectName: "allTile"
@@ -128,13 +100,12 @@ Fader {
                     badge: peeking ? "" : (model.badge || "")
                     brief: model.brief
                     tone: model.tone
-                    readiness: peeking ? "" : (model.readiness || "")
                     icon: model.icon
                     progress: model.progress
                     cover: model.cover
                     target: focused ? all.tile + 2 * all.grow : all.tile
                     side: all.tile + 2 * all.grow
-                    x: all.edge + all.colOf(cellIndex) * all.pitch - (size - all.tile) / 2
+                    x: all.edge + all.colOf(index) * all.pitch - (size - all.tile) / 2
                     y: r * all.pitch - (size - all.tile) / 2
                     // The two rows in view and the one peeking in; while
                     // the grid slides, the row on its way out too.

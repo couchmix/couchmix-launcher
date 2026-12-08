@@ -1,6 +1,6 @@
 #!/bin/sh
-# Starts PipeWire and WirePlumber with two simulated PCI HDMI audio profiles
-# (the second starts as default), runs check.py
+# Starts PipeWire and WirePlumber with two null sinks named like the Pi 5's
+# HDMI sinks (vc4-hdmi-0 and -1, the second the default), runs check.py
 # against them, starts PipeWire again, and runs its second half. When the
 # repo's 50-couchmix-no-record.conf is mounted at /repo (or provided via
 # COUCHMIX_PIPEWIRE_CONF), also starts pipewire-pulse and verifies playback
@@ -21,15 +21,14 @@ start() {
   wireplumber > /tmp/wireplumber.log 2>&1 &
   sleep 2
   for n in 0 1; do
-    name=alsa_output.pci-0000_07_00.1.hdmi-stereo
-    [ "$n" = 0 ] || name="$name-extra1"
+    name=alsa_output.platform-$( [ $n = 0 ] && echo 107c701400 || echo 107c706400 ).hdmi.hdmi-stereo
     pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$name
       node.description=\"Built-in Audio Digital Stereo (HDMI $((n + 1)))\" media.class=Audio/Sink
-      object.linger=true audio.position=[FL FR] alsa.card_name=GPU }" > /dev/null
+      object.linger=true audio.position=[FL FR] alsa.card_name=vc4-hdmi-$n }" > /dev/null
     sleep 0.3
     pw-play --target "$name" /tmp/tone.wav
   done
-  wpctl set-default "$(python3 "$HERE/check.py" id alsa_output.pci-0000_07_00.1.hdmi-stereo-extra1)"
+  wpctl set-default "$(python3 "$HERE/check.py" id vc4-hdmi-1)"
 }
 
 check_pulse_hardening() {
@@ -101,7 +100,7 @@ check_pulse_hardening() {
     esac
   done
 
-  for target in "" "alsa_output.pci-0000_07_00.1.hdmi-stereo-extra1.monitor"; do
+  for target in "" "alsa_output.platform-107c706400.hdmi.hdmi-stereo.monitor"; do
     set +e
     if [ -n "$target" ]; then
       err=$(timeout 5 parec --device="$target" --raw /dev/null 2>&1)

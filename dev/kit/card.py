@@ -3,7 +3,8 @@ boot partition, the cards this computer remembers until their console
 pairs, and the pairing that proves a console holds one.
 
 On the card (its boot folder, found by its couchmix-boot.txt, whose first
-line is "couchmix-boot 1": the USB image's FAT32 EFI system partition):
+line is "couchmix-boot 1": a Pi 5 card's FAT boot partition, or a ROCK 5C
+card's small FAT partition labelled COUCHMIX; every computer mounts both):
 
   couchmix-dev.pub     this computer's Couchmix key: at boot the console's
                        developer-mode helper adds it to authorized_keys.
@@ -64,7 +65,7 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 ID_RE = re.compile(r"[0-9a-f]{12}")  # a console's id, as couchmix-dev's
 USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 FAT = ("vfat", "msdos", "exfat", "fuseblk", "fat")
-NOT_CARDS = ("/", "/boot", "/boot/firmware", "/boot/couchmix-card", "/efi")
+NOT_CARDS = ("/", "/boot", "/boot/efi", "/boot/firmware", "/boot/couchmix-card", "/efi")
 
 
 # ─── The proof ────────────────────────────────────────────────────────────
@@ -287,7 +288,7 @@ def mount_points(platform=None, proc_mounts="/proc/mounts", user=None):
                     continue
                 where, kind = _unescape(p[1]), p[2]
                 if kind in FAT or (kind in ("drvfs", "9p") and re.fullmatch(r"/mnt/[a-z]", where)):
-                    if where not in NOT_CARDS and (where == "/boot/efi" or not where.startswith("/boot/")):
+                    if where not in NOT_CARDS and not where.startswith("/boot/"):
                         out.append(where)
     except OSError:
         pass
@@ -419,8 +420,11 @@ def choose_boot(arg, command):
         return arg, is_boot(arg)
     found = find_boot()
     if not found:
-        raise Fail("No Couchmix boot partition is mounted. Flash the image to a USB drive, mount "
-                   f"its EFI partition, then run {command} prepare-usb BOOT_DIR.")
+        raise Fail("No Couchmix boot partition is mounted on this computer. Flash a Couchmix image to the card "
+                   "(with Raspberry Pi Imager, balenaEtcher or dd), take it out and put it back in so its boot "
+                   f"partition shows up, then run {command} prepare-card again (or give its folder: "
+                   f"{command} prepare-card BOOT_DIR). A ROCK 5C card's is the small partition labelled "
+                   "COUCHMIX.")
     if len(found) > 1:
         raise Fail("More than one Couchmix boot partition is mounted: say which, "
                    f"{command} prepare-card BOOT_DIR\n" + "\n".join(f"  {p}" for p in found))

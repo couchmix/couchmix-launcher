@@ -427,15 +427,15 @@ def run(keys):
     # ── recovery and system access: a key and couchmix-system-dev on the boot partition, at boot ──
     with open(os.path.join(keys, "id_ed25519.pub")) as f:
         sh("docker", "exec", "-i", CONSOLE, "sh", "-c",
-           "cat > /boot/efi/couchmix-dev.pub && : > /boot/efi/couchmix-system-dev", input=f.read())
+           "cat > /boot/firmware/couchmix-dev.pub && : > /boot/firmware/couchmix-system-dev", input=f.read())
     sh("docker", "restart", CONSOLE)
     booted()
     for _ in range(60):
         if dx("systemctl is-active ssh.service", check=False).stdout.strip() == "active":
             break
         time.sleep(0.5)
-    check("recovery: the files renamed", dx("ls /boot/efi").stdout.split()
-          == ["couchmix-dev.pub.used", "couchmix-system-dev.used"], dx("ls /boot/efi").stdout)
+    check("recovery: the files renamed", dx("ls /boot/firmware").stdout.split()
+          == ["couchmix-dev.pub.used", "couchmix-system-dev.used"], dx("ls /boot/firmware").stdout)
     ip = dx("hostname -I").stdout.split()[0]
     r = mac(f"{KEY}ssh {SSH_OPTS} -i /tmp/k couchmix@{ip} sudo -n id -u", keys, check=False)
     check("recovery: ssh with that key, and sudo", r.returncode == 0 and r.stdout.strip() == "0", r.stdout + r.stderr)
@@ -459,7 +459,7 @@ def run(keys):
 
     # ── pairing from the card: couchmix-dev.secret on the boot partition, at boot ──
     secret = secrets.token_hex(32)
-    dx(f"printf '%s\\n' {secret} > /boot/efi/couchmix-dev.secret")
+    dx(f"printf '%s\\n' {secret} > /boot/firmware/couchmix-dev.secret")
     sh("docker", "restart", CONSOLE)
     booted()
     held = "/home/couchmix/.config/couchmix/dev-card-secret"
@@ -467,8 +467,8 @@ def run(keys):
         if dx(f"test -s {held}", check=False).returncode == 0:
             break
         time.sleep(0.5)
-    check("card: the secret moved off the card", dx("test -e /boot/efi/couchmix-dev.secret",
-                                                    check=False).returncode != 0, dx("ls /boot/efi").stdout)
+    check("card: the secret moved off the card", dx("test -e /boot/firmware/couchmix-dev.secret",
+                                                    check=False).returncode != 0, dx("ls /boot/firmware").stdout)
     check("card: kept for couchmix-system, the user's alone", dx(f"stat -c '%U %a' {held}",
                                                                  check=False).stdout.strip() == "couchmix 600")
     start_system()

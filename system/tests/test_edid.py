@@ -9,7 +9,6 @@ Samsung, LG, Sony, Sharp, VIZIO and others among them: sim/edid/.
 """
 
 import os
-from pathlib import Path
 import sys
 import tempfile
 import time
@@ -151,18 +150,6 @@ class Invented(unittest.TestCase):
     def test_without_a_rate_its_made_up_at_60(self):
         self.tv(make_edid(dtds=[(1280, 720, 60)]))
         self.assertEqual(edid.invented("HDMI-A-1", "video=HDMI-A-1:1920x1080", self.root), (1920, 1080, 60))
-
-    def test_shared_connector_reads_only_the_connected_tvs_edid(self):
-        idle = Path(self.root) / "card0-HDMI-A-1"
-        idle.mkdir()
-        (idle / "edid").write_bytes(b"")
-        (idle / "status").write_text("disconnected\n")
-        self.tv(TV_720P)
-        (Path(self.root) / "card1-HDMI-A-1/status").write_text("connected\n")
-        self.assertEqual(edid.read_edid("HDMI-A-1", self.root), TV_720P)
-        self.assertEqual(edid.invented("HDMI-A-1", CMDLINE, self.root), (1920, 1080, 60))
-        (idle / "status").write_text("connected\n")
-        self.assertIsNone(edid.invented("HDMI-A-1", CMDLINE, self.root))
 
 
 def sharp_with_the_kernels_mode():

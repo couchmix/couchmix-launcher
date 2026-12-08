@@ -1,7 +1,9 @@
 """CLI diagnostics and private state shared by the console commands."""
+import errno
 import os
 import sys
 import tempfile
+import time
 
 NAME_MAX = 63
 
@@ -28,6 +30,30 @@ def clean_text(s, cap=NAME_MAX):
     """Network text fit to print: no control or format characters (no
     terminal escapes, no right-to-left overrides), stripped, capped."""
     return "".join(c for c in str(s) if c.isprintable()).strip()[:cap]
+
+
+def acquire_file_lock(lock, *, wait=False, tick=None):
+    """Hold an exclusive lock until the file closes. Return False on contention without waiting."""
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                # LK_LOCK itself gives up after ten seconds.
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                flags = fcntl.LOCK_EX if wait and tick is None else fcntl.LOCK_EX | fcntl.LOCK_NB
+                fcntl.flock(lock.fileno(), flags)
+            return True
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            if not wait:
+                return False
+            if tick is not None:
+                tick()
+            time.sleep(.05)
 
 
 def state_dir():

@@ -52,8 +52,13 @@ RULES
 
 step_wifi_powersave() {
   say "Wi-Fi power saving off"
-  # Keep a mains-powered console reachable over SSH and mDNS while idle.
-  # NetworkManager applies this on connection and iw updates the current link.
+  # A console with its screen off can drop off the home network for over an
+  # hour: Wi-Fi stays associated and NetworkManager sees nothing, the Pi
+  # still reaches out, but nothing on the network can reach it (no ping,
+  # ssh or mDNS) until it joins again. The CYW43455's power
+  # saving with a mesh router is the likely cause, and a console on mains
+  # power gains nothing from it. NetworkManager applies this to every Wi-Fi
+  # connection as it comes up; iw turns it off on the one up now.
   # Undo: sudo rm /etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf
   local conf=/etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf
   local tmp

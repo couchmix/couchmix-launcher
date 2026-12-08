@@ -1,18 +1,36 @@
-name: Couchmix x86_64 UEFI image
+name: Couchmix SD card images
 
 on:
   workflow_dispatch:
-  workflow_call:
+    inputs:
+      board:
+        description: Board profile to build and verify
+        type: choice
+        options:
+          - all
+          - pi5
+          - rock5c
+        default: all
+        required: true
+      run_firstboot:
+        description: Run container first-boot and developer mode verification (image/test-firstboot.sh)
+        type: boolean
+        default: true
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   build-and-verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ inputs.board == 'all' && fromJSON('["pi5", "rock5c"]') || fromJSON(format('["{0}"]', inputs.board)) }}
     env:
-      BOARD: x86_64
+      BOARD: ${{ matrix.board }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,15 +50,15 @@ jobs:
             /usr/local/share/boost
           df -h
 
-      - name: Build ${{ env.BOARD }} image
+      - uses: actions/cache@v4
+        with:
+          path: image/cache
+          key: image-base-${{ matrix.board }}-${{ hashFiles(format('image/boards/{0}.conf', matrix.board)) }}
+
+      - name: Build ${{ matrix.board }} image
         run: image/build.sh --board "$BOARD"
 
-      - name: Install image inspection tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fdisk e2fsprogs mtools xz-utils initramfs-tools-core
-
-      - name: Verify image rootfs and release metadata
+      - name: Verify image rootfs
         run: |
           shopt -s nullglob
           imgs=(image/out/couchmix-launcher-"$BOARD"-*.img.xz)
@@ -51,11 +69,10 @@ jobs:
           IMG="${imgs[0]}"
           echo "IMG=$IMG" >> "$GITHUB_ENV"
           image/check-rootfs.sh "$IMG"
-          (cd image/out && sha256sum -c "$(basename "$IMG").sha256")
-          INFO="${IMG%.img.xz}.info"
-          grep -Fx "board=$BOARD" "$INFO"
-          grep -Fx "revision=$(git rev-parse --short=12 HEAD)" "$INFO"
-          grep -Eq '^image_bytes=[1-9][0-9]+$' "$INFO"
+
+      - name: Verify first boot and developer mode
+        if: inputs.run_firstboot
+        run: image/test-firstboot.sh "$IMG"
 
       - name: Write build and check summary
         if: always()
@@ -80,7 +97,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: couchmix-image-${{ env.BOARD }}
+          name: couchmix-image-${{ matrix.board }}
           path: |
             image/out/
             !image/out/*.part

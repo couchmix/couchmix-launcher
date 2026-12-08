@@ -1,0 +1,9 @@
+{
+  "couchmix": 1,
+  "id": "local.my-game",
+  "name": "My Game",
+  "version": "0.1.0",
+  "description": "Every controller on the couch is a little blob: move, hop, and make confetti.",
+  "players": 4,
+  "exec": ["bin/game"]
+}

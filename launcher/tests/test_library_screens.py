@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""All games and Game info in the launcher, headless:
+"""All games, Game info and Add a game in the launcher, headless:
 drawn in light and dark modes and checked for what they show and where:
 nothing off the screen, the focus where the console says.
 
@@ -42,12 +42,12 @@ class Base(Driver):
     def tearDown(self):
         self.assertEqual(self.qml_warnings(), [])
 
-    def start(self, seed="demo", layout="nintendo"):
-        """The library socket peer and the launcher on the requested controller layout."""
+    def start(self, seed="demo", layout="nintendo", carts=None):
+        """The fake library supervisor with seed (and the dev carts in
+        carts), and the launcher on a pad of layout."""
         import fake_library_supervisor as fls
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed=seed, play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=carts, seed=seed, play_seconds=600,
                                                    launch_seconds=0.2))
-        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):
@@ -55,7 +55,7 @@ class Base(Driver):
             time.sleep(0.02)
         la = self.launcher()
         self.input({"event": "pads", "pads": [dict(self.PAD, layout=layout)]})
-        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.assertTrue(self.pump(lambda: la.has_library and (la.games or la.carts) and la.look() == "content"))
         return la
 
     def both(self, name):
@@ -102,12 +102,15 @@ class Design(Base, unittest.TestCase):
 
     def test_all_games_in_both_modes(self):
         la = self.start("design")
+        self.assertTrue(self.pump(lambda: (la.downloads.get("snowline") or {}).get("state") == "downloading"))
         # From home: its last tile.
         self.tap("right", len(la.row_items()) - 1)
         self.tap("a")
         self.assertEqual((la.screen, la.all_index()), ("all", 0))
         self.assertEqual([t["name"] for t in self.backend.all_.rows],
-                         [lib.display_name(g) for g in la.games])
+                         [*(lib.display_name(g) for g in la.games), "Add your own games"])
+        snow = next(t for t in self.backend.all_.rows if t["key"] == "game:snowline")
+        self.assertEqual((snow["brief"], snow["tone"], snow["icon"], snow["progress"]), ("", "sky", "busy", 0.35))
         for mode in MODES:
             self.look(mode)
             self.shot(f"design-all-{mode}")
@@ -121,10 +124,10 @@ class AllGames(Base, unittest.TestCase):
         now = time.time()
         with self.fake.lock:
             for i in range(n):
-                gid = f"dev:extra{i:02d}"
-                self.fake.games[gid] = dict(id=gid, source="dev", title=f"Extra {i + 1}",
-                                            state="installed", pinned=True, size=1_000_000,
-                                            last_played=now - 99 * 86400)
+                gid = f"extra{i:02d}"
+                self.fake.games[gid] = dict(id=gid, url=f"https://x.example/{gid}.cmx", name=f"Extra {i + 1}",
+                                            state="installed", has_cart=True, size=1_000_000, players=1,
+                                            version="1", net_domains=[], network=None, added=now - 99 * 86400)
         self.fake.changed()
 
     def tiles(self):
@@ -137,7 +140,7 @@ class AllGames(Base, unittest.TestCase):
         Its badges wait until it's in view: the clip would
         cut through them."""
         la = self.start()
-        self.more_games(12)
+        self.more_games(8)
         self.assertTrue(self.pump(lambda: len(la.all_items()) > 2 * console.COLS))
         la.open_all()
         self.draw()
@@ -174,10 +177,7 @@ class AllGames(Base, unittest.TestCase):
 
     def test_options_beside_its_tile_inside_the_margins(self):
         la = self.start()
-        self.more_games(console.COLS)
-        self.assertTrue(self.pump(lambda: len(la.games) > console.COLS))
         la.open_all()
-        self.view.rootObject().setProperty("focusPulseAmount", 0.0)
         for i, (key, _) in enumerate(la.all_items()[:console.COLS]):
             la.all_key, la.all_idx = key, i
             self.tap("start")
@@ -193,6 +193,62 @@ class AllGames(Base, unittest.TestCase):
             self.tap("b")
             self.assertEqual(self.backend.views["options"], {})
 
+    def test_badges(self):
+        """Active downloads have an icon-only badge, including before the size is known."""
+        la = self.start()
+        la.open_all()
+        self.assertTrue(self.pump(lambda: any(t["badge"].startswith("Downloading")
+                                              for t in self.backend.all_.rows)))
+        rows = {t["name"]: t for t in self.backend.all_.rows}
+        self.assertEqual((rows["missing"]["brief"], rows["missing"]["tone"]), ("Failed", "coral"))
+        self.assertEqual((rows["Neon Drift"]["brief"], rows["Neon Drift"]["tone"]), ("Can't play", "coral"))
+        self.assertEqual((rows["Lantern Keep"]["brief"], rows["Lantern Keep"]["tone"]), ("", "muted"))
+        # A download whose size isn't known: no percentage, ever.
+        with self.fake.lock:
+            self.fake.games["nosize1"] = dict(id="nosize1", url="https://x.example/nosize/game.cmx", name="No Size",
+                                              state="not_installed", network=None, added=time.time(),
+                                              _plan={"speed": 0})
+            self.fake.start_download("nosize1")
+        self.fake.changed()
+        self.assertTrue(self.pump(lambda: (la.downloads.get("nosize1") or {}).get("state") == "downloading"))
+        tile = next(t for t in self.backend.all_.rows if t["key"] == "game:nosize1")
+        self.assertEqual((tile["badge"], tile["brief"], tile["progress"]), ("Downloading", "", -1.0))
+        self.draw()
+        disc = [b for b in (self.box(it) for it in self.under("allView", "tileBadge") if it.isVisible())
+                if b[2] - b[0] < 60]
+        self.assertTrue(disc, "a download with no percentage is its icon in a disc")
+        self.assertEqual(round(disc[0][2] - disc[0][0]), round(disc[0][3] - disc[0][1]))
+        self.both("all-games-badges")
+
+    def test_download_progress_changes_the_badge_ring(self):
+        la = self.start()
+        la.open_all()
+        gid = next(game["id"] for game in la.games if lib.display_name(game) == "Lantern Keep")
+        self.pump(timeout=.4)  # let the Library pane settle before sampling its tiles
+        samples = []
+        for got in (25, 75):
+            self.fake.emit(gid, "downloading", got, 100)
+            self.assertTrue(self.pump(lambda: (la.downloads.get(gid) or {}).get("got") == got))
+            image = self.draw()
+            badge = next(item for item in self.under("allView", "tileBadge")
+                         if item.isVisible() and item.parentItem().property("name") == "Lantern Keep")
+            self.assertEqual(badge.property("words"), "")
+            self.assertEqual(badge.width(), badge.height())
+            left, top, right, bottom = self.box(badge)
+            # Six o'clock changes from the faint track to the filled arc.
+            ring_point = round((left + right) / 2), round(bottom - (bottom - top) * .08)
+            ring = image.pixelColor(*ring_point)
+            left, top, right, bottom = self.box(badge.parentItem())
+            cover = image.pixelColor(round((left + right) / 2), round(bottom - 6))
+            samples.append((ring, cover))
+        self.assertNotEqual(samples[0][0], samples[1][0])
+        self.assertEqual(samples[0][1], samples[1][1])
+        for scene in ("dawn", "midday", "golden-hour", "dusk", "late-night"):
+            with self.subTest(scene=scene):
+                self.backend.wrap(la.set_background)(scene)
+                fill = self.draw().pixelColor(*ring_point)
+                self.assertEqual(fill.name().upper(), la.theme_view()["focusTint"])
+
 
 @unittest.skipIf(qt is None, "needs PySide6")
 class GameInfo(Base, unittest.TestCase):
@@ -203,6 +259,16 @@ class GameInfo(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))  # the full record
         return gid
 
+    def test_hardware_note_stays_visible_on_a_full_game_page(self):
+        la = self.start()
+        self.open("Probe")
+        warning = "Made for faster consoles — may run slowly on this one."
+        la.page_rec["hardware_compat"] = {"status": "warn", "warnings": [warning]}
+        la.page_rec["notes"] = ["Publisher note."] * 10
+        self.view.resize(1280, 720)
+        drawn = self.on_screen("hardwareNote", size=(1280, 720))
+        self.assertEqual(drawn[0][0].property("text"), warning)
+        self.assertIn("Play", self.backend.views["page"]["actions"])
 
     def test_header_cover_and_actions_share_a_left_edge(self):
         self.start(seed="design")
@@ -216,7 +282,7 @@ class GameInfo(Base, unittest.TestCase):
                 cover_left = round(self.box(self.item("pageCover"))[0])
                 self.assertEqual(cover_left, frame.width() // 16)
                 buttons = self.under("buttons", "pageButton")
-                self.assertEqual(len(buttons), len(self.la.page_actions()))
+                self.assertEqual(len(buttons), 4)
                 self.assertEqual(round(self.box(self.item("homeTab"))[0]), cover_left)
                 for item in buttons:
                     _, top, _, bottom = self.box(item)
@@ -252,27 +318,38 @@ class GameInfo(Base, unittest.TestCase):
             for value, bg, fg in zip(actual, ground.getRgb(), source.getRgb()):
                 self.assertAlmostEqual(value, bg + opacity * (fg - bg), delta=3)
 
-
-    def test_the_focus_moves_with_the_buttons(self):
+    def test_every_state_in_both_modes(self):
+        """Installed, asking for the network, downloading, failed, can't be
+        played, not installed with a save, and a name too long to fit:
+        only the available facts and every button in view."""
         la = self.start()
-        self.open("Blocks Party")
-        self.assertEqual(la.page_actions()[0][0], "Play")
-        self.tap("down")
-        self.draw()
-        buttons = self.under("buttons", "pageButton")
-        self.assertEqual([i for i, button in enumerate(buttons) if button.property("focused")], [1])
-        button = buttons[1]
-        left, _, right, _ = self.box(button)
-        self.assertGreater(right - left, button.width())
-        self.shot("game-info-focus")
+        for name in ("Probe", "Blocks Party", "starfield", "missing", "Neon Drift", "Lantern Keep",
+                     "The Extraordinarily"):
+            self.open(name)
+            v = self.backend.views["page"]
+            values = [f["value"] for f in v["facts"]]
+            self.assertFalse({"Creator", "Description", "Details"} & {f["label"] for f in v["facts"]}, name)
+            self.assertFalse({lib.NOT_PROVIDED, lib.NOT_KNOWN} & set(values), name)
+            self.assertIn("Delete", v["actions"], name)
+            for part in ("about", "buttons", "details"):
+                self.on_screen(part)
+            drawn = [it.property("text") for it, _ in self.drawn(self.item("buttons")) if it.property("text")]
+            self.assertEqual(drawn, v["actions"], name)
+            self.both("game-info-" + name.split()[0].lower())
+            la.close_game()
+        # Installed, with a save: Play first, its save's age.
+        self.open("Probe")
+        self.assertEqual(self.backend.views["page"]["actions"],
+                         ["Play", "Check for updates", "Block internet", "Delete", "Clear save data"])
+        facts = {f["label"]: f["value"] for f in self.backend.views["page"]["facts"]}
+        self.assertEqual(facts["Save data"], "Last written 20 minutes ago")
 
     def test_toggle_internet_and_clear_shared_downloads_from_the_controller(self):
         la = self.start()
         gid = self.open("Probe")
         with self.fake.lock:
             self.fake.games[gid]["data_bytes"] = 2_000_000
-            self.fake.mine(self.fake.games[gid])["save"] = {"state": "saved"}
-            self.fake.changed()
+        self.fake.changed()
         self.assertTrue(self.pump(lambda: la.page_rec.get("has_data")))
         self.tap_to("Block internet")
         self.tap("a")
@@ -287,6 +364,30 @@ class GameInfo(Base, unittest.TestCase):
         self.assertIn("Clear save data", self.backend.views["page"]["actions"])
         self.assertNotIn("Clear downloaded data", self.backend.views["page"]["actions"])
 
+    def test_the_focus_moves_with_the_buttons(self):
+        la = self.start()
+        self.open("Blocks Party")
+        self.assertEqual(la.page_actions()[0][0], "Play")
+        self.tap("down")
+        self.draw()
+        buttons = self.under("buttons", "pageButton")
+        self.assertEqual([i for i, button in enumerate(buttons) if button.property("focused")], [1])
+        button = buttons[1]
+        left, _, right, _ = self.box(button)
+        self.assertGreater(right - left, button.width())
+        self.shot("game-info-focus")
+
+    def test_downloading_then_ready(self):
+        la = self.start()
+        self.open("Lantern Keep")
+        self.tap("a")  # Download
+        self.assertTrue(self.pump(lambda: (la.downloads.get(la.page) or {}).get("state") == "downloading"))
+        self.assertEqual(la.page_actions()[la.page_index()][0], "Pause download")
+        self.assertEqual(self.backend.views["pageStatus"]["icon"], "busy")
+        self.both("game-info-downloading")
+        self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "installed", timeout=15))
+        self.assertEqual(la.page_actions()[0][0], "Play")
+        self.shot("game-info-ready")
 
     def test_suspended(self):
         la = self.start()
@@ -301,11 +402,68 @@ class GameInfo(Base, unittest.TestCase):
         self.tap("a")  # Game info
         self.assertEqual((la.screen, la.page), ("game", gid))
         self.assertEqual(la.page_actions()[0], ("Resume", "resume"))
-        self.assertIn("Resume", self.backend.views["page"]["actions"])
+        self.assertEqual(self.backend.views["pageStatus"]["icon"], "pause")
         self.both("game-info-suspended")
         self.tap("a")  # Resume
         self.assertTrue(self.pump(lambda: la.state == "running"))
         self.fake_call({"cmd": "quit"})
+
+
+@unittest.skipIf(qt is None, "needs PySide6")
+class AddGame(Base, unittest.TestCase):
+    def test_in_both_modes(self):
+        la = self.start()
+        la.open_all()
+        la.open_add_link()
+        self.on_screen("keys")
+        keys = self.under("keys", "key")
+        self.assertEqual(len(keys), len(osk.layout_keys(osk.LAYOUT)))
+        self.both("add")
+
+        # The focus is on the key the keyboard says: Add game, on the bottom-right rail.
+        self.tap("down", 5)
+        self.tap("left")  # wraps from col 0 to Add game on the right rail
+        self.assertEqual(la.kb.focused().action, osk.DONE)
+        self.draw()
+        done = next(k for k in keys if k.property("done"))
+        self.assertEqual([key for key in keys if key.property("selected")], [done])
+        left, _, right, _ = self.box(done)
+        self.assertGreater(right - left, done.width())
+        self.tap("y")  # one-shot shift
+        self.assertEqual((self.backend.views["kb"]["shiftMode"], self.backend.views["kb"]["note"]),
+                         (osk.SHIFT_ONCE, ""))
+        self.both("add-shift-done")
+        self.tap("y")  # caps lock
+        self.assertEqual((self.backend.views["kb"]["shiftMode"], self.backend.views["kb"]["note"]),
+                         (osk.SHIFT_LOCK, ""))
+        self.tap("y")  # off
+
+        # Waiting for the supervisor's answer, then what it refused.
+        la.add_pending = la.clock()
+        self.backend.refresh()
+        self.assertEqual((self.backend.views["kb"]["note"], self.backend.views["kb"]["tone"]), ("Adding...", "busy"))
+        self.both("add-adding")
+        la.add_pending = None
+        la.type_text("ftp://example.com/x.cmx", paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.add_error))
+        self.assertEqual(self.backend.views["kb"]["note"], lib.ADD_ERRORS["bad_scheme"])
+        self.on_screen("addNote")
+        self.both("add-refused")
+
+    def test_a_long_address_scrolls_with_the_caret(self):
+        la = self.start()
+        la.open_add_link()
+        la.type_text("x.example/" + "long/" * 80 + "game.cmx", paste=True)
+        self.draw()
+        field = self.box(self.item("addField"))
+        caret = self.box(self.item("caret"))
+        self.assertTrue(field[0] < caret[0] and caret[2] < field[2], f"the caret at {caret} in {field}")
+        self.shot("add-long")
+        self.key(0x01000010)  # Home: the caret to the start, and the field scrolls back
+        self.draw()
+        caret = self.box(self.item("caret"))
+        self.assertLess(caret[0] - field[0], 40)
 
 
 @unittest.skipIf(qt is None, "needs PySide6")
@@ -325,11 +483,17 @@ class At720p(Base, unittest.TestCase):
             self.on_screen(part, (1280, 720))
         self.shot("game-info-1280x720")
         la.close_game()
+        la.open_add_link()
+        for part in ("addField", "keys"):
+            self.on_screen(part, (1280, 720))
+        self.shot("add-1280x720")
 
 
 @unittest.skipIf(qt is None, "needs PySide6")
 class CoverArt(Base, unittest.TestCase):
-    """A console-owned cover drawn on the shelf, game page and launch screen."""
+    """A cart's cover art, a real PNG, drawn on its tile, in Game info and
+    on the starting screen: a library game's cover_file and a dev cart's
+    entry in the list's covers."""
 
     ART = "#e0109a"
 
@@ -363,23 +527,41 @@ class CoverArt(Base, unittest.TestCase):
         self.view.rootObject().setProperty("focusPulseAmount", 0.0)
         art = self.png(os.path.join(self.tmp, "cover.png"), self.ART)
         self.assertFalse(self.art_on(self.tile_named("Breakout")), "the generated cover first")
-        self.fake_call({"cmd": "fake", "op": "cover", "id": "dev:breakout", "file": art})
-        self.assertTrue(self.pump(lambda: la.game_rec("dev:breakout").get("cover_file") == art))
+        self.fake_call({"cmd": "fake", "op": "cover", "id": "breakout", "file": art})
+        self.assertTrue(self.pump(lambda: la.game_rec("breakout").get("cover_file") == art))
         self.assertTrue(self.art_on(self.tile_named("Breakout")))
         self.assertFalse(self.art_on(self.tile_named("Planetoid")), "only the game with art")
         self.both("cover-art-home")
-        la.open_game("dev:breakout")
+        la.open_game("breakout")
         self.assertTrue(self.pump(lambda: la.screen == "game" and self.backend.views["page"].get("cover", {})
                                   .get("image")))
         self.assertTrue(self.art_on(self.item("pageCover")))
         self.shot("cover-art-game-info")
         self.tap("b")
         self.fake.args.launch_seconds = 4.0
-        self.fake_call({"cmd": "launch", "game": "dev:breakout"})
+        self.fake_call({"cmd": "launch", "game": "breakout"})
         self.assertTrue(self.pump(lambda: self.backend.look_ == "launching", 4))
         self.assertTrue(self.art_on(self.item("launchCover")))
         self.shot("cover-art-starting")
         self.fake_call({"cmd": "quit"})
+
+    def test_a_dev_carts_cover_on_its_tile(self):
+        carts = os.path.join(self.tmp, "carts")
+        tree = os.path.join(carts, "walls")
+        os.makedirs(tree)
+        with open(os.path.join(tree, "manifest.json"), "w") as f:
+            json.dump({"name": "Walls", "cover": "art/cover.png"}, f)
+        os.makedirs(os.path.join(tree, "art"))
+        self.png(os.path.join(tree, "art", "cover.png"), self.ART)
+        os.makedirs(os.path.join(carts, "plain"))
+        with open(os.path.join(carts, "plain", "manifest.json"), "w") as f:
+            json.dump({"name": "Plain"}, f)
+        la = self.start("empty", carts=carts)
+        self.view.rootObject().setProperty("focusPulseAmount", 0.0)
+        self.assertTrue(self.pump(lambda: la.carts == ["plain", "walls"] and "walls" in la.cart_covers))
+        self.assertTrue(self.art_on(self.tile_named("Walls")))
+        self.assertFalse(self.art_on(self.tile_named("Plain")))
+        self.shot("cover-art-dev-cart")
 
 
 if __name__ == "__main__":

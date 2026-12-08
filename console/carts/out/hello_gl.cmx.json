@@ -1,0 +1,15 @@
+{
+  "couchmix": 1,
+  "id": "couchmix.hello-gl",
+  "name": "hello_gl",
+  "version": "0.1.0",
+  "exec": [
+    "bin/hello_gl"
+  ],
+  "description": "A GL ES 2 triangle.",
+  "cart": {
+    "url": "hello_gl.cmx",
+    "sha256": "f44184e3b5aa4b2ade510e1c991dc2846389d286803dc43bfbc7f3d810777ccb",
+    "size": 4616
+  }
+}

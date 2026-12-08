@@ -1,6 +1,6 @@
 """The launcher's Debian packages cover what it imports.
 
-launcher/packages.txt is the launcher's whole runtime: install-console.sh puts
+launcher/packages.txt is the launcher's whole runtime: install-pi.sh puts
 it on the console, and the launcher test image (sim/Dockerfile.launcher)
 installs it over the sim image for the Qt and QML tests. A PySide6 module,
 a QML module or another library the launcher starts importing without a
@@ -63,7 +63,7 @@ def qml_imports():
                 continue
             path = os.path.join(root, name)
             with open(path) as f:
-                for mod in re.findall(r"^\s*import\s+([A-Za-z][\w.]*)", f.read(), re.M):
+                for mod in re.findall(r"^\s*import\s+([A-Z][\w.]*)", f.read(), re.M):
                     found.setdefault(mod, os.path.relpath(path, REPO))
     return found
 
@@ -97,13 +97,11 @@ class LauncherPackages(unittest.TestCase):
             package = "qml6-module-" + mod.lower().replace(".", "-")
             self.assertIn(package, have, f"{path} imports {mod}; launcher/packages.txt doesn't install {package}")
 
-    def test_hud_wayland_runtime_is_installed(self):
-        self.assertTrue({"layer-shell-qt", "wayland-utils"} <= packages())
-
     def test_console_sim_copies_from_its_build_context(self):
         context = os.path.join(REPO, "console")
         with open(os.path.join(context, "sim", "Dockerfile")) as dockerfile:
             copies = re.findall(r"^COPY\s+(.+)\s+\S+$", dockerfile.read(), re.M)
+        self.assertTrue(copies)
         for src in " ".join(copies).split():
             self.assertTrue(os.path.exists(os.path.join(context, src)), src)
 

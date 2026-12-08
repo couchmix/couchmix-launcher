@@ -76,9 +76,9 @@ def _option_spec(action):
         choices = tuple(str(c) for c in action.choices)
     elif "--console" in flags:
         kind = "console"
-    elif action.metavar == "DIR" or "-C" in flags:
+    elif action.metavar == "DIR" or any(f in ("-C", "--bundle-from") for f in flags):
         kind = "dir"
-    elif any(f in ("--key", "-o", "--output") for f in flags):
+    elif any(f in ("--cart", "--manifest", "--key", "-o", "--output") for f in flags):
         kind = "file"
     else:
         kind = "value"
@@ -105,6 +105,8 @@ def _positional_spec(action, input_actions):
         choices = input_actions
     elif action.dest in ("src", "boot_dir", "directory"):
         kind = "dir"
+    elif action.dest == "cart":
+        kind = "file"
     else:
         kind = "none"
     return PositionalSpec(

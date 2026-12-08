@@ -1,10 +1,35 @@
-"""GitHub asset verification shared by the CLI release builder."""
+"""Serve Couchmix release files on the LAN or publish them to GitHub Releases."""
+import copy
+from contextlib import contextmanager, nullcontext
+import functools
 import hashlib
+import http.server
 import json
+import os
 from pathlib import Path
 import re
+import secrets
+import shutil
+import socket
 import subprocess
+import sys
 import tempfile
+from urllib.parse import quote, urljoin, urlsplit
+import zipfile
+
+from cli_common import acquire_file_lock
+
+
+def register(sub, common, here):
+    serve = sub.add_parser("serve", parents=[common], help="serve the game catalog to your paired TV")
+    serve.add_argument("--bind", metavar="IP", help="publisher IPv4 address (default: the address on the route to the paired TV)")
+    serve.add_argument("--port", type=int, default=8940, help="HTTP port (default: 8940)")
+    publish = sub.add_parser("publish", parents=[here], help="publish a game release and its stable catalog to GitHub")
+    publish.add_argument("--repo", metavar="OWNER/REPO", help="GitHub repository (default: this checkout's repository)")
+
+
+def _json(obj):
+    return (json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
 def _sha(path):
@@ -13,6 +38,189 @@ def _sha(path):
         for chunk in iter(lambda: stream.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _asset(ref, roots):
+    """Resolve a relative local asset without following links outside the project."""
+    from runner import manifest
+    uri = urlsplit(ref)
+    if uri.scheme in ("https", "http") and uri.netloc:
+        return None
+    path = manifest.local_asset_path(ref)
+    if path is None:
+        raise ValueError(f"expected a local asset path or a complete HTTP(S) URL: {ref!r}")
+    for root in roots:
+        asset = root / path
+        if asset.resolve() != root.resolve() / path:
+            raise ValueError(f"refused a symlink in {asset}")
+        if asset.is_file():
+            return asset
+    raise ValueError(f"missing local distribution asset {ref!r}")
+
+
+def _repack(cart, output, obj, release, artwork_dir):
+    """Recompress an existing, validated developer archive without extracting its paths."""
+    from library import validate
+    from runner import cart_prefix, manifest, pack
+    result = validate.validate(str(cart), manifest_obj=obj)
+    if not result["ok"]:
+        raise ValueError(f"{cart}: {result['reason']}: {result['detail']}")
+    if obj.get("cart", {}).get("sha256") and _sha(cart) != obj["cart"]["sha256"].lower():
+        raise ValueError(f"{cart} differs from its sibling manifest's SHA-256")
+    with zipfile.ZipFile(cart) as src, zipfile.ZipFile(output, "w") as dst:
+        members = src.infolist()
+        embedded, cover = cart_prefix.read_archive_prefix(src.fp, members)
+        embedded["release"] = release
+        pack.write_prefix(dst, embedded, cover)
+        if cover is not None:
+            (artwork_dir / embedded["cover"]).write_bytes(cover)
+        for member in members[2 if cover is not None else 1:]:
+            entry = copy.copy(member)
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            entry._compresslevel = 9
+            with src.open(member) as reader, dst.open(entry, "w", force_zip64=entry.file_size >= 1 << 31) as writer:
+                shutil.copyfileobj(reader, writer, 1 << 20)
+    return manifest.build_sidecar(output, obj, release=release)
+
+
+def _stage(project, output, obj, release):
+    from runner import manifest, pack
+    # An add-on's game-only fields: published as they are, but ignored.
+    for warning in pack.warnings(manifest.Manifest(obj)):
+        print(f"couchmix: warning: {warning}", file=sys.stderr)
+    cart = Path(project.cart)
+    stem = f"{project.name}-r{release}"
+    filename = stem + ".cmx"
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        roots = [cart if project.tree else cart.parent, Path(project.dir)]
+        if project.tree:
+            pack.pack(str(cart), str(work / filename), release=release, compress=True)
+            sidecar = manifest.read_file(work / (filename + ".json"))
+            shutil.move(str(work / filename), output / filename)
+            roots.insert(0, work)
+        else:
+            sidecar = _repack(cart, output / filename, obj, release, work)
+            if os.path.lexists(str(cart) + ".json"):
+                roots.append(work)
+            else:
+                roots = [work]
+        sidecar["cart"]["url"] = filename
+        cover = sidecar.get("cover")
+        if cover:
+            local = _asset(cover, roots)
+            if local is not None:
+                ext = local.suffix.lower()
+                if ext not in (".png", ".jpg", ".jpeg"):
+                    with local.open("rb") as f:
+                        ext = ".png" if f.read(8) == b"\x89PNG\r\n\x1a\n" else ".jpg"
+                name = stem + "-cover" + ext
+                shutil.copyfile(local, output / name)
+                sidecar["cover"] = name
+    _write_sidecar(sidecar, output / (project.name + ".cmx.json"), "http://couchmix.test/", allow_http=True)
+
+
+def _write_sidecar(sidecar, path, base, allow_http=False):
+    from runner import manifest
+    raw = _json(sidecar)
+    if len(raw) > manifest.MANIFEST_MAX:
+        raw = json.dumps(sidecar, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    manifest.parse_remote(raw, base + path.name, allow_http=allow_http)
+    path.write_bytes(raw)
+
+
+def _catalog(obj, stable, name):
+    if obj is None:
+        obj = {"couchmix_catalog": 1, "name": name, "games": []}
+    if (not isinstance(obj, dict) or type(obj.get("couchmix_catalog")) is not int
+            or obj["couchmix_catalog"] != 1 or not isinstance(obj.get("name"), str)
+            or not obj["name"].strip() or not isinstance(obj.get("games"), list)):
+        raise ValueError("catalog.json needs couchmix_catalog 1, a name and a games array")
+    if stable and not any(isinstance(e, dict) and e.get("manifest") in (stable, "./" + stable) for e in obj["games"]):
+        obj["games"].append({"manifest": stable})
+    return obj
+
+
+def _catalog_bytes(obj, url):
+    """Generate a catalog the TV can open with every advertised game visible."""
+    from library import Fail, catalog
+    raw = _json(obj)
+    if len(raw) > catalog.CATALOG_MAX:
+        raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        listing = catalog.parse_catalog(raw, url)
+    except Fail as error:
+        raise ValueError(f"catalog.json: {error.detail}") from None
+    if len(listing["games"]) != len(obj["games"]):
+        raise ValueError("catalog.json contains a duplicate or a manifest URL the TV cannot open")
+    return raw
+
+
+def _lan_address():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("192.0.2.1", 9))  # Route selection only; no datagram is sent.
+            return sock.getsockname()[0]
+        except OSError:
+            return socket.gethostbyname(socket.gethostname())
+
+
+def _qr(url):
+    try:
+        from couchmix_qr import encode
+    except ModuleNotFoundError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "launcher"))
+        from couchmix_launcher.qr import encode
+    code = encode(url)
+    n, modules = code["size"], code["modules"]
+    rows = []
+    for y in range(-4, n + 4):
+        row = []
+        for x in range(-4, n + 4):
+            black = 0 <= x < n and 0 <= y < n and modules[y * n + x]
+            row.append("\x1b[40m  " if black else "\x1b[47m  ")
+        rows.append("".join(row) + "\x1b[0m")
+    return "\n".join(rows)
+
+
+def _serve(args, project, root, lan_grant, lan_token):
+    if (lan_grant is None) != (lan_token is None):
+        raise ValueError("a console LAN grant needs its project token")
+    output = root
+    if lan_token is not None:
+        if not re.fullmatch(r"[0-9a-f]{32}", lan_token):
+            raise ValueError("invalid project LAN token")
+        output = root / "cmx" / lan_token
+        output.mkdir(parents=True)
+    with project.build_lock():
+        _, obj = _build(project)
+        _stage(project, output, obj, int(obj.get("release") or 1))
+    catalog = _catalog(None, project.name + ".cmx.json", obj.get("name") or project.name)
+    address = args.bind or _lan_address()
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def list_directory(self, path):
+            self.send_error(404)
+            return None
+
+        def log_message(self, fmt, *values):
+            # Python 3.9's HTTP handler prints remote request text verbatim.
+            message = "".join(c if c.isprintable() else "?" for c in fmt % values)
+            print(message, file=sys.stderr)
+
+    handler = functools.partial(Handler, directory=str(root))
+    with http.server.ThreadingHTTPServer((address, args.port), handler) as server:
+        host = server.server_address[0]
+        if host == "0.0.0.0":
+            host = getattr(args, "publisher_host", None) or _lan_address()
+        origin = f"http://{host}:{server.server_port}"
+        url = origin + "/" + (output / "catalog.json").relative_to(root).as_posix()
+        (output / "catalog.json").write_bytes(_catalog_bytes(catalog, url))
+        with lan_grant(url) if lan_grant else nullcontext():
+            print(_qr(url))
+            if lan_grant is None:
+                print("Pair a development console to grant access to this private publisher.", flush=True)
+            print(url, flush=True)
+            server.serve_forever()
 
 
 def _gh(*args, missing_ok=False):
@@ -36,6 +244,78 @@ def _download(repo, release, name, out):
         raise ValueError(f"{name} is missing from release {release['tagName']}")
     _gh("release", "download", release["tagName"], "-R", repo, "--pattern", name, "--dir", str(out))
     return out / name
+
+
+def _manifest_identity(repo, ref):
+    from library import urls
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError("catalog entry needs a manifest URL")
+    base = f"https://github.com/{repo}/releases/latest/download/"
+    result = urls.manifest_url(urls.normalize(urljoin(base, ref.strip())))
+    repo_url = f"https://github.com/{repo}/"
+    if result[:len(repo_url)].lower() == repo_url.lower():
+        result = repo_url + result[len(repo_url):]
+    if not result.startswith("https://"):
+        raise ValueError("a published HTTPS catalog needs HTTPS manifest URLs")
+    return result
+
+
+def _merge_catalogs(repo, remote, local, stable, name):
+    # The latest published snapshot owns existing entries and their metadata.
+    catalogs = [copy.deepcopy(obj) for obj in (remote, local) if obj is not None]
+    games = {}
+    for obj in catalogs:
+        for entry in _catalog(obj, None, name)["games"]:
+            if not isinstance(entry, dict):
+                raise ValueError("catalog game must name a manifest")
+            games.setdefault(_manifest_identity(repo, entry.get("manifest")), entry)
+    games.setdefault(_manifest_identity(repo, stable), {"manifest": stable})
+    result = catalogs[0] if catalogs else _catalog(None, stable, name)
+    result["games"] = list(games.values())
+    return result
+
+
+def _carry_manifests(repo, previous, catalog, stable, output):
+    """Keep other games' stable identities when this release becomes latest."""
+    from runner import manifest
+    base = f"https://github.com/{repo}/releases/latest/download/"
+    for entry in catalog["games"]:
+        ref = entry["manifest"]
+        address = _manifest_identity(repo, ref)
+        if not address.startswith(base):
+            if not urlsplit(ref).scheme:
+                raise ValueError(f"catalog manifest needs an absolute URL: {ref!r}")
+            continue
+        rel = address[len(base):]
+        if rel == stable:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.cmx\.json", rel):
+            raise ValueError(f"GitHub catalogs need a flat asset filename or absolute URL: {ref!r}")
+        if (output / rel).exists():
+            continue
+        if not previous:
+            raise ValueError(f"{rel} must already be published or have an absolute catalog URL")
+        if urlsplit(ref).path.lower().endswith(".cmx") and rel not in {a["name"] for a in previous["assets"]}:
+            _download(repo, previous, rel[:-5], output)
+            continue
+        existing = _download(repo, previous, rel, output)
+        previous_base = f"https://github.com/{repo}/releases/download/{quote(previous['tagName'], safe='')}/"
+        body = manifest.read_file(existing)
+        body["cart"]["url"] = urljoin(previous_base + rel, body["cart"].get("url") or rel[:-5])
+        if body.get("cover"):
+            body["cover"] = urljoin(previous_base + rel, body["cover"])
+        raw = _json(body)
+        # Published already, perhaps before "id" was required.
+        manifest.parse_remote(raw, previous_base + rel, require_id=False)
+        existing.write_bytes(raw)
+
+
+def _snapshot(release):
+    if release is None:
+        return None
+    return [release["databaseId"], release["tagName"], sorted(
+        [item["name"], item.get("id"), item.get("digest"), item.get("updatedAt"), item.get("size")]
+        for item in release["assets"])]
 
 
 def _verified_assets(repo, release, hashes, *, recover=False):
@@ -65,3 +345,242 @@ def _verified_assets(repo, release, hashes, *, recover=False):
             raise ValueError(f"existing {name} differs from the release candidate")
         names.add(name)
     return names
+
+
+def _check_generation_ref(repo, tag):
+    if _gh("api", f"repos/{repo}/git/ref/tags/{tag}", missing_ok=True) is not None:
+        raise ValueError(f"generation tag {tag} exists outside Couchmix publication")
+
+
+def _publish_files(repo, attempt, output):
+    tag = attempt["tag"]
+    files = sorted(output.iterdir())
+    hashes = {f.name: "sha256:" + _sha(f) for f in files}
+    notes = "Couchmix distribution " + hashlib.sha256(_json(hashes)).hexdigest()
+    if notes != attempt["notes"]:
+        raise ValueError("saved publication files failed their integrity check")
+    release = _release(repo, tag)
+    if release and not release["isDraft"]:
+        if release["body"].strip() != notes or _verified_assets(repo, release, hashes) != set(hashes):
+            raise ValueError(f"another publication won {tag}; rerun publish to merge its catalog")
+        return
+
+    # Upload privately under a candidate-specific name. An interrupted upload
+    # (even one whose checkout was lost) cannot reserve the generation.
+    draft_tag = attempt["draft"]
+    draft = _release(repo, draft_tag)
+    if draft is None:
+        _gh("release", "create", draft_tag, "-R", repo, "--draft", "--title", attempt["title"], "--notes", notes)
+        draft = _release(repo, draft_tag)
+    if not draft or not draft["isDraft"] or draft["body"].strip() != notes:
+        raise ValueError(f"unexpected release at staging tag {draft_tag}")
+    remote = _verified_assets(repo, draft, hashes, recover=True)
+    missing = [str(f) for f in files if f.name not in remote]
+    if missing:
+        _gh("release", "upload", draft_tag, "-R", repo, *missing)
+    verified = _release(repo, draft_tag)
+    if (not verified or verified["databaseId"] != draft["databaseId"] or not verified["isDraft"]
+            or verified["body"].strip() != notes or _verified_assets(repo, verified, hashes) != set(hashes)):
+        raise ValueError(f"GitHub has not verified all assets for {draft_tag}; rerun publish to resume")
+    _check_generation_ref(repo, tag)
+    if _snapshot(_release(repo)) != attempt["parent"]:
+        raise ValueError("latest release changed during upload; rerun publish to merge the new catalog")
+    # GitHub admits one published release per tag. Change the candidate's tag,
+    # publish and select latest in the same PATCH to the verified release ID.
+    _gh("api", "--method", "PATCH", f"repos/{repo}/releases/{verified['databaseId']}",
+        "-f", f"tag_name={tag}", "-F", "draft=false", "-f", "make_latest=true")
+
+
+def _sync_directory(path):
+    if os.name != "nt":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _sync_tree(root):
+    for directory, _, files in os.walk(root, topdown=False):
+        for name in files:
+            with (Path(directory) / name).open("rb+") as stream:
+                os.fsync(stream.fileno())
+        _sync_directory(directory)
+
+
+def _save_bytes(path, raw):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(raw)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    try:
+        if path.exists():
+            os.chmod(tmp.name, path.stat().st_mode & 0o777)
+        os.replace(tmp.name, path)
+        _sync_directory(path.parent)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+@contextmanager
+def _publish_lock(repo, project):
+    """Serialize journals for this checkout. Kernel locks release on process exit."""
+    state = os.environ.get("XDG_STATE_HOME") or os.environ.get("LOCALAPPDATA") or Path.home() / ".local/state"
+    key = hashlib.sha256(_json([repo.lower(), str(Path(project.dir).resolve()), project.name])).hexdigest()
+    root = Path(state) / "couchmix/publish" / key
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (root / "lock").open("a+b") as lock:
+        if not acquire_file_lock(lock):
+            raise ValueError("another publish is running from this checkout")
+        yield root
+
+
+def _read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _build(project):
+    from runner import pack
+    ok, log, _ = project.build()
+    if not ok:
+        raise ValueError(log)
+    path = Path(project.cart) / "manifest.json" if project.tree else Path(project.cart + ".json")
+    if not project.tree and not os.path.lexists(path):
+        from runner import cart_prefix
+        with open(project.cart, "rb") as stream:
+            obj, _ = cart_prefix.read_prefix(stream.read, include_cover=False)
+        return Path(project.cart), obj
+    return path, pack._load_manifest_obj(str(path.parent), manifest_path=path)
+
+
+def _published_catalog(repo, previous, tmp):
+    if previous and any(a["name"] == "catalog.json" for a in previous["assets"]):
+        return _read_json(_download(repo, previous, "catalog.json", tmp))
+    return None
+
+
+def _prepare(repo, project, owner, previous, remote, local, tmp):
+    from runner import manifest, pack
+    pending = tmp / "pending"
+    work = pending / "batch"
+    output = work / "files"
+    output.mkdir(parents=True)
+    cart_name = project.name + ".cmx"
+    stable = cart_name + ".json"
+    assets = {asset["name"] for asset in previous["assets"]} if previous else set()
+    published_release = 0
+    if stable in assets:
+        old = manifest.read_file(_download(repo, previous, stable, tmp))
+        published_release = manifest.Manifest(old, require_id=False).release or 0
+    elif cart_name in assets:
+        from runner import cart_prefix
+        with _download(repo, previous, cart_name, tmp).open("rb") as stream:
+            old, _ = cart_prefix.read_prefix(stream.read, include_cover=False)
+        published_release = manifest.Manifest(old).release or 0
+    with project.build_lock():
+        path, obj = _build(project)
+        source = Path(project.dir) / "manifest.json"
+        source_copy = (project.tree and source != path and source.is_file()
+                       and pack._load_manifest_obj(str(source.parent), source) == obj)
+        number = max(manifest.Manifest(obj).release or 0, published_release) + 1
+        _stage(project, output, obj, number)
+    state = {"name": obj.get("name") or project.name, "manifest": str(path.resolve()) if project.tree else None,
+             "source_copy": source_copy}
+    catalog = _merge_catalogs(repo, remote, local, stable, state["name"])
+    # One successor tag per catalog generation. Concurrent Couchmix writers
+    # compete for the same release instead of promoting two different snapshots.
+    parent = _snapshot(previous)
+    # Derive the tag from catalog content, not optional fields in a particular
+    # gh version's release-asset representation.
+    generation = f"{previous['databaseId']}-{hashlib.sha256(_json(remote)).hexdigest()[:16]}" if previous else "initial"
+    tag = f"couchmix-catalog-{generation}"
+    base = f"https://github.com/{repo}/releases/download/{tag}/"
+    sidecar = _read_json(output / stable)
+    sidecar["cart"]["url"] = urljoin(base, sidecar["cart"]["url"])
+    if sidecar.get("cover"):
+        sidecar["cover"] = urljoin(base, sidecar["cover"])
+    _write_sidecar(sidecar, output / stable, base)
+    _carry_manifests(repo, previous, catalog, stable, output)
+    url = f"https://github.com/{repo}/releases/latest/download/catalog.json"
+    (output / "catalog.json").write_bytes(_catalog_bytes(catalog, url))
+    hashes = {f.name: "sha256:" + _sha(f) for f in sorted(output.iterdir())}
+    digest = hashlib.sha256(_json(hashes)).hexdigest()
+    attempt = {"tag": tag, "owner": owner, "draft": f"couchmix-stage-{owner}-{digest}",
+               "title": f"{project.name}-r{number}", "number": number, "parent": parent,
+               "notes": "Couchmix distribution " + digest}
+    (work / "receipt.json").write_bytes(_json(attempt))
+    (pending / "state.json").write_bytes(_json(state))
+    _sync_tree(pending)
+    return attempt
+
+
+def _publish(args, project):
+    from runner import manifest, pack
+    repo = args.repo or _gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+", repo) or repo.split("/")[1] in (".", ".."):
+        raise ValueError("--repo must be a GitHub OWNER/REPO")
+    catalog_path = Path(project.dir) / "catalog.json"
+    with _publish_lock(repo, project) as root:
+        pending = root / "pending"
+        batch = pending / "batch"
+        attempt = _read_json(batch / "receipt.json") if batch.exists() else None
+        previous = _release(repo)
+        local = _read_json(catalog_path) if catalog_path.exists() else None
+        with tempfile.TemporaryDirectory(dir=root) as tmp_dir:
+            tmp = Path(tmp_dir)
+            remote = _published_catalog(repo, previous, tmp)
+            completed = False
+            if attempt:
+                published = _release(repo, attempt["tag"])
+                completed = bool(published and not published["isDraft"] and published["body"].strip() == attempt["notes"])
+            if not completed:
+                owner = attempt["owner"] if attempt else secrets.token_hex(16)
+                fresh = tmp / "pending"
+                attempt = _prepare(repo, project, owner, previous, remote, local, tmp)
+                if pending.exists():
+                    pending.rename(tmp / "obsolete")
+                fresh.rename(pending)
+                _sync_directory(root)
+            state = _read_json(pending / "state.json")
+            _publish_files(repo, attempt, batch / "files")
+            # On recovery, latest may already include other games added since
+            # this batch completed. Retain those entries in the local catalog.
+            published_catalog = remote if completed and remote else _read_json(batch / "files/catalog.json")
+            local = _read_json(catalog_path) if catalog_path.exists() else None
+            catalog = _merge_catalogs(repo, published_catalog, local, project.name + ".cmx.json", state["name"])
+            url = f"https://github.com/{repo}/releases/latest/download/catalog.json"
+            _save_bytes(catalog_path, _catalog_bytes(catalog, url))
+            paths = [Path(state["manifest"])] if state["manifest"] else []
+            if state["source_copy"]:
+                paths.append(Path(project.dir) / "manifest.json")
+            with project.build_lock():
+                for path in paths:
+                    if not path.exists():
+                        continue
+                    current = pack._load_manifest_obj(str(path.parent), path)
+                    if (manifest.Manifest(current).release or 0) < attempt["number"]:
+                        original = manifest.read_file(path)
+                        original["release"] = attempt["number"]
+                        _save_bytes(path, _json(original))
+            pending.rename(tmp / "finished")
+            _sync_directory(root)
+    print(repo)
+
+
+def run(args, project, lan_grant=None, lan_token=None):
+    from runner import manifest
+    try:
+        if not project:
+            raise ValueError("run this command in a project with couchmix-dev.json")
+        if args.command == "publish":
+            _publish(args, project)
+        else:
+            if not 0 <= args.port <= 65535:
+                raise ValueError("--port must be in the range 0 to 65535")
+            with tempfile.TemporaryDirectory(prefix="couchmix-dist-") as tmp:
+                _serve(args, project, Path(tmp), lan_grant, lan_token)
+        return 0
+    except (OSError, ValueError, manifest.Refused, zipfile.BadZipFile) as e:
+        message = "".join(c if c.isprintable() or c == "\n" else "?" for c in str(e))
+        print(f"couchmix {args.command}: {message}", file=sys.stderr)
+        return 1

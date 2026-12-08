@@ -8,14 +8,19 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Callable
 
 
 ROOT = Path(__file__).resolve().parent
 
+SANITIZE_BASE_CFLAGS = (
+    "-O1 -g -Wall -Wextra -Wno-unused-parameter -fPIC -fno-omit-frame-pointer"
+)
 BT_PURE_PYTHON_CLASSES = (
     "InputNodesOf",
     "FakeBackendTest",
@@ -40,6 +45,14 @@ def _pythonpath_env(*entries: Path) -> dict[str, str]:
         parts.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(parts)
     return env
+
+
+def _append_opt(env: dict[str, str], key: str, item: str) -> None:
+    existing = env.get(key, "")
+    if not existing:
+        env[key] = item
+    elif item not in existing.split(":"):
+        env[key] = f"{existing}:{item}"
 
 
 def _run_cmd(
@@ -67,27 +80,101 @@ def _unittest_discover(
     return _run_cmd(cmd, cwd=cwd, env=env)
 
 
-def _run_image(fail_fast: bool) -> bool:
+def _run_image(fail_fast: bool, _sanitize: bool) -> bool:
     return _unittest_discover("image/tests", cwd=ROOT, fail_fast=fail_fast)
 
 
-def _run_system(fail_fast: bool) -> bool:
+def _run_system(fail_fast: bool, _sanitize: bool) -> bool:
     return _unittest_discover("tests", cwd=ROOT / "system", fail_fast=fail_fast)
 
 
-def _run_dev(fail_fast: bool) -> bool:
+def _run_dev(fail_fast: bool, _sanitize: bool) -> bool:
     return _unittest_discover("dev/tests", cwd=ROOT, fail_fast=fail_fast)
 
 
-def _run_runner_py(fail_fast: bool) -> bool:
+def _run_runner_c(fail_fast: bool, sanitize: bool) -> bool:
+    runner_src = ROOT / "console" / "runner"
+    if not sanitize:
+        return _run_cmd(["make", "-C", str(runner_src), "test"], cwd=ROOT)
+
+    # Copy console/runner into temporary directories and run `make clean`
+    # before each build so prebuilt artifacts in the working tree can never
+    # cause Make to skip recompiling under different CFLAGS, and sanitizer
+    # binaries never pollute the working tree.
+    all_ok = True
+    with tempfile.TemporaryDirectory(prefix="couchmix-runner-sanitize-") as tmp:
+        tmp_path = Path(tmp)
+
+        default_dir = tmp_path / "default"
+        shutil.copytree(runner_src, default_dir)
+        ok_default = _run_cmd(["make", "-C", str(default_dir), "clean"], cwd=ROOT) and _run_cmd(
+            ["make", "-B", "-C", str(default_dir), "test"], cwd=ROOT
+        )
+        all_ok = all_ok and ok_default
+        if not ok_default and fail_fast:
+            return False
+
+        ubsan_dir = tmp_path / "ubsan"
+        shutil.copytree(runner_src, ubsan_dir)
+        ubsan_cflags = (
+            f"{SANITIZE_BASE_CFLAGS} -fsanitize=undefined -fno-sanitize-recover=all"
+        )
+        ubsan_env = os.environ.copy()
+        _append_opt(ubsan_env, "UBSAN_OPTIONS", "print_stacktrace=1")
+        ok_ubsan = _run_cmd(["make", "-C", str(ubsan_dir), "clean"], cwd=ROOT) and _run_cmd(
+            ["make", "-B", "-C", str(ubsan_dir), "test", f"CFLAGS={ubsan_cflags}"],
+            cwd=ROOT,
+            env=ubsan_env,
+        )
+        all_ok = all_ok and ok_ubsan
+        if not ok_ubsan and fail_fast:
+            return False
+
+        # LD_PRELOAD of ASan-instrumented couchmix-shim.so conflicts with
+        # shim.c's dlsym/pthread hooks during early ASan init, so run ASan+UBSan
+        # on the directly linked PulseAudio shim test (detect_leaks=0 because
+        # pulse_stub.c intentionally retains test stream structs).
+        asan_dir = tmp_path / "asan"
+        shutil.copytree(runner_src, asan_dir)
+        asan_cflags = (
+            f"{SANITIZE_BASE_CFLAGS} -fsanitize=address,undefined -fno-sanitize-recover=all"
+        )
+        ok_asan = _run_cmd(["make", "-C", str(asan_dir), "clean"], cwd=ROOT) and _run_cmd(
+            [
+                "make",
+                "-B",
+                "-C",
+                str(asan_dir),
+                "tests/shim_pulse_test",
+                f"CFLAGS={asan_cflags}",
+            ],
+            cwd=ROOT,
+        )
+        if ok_asan:
+            asan_env = os.environ.copy()
+            _append_opt(asan_env, "ASAN_OPTIONS", "detect_leaks=0")
+            _append_opt(asan_env, "UBSAN_OPTIONS", "print_stacktrace=1")
+            ok_asan = _run_cmd(
+                [
+                    str(asan_dir / "tests" / "shim_pulse_test"),
+                    str(asan_dir / "tests" / "libpulse-stub.so"),
+                ],
+                cwd=asan_dir,
+                env=asan_env,
+            )
+        all_ok = all_ok and ok_asan
+    return all_ok
+
+
+def _run_runner_py(fail_fast: bool, _sanitize: bool) -> bool:
     return _unittest_discover("console/runner/tests", cwd=ROOT, fail_fast=fail_fast)
 
 
-def _run_console(fail_fast: bool) -> bool:
+def _run_console(fail_fast: bool, _sanitize: bool) -> bool:
     return _unittest_discover("console/tests", cwd=ROOT, fail_fast=fail_fast)
 
 
-def _run_bt(fail_fast: bool) -> bool:
+def _run_bt(fail_fast: bool, _sanitize: bool) -> bool:
     console_dir = ROOT / "console"
     bt_cmd = [sys.executable, "bt/test_couchmix_bt.py"]
     if fail_fast:
@@ -104,25 +191,26 @@ def _run_bt(fail_fast: bool) -> bool:
     return ok_bt and ok_lsto
 
 
-def _run_input(fail_fast: bool) -> bool:
+def _run_input(fail_fast: bool, _sanitize: bool) -> bool:
     cmd = [sys.executable, "input/test_couchmix_input.py"]
     if fail_fast:
         cmd.append("-f")
     return _run_cmd(cmd, cwd=ROOT / "console")
 
 
-def _run_launcher(fail_fast: bool) -> bool:
+def _run_launcher(fail_fast: bool, _sanitize: bool) -> bool:
     env = _pythonpath_env(ROOT / "launcher", ROOT / "console")
     return _unittest_discover(
         "launcher/tests", cwd=ROOT, fail_fast=fail_fast, env=env
     )
 
 
-SUITES: list[tuple[str, str, Callable[[bool], bool]]] = [
-    ("image", "UEFI image pipeline script checks", _run_image),
+SUITES: list[tuple[str, str, Callable[[bool, bool], bool]]] = [
+    ("image", "SD card image pipeline script checks", _run_image),
     ("system", "System service unit and integration tests", _run_system),
     ("dev", "Developer CLI tests", _run_dev),
-    ("runner-py", "Linux game runner and .itch.toml tests", _run_runner_py),
+    ("runner-c", "C shim tests (with --sanitize: UBSan + ASan)", _run_runner_c),
+    ("runner-py", "Runner Python jail/manifest/pack tests", _run_runner_py),
     ("console", "Console library, supervisor, and setup tests", _run_console),
     ("bt", "Bluetooth FakeBackend and lsto helper tests", _run_bt),
     ("input", "Input service tests", _run_input),
@@ -198,6 +286,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Stop after the first failing suite.",
     )
+    parser.add_argument(
+        "--sanitize",
+        action="store_true",
+        help="Run C shim tests under sanitizers in a temporary directory.",
+    )
     args = parser.parse_args(argv)
 
     if args.list:
@@ -207,12 +300,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     selected = _select_suites([*args.suite_flags, *args.suites])
+    if args.sanitize and "runner-c" not in selected:
+        print(
+            "Note: --sanitize only applies to the runner-c suite (not selected).",
+            file=sys.stderr,
+        )
     results: list[SuiteResult] = []
     try:
         for name in selected:
             print(f"\n==> Running suite: {name}", flush=True)
             t0 = time.monotonic()
-            passed = SUITE_MAP[name](args.fail_fast)
+            passed = SUITE_MAP[name](args.fail_fast, args.sanitize)
             duration_s = time.monotonic() - t0
             results.append(SuiteResult(name=name, passed=passed, duration_s=duration_s))
             if not passed and args.fail_fast:

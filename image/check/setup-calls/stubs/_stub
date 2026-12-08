@@ -1,0 +1,64 @@
+#!/bin/bash
+# Every stub is a link to this: it writes its name and arguments to the
+# calls log (CALLS), with what a command would have written (the hash of
+# its input or of the file it installs), and pretends as setup.sh needs.
+# Paths are made the same from run to run: $HOME is ~, mktemp's are TMP.
+me=$(basename "$0")
+norm() {
+  sed -e "s#$HOME#~#g" -e 's#/tmp/tmp\.[A-Za-z0-9]*#TMP#g'
+}
+h() { sha256sum "$1" 2>/dev/null | cut -c1-12; }
+say() { printf '%s\n' "$*" | norm >> "$CALLS"; }
+args=("$@")
+if [ "$me" = sudo ]; then
+  cmd=${1:-}
+  case $cmd in
+    tee)
+      tmp=$(mktemp)
+      cat > "$tmp"
+      say "sudo tee ${*:2} <$(h "$tmp")>"
+      rm -f "$tmp"
+      exit 0 ;;
+    install)
+      src=${args[$((${#args[@]} - 2))]}
+      say "sudo $* <$(h "$src")>"
+      exit 0 ;;
+    sh)
+      say "sudo $* <$(h "$2")>"
+      exit 0 ;;
+    cmp)
+      exec cmp "${@:2}" ;;
+    python3)
+      say "sudo python3 ${*:2:1} <$(printf '%s' "$3" | sha256sum | cut -c1-12)> ${*:4}"
+      exit 0 ;;
+    systemctl|apt-get|udevadm|loginctl|nmcli|iw|usermod|touch|mkdir|rm|modprobe|systemd-tmpfiles)
+      say "sudo $*"
+      exit 0 ;;
+    *)
+      say "sudo $* (not pretended)"
+      exit 0 ;;
+  esac
+fi
+case $me in
+  systemctl)
+    say "systemctl $*"
+    if [ "${1:-}" = --user ] && [ "${2:-}" = is-active ]; then echo active; exit 0; fi
+    if [ "${1:-}" = --user ] && [ "${2:-}" = show ]; then echo "Couchmix"; exit 0; fi
+    exit 0 ;;
+  pkill)
+    say "pkill $*"
+    exit 1 ;;
+  gcc)
+    say "gcc $*"
+    out=
+    while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+    [ -n "$out" ] && printf 'couchmix-lsto, built\n' > "$out"
+    exit 0 ;;
+  python3)
+    say "python3 ${1:-} <$(printf '%s' "${2:-}" | sha256sum | cut -c1-12)>"
+    echo "PySide6 on Qt 6"
+    exit 0 ;;
+  *)
+    say "$me $*"
+    exit 0 ;;
+esac

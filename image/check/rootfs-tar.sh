@@ -1,0 +1,38 @@
+#!/bin/bash
+# The image NAME's root filesystem as a tar on stdout, from the builder
+# container (image/test-firstboot.sh imports it into Docker). The image is
+# decompressed into /work and mounted read-only. With "boot": the boot
+# config files (cmdline.txt in the rpi family, armbianEnv.txt
+# in armbian-rk3588) instead, as test-firstboot.sh's stand-ins for setup.sh.
+set -euo pipefail
+NAME=${1:?usage: rootfs-tar.sh NAME [boot]}
+IMG=/work/$NAME.img
+. /repo/image/loop.sh
+trap 'detach_all; rm -f "$IMG"' EXIT
+xz -dc -T0 "/img/$NAME.img.xz" > "$IMG"
+root_part=2
+# On ROCK 5C, /boot is inside the root filesystem on partition 1.
+if [ -n "$(card_part)" ]; then root_part=1; fi
+if [ "${2:-}" = boot ]; then
+  read -r s n < <(part 1)
+  loop boot "$s" "$n" -r
+  mkdir -p /mnt/boot
+  if [ "$root_part" -eq 1 ]; then
+    mnt -o ro,noload "$boot" /mnt/boot
+    boot_dir=/mnt/boot/boot
+  else
+    mnt -t vfat -o ro "$boot" /mnt/boot
+    boot_dir=/mnt/boot
+  fi
+  files=()
+  for f in cmdline.txt armbianEnv.txt; do
+    [ -e "$boot_dir/$f" ] && files+=("$f")
+  done
+  tar -C "$boot_dir" -cf - "${files[@]}"
+  exit
+fi
+read -r s n < <(part "$root_part")
+loop root "$s" "$n" -r
+mkdir -p /mnt/root
+mnt -o ro,noload "$root" /mnt/root
+tar --numeric-owner --xattrs -C /mnt/root -cf - .

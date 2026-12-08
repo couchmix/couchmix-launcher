@@ -88,15 +88,80 @@ class Parsing(unittest.TestCase):
                          "the last, as the kernel takes it")
         self.assertIsNone(wc.cmdline_regdom("xcfg80211.ieee80211_regdom=GB"))
 
-    def test_persistent_module_option_then_kernel_arguments(self):
-        from pathlib import Path
+    def test_armbian_and_proc_cmdline_fallbacks(self):
+        armbian = "verbosity=1\nextraargs=cgroup_enable=memory video=HDMI-A-1:1920x1080@60 cfg80211.ieee80211_regdom=DE quiet\n"
+        self.assertEqual(wc.armbian_regdom(armbian), "DE")
+        self.assertIsNone(wc.armbian_regdom("verbosity=1\nextraargs=cgroup_enable=memory quiet\n"))
+        self.assertIsNone(wc.armbian_regdom("verbosity=1\n# extraargs=cfg80211.ieee80211_regdom=DE\n"))
         with tempfile.TemporaryDirectory() as tmp:
-            config = Path(tmp) / "couchmix-country.conf"
-            proc = Path(tmp) / "cmdline"
-            proc.write_text("quiet cfg80211.ieee80211_regdom=GB")
-            self.assertEqual(wc.boot_regdom(config, proc), "GB")
-            config.write_text("options cfg80211 ieee80211_regdom=CA\n")
-            self.assertEqual(wc.boot_regdom(config, proc), "CA")
+            missing = os.path.join(tmp, "cmdline.txt")
+            env_path = os.path.join(tmp, "armbianEnv.txt")
+            proc_path = os.path.join(tmp, "proc-cmdline")
+            with open(proc_path, "w") as f:
+                f.write("root=/dev/mmcblk1p1 cfg80211.ieee80211_regdom=CA quiet\n")
+            # No boot config files -> falls back to /proc/cmdline.
+            self.assertEqual(wc.boot_regdom(missing, env_path, proc_path), "CA")
+            with open(env_path, "w") as f:
+                f.write(armbian)
+            self.assertEqual(wc.boot_regdom(missing, env_path, proc_path), "DE")
+
+    def test_root_helper_writes_armbian_env(self):
+        import importlib.machinery
+        import importlib.util
+        helper_path = os.path.join(os.path.dirname(HERE), "root", "couchmix-wifi-country")
+        loader = importlib.machinery.SourceFileLoader("couchmix_wifi_country_helper", helper_path)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            mod.CMDLINE = os.path.join(tmp, "no-cmdline.txt")
+            mod.ARMBIAN_ENV = os.path.join(tmp, "armbianEnv.txt")
+            # 1) armbianEnv.txt without extraargs= adds unquoted extraargs= line.
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("verbosity=1\nbootlogo=false\n")
+            mod.did.clear()
+            mod.failed.clear()
+            mod.write_cmdline("US")
+            self.assertEqual((mod.did, mod.failed), (["armbianEnv.txt"], []))
+            with open(mod.ARMBIAN_ENV) as f:
+                self.assertEqual(f.read(), "verbosity=1\nbootlogo=false\nextraargs=cfg80211.ieee80211_regdom=US\n")
+            self.assertEqual(mod.boot_country(), ("armbianEnv.txt", "US"))
+            # 2) armbianEnv.txt with existing extraargs= replaces regdom cleanly and preserves other args.
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("verbosity=1\nextraargs=cgroup_enable=memory cfg80211.ieee80211_regdom=US video=HDMI-A-1:1920x1080@60 quiet\n")
+            mod.did.clear()
+            mod.write_cmdline("GB")
+            with open(mod.ARMBIAN_ENV) as f:
+                self.assertEqual(
+                    f.read(),
+                    "verbosity=1\nextraargs=cgroup_enable=memory video=HDMI-A-1:1920x1080@60 quiet cfg80211.ieee80211_regdom=GB\n")
+            # Repeating same country is a no-op.
+            mod.did.clear()
+            mod.write_cmdline("GB")
+            self.assertEqual(mod.did, ["armbianEnv.txt: as it was"])
+            # Later extraargs= without regdom or with regdom=00 resets earlier country.
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("extraargs=cfg80211.ieee80211_regdom=US\nextraargs=quiet\n")
+            self.assertEqual(mod.boot_country(), ("armbianEnv.txt", None))
+            self.assertIsNone(wc.armbian_regdom("extraargs=cfg80211.ieee80211_regdom=US\nextraargs=quiet\n"))
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("extraargs=cfg80211.ieee80211_regdom=US\nextraargs=cfg80211.ieee80211_regdom=00 quiet\n")
+            self.assertEqual(mod.boot_country(), ("armbianEnv.txt", None))
+            self.assertIsNone(wc.armbian_regdom(
+                "extraargs=cfg80211.ieee80211_regdom=US\nextraargs=cfg80211.ieee80211_regdom=00 quiet\n"))
+            # Trailing newline preserved when present, and not added when absent.
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("verbosity=1")
+            mod.did.clear()
+            mod.write_cmdline("CA")
+            with open(mod.ARMBIAN_ENV) as f:
+                self.assertEqual(f.read(), "verbosity=1\nextraargs=cfg80211.ieee80211_regdom=CA")
+            # Unit file allows writing both /boot/firmware and /boot optionally.
+            unit_path = os.path.join(os.path.dirname(HERE), "root", "couchmix-wifi-country@.service")
+            with open(unit_path) as f:
+                unit_text = f.read()
+            self.assertIn("-/boot/firmware", unit_text)
+            self.assertIn("-/boot", unit_text)
 
     def test_what_a_beacon_can_say(self):
         """A beacon is anyone's to send: only two capitals of a country the

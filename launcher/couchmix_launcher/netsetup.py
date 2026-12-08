@@ -305,7 +305,7 @@ class NetSetup:
             # as it comes online: back on this step by B, online already,
             # the list stays.
             self.log("setup_wifi_online", connectivity=self.net.get("connectivity"))
-            self.setup_go("steam", skipped=True)
+            self.setup_go("profile", skipped=True)
 
     def follow_job(self):
         """Our join or forget, as couchmix-system's state has it: over, or
@@ -878,7 +878,7 @@ class NetSetup:
         self.log("wifijoin_close", ssid=w.get("ssid"), result=job.get("result"))
         if w.get("from") == "setup" and self.setup:
             if ok and next_step:
-                return self.setup_go("steam")
+                return self.setup_go("profile")
             return self.setup_show()
         self.set_screen("settings")
         self.scan_now()
@@ -899,7 +899,7 @@ class NetSetup:
     def check_setup(self):
         """Start it when couchmix-system wants it and nothing's in the
         way: no game, the screens up."""
-        if (self.screen != "install" and self.setup is None and self.setup_wanted and self.state_known and self.state == "idle"
+        if (self.setup is None and self.setup_wanted and self.state_known and self.state == "idle"
                 and not self.powering and self.look() == "content"):
             self.start_setup()
 
@@ -934,7 +934,7 @@ class NetSetup:
             steps.append("tv")
         if not wifi_skip:
             steps.append("wifi")
-        steps.extend(("steam", "profile"))
+        steps.append("profile")
         return tuple(steps)
 
     def step_text(self):
@@ -959,10 +959,10 @@ class NetSetup:
         if step == "wifi":
             if skipped or self.online():
                 s["wifi_skipped"] = True
-                step = "steam"
+                step = "profile"
             else:
                 s["wifi_skipped"] = False
-        elif step == "steam" and skipped:
+        elif step == "profile" and skipped:
             s["wifi_skipped"] = True
         if step == "done":
             return self.finish_setup()
@@ -993,8 +993,6 @@ class NetSetup:
 
     def setup_show(self):
         """The current step's screen."""
-        if self.screen == "install":
-            return
         s = self.setup
         self.picker = None
         if s["step"] == "pairing":
@@ -1016,9 +1014,6 @@ class NetSetup:
             if self.wcountry.get("state") == "pick" and self.countries is None:
                 self.ask_countries()
             self.setup_wifi_items()  # what it shows, from now: finding's clock starts
-        elif s["step"] == "steam":
-            self.setup_sel = 0
-            self.set_screen("setupsteam")
         else:
             # On the first profile, renamed. Before the supervisor's list is
             # in there's none yet: the form waits for it (setup_profiles).
@@ -1151,7 +1146,7 @@ class NetSetup:
             elif kind == "later":
                 self.log("setup_wifi_later", mode=self.setup_mode)
                 self.setup["wifi_later"] = True
-                self.setup_go("steam")  # shown, not skipped: B comes back to it
+                self.setup_go("profile")  # shown, not skipped: B comes back to it
             elif kind == "country":
                 self.pick_country(x[0])
             else:

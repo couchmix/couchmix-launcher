@@ -15,11 +15,11 @@ a BlueZ yes/no with prompt(), and reads cmds (every command, in order)
 and sessions.
 """
 
-from contextlib import suppress
 import json
 import os
 import socket
 import threading
+import time
 
 
 class FakeBt:
@@ -28,8 +28,6 @@ class FakeBt:
         self.step = step  # between a pad's pairing, paired and connected
         self.lock = threading.RLock()
         self.clients = []
-        self.workers = []
-        self.stopped = threading.Event()
         self.cmds = []
         self.paired = {}  # address -> {"name", "connected"}
         self.waiting = []  # [address, name] in pairing mode, not yet paired
@@ -43,9 +41,7 @@ class FakeBt:
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.srv.bind(path)
         self.srv.listen(8)
-        self.srv.settimeout(0.2)
-        self.listener = threading.Thread(target=self.accept, daemon=True)
-        self.listener.start()
+        threading.Thread(target=self.accept, daemon=True).start()
 
     # ── what a test does ──
     def advertise(self, address, name):
@@ -67,28 +63,18 @@ class FakeBt:
             return [c for c in self.cmds if c.get("cmd") == cmd]
 
     def close(self):
-        if self.stopped.is_set():
-            return
-        self.stopped.set()
-        # Closing a socket from another thread does not wake Linux accept().
-        with suppress(OSError):
-            self.srv.shutdown(socket.SHUT_RDWR)
-        self.listener.join()
-        self.srv.close()
+        try:
+            self.srv.close()
+        except OSError:
+            pass
         with self.lock:
-            for client in self.clients:
-                with suppress(OSError):
-                    client.shutdown(socket.SHUT_RDWR)
-            workers = list(self.workers)
-        for worker in workers:
-            worker.join()
-        with suppress(FileNotFoundError):
-            os.unlink(self.path)
-
-    def start_worker(self, target, *args):
-        worker = threading.Thread(target=target, args=args, daemon=True)
-        self.workers.append(worker)
-        worker.start()
+            for c in self.clients:
+                try:
+                    c.shutdown(socket.SHUT_RDWR)
+                    c.close()
+                except OSError:
+                    pass
+            self.clients = []
 
     # ── the session ──
     def describe(self):
@@ -97,9 +83,7 @@ class FakeBt:
                 "rssi_min": s["rssi_min"]} if s else None
 
     def kick(self):
-        with self.lock:
-            if not self.stopped.is_set():
-                self.start_worker(self.pair_waiting)
+        threading.Thread(target=self.pair_waiting, daemon=True).start()
 
     def pair_waiting(self):
         """Pair what's in pairing mode, one pad at a time, while a session runs."""
@@ -113,8 +97,7 @@ class FakeBt:
         for event in ("pairing", "paired"):
             self.emit({"event": event, "session": sid, "address": address, "name": name,
                        **({"rssi": -60} if event == "pairing" else {"bonded": True})})
-            if self.stopped.wait(self.step):
-                return
+            time.sleep(self.step)
         with self.lock:
             self.paired[address] = {"name": name, "connected": True}
         self.emit({"event": "connected", "address": address, "name": name, "icon": "input-gaming"})
@@ -181,33 +164,19 @@ class FakeBt:
                 try:
                     c.sendall(line)
                 except OSError:
-                    with suppress(OSError):
-                        c.shutdown(socket.SHUT_RDWR)
+                    self.clients.remove(c)
 
     def accept(self):
-        while not self.stopped.is_set():
+        while True:
             try:
                 c, _ = self.srv.accept()
-            except TimeoutError:
-                continue
             except OSError:
                 return
             with self.lock:
-                if self.stopped.is_set():
-                    c.close()
-                    return
                 self.clients.append(c)
-                self.start_worker(self.serve, c)
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
 
     def serve(self, c):
-        with c:
-            try:
-                self.read_commands(c)
-            finally:
-                with self.lock:
-                    self.clients.remove(c)
-
-    def read_commands(self, c):
         buf = b""
         while True:
             try:
@@ -215,6 +184,9 @@ class FakeBt:
             except OSError:
                 data = b""
             if not data:
+                with self.lock:
+                    if c in self.clients:
+                        self.clients.remove(c)
                 return
             buf += data
             while b"\n" in buf:

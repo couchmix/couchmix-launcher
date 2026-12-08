@@ -38,7 +38,6 @@ whenever something in them changes:
                     "how": null | "announced|picked|moved", "announced": {"US": {"aps", "best"}},
                     "aps": n | null, "error": null | "no_helper|denied|failed|not_set|..."},
    "setup": {"wanted": bool},
-   "hardware": {"status": "supported|degraded|unsupported", "warnings": [first warning, if any]},
    "time_zone": {"zone": "Europe/London" | null, "region": "Europe", "city": "London",
                  "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
                  "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
@@ -49,7 +48,7 @@ whenever something in them changes:
                         "pending": null | {"code", "fingerprint", "comment", "name", "peer", "for_s"},
                         "last": null | {"result": "added|declined|expired|write_failed|card",
                                         "fingerprint", "comment", "name", "added", "n"}}},
-   "identity": {"id": "21a43c32dcb2" | null, "name": "couchmix-h7.local",
+   "identity": {"id": "21a43c32dcb2" | null, "name": "couchmix.local",
                 "addresses": ["192.168.1.20", "fd00::20", ...]}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
@@ -77,7 +76,8 @@ whenever something in them changes:
   picker calls it. auto: never chosen (the image's marker), so it's looked
   up once the console is online; busy: a look or a choice under way; how:
   how it was set, while it's still that zone (kept in
-  ~/couchmix/time-zone.json; null on an unconfigured development console); error: the last look's or choice's failure (a look is tried again
+  ~/couchmix/time-zone.json; null on a console nobody set it on, the dev
+  Pi); error: the last look's or choice's failure (a look is tried again
   later); gave_up: never chosen, and looked up timezone.LOOKS times
   without an answer: not looked up again, Settings is the way.
   screen: the setting (settings.py) and whether the outputs
@@ -108,14 +108,10 @@ date as those change (sync_devmode).
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "status"}                     -> the whole state, as in the "system" event
                                            (display, sound, power, network, wifi_country,
-                                           setup, time_zone, devmode, identity, installer, hardware)
+                                           setup, time_zone, devmode)
   {"cmd": "info"}                       -> versions {runner, launcher, console, system,
                                            model, os, kernel, labwc}, uptime_s,
-                                           temperature_c, throttled {raw, now, since_boot},
-                                           hardware (startup report with GPU, driver, Vulkan,
-                                           memory, UEFI, Secure Boot, GPUs and all warnings).
-                                           Each warning has code, severity, summary and action.
-  {"cmd": "telemetry"}                  -> temperature_c, gpu_busy_percent, power_w (null when absent)
+                                           temperature_c, throttled {raw, now, since_boot}
   {"cmd": "set_mode", "mode": id | "auto", "output": name}
                                         output defaults to the first; a mode is a
                                         trial, back by itself in 15 s, unless kept
@@ -209,7 +205,7 @@ import threading
 import time
 import traceback
 
-from . import announce, devhelper, devmode, display, edid, hardware, info, installer, network, timezone, wificountry
+from . import announce, devhelper, devmode, display, edid, info, network, timezone, wificountry
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -317,7 +313,7 @@ class JsonLog:
     JsonLog); each has its own copy, as each is deployed on its own.
 
     Written by a thread of its own, as the supervisor's and couchmix-input's
-    are: under a big synced write elsewhere, one
+    are: on the Pi, under a big synced write elsewhere, one
     append waited 3 to 9.5 s on the SD card, and every command to the loop
     would have waited with it. write_line is safe from any thread (the
     network's logs from its own). Lines are in the file a moment after it
@@ -422,15 +418,12 @@ class Service:
         self.drm = None
         self.sent = None  # the last state broadcast
         self.versions = {}
-        self.hardware = {}
-        self.hardware_summary = {}
         self.running = True
         # The network: its work runs on a thread of its own,
         # which wakes this loop through a pipe when there's news.
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
-        self.installer = installer.Installer(self.net_changed)
         self.network = network.Network(network.Nmcli(getattr(args, "nmcli", None) or "nmcli", run), self.log,
                                        self.net_changed, back_file=getattr(args, "way_back", None),
                                        scanned=lambda: self.country.after_scan())
@@ -526,8 +519,7 @@ class Service:
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
                 "network": self.network.wire(), "wifi_country": self.country.wire(),
                 "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
-                "devmode": self.devmode.wire(), "identity": self.identity(), "installer": self.installer.wire(),
-                "hardware": self.hardware_summary}
+                "devmode": self.devmode.wire(), "identity": self.identity()}
 
     def publish(self):
         self.sync_devmode()
@@ -765,8 +757,6 @@ class Service:
 
     # ── power ──
     def power_start(self, action):
-        if self.installer.wire()["phase"] == "installing":
-            return {"ok": False, "error": "Disk installation is in progress."}
         if action not in ("reboot", "poweroff"):
             return {"ok": False, "error": "action is reboot or poweroff"}
         if self.power and self.power["state"] in ("quitting", "going"):
@@ -921,17 +911,10 @@ class Service:
     # ── clients ──
     def command(self, msg):
         cmd = msg.get("cmd")
-        if cmd == "install_status":
-            self.installer.refresh()
-            return {"ok": True, "installer": self.installer.wire()}
-        if cmd == "install_start":
-            return self.installer.start(msg)
         if cmd == "status":
             return {"ok": True, **self.state()}
         if cmd == "info":
-            return {"ok": True, "versions": self.versions, "hardware": self.hardware, **info.facts(self.run)}
-        if cmd == "telemetry":
-            return {"ok": True, **info.telemetry()}
+            return {"ok": True, "versions": self.versions, **info.facts(self.run)}
         if cmd == "set_mode":
             mode = msg.get("mode")
             err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None)
@@ -1057,11 +1040,7 @@ class Service:
                 return self.drop_client(c)
             for msg in msgs:
                 # Never a Wi-Fi password: only that there was one.
-                # The HUD samples sysfs twice per second while playing. It
-                # doesn't change system state or need a persistent log entry.
-                telemetry = msg.get("cmd") == "telemetry"
-                if not telemetry:
-                    self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items() if k != "t"})
+                self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items() if k != "t"})
                 try:
                     r = self.command(msg)
                 except Exception as e:  # noqa: BLE001
@@ -1074,8 +1053,7 @@ class Service:
                 if c not in self.clients:
                     return
                 self.send(c, r)
-                if not telemetry:
-                    self.publish()
+                self.publish()
 
     # ── the loop ──
     def listen(self):
@@ -1099,9 +1077,8 @@ class Service:
     def start(self):
         self.listen()
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        console_dir = getattr(self.args, "console_dir", None)
-        self.versions = info.versions({"launcher": self.args.launcher_dir, "console": console_dir,
-                                       "system": here}, run=self.run)
+        self.versions = info.versions({"launcher": self.args.launcher_dir, "console": self.args.console_dir,
+                                       "system": here}, self.args.runner_stamp, self.run)
         self.log("system_start", pid=os.getpid(), versions=self.versions, settings=self.settings.data,
                  dry_run=self.args.power_dry_run)
         # The mode first: the launcher's unit waits for READY (Before=), so
@@ -1111,17 +1088,6 @@ class Service:
         power, err = self.read_screen_power()
         self.log("output_power_read", outputs=power, error=err, power=self.screen_power)
         sd_notify("READY=1")
-        # Cold USB driver loading can take seconds. The launcher can now start
-        # drawing, and its first socket event will include the completed report.
-        try:
-            self.hardware = hardware.classify(probe=hardware.runner_probe(console_dir, run=self.run))
-        except Exception as exc:
-            self.log("hardware_read_failed", error=repr(exc)[:300])
-            self.hardware = {"status": "degraded", "gpu": None, "warnings": [{
-                "code": "hardware_info_unavailable", "severity": "degraded",
-                "summary": "Hardware information could not be read.",
-                "action": "Run couchmix-hw-check for a fresh report."}]}
-        self.hardware_summary = {"status": self.hardware["status"], "warnings": self.hardware["warnings"][:1]}
         self.sound_poll()
         self.start_monitor()
         self.watch_drm()
@@ -1279,7 +1245,7 @@ def main(argv=None):
                    help="while this file is there the launcher runs the first-time setup")
     p.add_argument("--iw", default=wificountry.IW, help="the iw command, for the Wi-Fi country (wificountry.py)")
     p.add_argument("--boot-cmdline", default=wificountry.BOOT_CMDLINE,
-                   help="cfg80211 regulatory domain configuration")
+                   help="the boot config (cmdline.txt, with fallback to /boot/armbianEnv.txt) where the Wi-Fi country is kept")
     p.add_argument("--time-zone-marker", default=os.path.join(home, "couchmix", "time-zone-auto"),
                    help="while this file is there the time zone was never chosen, and it's looked up once "
                         "the console is online (timezone.py); the image writes it, setup.sh doesn't")
@@ -1304,6 +1270,8 @@ def main(argv=None):
                    help="Restart and Shut down only ask logind whether they could")
     p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))
     p.add_argument("--console-dir", default=os.path.join(home, "couchmix-console"))
+    p.add_argument("--runner-stamp", default=os.path.join(home, "couchmix", "lib", "couchmix-shim.stamp"),
+                   help="the runner's revision for About: its shim's source hash, which setup.sh writes")
     p.add_argument("--send", metavar="JSON", help="send one command to a running service and print the reply")
     p.add_argument("--follow", type=float, default=0.0, help="with --send: print events for this long too")
     args = p.parse_args(argv)

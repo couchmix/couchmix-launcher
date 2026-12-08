@@ -27,7 +27,7 @@ if ($Worker) {
     $env:PATH = "$(Split-Path -Parent $cfg.python);$env:WINDIR/System32/OpenSSH;$env:PATH"
     $env:COUCHMIX_ARTIFACT_DIR = "$stage/kit"
     & "$stage/kit/install.ps1"
-    & $cfg.python "$stage/install-smoke.py" --kit "$stage/kit" --arch $cfg.arch --receipt "$stage/results/install-smoke.json"
+    & $cfg.python "$stage/install-smoke.py" --kit "$stage/kit" --arch $cfg.arch --receipt "$stage/results/install-smoke.json" --cart "$stage/hello_sdl3.cmx"
     exit $LASTEXITCODE
 }
 
@@ -39,7 +39,7 @@ try {
     $null = New-Item $stage -ItemType Directory
     foreach ($dir in 'kit','temp','results') { $null = New-Item "$stage/$dir" -ItemType Directory }
     Copy-Item "$Kit/*" -Destination "$stage/kit"
-    Copy-Item $PSCommandPath,"$PSScriptRoot/install-smoke.py","$PSScriptRoot/../kit_source.py" -Destination $stage
+    Copy-Item $PSCommandPath,"$PSScriptRoot/install-smoke.py","$PSScriptRoot/../kit_source.py","$PSScriptRoot/../../console/carts/out/hello_sdl3.cmx","$PSScriptRoot/../../console/carts/out/hello_sdl3.cmx.json" -Destination $stage
     $python = (& python.exe -c 'import sys; print(sys.executable)').Trim()
     if (!$python -or !(Test-Path -LiteralPath $python)) { throw 'Could not locate the configured native Python.' }
     @{sid=$account.SID.Value; python=$python; arch=$Arch} |

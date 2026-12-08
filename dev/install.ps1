@@ -39,7 +39,7 @@
         # Select the base interpreter, so installing from a temporary venv or
         # changing PATH later cannot redirect the shim. ASCII output preserves
         # Unicode paths across Windows PowerShell's native output encoding.
-        $probe = 'import base64,sys,ssl,zipfile; assert sys.version_info >= (3,11) and sys.maxsize>2**32; print(base64.b64encode(sys._base_executable.encode()).decode())'
+        $probe = 'import base64,sys,ssl,zipfile; assert sys.version_info >= (3,9) and sys.maxsize>2**32; print(base64.b64encode(sys._base_executable.encode()).decode())'
         :findPython foreach ($bin in 'py.exe', 'python.exe', 'python3.exe') {
             foreach ($cmd in (Get-Command $bin -All -CommandType Application -ErrorAction SilentlyContinue)) {
                 if ($cmd.Source -match '[/\\]WindowsApps[/\\]') { continue }
@@ -70,7 +70,7 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
             try {
                 $identified = [Couchmix.NativeHost]::IsWow64Process2([IntPtr](-1), [ref]$processMachine, [ref]$nativeMachine)
             } catch { $identified = $false }
-            if (!$identified) { throw 'Could not identify the native Windows architecture. Install 64-bit Python 3.11 or newer and re-run install.ps1.' }
+            if (!$identified) { throw 'Could not identify the native Windows architecture. Install 64-bit Python 3.9 or newer and re-run install.ps1.' }
             if ($nativeMachine -eq 0x8664) {
                 $arch = 'amd64'
                 $hash = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
@@ -78,7 +78,7 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
                 $arch = 'arm64'
                 $hash = '7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614'
             } else {
-                throw ("Couchmix needs 64-bit Python 3.11 or newer (no embedded runtime for machine 0x{0:X4})." -f $nativeMachine)
+                throw ("Couchmix needs 64-bit Python 3.9 or newer (no embedded runtime for machine 0x{0:X4})." -f $nativeMachine)
             }
             $runtime = "python-3.13.17-$arch"
             $runtimeDir = Join-Path $dest $runtime
@@ -177,10 +177,10 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
         Write-Output "  ${cDim}Run it on your Couchmix TV${cReset}"
         Write-Output "    ${cCyan}couchmix dev${cReset}"
         Write-Output ''
-        Write-Output "  ${cDim}First time? Set up the TV: flash a USB drive, then couchmix prepare-usb${cReset}"
-        Write-Output "    ${cCyan}https://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#install-and-pair${cReset}"
+        Write-Output "  ${cDim}First time? Set up the TV: flash a card, then couchmix prepare-card${cReset}"
+        Write-Output "    ${cCyan}https://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#first-run-on-a-tv${cReset}"
         Write-Output ''
-        Write-Output "  ${cDim}See project commands (new, init, dev, check, push)${cReset}"
+        Write-Output "  ${cDim}See project commands (new, init, dev, pack, publish)${cReset}"
         Write-Output "    ${cCyan}couchmix --help${cReset}"
         Write-Output ''
     } finally {

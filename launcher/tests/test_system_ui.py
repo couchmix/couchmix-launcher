@@ -64,9 +64,8 @@ class Screens(Driver, unittest.TestCase):
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
         self.addCleanup(self.bt.close)
         self.bt.paired[PRO] = {"name": "Pro Controller", "connected": True}
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
                                                    launch_seconds=launch_seconds))
-        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):
@@ -210,7 +209,7 @@ class Screens(Driver, unittest.TestCase):
         self.to_section("about")
         self.assertTrue(self.pump(lambda: la.sys_info))
         facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][1]["rows"]}
-        self.assertEqual(facts["labwc"], "0.8.4")
+        self.assertEqual((facts["labwc"], facts["Throttled"]), ("0.8.4", "No"))
         self.both("settings-about", lambda m: self.on_screen("setPane"))
         self.to_section("power")
         self.tap("a")
@@ -366,11 +365,11 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.bt.sent("answer")))
         # Delete, from a tile's Options: on Cancel.
         self.tap("start")
-        self.assertEqual(self.backend.views["options"]["items"][1], "Uninstall")
+        self.assertEqual(self.backend.views["options"]["items"][1], "Delete")
         self.tap("down")
         self.tap("a")
         self.assertEqual((self.backend.views["dialog"]["title"], self.backend.views["dialog"]["focus"]),
-                         ("Uninstall Breakout?", "no"))
+                         ("Delete Breakout?", "no"))
         self.both("dialog-delete", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
         self.tap("b")
         # Another game while one is suspended.

@@ -1,13 +1,15 @@
 """Advertise a service over mDNS for as long as this runs, through
 avahi-daemon's D-Bus API: the console's own _couchmix._tcp record
 (announce.py), always out, that couchmix-dev find looks for.
-The script accepts avahi-publish arguments and uses python3-dbus-fast:
+avahi-publish does the same, but Raspberry Pi OS Lite has no avahi-utils;
+it has python3-dbus-fast, which couchmix-bt uses. The same arguments as
+avahi-publish's:
 
   python3 mdns.py [--stdin] -s NAME TYPE PORT [TXT...]
 
 It prints "published<TAB>NAME<TAB>HOST" once avahi has established the
 record (probed for it on the network and announced it), with the name it
-went out under and avahi's host name (couchmix-h7.local, or couchmix-h7-2.local
+went out under and avahi's host name (couchmix.local, or couchmix-2.local
 when another host has that one), and again each time it's out again
 after either changes. It withdraws it on SIGTERM or SIGINT.
 

@@ -8,10 +8,9 @@ libdrm is optional and loaded only when a physical output is inspected.
 
 import ctypes as C
 import ctypes.util
+import glob
 import os
 import re
-
-from .edid import connector_dir
 
 U32, U64 = C.c_uint32, C.c_uint64
 P32, P64 = C.POINTER(U32), C.POINTER(U64)
@@ -72,11 +71,16 @@ class Scanout:
         self._lib = None
 
     def _connector(self, name):
-        directory = connector_dir(name, self.root)
-        card = directory.name.removesuffix("-" + name)
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,63}", name):
+            raise ValueError("Invalid DRM output name")
+        matches = glob.glob(os.path.join(self.root, "card*-" + name, "connector_id"))
+        if len(matches) != 1:
+            raise OSError("No unique DRM connector for " + name)
+        path = matches[0]
+        card = os.path.basename(os.path.dirname(path)).removesuffix("-" + name)
         if not re.fullmatch(r"card[0-9]+", card):
             raise OSError("Invalid DRM card name")
-        with (directory / "connector_id").open() as source:
+        with open(path) as source:
             connector = int(source.read().strip())
         if not 0 < connector <= 0xFFFFFFFF:
             raise ValueError("Invalid DRM connector ID")

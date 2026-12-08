@@ -1,0 +1,158 @@
+"""Exercise the runner jail in a separate process for integration tests."""
+
+import argparse
+import os
+import resource
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+from runner import jail, manifest, pack
+
+
+def check_tree(root, manifest_path=None):
+    """Validate the test cart and return its manifest.
+
+    Looks at manifest_path if provided; else for installed library/dev trees
+    (.../root) reads <parent>/manifest.json (never letting a manifest.json inside
+    root/ win); else reads root/manifest.json for unpacked test fixtures.
+    """
+    if manifest_path is not None:
+        mpath = manifest_path
+    else:
+        abs_root = os.path.abspath(root)
+        if os.path.basename(abs_root) == "root":
+            mpath = os.path.join(os.path.dirname(abs_root), "manifest.json")
+        else:
+            mpath = os.path.join(abs_root, "manifest.json")
+    return pack.check(root, manifest_path=mpath)
+
+
+def kill_jail(proc, j):
+    """Kill this launch's namespace init and private process group.
+
+    Killing only the outer bwrap process can leave its namespace init
+    behind.
+    The process group belongs to this launch because Popen creates a new
+    session. The namespace init also takes descendants that changed groups.
+    """
+    child = j.child_pid
+    if child is None:
+        child = j.read_info(timeout=0.1)
+    if child is not None:
+        try:
+            os.kill(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Run a cart in the jail.")
+    p.add_argument("cart", help="a cart's tree")
+    p.add_argument("--manifest", dest="manifest_path", help="manifest JSON file (default: inside tree or beside root/)")
+    p.add_argument("--save-dir", help="the game's saves (default: a temporary directory)")
+    p.add_argument("--cache-dir", help="the game's shader cache, kept between runs (default: none, Mesa's "
+                                       "cache is in the jail's /tmp)")
+    p.add_argument("--fullscreen", action="store_true")
+    p.add_argument("--print", action="store_true", help="print the bwrap command and exit")
+    a = p.parse_args(argv)
+
+    tmp = tempfile.mkdtemp(prefix="couchmix-run-")
+    j = proc = None
+    ctl_r = ctl_w = None
+    handlers = {}
+    try:
+        root = a.cart
+        man = check_tree(root, manifest_path=a.manifest_path)
+        save = a.save_dir or os.path.join(tmp, "save")
+        os.makedirs(save, exist_ok=True)
+        hb = os.environ.get("COUCHMIX_HEARTBEAT_FD")
+        ctl_r, ctl_w = os.pipe()
+        if a.cache_dir:
+            os.makedirs(a.cache_dir, exist_ok=True)
+        j = jail.Jail(root, save, man, heartbeat_fd=int(hb) if hb else None, control_fd=ctl_r,
+                      fullscreen=a.fullscreen, cache_dir=a.cache_dir,
+                      network=False, data_dir=os.path.join(tmp, "data"))
+        args, fds = j.build()
+        if a.print:
+            print(" ".join(args))
+            return 0
+
+        game = {"pid": None}
+
+        def pid():
+            if game["pid"] is None:
+                game["pid"] = j.game_pid(timeout=0.5)
+            return game["pid"]
+
+        def relay(signum, _frame):
+            try:
+                if signum == signal.SIGUSR1:
+                    os.write(ctl_w, b"S")
+                elif signum == signal.SIGUSR2:
+                    os.write(ctl_w, b"R")
+                else:
+                    os.write(ctl_w, b"Q")
+                    gp = pid()
+                    if gp:
+                        os.kill(gp, signal.SIGTERM)
+                    else:
+                        kill_jail(proc, j)
+            except OSError:
+                pass
+
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, pass_fds=fds, start_new_session=True)
+        j.close()
+        os.close(ctl_r)
+        ctl_r = None
+        for s in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGTERM, signal.SIGINT):
+            handlers[s] = signal.signal(s, relay)
+        while True:
+            try:
+                rc = proc.wait()
+                break
+            except InterruptedError:
+                continue
+    except (manifest.Refused, OSError, RuntimeError) as error:
+        reason = getattr(error, "reason", "jail_failed" if j is not None else "bad_tree")
+        print(f"couchmix-run: refused {reason}: {getattr(error, 'detail', error)}", file=sys.stderr)
+        return 64
+    finally:
+        try:
+            if proc is not None:
+                kill_jail(proc, j)
+                proc.wait()
+        finally:
+            if j is not None:
+                j.release()
+            for fd in (ctl_r, ctl_w):
+                if fd is not None:
+                    os.close(fd)
+            for signum, previous in handlers.items():
+                signal.signal(signum, previous)
+            shutil.rmtree(tmp, ignore_errors=True)
+    return exit_like(rc)
+
+
+def exit_like(rc):
+    """End the way the game did: with its exit code, or killed by its signal,
+    so whatever ran couchmix-run (a shell, a test, a tool) sees a crash or a
+    kill as the game's own."""
+    sig, code = jail.exit_reason(rc)
+    if sig:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        if sig not in (signal.SIGKILL, signal.SIGSTOP):  # can't be caught, so no handler to undo
+            signal.signal(sig, signal.SIG_DFL)
+        os.kill(os.getpid(), sig)
+        return 128 + sig
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

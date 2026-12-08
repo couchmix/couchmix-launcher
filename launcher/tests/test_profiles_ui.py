@@ -48,11 +48,10 @@ class Profiles(Driver, unittest.TestCase):
         """The launcher on home (or Who's playing), the design seed's library in,
         and the profiles the fake was given before it started."""
         import fake_library_supervisor as fls
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
                                                    launch_seconds=0.2))
         if people:
             self.fake.handle({"cmd": "fake", "op": "profiles", "profiles": people, "active": active})
-        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):

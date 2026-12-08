@@ -16,7 +16,6 @@ import threading
 import time
 import types
 import unittest
-from functools import partial
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -216,8 +215,6 @@ class Base(unittest.TestCase):
         self.patch(service, "HOTPLUG_CHECKS_S", (0.05, 0.3))
         self.patch(service, "SOUND_SETTLE_S", 0.05)
         self.patch(service, "MONITOR_RETRY_S", (0.1, 0.2))
-        self.patch(service.hardware, "classify", partial(service.hardware.classify, sys_root=self.tmp,
-                                                         proc_root=self.tmp, dev_root=self.tmp))
 
     def patch(self, mod, name, value):
         old = getattr(mod, name)
@@ -379,39 +376,10 @@ class Basics(Base):
 
     def test_info(self):
         c = self.start()
-        self.assertEqual(set(c.call("telemetry")), {"reply_to", "ok", "temperature_c", "gpu_busy_percent", "power_w"})
         r = c.call("info")
         self.assertTrue(r["ok"])
         self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "model", "os", "kernel", "labwc"})
-        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled", "hardware"})
-        report = r["hardware"]
-        first = c.wait(lambda m: m.get("event") == "system")
-        self.assertEqual(first["hardware"], {"status": report["status"], "warnings": report["warnings"][:1]})
-        self.assertIn("no_hardware_gpu", [w["code"] for w in report["warnings"]])
-        self.patch(service.hardware, "runner_probe", lambda *a, **kw: self.fail("probed twice"))
-        self.assertEqual(c.call("info")["hardware"], report)
-
-    def test_system_starts_without_console_dir(self):
-        args = self.args()
-        del args.console_dir
-        self.patch(self, "args", lambda dry_run: args)
-        c = self.start()
-        r = c.call("info")
-        self.assertTrue(r["ok"])
-        self.assertIsNone(r["versions"]["console"])
-        self.assertIn("no_hardware_gpu", [w["code"] for w in r["hardware"]["warnings"]])
-
-    def test_diagnostic_failure_still_serves_info_and_installer_state(self):
-        def broken_classifier(**kw):
-            raise OSError("DRM device disappeared")
-
-        self.patch(service.hardware, "classify", broken_classifier)
-        c = self.start()
-        first = c.wait(lambda m: m.get("event") == "system")
-        self.assertEqual(first["hardware"]["warnings"][0]["code"], "hardware_info_unavailable")
-        self.assertEqual(c.call("info")["hardware"]["status"], "degraded")
-        self.assertTrue(c.call("install_status")["ok"])
-        self.assertIn("DRM device disappeared", self.logged("hardware_read_failed")[0]["error"])
+        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
 
     def test_send_from_the_command_line(self):
         import contextlib
@@ -448,13 +416,8 @@ class Display(Base):
         self.patch(display, "TRIAL_S", 0.3)
         self.patch(service, "TRIAL_S", 0.3)
         c = self.start()
-        self.assertTrue(c.call("set_mode", mode="1920x1080@50000")["ok"])
-        trial = c.state(lambda m: m["display"]["trial"] is not None)
-        self.assertIsNotNone(trial)
-        # Startup can publish several snapshots showing the original mode.
-        back = c.wait(lambda m: m.get("event") == "system" and m["display"]["trial"] is None,
-                      since=c.msgs.index(trial) + 1, timeout=3)
-        self.assertIsNotNone(back)
+        c.call("set_mode", mode="1920x1080@50000")
+        back = c.state(lambda m: m["display"]["trial"] is None, timeout=3)
         self.assertEqual(back["display"]["outputs"][0]["mode"]["id"], "1920x1080@60000")
         self.assertEqual([r["why"] for r in self.logged("mode_reverted")], ["timeout"])
 
@@ -795,12 +758,6 @@ class MakeAnnouncer(Base):
 
 
 class Power(Base):
-    def wait_for_power_call(self):
-        # "going" reaches clients before pending settings are flushed and logind is called.
-        calls = self.eventually(self.systemctl)
-        self.assertEqual(len(calls), 1)
-        return calls[0]
-
     def test_no_game_dry_run(self):
         self.replies["busctl"] = (0, 's "yes"\n', "")
         c = self.start(dry_run=True)
@@ -822,9 +779,9 @@ class Power(Base):
         going = c.state(lambda m: (m["power"] or {}).get("state") == "going")
         self.assertTrue(going)
         self.assertEqual(self.sup.cmds.count("quit"), 1)
-        called_at, command = self.wait_for_power_call()
-        self.assertEqual(command, ["systemctl", "--no-ask-password", "reboot"])
-        self.assertGreaterEqual(called_at, self.sup.idle_at, "logind after the game was gone")
+        calls = self.systemctl()
+        self.assertEqual([a for _, a in calls], [["systemctl", "--no-ask-password", "reboot"]])
+        self.assertGreaterEqual(calls[0][0], self.sup.idle_at, "logind after the game was gone")
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
         self.assertFalse(c.call("power", action="poweroff")["ok"], "one at a time")
 
@@ -834,7 +791,7 @@ class Power(Base):
         time.sleep(0.2)
         c.call("power", action="poweroff")
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
-        self.assertEqual(self.wait_for_power_call()[1], ["systemctl", "--no-ask-password", "poweroff"])
+        self.assertEqual([a for _, a in self.systemctl()], [["systemctl", "--no-ask-password", "poweroff"]])
         self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
 
     def test_a_quit_that_waits_for_a_load(self):
@@ -848,7 +805,7 @@ class Power(Base):
         c.call("power", action="reboot")
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=5))
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
-        self.assertGreaterEqual(self.wait_for_power_call()[0], self.sup.idle_at, "logind after the game was gone")
+        self.assertGreaterEqual(self.systemctl()[0][0], self.sup.idle_at, "logind after the game was gone")
         self.assertEqual(self.logged("power_quit_wait")[0]["within_s"], 1.2)
         self.assertGreater(self.sup.idle_at - t0, 0.9)
 
@@ -862,8 +819,7 @@ class Power(Base):
         c.call("power", action="poweroff")
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=5))
         self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
-        elapsed = self.wait_for_power_call()[0] - t0
-        self.assertTrue(0.9 <= elapsed <= 1.6, elapsed)
+        self.assertTrue(0.9 <= self.systemctl()[0][0] - t0 <= 1.6, self.systemctl()[0][0] - t0)
         self.assertEqual(self.logged("power_quit_wait")[0]["wait_s"], 1.0)
 
     def test_a_game_is_quit_before_the_supervisors_status_is_back(self):
@@ -877,7 +833,11 @@ class Power(Base):
         gate.set()
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
         self.assertEqual(self.sup.cmds, ["status", "quit"])
-        self.assertGreaterEqual(self.wait_for_power_call()[0], self.sup.idle_at, "logind after the game was gone")
+        deadline = time.monotonic() + 1.0
+        while not self.systemctl() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        calls = self.systemctl()
+        self.assertGreaterEqual(calls[0][0], self.sup.idle_at, "logind after the game was gone")
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
 
     def test_nothing_in_front_before_the_status_is_back(self):

@@ -28,8 +28,10 @@ import unittest
 SYS = "/system"
 HERE = os.path.join(SYS, "sim", "wificountry")
 IW_DIR = os.path.join(SYS, "tests", "iw")
-CMDLINE = "/etc/modprobe.d/couchmix-country.conf"
-FRESH = ""
+CMDLINE = "/boot/firmware/cmdline.txt"
+ARMBIAN_ENV = "/boot/armbianEnv.txt"
+FRESH = ("console=serial0,115200 console=tty1 root=PARTUUID=8b185d7a-02 rootfstype=ext4 fsck.repair=yes rootwait "
+         "cgroup_enable=memory video=HDMI-A-1:1920x1080@60 quiet\n")
 RFK = "/var/lib/systemd/rfkill"
 WLAN = os.path.join(RFK, "platform-1001100000.mmc:wlan")
 BT = os.path.join(RFK, "platform-107d50c000.serial:bluetooth")
@@ -81,7 +83,7 @@ class Helper(unittest.TestCase):
         write(BT, "1\n")
         write(NM_STATE, NM_STATE_TEXT)
         write("/etc/fake-iw/reg", "00\n")
-        for f in ("/etc/fake-iw/dump",):
+        for f in ("/etc/fake-iw/dump", ARMBIAN_ENV):
             if os.path.exists(f):
                 os.remove(f)
         sh("systemctl", "stop", "NetworkManager.service")
@@ -127,7 +129,7 @@ class Helper(unittest.TestCase):
     def test_a_country(self):
         rc, out = self.helper("US")
         self.assertEqual((rc, out["ok"], out["failed"]), (0, True, []))
-        self.assertEqual(read(CMDLINE), "options cfg80211 ieee80211_regdom=US\n",
+        self.assertEqual(read(CMDLINE), FRESH[:-1] + " cfg80211.ieee80211_regdom=US\n",
                          "raspi-config's sed: appended to the line")
         self.assertEqual(read(WLAN), "0\n", "systemd-rfkill unblocks it at boot")
         self.assertEqual(read(BT), "1\n", "only the Wi-Fi's")
@@ -135,17 +137,17 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.logged("fake-iw"), ["reg set US"])
         self.assertEqual(self.logged("fake-rfkill"), ["unblock wifi"])
         self.assertEqual(self.logged("fake-nmcli"), [])
-        self.assertFalse(os.path.exists(CMDLINE + ".couchmix-new"))
+        self.assertFalse([f for f in os.listdir("/boot/firmware") if f != "cmdline.txt"], "no file left beside it")
 
     def test_another_country_replaces_it(self):
         write(CMDLINE, "console=tty1 cfg80211.ieee80211_regdom=GB root=/dev/x  quiet\n")
         self.assertEqual(self.helper("FR")[0], 0)
-        self.assertEqual(read(CMDLINE), "options cfg80211 ieee80211_regdom=FR\n")
+        self.assertEqual(read(CMDLINE), "console=tty1 root=/dev/x  quiet cfg80211.ieee80211_regdom=FR\n")
         self.assertEqual(self.helper("FR")[0], 0)
         self.assertEqual(read(CMDLINE).count("regdom"), 1, "the same again changes nothing")
         write(CMDLINE, "console=tty1 quiet")  # no newline: none added
         self.helper("DE")
-        self.assertEqual(read(CMDLINE), "options cfg80211 ieee80211_regdom=DE\n")
+        self.assertEqual(read(CMDLINE), "console=tty1 quiet cfg80211.ieee80211_regdom=DE")
 
     def test_networkmanager_running(self):
         """raspi-config's way with NetworkManager: nmcli radio wifi on."""
@@ -174,7 +176,7 @@ class Helper(unittest.TestCase):
         self.assertEqual(read(CMDLINE), FRESH, "nothing that lasts")
         self.assertEqual(read(WLAN), "1\n")
         # A country on cmdline.txt (the dev Pi's), or in the kernel: refused.
-        write(CMDLINE, "options cfg80211 ieee80211_regdom=US\n")
+        write(CMDLINE, FRESH[:-1] + " cfg80211.ieee80211_regdom=US\n")
         self.assertEqual(self.helper("world")[0], 3)
         write(CMDLINE, FRESH)
         write("/etc/fake-iw/reg", "GB\n")
@@ -191,7 +193,7 @@ class Helper(unittest.TestCase):
         sh("systemctl", "start", "NetworkManager.service")
         r = self.start("couchmix-wifi-country@DE.service")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(read(CMDLINE), "options cfg80211 ieee80211_regdom=DE\n", "in its sandbox, it writes")
+        self.assertEqual(read(CMDLINE), FRESH[:-1] + " cfg80211.ieee80211_regdom=DE\n", "in its sandbox, it writes")
         self.assertEqual(read(WLAN), "0\n")
         self.assertEqual(self.logged("fake-nmcli"), ["root: radio wifi on"])
         out = sh("journalctl", "-u", "couchmix-wifi-country@DE.service", "-o", "cat", "-q").stdout
@@ -199,7 +201,17 @@ class Helper(unittest.TestCase):
         r = self.start("couchmix-wifi-country@world.service")
         self.assertNotEqual(r.returncode, 0, "world, with a country set: the helper refuses, the unit fails")
         self.assertIn("failed", r.stderr)
-        self.assertEqual(read(CMDLINE), "options cfg80211 ieee80211_regdom=DE\n")
+        self.assertEqual(read(CMDLINE), FRESH[:-1] + " cfg80211.ieee80211_regdom=DE\n")
+
+    def test_armbian_env_in_the_sandbox(self):
+        os.remove(CMDLINE)
+        write(ARMBIAN_ENV, "verbosity=1\nextraargs=cgroup_enable=memory quiet\n")
+        r = self.start("couchmix-wifi-country@DE.service")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(read(ARMBIAN_ENV),
+                         "verbosity=1\nextraargs=cgroup_enable=memory quiet cfg80211.ieee80211_regdom=DE\n")
+        r = self.start("couchmix-wifi-country@world.service")
+        self.assertNotEqual(r.returncode, 0)
 
     def test_what_polkit_refuses(self):
         for unit, user, verb in (("couchmix-wifi-country@DE.service", "other", "start"),
@@ -258,7 +270,7 @@ print(json.dumps({{"first": first, "last": c.wire(), "countries": len(c.list()),
         self.assertEqual((st["state"], st["country"], st["how"], st["error"]), ("set", "US", "announced", None),
                          got["log"])
         self.assertEqual(st["announced"], {"US": {"aps": 2, "best": -55.0}})  # routers: the recorded scan's two
-        self.assertEqual(read(CMDLINE), "options cfg80211 ieee80211_regdom=US\n")
+        self.assertEqual(read(CMDLINE), FRESH[:-1] + " cfg80211.ieee80211_regdom=US\n")
         self.assertIn("couch: dev wifi rescan ifname wlan0", self.logged("fake-nmcli"))
         units = sh("journalctl", "-o", "cat", "-q", f"--after-cursor={self.cursor}", "-u",
                    "couchmix-wifi-country@world.service", "-u", "couchmix-wifi-country@US.service").stdout
@@ -283,7 +295,7 @@ while not c.jobs.empty():
         self.assertEqual((got["first"]["state"], got["first"]["aps"]), ("pick", 8))
         st = got["last"]
         self.assertEqual((st["state"], st["country"], st["how"]), ("set", "NL", "picked"), got["log"])
-        self.assertEqual(read(CMDLINE), "options cfg80211 ieee80211_regdom=NL\n")
+        self.assertEqual(read(CMDLINE), FRESH[:-1] + " cfg80211.ieee80211_regdom=NL\n")
 
 
 def read_regdb():

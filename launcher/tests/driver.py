@@ -22,6 +22,7 @@ sys.path.insert(0, LAUNCHER)
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["QT_QUICK_BACKEND"] = "software"
 
+from keyboard_driver import plan_url
 
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, Qt, QtMsgType, qInstallMessageHandler
@@ -48,13 +49,6 @@ class Driver:
     PAD = {"key": "test-pad", "slot": 0, "name": "Xbox 360 Controller", "battery": None,
            "has_home": True, "silent": False}
     shots = os.environ.get("COUCHMIX_SCREENS")
-
-    def skip_steam_setup(self):
-        self.assertEqual(self.la.screen, "setupsteam")
-        self.assertEqual(self.backend.views["setupsteam"]["buttons"][-1], "Skip")
-        self.tap("right")
-        self.tap("a")
-        self.assertEqual(self.la.screen, "profile")
 
     def launcher(self, bt_socket=None, system_socket=None, state=None, before_show=None, power=False):
         """before_show: called with the backend once it's built, before
@@ -104,7 +98,7 @@ class Driver:
         self.backend.wrap(self.backend.on_sup)(msg)
 
     def pump(self, until=None, timeout=5.0):
-        # Tests call Console methods directly too,
+        # Tests call the Console directly too (open_add, type_text, ...),
         # which the backend doesn't see: hand QML the result first.
         self.backend.refresh()
         deadline = time.monotonic() + timeout
@@ -124,7 +118,7 @@ class Driver:
         supervisor itself before the launcher hears of it, so this does too."""
         msg = {"event": "press", "t": time.monotonic(), "action": action, "slot": 0, "key": "test-pad",
                "repeat": repeat, "via": "button"}
-        if action == "home" and not self.la.quick_menu:
+        if action == "home":
             msg["sent"] = {"running": "home", "paused": "resume"}.get(self.la.state)
             if msg["sent"]:
                 self.la.sup.send(cmd=msg["sent"])
@@ -139,10 +133,25 @@ class Driver:
         self.backend.wrap(self.la.set_background)(scene)
 
     def tap(self, name, n=1):
-        """A button by name. A confirms and B goes back."""
+        """A button by name; "confirm" is A, as plan_url() says it."""
         action = {"a": "confirm", "b": "back"}.get(name, name)
         for _ in range(n):
             self.button(action)
+
+    def choose_game_link(self):
+        """Choose the game URL keyboard after the QR server reports its state."""
+        self.assertTrue(self.pump(lambda: not self.la.linkdrop_state["starting"]))
+        buttons = [key for key, _ in self.la.linkdrop_buttons()]
+        self.tap("down", buttons.index("osk"))
+        self.tap("a")
+        self.assertFalse(self.la.typing_catalog)
+
+    def type_with_pad(self, url):
+        """Type url on the on-screen keyboard and submit it, with the
+        presses plan_url() works out."""
+        self.assertEqual(self.la.screen, "add")
+        for name in plan_url(url):
+            self.tap(name)
 
     def tap_to(self, label):
         """Move along Game info's buttons to label (up or down: they don't

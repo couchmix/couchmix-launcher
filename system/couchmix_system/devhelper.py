@@ -39,7 +39,9 @@ It comes in two tiers:
           with developer mode, and on again from the TV is developer mode
           alone.
   boot    at boot, from couchmix-devmode-boot.service, for the files on
-          the EFI system partition (/boot/efi), each taken once:
+          the card's boot partition (/boot/firmware on Raspberry Pi OS;
+          on the ROCK 5C the image's own FAT partition, COUCHMIX, at
+          /boot/couchmix-card), each taken once:
             couchmix-wifi.json   {"ssid", "psk", "hidden"}: a Wi-Fi
                                  network, a NetworkManager connection
                                  (a keyfile: the password on no command
@@ -65,12 +67,12 @@ It comes in two tiers:
           and is tried again next boot.
   status  the state, as JSON.
 
-A console set up from a computer by console/pi/setup.sh is
+A console set up from a computer by console/pi/setup.sh (the dev Pi) is
 marked (/etc/couchmix/devmode-setup-sh), and so is one whose user is in
-the sudo group: developer mode is on
+the sudo group (Raspberry Pi Imager's first user is): developer mode is on
 there for good, with system access. on and boot change nothing on it but
 a key and the card's secret (no default, no state), and off refuses.
-
+Nothing here may cost the dev Pi its SSH or its sudo.
 
 The state is /var/lib/couchmix-devmode/state.json, readable by everyone:
 couchmix-system shows it. on, off and boot hold a lock while they work.
@@ -112,7 +114,9 @@ COMMENT_MAX = 100
 BOOT_KEY_MAX = 65536  # the boot partition's key file, read at most this much
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
-# System access grants journal access. Physical gamepad permissions belong to couchmix-input.
+# The bench reads the journal (system access's extras). Raspberry Pi OS
+# keeps it in memory, one file for everyone, which root, adm and this group
+# may read; the image's user is in neither.
 EXTRA_GROUPS = ("systemd-journal",)
 MADE = "# Made by couchmix-devmode (developer mode)."
 
@@ -319,7 +323,11 @@ class Paths:
         self.lock = j("run", "couchmix-devmode.lock")
         self.sudoers = j("etc", "sudoers.d", "couchmix-dev")
         self.sshd_conf = j("etc", "ssh", "sshd_config.d", "00-couchmix-dev.conf")
-        self.boot_dirs = (j("boot", "efi"),)
+        # The card's boot partition: /boot/firmware on Raspberry Pi OS. On
+        # Armbian (the ROCK 5C) /boot is ext4, which a computer can't
+        # write: the image adds a FAT partition, COUCHMIX, mounted at
+        # /boot/couchmix-card (image/card-part.sh).
+        self.boot_dirs = (j("boot", "firmware"), j("boot", "couchmix-card"))
         self.nm_connections = j("etc", "NetworkManager", "system-connections")
         # sshd -t wants its privilege separation directory, which ssh.service
         # makes only as it starts: on a console where SSH never ran, it's not there.
@@ -654,7 +662,7 @@ class Helper:
         self.check_user()
         why = self.why_locked()
         if why:
-            # On a development installation SSH and sudo are setup.sh's, and stay as they are.
+            # The dev Pi: SSH and sudo are setup.sh's, and stay as they are.
             self.say(f"developer mode is on here already ({why}): nothing to change")
             return "locked"
         s = self.state()

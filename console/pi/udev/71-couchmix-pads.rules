@@ -3,5 +3,5 @@
 # couchmix/pad<slot>), are a game's /dev/input. labwc leaves them alone.
 # Removed by device number too (udev keeps a device's properties for its
 # remove event).
-ACTION=="add", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="couchmix/pad*|couchmix/local/pad*", ENV{COUCHMIX_PAD}="1", ENV{LIBINPUT_IGNORE_DEVICE}="1", RUN+="/usr/local/libexec/couchmix-pad-node add %k $major $minor '$attr{phys}'"
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="couchmix/pad*", ENV{COUCHMIX_PAD}="1", ENV{LIBINPUT_IGNORE_DEVICE}="1", RUN+="/usr/local/libexec/couchmix-pad-node add %k $major $minor '$attr{phys}'"
 ACTION=="remove", SUBSYSTEM=="input", KERNEL=="event*", ENV{COUCHMIX_PAD}=="1", RUN+="/usr/local/libexec/couchmix-pad-node remove %k $major $minor"

@@ -96,7 +96,6 @@ Fader {
                     id: group
                     required property var modelData
                     readonly property var rows: modelData.rows || []
-                    readonly property bool pairedFacts: rows.length > 12 && rows.every(row => row.kind === "info")
                     width: side.width
                     spacing: 16 * set.u
 
@@ -139,19 +138,17 @@ Fader {
                             radius: 20 * set.u
                             color: Theme.glassRow
                         }
-                        Flow {
+                        Column {
                             id: list
                             width: parent.width
                             spacing: 2 * set.u
-                            readonly property real halfWidth: (width - spacing) / 2
                             Repeater {
                                 model: group.rows
                                 delegate: SettingRow {
+                                    required property int index
                                     required property var modelData
                                     row: modelData
-                                    first: y === 0
-                                    width: group.pairedFacts && singleLineWidth <= list.halfWidth
-                                           ? list.halfWidth : list.width
+                                    first: index === 0
                                 }
                             }
                         }
@@ -189,13 +186,12 @@ Fader {
         property bool first
         readonly property string kind: row.kind || ""
         readonly property bool fact: kind === "info"
-        readonly property real factH: group.pairedFacts ? Math.max(48 * set.u, right.implicitHeight + 8 * set.u)
-                                     : (group.rows.length > 10 ? 58 : 64) * set.u
-        readonly property real pad: (group.pairedFacts ? 20 : 32) * set.u
-        readonly property real singleLineWidth: 2 * pad + label.implicitWidth + 24 * set.u + right.implicitWidth
+        readonly property real factH: (group.rows.length > 12 ? 50 : group.rows.length > 10 ? 58 : 64) * set.u
+        readonly property real pad: 32 * set.u
         readonly property bool net: kind === "net"
         readonly property bool iconed: (row.icon || "") !== "" || net
         objectName: "setRow"
+        width: side.width
         height: r.fact ? r.factH : (kind === "bar" ? 112 : 80) * set.u
         z: focused ? 1 : 0  // keep the enlarged row above its neighbors
         focused: !root.modalOpen && row.focused === true
@@ -236,7 +232,8 @@ Fader {
             stroke: r.net && (r.row.icon || "") === "" ? 1.9 : 1.7
         }
 
-        // Pair short facts. Long values use the full row and can wrap.
+        // The words, on a line 80 px high (64 for a fact, 58 past ten, 50
+        // past twelve: About's) at the top.
         Item {
             id: line
             x: r.iconed ? icon.x + icon.width + 20 * set.u : r.pad
@@ -248,7 +245,7 @@ Fader {
                 objectName: "setRowLabel"
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, parent.width - (inline.visible ? inline.implicitWidth + 20 * set.u : 0)
-                                - (right.visible ? right.width + 24 * set.u : 0)
+                                - (right.visible ? right.implicitWidth + 24 * set.u : 0)
                                 - (tick.visible ? tick.width + 20 * set.u : 0)
                                 - (chevron.visible ? chevron.width + 20 * set.u : 0) - player.implicitWidth
                                 - (lock.visible ? lock.width + 14 * set.u : 0))
@@ -305,12 +302,9 @@ Fader {
                 visible: !inline.mine && text !== ""
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, group.pairedFacts
-                                ? Math.max(0, parent.width - label.implicitWidth - 24 * set.u)
-                                : parent.width * 0.6)
+                width: Math.min(implicitWidth, parent.width * 0.6)
                 horizontalAlignment: Text.AlignRight
-                wrapMode: group.pairedFacts ? Text.Wrap : Text.NoWrap
-                elide: group.pairedFacts ? Text.ElideNone : Text.ElideRight
+                elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: !inline.mine ? r.row.detail || "" : ""
                 color: set.panelInk(r.row.tone || "muted", r.focused)

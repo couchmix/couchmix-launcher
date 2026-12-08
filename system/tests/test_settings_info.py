@@ -4,12 +4,10 @@ About facts. Standard library only."""
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -115,31 +113,17 @@ def runner(replies):
 
 
 class About(unittest.TestCase):
-    def test_hud_sensor_units_and_missing_readings(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            self.assertEqual(info.telemetry(d), dict(temperature_c=None, gpu_busy_percent=None, power_w=None))
-            connector = root / "class/drm/card0-HDMI-A-1/device"
-            connector.mkdir(parents=True)
-            (connector / "gpu_busy_percent").write_text("99")
-            hw = root / "class/drm/card10/device/hwmon/hwmon3"
-            hw.mkdir(parents=True)
-            (hw / "name").write_text("amdgpu\n")
-            (hw / "power1_input").write_text("9400000\n")
-            cpu = root / "class/hwmon/hwmon2"
-            cpu.mkdir(parents=True)
-            (cpu / "name").write_text("k10temp\n")
-            (cpu / "temp1_input").write_text("50500\n")
-            busy = hw.parents[1] / "gpu_busy_percent"
-            busy.write_text("broken")
-            self.assertEqual(info.telemetry(d), dict(temperature_c=50.5, gpu_busy_percent=None, power_w=9.4))
-            (hw / "power1_average").write_text("10300000\n")
-            busy.write_text("47\n")
-            self.assertEqual(info.telemetry(d), dict(temperature_c=50.5, gpu_busy_percent=47, power_w=10.3))
-            (cpu / "name").write_text("coretemp\n")
-            (cpu / "temp2_label").write_text("Package id 0\n")
-            (cpu / "temp2_input").write_text("54000\n")
-            self.assertEqual(info.telemetry(d)["temperature_c"], 54)
+    def test_throttled_bits(self):
+        self.assertEqual(info.decode_throttled(0), {"now": [], "since_boot": []})
+        self.assertEqual(info.decode_throttled(0x50005), {"now": ["under-voltage", "throttled"],
+                                                         "since_boot": ["under-voltage", "throttled"]})
+        self.assertEqual(info.decode_throttled(0x80000), {"now": [], "since_boot": ["soft temperature limit"]})
+
+    def test_vcgencmd(self):
+        run = runner({("vcgencmd", "get_throttled"): (0, "throttled=0x20002\n")})
+        self.assertEqual(info.throttled(run), {"raw": "0x20002", "now": ["frequency capped"],
+                                               "since_boot": ["frequency capped"]})
+        self.assertIsNone(info.throttled(runner({})), "no vcgencmd off the Pi")
 
     def test_revisions(self):
         d = tempfile.mkdtemp(prefix="couchmix-rev-")
@@ -153,19 +137,28 @@ class About(unittest.TestCase):
 
     def test_versions(self):
         d = tempfile.mkdtemp(prefix="couchmix-ver-")
-        stamp = os.path.join(d, "REVISION")
+        stamp = os.path.join(d, "couchmix-shim.stamp")
+        model = os.path.join(d, "model")
         with open(stamp, "w") as f:
-            f.write("440d811b6b0a\n")
-        with open(os.path.join(d, "sys_vendor"), "w") as f:
-            f.write("wo-we\n")
-        with open(os.path.join(d, "product_name"), "w") as f:
-            f.write("H7\n")
-        run = runner({("labwc", "--version"): (0, "labwc 0.8.4\n")})
-        v = info.versions({"console": d}, run, model_path=d)
-        self.assertEqual((v["runner"], v["console"], v["model"]), ("440d811b6b0a", "440d811b6b0a", "wo-we H7"))
-        self.assertEqual(v["labwc"], "0.8.4")
+            f.write("440d811b6b0a882f3b1f892880e90ebb1c022fbc\n")
+        with open(model, "wb") as f:
+            f.write(b"Radxa ROCK 5C\x00")
+        run = runner({("labwc", "--version"): (0, "labwc 0.8.4 (+xwayland +nls +rsvg +libsfdo)\n")})
+        v = info.versions({"launcher": d}, stamp, run, model_path=model)
+        self.assertEqual((v["runner"], v["labwc"], v["launcher"], v["model"]),
+                         ("440d811b6b0a", "0.8.4", None, "Radxa ROCK 5C"))
         self.assertTrue(v["kernel"])
-        self.assertIsNone(info.versions({"console": None}, run, model_path=d)["runner"])
+
+    def test_device_model(self):
+        d = tempfile.mkdtemp(prefix="couchmix-model-")
+        p = os.path.join(d, "model")
+        with open(p, "wb") as f:
+            f.write(b"Raspberry Pi 5 Model B Rev 1.0\x00\n")
+        self.assertEqual(info.model_name(p), "Raspberry Pi 5 Model B Rev 1.0")
+        with open(p, "wb") as f:
+            f.write(b"\x00  \x00")
+        self.assertIsNone(info.model_name(p))
+        self.assertIsNone(info.model_name(os.path.join(d, "missing")))
 
     def test_os_release(self):
         d = tempfile.mkdtemp(prefix="couchmix-os-")
@@ -196,36 +189,6 @@ class About(unittest.TestCase):
             f.write("57350\n")
         self.assertEqual((info.uptime_s(up), info.temperature_c(temp)), (8123.45, 57.4))
         self.assertEqual((info.uptime_s(temp + "x"), info.temperature_c(up)), (None, None))
-
-    def test_cpu_sensor_selection_and_unreadable_inputs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            def sensor(directory, **fields):
-                path = root / directory
-                path.mkdir(parents=True)
-                for field, value in fields.items():
-                    (path / field).write_text(value)
-                return path
-
-            thermal = sensor("thermal/thermal_zone0", type="acpitz", temp="45000")
-            package = sensor("thermal/thermal_zone4", type="x86_pkg_temp", temp="52500")
-            intel = sensor("hwmon/hwmon0", name="coretemp", temp1_input="44000",
-                           temp2_label="Package id 0", temp2_input="54000")
-            zen = sensor("hwmon/hwmon1", name="zenpower", temp1_input="53000")
-            amd = sensor("hwmon/hwmon3", name="k10temp", temp1_input="56000")
-            self.assertEqual(info.temperature_c(sys_class=root), 56)
-            (amd / "temp1_input").write_text("invalid")
-            self.assertEqual(info.temperature_c(sys_class=root), 53)
-            (zen / "temp1_input").unlink()
-            self.assertEqual(info.temperature_c(sys_class=root), 54)
-            (intel / "temp2_input").unlink()
-            self.assertEqual(info.temperature_c(sys_class=root), 44)
-            (intel / "temp1_input").unlink()
-            self.assertEqual(info.temperature_c(sys_class=root), 52.5)
-            (package / "temp").unlink()
-            self.assertEqual(info.temperature_c(sys_class=root), 45)
-            (thermal / "temp").unlink()
-            self.assertIsNone(info.temperature_c(sys_class=root))
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ latest state), so it costs nothing while nobody touches a pad.
 
 Events (service -> every client), one JSON object per line:
   {"event": "pads", "t": T, "pads": [{"key": ..., "slot": 0, "name": ...,
-      "battery": "80%" | null, "has_home": true, "can_chord": true, "silent": false,
+      "battery": "80%" | null, "has_home": true, "silent": false,
       "layout": "nintendo|playstation|xbox|generic"}, ...]}
       on connect and whenever a pad, its slot, battery or silence changes;
       ordered by slot. slot is the library's numbering, or the game's while
@@ -58,7 +58,7 @@ Events (service -> every client), one JSON object per line:
       "via": "button|stick|hold"}
   {"event": "release", "t": T, "action": A, "slot": 0, "key": ...}
       A is one of up down left right confirm back x y lb rb start select
-      home quick_menu. The face buttons follow the labels on a Nintendo-layout pad:
+      home. The face buttons follow the labels on a Nintendo-layout pad:
       A (right) is confirm, B (bottom) back, X (top) x and Y (left) y. On
       every other pad they're positions, which on Xbox and PlayStation pads
       are the same thing: the bottom button confirms, the right one goes
@@ -73,9 +73,7 @@ Events (service -> every client), one JSON object per line:
       service asked the supervisor for; a UI must not send it again. It's
       null with no game running or paused, and while the screen is asleep
       or a pad test is on (but never with a game playing): there Home is
-      only a press. During gameplay Home + a fresh Confirm opens the Quick
-      Menu on capable pads. A short Home acts on release there. In the drawer
-      Home and quick_menu have sent=null so the launcher can honor open dialogs.
+      only a press.
   {"event": "pad_state", "t": T, "key": ..., "layout": ...,
       "buttons": ["a", "guide", ...], "axes": {"lx": 0, "ly": 0, "rx": 0,
       "ry": 0, "lt": 0, "rt": 0}}
@@ -192,8 +190,8 @@ HOTPLUG_PUMPS = (0.05, 0.2, 0.5, 1.0, 2.0)  # after /dev/input changes, for udev
 BACKSTOP_S = 5.0  # pump SDL at least this often, whatever happens
 SUP_RETRY_S = 0.5
 CLIENT_BACKLOG = 1 << 20  # a client this far behind isn't reading: drop it
-GAME_OWNS_INPUT = ("launching", "running", "steam_handoff")
-GAME_OWNS_SLOTS = (*GAME_OWNS_INPUT, "paused")
+GAME_OWNS_INPUT = ("launching", "running")
+GAME_OWNS_SLOTS = ("launching", "running", "paused")
 # SDL_GameControllerButton -> action. GUIDE is missing on purpose: Home
 # comes from the raw joystick button (see Pad.guide). SDL's buttons are
 # positions: A the bottom face button, B the right, X the left, Y the top.
@@ -334,7 +332,6 @@ class Actions:
         self.held = {}  # (pad, source) -> [action, via, next repeat or None]
         self.sticks = {}  # (pad, axis) -> direction
         self.starts = {}  # pad -> [when Start went down, held into Home]
-        self.guides = {}  # pad -> whether Confirm already used this held Home
 
     def _down(self, pad, src, action, via, now):
         self.held[(pad, src)] = [action, via, now + self.delay if action in REPEATS else None]
@@ -344,25 +341,8 @@ class Actions:
         h = self.held.pop((pad, src), None)
         return [(pad, "release", h[0], h[1], False)] if h else []
 
-    def button(self, pad, action, down, now, has_home=True, chord=False):
+    def button(self, pad, action, down, now, has_home=True):
         """A button by action name (home, start, confirm, ...)."""
-        src = ("button", action)
-        if down and (pad, src) in self.held:
-            return []
-        if action == "home":
-            if down and chord:
-                self.guides.setdefault(pad, False)
-                return []
-            if not down and pad in self.guides:
-                used = self.guides.pop(pad)
-                if used:
-                    return []
-                return [(pad, "press", "home", "button", False), (pad, "release", "home", "button", False)]
-        if action == "confirm" and down and chord and pad in self.guides:
-            if self.guides[pad]:
-                return []
-            self.guides[pad] = True
-            return self._down(pad, src, "quick_menu", "chord", now)
         if action == "start" and not has_home:
             if down:
                 self.starts[pad] = [now, False]
@@ -372,8 +352,8 @@ class Actions:
                 return []  # it was Home
             return [(pad, "press", "start", "button", False), (pad, "release", "start", "button", False)]
         if down:
-            return self._down(pad, src, action, "button", now)
-        return self._up(pad, src)
+            return self._down(pad, ("button", action), action, "button", now)
+        return self._up(pad, ("button", action))
 
     def axis(self, pad, axis, value, now):
         if axis not in (AXIS_LEFTX, AXIS_LEFTY):
@@ -423,7 +403,6 @@ class Actions:
         for k in [k for k in self.sticks if k[0] == pad]:
             del self.sticks[k]
         self.starts.pop(pad, None)
-        self.guides.pop(pad, None)
 
 
 # ── sysfs: identity, battery, LEDs ──
@@ -681,7 +660,6 @@ class SDL:
             "SDL_GameControllerClose": (None, [vp]),
             "SDL_GameControllerName": (cp, [vp]),
             "SDL_GameControllerGetBindForButton": (self.Bind, [vp, i]),
-            "SDL_GameControllerGetBindForAxis": (self.Bind, [vp, i]),
             "SDL_GameControllerRumble": (i, [vp, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32]),
             "SDL_GameControllerGetButton": (ctypes.c_uint8, [vp, i]),
             "SDL_GameControllerGetAxis": (ctypes.c_int16, [vp, i]),
@@ -775,19 +753,6 @@ class SDL:
     def remapped(self, gc):
         bind = self.lib.SDL_GameControllerGetBindForButton(gc, GUIDE)
         return (bind.a if bind.type == 1 else None), bind.type != 0
-
-    def bindings(self, p):
-        """Raw joystick indices for positional digital buttons and sticks."""
-        buttons, axes = {}, {}
-        for i in virtualpad.DEV_KEYS:
-            bind = self.lib.SDL_GameControllerGetBindForButton(p.gc, p.position(i))
-            if bind.type == 1:
-                buttons[PAD_BUTTONS[i]] = bind.a
-        for i, name in enumerate(PAD_AXES[:4]):
-            bind = self.lib.SDL_GameControllerGetBindForAxis(p.gc, i)
-            if bind.type == 2:
-                axes[name] = bind.a
-        return buttons, axes
 
     def identity(self, gc):
         """(SDL's controller type, vendor, product): 0 for what this SDL
@@ -1025,11 +990,7 @@ class Pad:
     def __init__(self, iid, gc, key, node, name, guide, has_home, layout="generic"):
         self.iid, self.gc, self.key, self.node, self.name = iid, gc, key, node, name
         self.guide = guide  # the raw joystick button Home is mapped from, or None
-        self.synth_guide = has_home and guide is None
-        self.synth_down = False
         self.has_home = has_home
-        self.can_chord = has_home and guide is not None
-        self.raw_buttons, self.raw_axes = {}, {}
         self.layout = layout
         self.swap_ab = False
         self.buttons = LAYOUT_BUTTONS.get(layout, BUTTONS)  # SDL button -> action
@@ -1077,24 +1038,21 @@ class DevPad(Pad):
         super().__init__(-slot - 1, None, f"dev-pad-{slot + 1}", None,
                          f"Couchmix Dev Pad {slot + 1}", None, True, "xbox")
         self.owner = None
-        self.can_chord = True
 
     def update(self, service, buttons, axes):
         changes = virtualpad.dev_events(self.down, buttons, self.axes, axes)
-        if changes and service.state in GAME_OWNS_SLOTS:
+        if service.state in GAME_OWNS_INPUT and changes:
             vp = service.virtual.get(service.game_slot(self.key))
-            new_input = bool(buttons - self.down) or any(v and v != old for old, v in zip(self.axes, axes))
-            if vp is None and service.forwards_pad_input() and new_input and GUIDE not in buttons | self.down:
+            if vp is None:
                 raise OSError("game pad unavailable: check /dev/uinput access")
-            if vp is not None:
-                vp.forward(changes, service.forwards_pad_input(), chord=service.state == "running")
+            vp.forward(changes)
         now = time.monotonic()
-        for i in sorted(self.down ^ buttons, key=lambda b: (b != GUIDE, b)):
+        for i in sorted(self.down ^ buttons):
             down = i in buttons
             service.pad_moved(self, button=i, down=down)
             action = "home" if i == GUIDE else BUTTONS.get(i)
             if action:
-                service.button(self, action, down, now)
+                service.emit(service.actions.button(self.iid, action, down, now))
         for i, value in enumerate(axes):
             if value != self.axes[i]:
                 service.pad_moved(self, axis=i, value=value)
@@ -1187,10 +1145,7 @@ class Service:
         self.game_slots = {}  # slot -> {"key", "connected"}: the game's numbering, while a game runs
         self.virtual = {}  # slot -> virtualpad.VirtualPad, while a game runs
         self.ff = None  # virtualpad.ForceFeedback: the clones' uploads answered, from the first clone
-        self.ignored = set()  # SDL instance ids of output devices
-        self.steam_pads = False
-        self.quick_menu = False
-        self.controller_remap = {}
+        self.ignored = set()  # SDL instance ids of our own virtual pads
         # A player order set while a game was suspended (the launcher's
         # Change player order): the library's numbering from when that game
         # ends, rather than the game's.
@@ -1242,7 +1197,7 @@ class Service:
             s.bind(path)
         finally:
             os.umask(old_umask)
-        os.chmod(path, 0o660 if getattr(self.args, "group_socket", False) else 0o600)
+        os.chmod(path, 0o600)
         s.listen(8)
         s.setblocking(False)
         self.listener = s
@@ -1263,8 +1218,7 @@ class Service:
 
     def pad_list(self):
         pads = [{"key": p.key, "slot": self.slot_of(p.key), "name": p.name, "battery": p.battery,
-                 "has_home": p.has_home, "can_chord": p.can_chord,
-                 "silent": p.key in self.watch.lost, "layout": p.layout}
+                 "has_home": p.has_home, "silent": p.key in self.watch.lost, "layout": p.layout}
                 for p in self.pads.values()]
         return sorted(pads, key=lambda p: (p["slot"] is None, p["slot"] or 0))
 
@@ -1332,17 +1286,7 @@ class Service:
         if self.sdl is None:
             return
         S = SDL
-        events = self.sdl.events()
-        # Some pads expose BTN_MODE as well as an SDL axis/hat Guide. Keep the
-        # latter's original short Home, but prefer the raw button if *both*
-        # reports arrive together: only it can suppress the game's Confirm.
-        dual = {p.iid: p.guide for p in self.pads.values() if p.synth_guide and p.guide is not None}
-        raw_modes = set()
-        if dual:
-            events = list(events)
-            raw_modes = {iid for typ, iid, code, _ in events
-                         if typ in (S.JOYBUTTONDOWN, S.JOYBUTTONUP) and iid in dual and code == dual[iid]}
-        for typ, which, a, b in events:
+        for typ, which, a, b in self.sdl.events():
             if typ in (S.JOYDEVICEADDED, S.CADDED):
                 rescan = True
             elif typ in (S.CREMOVED, S.JOYDEVICEREMOVED):
@@ -1352,36 +1296,27 @@ class Service:
             elif typ == S.CREMAPPED and which in self.pads:
                 p = self.pads[which]
                 p.guide, p.has_home = self.sdl.remapped(p.gc)
-                self.actions.guides.pop(p.iid, None)
-                self.read_bindings(p)
-                vp = self.virtual.get(self.game_slot(p.key))
-                if vp is not None:
-                    self.map_clone(p, vp)
-                self.publish_pads()
+                if p.node and p.layout == "nintendo":
+                    p.swap_ab = self.sdl.switch_ab_reversed(p.gc, p.node)
             elif typ in (S.CBUTTONDOWN, S.CBUTTONUP):
                 p = self.pads.get(which)
                 if not p:
                     continue
                 if a == GUIDE:
-                    if p.synth_guide:
-                        if p.guide is not None:
-                            if b and (which in raw_modes or GUIDE in p.down):
-                                continue
-                            if not b and not p.synth_down:
-                                continue
-                        p.synth_down = b == 1
+                    if p.guide is None:  # Home isn't a plain button on this pad: take SDL's
                         self.pad_moved(p, button=a, down=b == 1)
-                        self.button(p, "home", b == 1, time.monotonic(), raw=False)
+                        self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
                 else:
                     a = p.position(a)
                     self.pad_moved(p, button=a, down=b == 1)
                     if a in p.buttons:
-                        self.button(p, p.buttons[a], b == 1, time.monotonic())
+                        self.emit(self.actions.button(which, p.buttons[a], b == 1, time.monotonic(),
+                                                      p.has_home))
             elif typ in (S.JOYBUTTONDOWN, S.JOYBUTTONUP):
                 p = self.pads.get(which)
-                if p and p.guide is not None and a == p.guide and not p.synth_down:
+                if p and p.guide is not None and a == p.guide:
                     self.pad_moved(p, button=GUIDE, down=b == 1)
-                    self.button(p, "home", b == 1, time.monotonic())
+                    self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
             elif typ == S.CAXIS:
                 if which in self.pads:
                     self.pad_moved(self.pads[which], axis=a, value=b)
@@ -1403,13 +1338,9 @@ class Service:
             # A game's clone of a pad, which we feed, isn't opened: SDL
             # would upload a rumble effect to it, which only we can answer.
             node = self.sdl.node(index)
-            if node:
-                device = os.path.realpath(os.path.join(self.args_sys(), "class/input", node, "device"))
-                virtual_input = os.path.join(self.args_sys(), "devices/virtual/input") + "/"
-                if (virtualpad.is_ours(read_sys(os.path.join(device, "phys"))) or
-                        (device.startswith(virtual_input) and read_sys(os.path.join(device, "id/vendor")) == "28de")):
-                    self.ignored.add(iid)
-                    continue
+            if node and virtualpad.is_ours(read_sys(f"/sys/class/input/{node}/device/phys")):
+                self.ignored.add(iid)
+                continue
             opened = self.sdl.open(index)
             if not opened:
                 continue
@@ -1417,25 +1348,10 @@ class Service:
             key = (node_key(node, os.path.join(self.args_sys(), "class", "input")) if node else "") or f"sdl-{iid}"
             ctype, vendor, product = self.sdl.identity(gc)
             p = Pad(iid, gc, key, node, name, guide, has_home, layout_of(ctype, vendor))
-            self.read_bindings(p)
+            if node and p.layout == "nintendo":
+                p.swap_ab = self.sdl.switch_ab_reversed(gc, node)
             p.identity = {"type": ctype, "vendor": f"{vendor:04x}", "product": f"{product:04x}"}
             self.pad_added(p)
-
-    def read_bindings(self, p):
-        p.synth_guide = p.has_home and p.guide is None
-        p.synth_down = False
-        if p.synth_guide:
-            p.guide = virtualpad.mode_button(p.node)
-        if p.node and p.layout == "nintendo":
-            p.swap_ab = self.sdl.switch_ab_reversed(p.gc, p.node)
-        p.raw_buttons, p.raw_axes = self.sdl.bindings(p)
-        confirm = "b" if p.layout == "nintendo" else "a"
-        p.can_chord = (p.has_home and p.guide is not None and confirm in p.raw_buttons
-                       and p.raw_buttons[confirm] != p.guide)
-
-    def button(self, p, action, down, now, raw=True):
-        chord = raw and p.can_chord and not (self.testing or self.asleep) and (self.state == "running" or self.quick_menu)
-        self.emit(self.actions.button(p.iid, action, down, now, p.has_home, chord))
 
     def pad_added(self, p):
         self.pads[p.iid] = p
@@ -1488,7 +1404,7 @@ class Service:
                 self.log("pad_test", key=p.key, gone=True)
                 self.publish({"event": "pad_state", "key": p.key, "gone": True}, testers)
             self.watch.forget(p.key)
-            if self.state == "running" or self.quick_menu:
+            if self.state == "running":
                 self.to_sup(cmd="pad_lost", key=p.key, why="removed", slot=self.game_slot(p.key))
             if self.state in GAME_OWNS_SLOTS:
                 self.game_pad_removed(p.key)
@@ -1507,21 +1423,17 @@ class Service:
     def make_virtual(self, slot, p):
         """slot's clone of the real pad p, made if it isn't there yet."""
         if slot in self.virtual:
-            if p is not None:
-                self.map_clone(p, self.virtual[slot])
             return self.virtual[slot]
         if p is None or not (p.node or isinstance(p, DevPad)):
             return None
         pads_dir = getattr(self.args, "pads_dir", virtualpad.PADS_DIR)
-        prefix = virtualpad.PHYS if self.steam_pads else virtualpad.LOCAL_PHYS
         try:
-            vp = (virtualpad.dev_pad(slot, pads_dir, phys_prefix=prefix) if isinstance(p, DevPad)
-                  else virtualpad.VirtualPad(slot, p.node, home_button=p.guide, pads_dir=pads_dir, phys_prefix=prefix))
-        except (OSError, virtualpad.UInputError, TypeError, AttributeError) as e:
+            vp = (virtualpad.dev_pad(slot, pads_dir) if isinstance(p, DevPad)
+                  else virtualpad.VirtualPad(slot, p.node, home_button=p.guide, pads_dir=pads_dir))
+        except (OSError, TypeError, AttributeError) as e:  # no /dev/uinput, no access, no evdev
             self.log("virtual_pad", slot=slot, error=str(e))
             return None
         self.virtual[slot] = vp
-        self.map_clone(p, vp)
         if isinstance(p, DevPad):  # no motors on a synthetic pad
             vp.publish()
             return vp
@@ -1531,16 +1443,6 @@ class Service:
         self.ff.add(vp)
         self.log("virtual_pad", slot=slot, key=p.key, of=p.node, node=vp.node, published=vp.publish())
         return vp
-
-    def map_clone(self, p, vp):
-        if isinstance(p, DevPad):
-            buttons = {PAD_BUTTONS[i]: code for i, code in virtualpad.DEV_KEYS.items()}
-            axes = dict(zip(PAD_AXES[:4], virtualpad.DEV_AXES[:4]))
-        else:
-            vp.set_home(p.guide)
-            buttons = {name: vp.raw_buttons[i] for name, i in p.raw_buttons.items() if 0 <= i < len(vp.raw_buttons)}
-            axes = {name: vp.raw_axes[i] for name, i in p.raw_axes.items() if 0 <= i < len(vp.raw_axes)}
-        vp.set_remap(self.controller_remap, buttons, axes)
 
     def drop_virtual(self):
         for slot, vp in list(sorted(self.virtual.items())):
@@ -1600,7 +1502,6 @@ class Service:
         self.game_slots[slot]["connected"] = False
         if slot in self.virtual:
             self.virtual[slot].zero()
-            self.virtual[slot].home_down.clear()
 
     def virtual_rumble(self):
         """What the games played on their virtual pads (the force-feedback
@@ -1618,16 +1519,11 @@ class Service:
                 until = now + ms / 1000.0 if ms and (strong or weak) else None
                 self.set_motors(p, strong, weak, now, until=until)
 
-    def forwards_pad_input(self):
-        # Make clones at launch so Steam can enumerate them. The hidden client
-        # must not receive presses intended for the launcher's Cancel button.
-        return self.state in GAME_OWNS_INPUT and not (self.steam_pads and self.state == "launching")
-
     def drain(self, p):
         """Empty our handle on the pad's node: it wakes the loop, over the
         pad's first 30 s its reports are counted, and while a game has the
         pads they go on to its slot's clone."""
-        vp = self.virtual.get(self.game_slot(p.key))
+        vp = self.virtual.get(self.game_slot(p.key)) if self.state in GAME_OWNS_INPUT else None
         try:
             while data := os.read(p.fd, 64 * EVENT.size):
                 if p.checks:
@@ -1635,8 +1531,7 @@ class Service:
                 if vp is not None:
                     whole = data[:len(data) - len(data) % EVENT.size]
                     try:
-                        vp.forward([(t, c, v) for _, _, t, c, v in EVENT.iter_unpack(whole)],
-                                   self.forwards_pad_input(), chord=p.can_chord and self.state == "running")
+                        vp.forward([(t, c, v) for _, _, t, c, v in EVENT.iter_unpack(whole)])
                     except OSError as e:
                         self.log("virtual_pad", slot=vp.slot, error=str(e))
                         vp = None
@@ -1843,11 +1738,11 @@ class Service:
             s = self.slot_of(k) if p else slot
             if p and kind == "press" and not repeat:
                 p.presses += 1
-            if action in ("home", "quick_menu"):
+            if action == "home":
                 if kind == "press":
-                    self.home(k, s, via, action)
+                    self.home(k, s, via)
                 else:
-                    self.publish({"event": "release", "action": action, "slot": s, "key": k})
+                    self.publish({"event": "release", "action": "home", "slot": s, "key": k})
             elif self.state in GAME_OWNS_INPUT and not (self.state == "launching" and action == "back"):
                 pass  # the game has the pads, but for back on the starting screen (its Cancel)
             elif kind == "press":
@@ -1867,20 +1762,14 @@ class Service:
                          **({} if self.quiet else {"action": action}))
                 self.retest_motors(time.monotonic())
 
-    def home(self, key, slot, via, action):
+    def home(self, key, slot, via):
         """Home goes straight to the supervisor: pause the game in front, or
         resume the paused one. A UI only hears about it. Not while the
         screen is asleep (the press only wakes it) or a pad test is on
         (every press is shown, not acted on), but never kept from a game
         that's playing."""
         t = time.monotonic()
-        sent = {"running": "home", "paused": "resume", "steam_handoff": "home"}.get(self.state)
-        if self.quick_menu:
-            sent = None  # the drawer owns modal input and clears its frame before resume
-        elif action == "quick_menu":
-            sent = "quick_menu" if self.state == "running" else None
-        if self.state == "launching" and self.steam_pads:
-            sent = "home"
+        sent = {"running": "home", "paused": "resume"}.get(self.state)
         kept = None
         if sent and self.state != "running":
             kept = "asleep" if self.asleep else "pad_test" if self.testing else None
@@ -1888,9 +1777,9 @@ class Service:
             sent = None
         if sent and not self.to_sup(cmd=sent, t=t):
             sent = None
-        self.log("home_press", key=key, slot=slot, via=via, state=self.state, sent=sent, action=action,
+        self.log("home_press", key=key, slot=slot, via=via, state=self.state, sent=sent,
                  took=time.monotonic() - t, **({"kept": kept} if kept else {}))
-        self.publish({"event": "press", "action": action, "slot": slot, "key": key, "repeat": False,
+        self.publish({"event": "press", "action": "home", "slot": slot, "key": key, "repeat": False,
                       "via": via, "sent": sent, "t": t})
 
     # ── the supervisor ──
@@ -1920,34 +1809,15 @@ class Service:
         self.synced = False
         self.sup_tried = time.monotonic()
         if self.state is not None:
-            if self.state == "steam_handoff":
-                self.drop_virtual()
             self.state = None
-            self.quick_menu = False
-            self.actions.guides.clear()
             self.game_slots = {}
             self.publish_pads()
         self.log("supervisor", connected=False)
 
     def handle_sup(self, msg):
         ev = msg.get("event")
-        state = "steam_handoff" if msg.get("steam_handoff") else msg.get("state")
-        if ev == "state" or (msg.get("reply_to") == "status" and msg.get("ok")):
-            self.steam_pads = state == "steam_handoff" or str(msg.get("game") or "").startswith("steam:")
-            quick = state == "paused" and msg.get("quick_menu") is True
-            if self.state != state or self.quick_menu != quick:
-                for iid in self.actions.guides:
-                    self.actions.guides[iid] = True  # consume its release on the new screen
-            self.quick_menu = quick
-            remap = (msg.get("controller_remap") or {}) if state != "steam_handoff" else {}
-            if remap != self.controller_remap:
-                self.controller_remap = remap
-                for slot, vp in self.virtual.items():
-                    record = self.game_slots.get(slot)
-                    if record and (p := self.pad_of(record["key"])):
-                        self.map_clone(p, vp)
         if msg.get("reply_to") == "status" and msg.get("ok"):
-            self.state = state
+            self.state = msg.get("state")
             if self.state in GAME_OWNS_INPUT:
                 self.game_took_pads()
             slots = {s: v for s, v in (msg.get("slots") or {}).items() if isinstance(v, dict)}
@@ -1987,7 +1857,7 @@ class Service:
         elif msg.get("reply_to") and not msg.get("ok"):
             self.log("supervisor_refused", cmd=msg.get("reply_to"), error=msg.get("error"))
         elif ev == "state":
-            prev, self.state = self.state, state
+            prev, self.state = self.state, msg.get("state")
             if prev != self.state:
                 self.actions.stop_repeats()
             if self.state in GAME_OWNS_INPUT and prev not in GAME_OWNS_INPUT:
@@ -2272,9 +2142,7 @@ class Service:
         lost, back = self.watch.poll(now)
         for key in lost:
             self.log("pad_silent", key=key, state=self.state)
-            if self.state == "running" or self.quick_menu:
-                if p := self.pad_of(key):
-                    self.actions.guides.pop(p.iid, None)
+            if self.state == "running":
                 self.to_sup(cmd="pad_lost", key=key, why="silent", t=now, slot=self.game_slot(key))
         for key in back:
             self.log("pad_back", key=key)
@@ -2404,7 +2272,6 @@ def runtime_dir(environ=None, uid=None, run_user_dir="/run/user"):
 def parse_args(argv=None, environ=None):
     rt = runtime_dir(environ)
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--group-socket", action="store_true", help="Allow the console group to use this socket")
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))

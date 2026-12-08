@@ -1,6 +1,8 @@
 """The time zone.
 
-A new console starts in UTC and can choose its time zone once it has network access.
+A console from the image starts in Raspberry Pi OS's time zone,
+Europe/London, and the household's isn't known until the console is
+online. So, once:
 
   - While the never-chosen marker is there (~/couchmix/time-zone-auto:
     image/customize.sh writes it; console/pi/setup.sh doesn't, so a console

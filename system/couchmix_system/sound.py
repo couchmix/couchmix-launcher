@@ -5,9 +5,10 @@ Everything goes through an Audio object, so the rules can be tested
 without PipeWire: Wpctl is the real one (pw-dump to list sinks, WirePlumber's
 wpctl to change them), and tests pass a fake with the same methods.
 
-Prefer the HDMI profile for the active DRM connector, then WirePlumber's
-current HDMI default and session priority. Leave other audio devices alone
-when the TV has no HDMI sink.
+Which sink: an HDMI one (by its node name, description or ALSA card); of
+those, the one on the port the display is on (the Pi 5's vc4-hdmi-0 is
+HDMI-A-1), then the current default, then the lowest id. With no HDMI sink,
+nothing is changed.
 
 Volume is whole percent in steps of 5, as wpctl shows it (its cubic scale,
 like a desktop's volume slider). The settings are the truth: whenever the
@@ -47,26 +48,18 @@ class Sink:
     id: int
     name: str  # node.name
     description: str = ""
-    card: str = None  # ALSA card name
-    priority: int = 0  # WirePlumber session priority
+    card: str = None  # the ALSA card's name, e.g. vc4-hdmi-0
 
     @property
     def hdmi(self):
-        name = self.name.lower()
-        if (name.startswith(("bluez_output.", "alsa_output.usb-")) or ".analog-" in name
-                or name.endswith(("__speaker__sink", "__headphones__sink"))):
-            return False
-        node = f"{name} {self.description.lower()}"
-        return "hdmi" in node or "displayport" in node or "hdmi" in (self.card or "").lower()
+        return "hdmi" in f"{self.name} {self.description} {self.card or ''}".lower()
 
     @property
     def port(self):
-        """Zero-based output number for a legacy ALSA profile or a UCM HDMI device."""
-        match = re.search(r"\.hdmi-(?:stereo|surround(?:71)?)(?:-extra(\d+))?$", self.name)
-        if match:
-            return int(match[1] or 0)
-        ucm = re.search(r"__HDMI([1-9][0-9]*)__sink$", self.name, re.IGNORECASE)
-        return int(ucm[1]) - 1 if ucm else None
+        """The HDMI port's index, from a card name like vc4-hdmi-1,
+        rockchiphdmi0, or hdmi0-sound."""
+        m = re.search(r"hdmi-?(\d+)(?:$|\b|-|_)", self.card or "", re.I)
+        return int(m[1]) if m else None
 
 
 def hdmi_port(connector):
@@ -81,7 +74,7 @@ def pick_sink(sinks, connector=None, default=None):
     if not hdmi:
         return None
     port = hdmi_port(connector)
-    return min(hdmi, key=lambda s: (port is not None and s.port != port, s.name != default, -s.priority, s.id))
+    return min(hdmi, key=lambda s: (port is not None and s.port != port, s.name != default, s.id))
 
 
 def clamp(volume):
@@ -120,8 +113,7 @@ class Wpctl:
                 name = str(props.get("node.name") or "")
                 sinks.append(Sink(int(o["id"]), name,
                                   str(props.get("node.description") or props.get("node.nick") or name),
-                                  props.get("alsa.card_name") or props.get("api.alsa.card.name"),
-                                  int(props.get("priority.session") or 0)))
+                                  props.get("alsa.card_name") or props.get("api.alsa.card.name")))
             elif o.get("type") == "PipeWire:Interface:Metadata" and props.get("metadata.name") == "default":
                 for e in o.get("metadata") or []:
                     if e.get("key") == "default.audio.sink":

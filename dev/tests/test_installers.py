@@ -87,7 +87,7 @@ class Installers(unittest.TestCase):
             self.assertIn('export PATH="$HOME/.local/bin:$PATH"', run.stdout)
             self.assertIn("    couchmix new my-game\n    cd my-game\n", run.stdout)
             self.assertIn("    couchmix dev\n", run.stdout)
-            self.assertIn("/dev/README.md#install-and-pair\n", run.stdout)
+            self.assertIn("/dev/README.md#first-run-on-a-tv\n", run.stdout)
             self.assertIn("    couchmix --help\n", run.stdout)
             self.assertNotIn("# ", run.stdout)
         cli = self.root / ".local/bin/couchmix"
@@ -359,7 +359,7 @@ finally {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("couchmix new my-game", result.stdout)
         self.assertIn("couchmix dev", result.stdout)
-        self.assertIn("#install-and-pair", result.stdout)
+        self.assertIn("#first-run-on-a-tv", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
         dst = Path(env["LOCALAPPDATA"]) / "couchmix"
         shim_text = (dst / "couchmix.cmd").read_text()
@@ -387,7 +387,7 @@ finally {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("couchmix new my-game", result.stdout)
         self.assertIn("couchmix dev", result.stdout)
-        self.assertIn("#install-and-pair", result.stdout)
+        self.assertIn("#first-run-on-a-tv", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
         runtime = "python-3.13.17-amd64"
         self.assertIn(runtime, (dst / "couchmix.cmd").read_text())

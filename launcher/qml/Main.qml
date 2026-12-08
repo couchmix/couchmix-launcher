@@ -34,10 +34,9 @@ Item {
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
-    readonly property bool interactive: screens || look === "quickmenu"
     readonly property bool modalOpen: picker.visible || dialog.visible || power.visible
     readonly property bool shelfHome: screen === "home" && !profilePage
-    readonly property bool browsePage: shelfHome || ["shelves", "search"].includes(root.screen)
+    readonly property bool browsePage: shelfHome || ["shelves", "search", "catalog"].includes(root.screen)
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
     readonly property string tabFocus: backend.header.tabFocus || ""
 
@@ -47,13 +46,6 @@ Item {
 
     // Keep the night room’s moon above the avatar.
     readonly property real roomZoom: Theme.roomScene === "late-night" ? 1.075 : 1
-
-    Rectangle {
-        objectName: "steamBackdrop"
-        anchors.fill: parent
-        visible: root.look === "clear" && backend.steamBackdrop
-        color: "#000000"
-    }
 
     Item {
         anchors.fill: parent
@@ -87,7 +79,7 @@ Item {
         TopBar {
             id: bar
             objectName: "topBar"
-            heading: root.screen === "search" ? "Search" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
+            heading: root.screen === "search" ? "Search" : root.screen === "catalog" ? "Catalog" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
             buttons: root.screen !== "whos"
@@ -116,8 +108,7 @@ Item {
             sourceComponent: Component { BrowseShelves {} }
         }
         GamePage { anchors.fill: parent; active: root.screen === "game" }
-        InstallDisk { anchors.fill: parent; active: root.screen === "install" }
-        SetupSteam { anchors.fill: parent; active: root.screen === "setupsteam" }
+        AddGame { anchors.fill: parent; active: root.screen === "add" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
         Order { anchors.fill: parent; active: root.screen === "order" }
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }
@@ -137,21 +128,19 @@ Item {
         shown: root.look === "launching"
     }
 
-    QuickMenu { anchors.fill: parent; visible: root.look === "quickmenu" }
-
     // The TV's modes over Settings, or a game's add-ons over Game info
     // (under a dialog: the Keep question follows a choice, once the picker
     // has closed).
     Picker {
         id: picker
         anchors.fill: parent
-        shown: root.interactive
+        shown: root.screens
     }
 
     Dialog {
         id: dialog
         anchors.fill: parent
-        shown: root.interactive && backend.dialog.kind !== undefined
+        shown: root.screens && backend.dialog.kind !== undefined
     }
 
     // The power menu, and the screen while the console restarts or shuts
@@ -159,13 +148,13 @@ Item {
     Power {
         id: power
         anchors.fill: parent
-        shown: root.interactive
+        shown: root.screens
     }
 
     Toast {
-        leftLimit: root.screens && bar.visible && bar.buttons && !bar.step ? bar.navRight + 20 * root.u : 0
-        rightLimit: root.screens && bar.visible && !bar.step ? bar.clockLeft - 20 * root.u : root.width
-        shown: root.interactive
+        leftLimit: bar.visible && bar.buttons && !bar.step ? bar.navRight + 20 * root.u : 0
+        rightLimit: bar.visible && !bar.step ? bar.clockLeft - 20 * root.u : root.width
+        shown: root.screens
     }
 
     // The screen dimming with nobody using it, then going black before

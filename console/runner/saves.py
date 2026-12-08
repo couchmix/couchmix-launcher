@@ -19,41 +19,11 @@ from dataclasses import dataclass
 import errno
 import hashlib
 import os
-import re
-import shutil
 import stat
 import threading
 import time
 
-SAVE_FILES_CAP = 10000
-
-
-def runtime_file(parts):
-    if parts == ("config", "pulse", "cookie"):
-        return True
-    # Godot projects may choose their own user directory under XDG_DATA_HOME.
-    if len(parts) < 4 or parts[0] != "data":
-        return False
-    name = parts[-1]
-    if parts[-2] == "logs":
-        return re.fullmatch(r"godot(?:\d{4}-\d\d-\d\dT[\d.-]+)?\.log", name) is not None
-    return (name.endswith(".cache") and ("shader_cache" in parts[2:-1]
-            or (parts[-2] == "vulkan" and name.startswith("pipelines."))))
-
-
-def save_entries(root, *, library=False):
-    for folder, _, files in os.walk(root):
-        relative = os.path.relpath(folder, root)
-        parts = () if relative == "." else tuple(relative.split(os.sep))
-        if library:
-            # The storage view begins three directories above an individual save.
-            parts = parts[3:]
-        for name in files:
-            yield os.path.join(folder, name), runtime_file((*parts, name))
-
-
-def has_save(root):
-    return any(not runtime for _, runtime in save_entries(root))
+from runner.manifest import SAVE_FILES_CAP
 
 DATA_CAP = 16 << 30
 DATA_FILES_CAP = 100_000
@@ -210,7 +180,7 @@ def _measure(path, max_entries, *, fingerprint):
                             stack.append((*parts, child.name))
                         else:
                             total += st.st_size
-                            if fingerprint and not runtime_file((*parts, child.name)):
+                            if fingerprint:
                                 fp.append((os.path.join(root, *parts, child.name), st.st_size,
                                            st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
                         if entries > max_entries:
@@ -405,15 +375,6 @@ def chmod_dirs_nofollow(root):
             pass
 
 
-def remove_tree(path):
-    """Remove a stopped game's data, including directories left inaccessible by it."""
-    try:
-        shutil.rmtree(path)
-    except PermissionError:
-        chmod_dirs_nofollow(path)
-        shutil.rmtree(path)
-
-
 def size(n):
     return f"{n / (1 << 20):.1f} MiB" if n >= 1 << 20 else f"{n / 1024:.1f} KiB"
 
@@ -500,7 +461,7 @@ class SaveWatch:
 
     def poll(self):
         total, files, fp, unreadable = _scan(self.path, self.max_files)
-        self.total = sum(entry[1] for entry in fp or ())
+        self.total = total
         if unreadable:
             return False, "its saves contain an unreadable directory or file"
         if files > self.max_files:

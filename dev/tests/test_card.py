@@ -324,8 +324,7 @@ class PrepareCard(CardState):
         points = card.mount_points("linux", mounts, "nobody-here")
         self.assertIn("/mnt/my card", points)
         self.assertIn("/mnt/c", points)
-        self.assertIn("/boot/efi", points)
-        for gone in ("/", "/mnt/root"):
+        for gone in ("/", "/boot/efi", "/mnt/root"):
             self.assertNotIn(gone, points)
 
     def test_cli_wiring(self):

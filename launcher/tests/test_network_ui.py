@@ -103,9 +103,8 @@ class Network(Driver, unittest.TestCase):
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
         self.addCleanup(self.bt.close)
         self.bt.paired[PRO] = {"name": "Pro Controller", "connected": True}
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
                                                    launch_seconds=0.2))
-        self.addCleanup(self.fake.close)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
             if os.path.exists(self.sock):
@@ -399,13 +398,13 @@ class Network(Driver, unittest.TestCase):
     def test_the_first_time_setup(self):
         la = self.ready(self.world(active={"wlan0": None, "eth0": None}), setup=True)
         self.assertTrue(self.pump(lambda: la.setup and la.screen == "pairing"))
-        self.assertEqual(self.item("setupStep").property("text"), "Step 1 of 4")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 1 of 3")
         self.assertFalse(self.item("gear").isVisible())
         self.assertEqual(self.backend.views["pairing"]["done"], "Next")
         self.both("setup-1-pairing", lambda m: self.on_screen("pairPage"))
         self.tap("a")
         self.assertEqual(la.screen, "setupwifi")
-        self.assertEqual(self.item("setupStep").property("text"), "Step 2 of 4")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 2 of 3")
         self.assertTrue(self.pump(lambda: len(self.backend.views["setupwifi"]["rows"]) > 1))
         rows = self.backend.views["setupwifi"]["rows"]
         self.assertEqual((len(rows), rows[-1]["label"]), (5, "Set up Wi-Fi later"), "later always in view")
@@ -417,9 +416,8 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["wifijoin"]["button"], "Next")
         self.both("setup-2-joined")
         self.tap("a")
-        self.assertEqual(self.item("setupStep").property("text"), "Step 3 of 4")
-        self.skip_steam_setup()
-        self.assertEqual(self.item("setupStep").property("text"), "Step 4 of 4")
+        self.assertEqual(la.screen, "profile")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 3 of 3")
         self.assertEqual(self.backend.views["pform"]["title"], "Who's playing?")
         self.draw()
         keys = [it.property("text") for it, _ in self.drawn(self.item("profileKeys"))
@@ -437,10 +435,10 @@ class Network(Driver, unittest.TestCase):
         tv720 = [Output("HDMI-A-1", "Sharp", "LC-32", None, True, modes, modes[0], modes[0])]
         la = self.ready(self.world(active={"wlan0": None, "eth0": None}), setup=True, outs=tv720)
         self.assertTrue(self.pump(lambda: la.setup and la.screen == "pairing"))
-        self.assertEqual(self.item("setupStep").property("text"), "Step 1 of 5")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 1 of 4")
         self.tap("a")
         self.assertEqual(la.screen, "setuptv")
-        self.assertEqual(self.item("setupStep").property("text"), "Step 2 of 5")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 2 of 4")
         # Immediate second A is guarded by SETTLE_S.
         self.tap("a")
         self.assertEqual(la.screen, "setuptv")
@@ -454,7 +452,7 @@ class Network(Driver, unittest.TestCase):
         self.tap("left")
         self.tap("a")  # Keep -> advances to Wi-Fi
         self.assertTrue(self.pump(lambda: la.screen == "setupwifi"))
-        self.assertEqual(self.item("setupStep").property("text"), "Step 3 of 5")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 3 of 4")
 
     # ── the Wi-Fi country ──
     def setup_offline(self, aps):

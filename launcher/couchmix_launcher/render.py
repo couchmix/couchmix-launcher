@@ -267,8 +267,8 @@ class Frames:
             self.paint = None
         if self.sync_look == "clear":
             self.b.clearDrawn.emit(self.sync_seq)
-        if self.sync_launch_cmd and self.sync_look in ("clear", "launching"):
-            self.b.launchPrepared.emit()
+            if self.sync_launch_cmd:
+                self.b.cleared.emit()
         if self.sync_sleep != self.sleep_said:
             # The screen's veil at its end (dim, or black before the output
             # goes off): the backend freezes on this frame.

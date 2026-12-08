@@ -102,7 +102,8 @@ class QmlConventionsTest(unittest.TestCase):
         self.assertIn("function onFrozenChanged()", toast_qml)
         self.assertIn("if (root.frozen)", toast_qml)
 
-        for name, prop in (("ProfileForm.qml", "form.f.before"),
+        for name, prop in (("AddGame.qml", "kbs.kb.before"),
+                           ("ProfileForm.qml", "form.f.before"),
                            ("WifiPassword.qml", "pw.info.before")):
             self.assertIn(prop, read_qml(name))
 

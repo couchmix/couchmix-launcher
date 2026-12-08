@@ -125,7 +125,7 @@ def clean_devmode(d, safe):
 
 def clean_identity(d, safe):
     """couchmix-system's identity: the console ID (12 hex digits), its
-    name on the network (avahi's, say couchmix-h7.local) and its addresses,
+    name on the network (avahi's, say couchmix.local) and its addresses,
     IPv4 first. Anything else is dropped rather than drawn."""
     if not isinstance(d, dict):
         return {}
@@ -218,7 +218,7 @@ class DevModeScreen:
         None: over the screens (not over a game in front; it comes when
         they do), and not once it's been answered here."""
         key = self.devpair_key()
-        if key is None or key == self.devpair_answered or self.look() not in ("content", "quickmenu"):
+        if key is None or key == self.devpair_answered or self.look() != "content":
             return None
         return self.dev["pair"]["pending"]
 

@@ -34,7 +34,7 @@ class PowerShellCompletion(unittest.TestCase):
 
             expected = {
                 "couchmix --console 010203040506 ch": "check",
-                "couchmix new --temp": "--template",
+                "couchmix check --boa": "--board",
                 "couchmix completion po": "powershell",
                 "couchmix use Play": "'Player''s テレビ'",
                 "couchmix --console='Play": "'--console=Player''s テレビ'",

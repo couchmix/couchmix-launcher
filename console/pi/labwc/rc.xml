@@ -14,18 +14,10 @@
   </focus>
   <windowRules>
     <windowRule identifier="couchmix-*" serverDecoration="no" skipWindowSwitcher="yes" />
-    <windowRule identifier="couchmix-launcher" serverDecoration="no">
-      <action name="SetDecorations" decorations="none" />
-    </windowRule>
-    <windowRule identifier="gamescope*" serverDecoration="no" skipWindowSwitcher="yes" ignoreFocusRequest="yes">
-      <action name="Lower" />
-    </windowRule>
-    <!-- The software-rendered session runs Steam directly on labwc. Its client
-         and updater may map windows before the supervisor requests a handoff. -->
-    <windowRule identifier="steam*" serverDecoration="no" skipWindowSwitcher="yes" ignoreFocusRequest="yes">
-      <action name="Lower" />
-    </windowRule>
-    <windowRule identifier="zenity" title="Progress" skipWindowSwitcher="yes" ignoreFocusRequest="yes">
+    <!-- A game's window maps below the launcher's: the launcher may still be
+         showing the starting screen, and clears it before the supervisor
+         raises the game (its hold_raise). -->
+    <windowRule identifier="couchmix-game">
       <action name="Lower" />
     </windowRule>
   </windowRules>

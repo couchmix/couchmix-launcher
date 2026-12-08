@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Unit tests for MemoryMax scaling, VRAM budget clamping, and oom_score_adj."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from unittest import mock
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+CONSOLE_DIR = os.path.dirname(TESTS_DIR)
+for _d in (TESTS_DIR, CONSOLE_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+from supervisor import couchmix_supervisor as sup_mod  # noqa: E402
+
+
+class MemoryReserveAndBudgetTests(unittest.TestCase):
+    def _meminfo(self, root, mib):
+        path = os.path.join(root, f"meminfo-{mib}")
+        with open(path, "w") as f:
+            f.write(f"MemTotal:       {mib * 1024} kB\nMemAvailable:   1048576 kB\n")
+        return path
+
+    def test_memory_reserve_and_auto_scaling(self):
+        with tempfile.TemporaryDirectory(prefix="cmx-meminfo-") as d:
+            for total in (256, 512, 1024, 1967, 2048, 3788, 4096, 8192, 16384):
+                with self.subTest(total=total):
+                    self.assertEqual(sup_mod.resolve_memory_max("auto", self._meminfo(d, total)),
+                                     max(0, total - 512) << 20)
+            self.assertEqual(sup_mod.resolve_memory_max("auto", "/nonexistent/meminfo"), 3584 << 20)
+            # Explicit overrides bypass auto scaling.
+            self.assertEqual(sup_mod.resolve_memory_max("1G", self._meminfo(d, 1967)), 1 << 30)
+
+    def test_resolve_vram_budget(self):
+        # Auto follows the enforced scope budget.
+        self.assertEqual(sup_mod.resolve_vram_budget("auto", 1199 << 20), (1199 << 20) // 2)
+        self.assertEqual(sup_mod.resolve_vram_budget("AUTO", 1200 << 20), 600 << 20)
+        self.assertEqual(sup_mod.resolve_vram_budget("auto", 15872 << 20), 7936 << 20)
+        # 0 or negative disables clamping
+        self.assertEqual(sup_mod.resolve_vram_budget("0", 1199 << 20), 0)
+        self.assertEqual(sup_mod.resolve_vram_budget(0, 1199 << 20), 0)
+        self.assertEqual(sup_mod.resolve_vram_budget("-64", 1199 << 20), 0)
+        self.assertEqual(sup_mod.resolve_vram_budget(-1, 1199 << 20), 0)
+        # Explicit byte specs
+        self.assertEqual(sup_mod.resolve_vram_budget("512M", 1199 << 20), 512 << 20)
+        self.assertEqual(sup_mod.resolve_vram_budget("1G", 1199 << 20), 1 << 30)
+        self.assertEqual(sup_mod.resolve_vram_budget("268435456", 1199 << 20), 268435456)
+
+    def test_cli_flags_defaults_and_overrides(self):
+        args = sup_mod.arg_parser().parse_args([])
+        self.assertEqual(args.vram_budget, "auto")
+        self.assertEqual(args.oom_score_adj, 300)
+
+        custom = sup_mod.arg_parser().parse_args([
+            "--vram-budget", "0",
+            "--oom-score-adj", "0",
+        ])
+        self.assertEqual(custom.vram_budget, "0")
+        self.assertEqual(custom.oom_score_adj, 0)
+
+
+class OomScoreAdjTests(unittest.TestCase):
+    def test_set_oom_score_adj_writes_proc_and_ignores_missing(self):
+        with tempfile.TemporaryDirectory(prefix="cmx-proc-oom-") as proc_root:
+            pid_dir = os.path.join(proc_root, "4242")
+            os.makedirs(pid_dir)
+            self.assertTrue(sup_mod.set_oom_score_adj(4242, 300, proc_root=proc_root))
+            with open(os.path.join(pid_dir, "oom_score_adj")) as f:
+                self.assertEqual(f.read(), "300\n")
+
+            self.assertTrue(sup_mod.set_oom_score_adj(4242, 500, proc_root=proc_root))
+            with open(os.path.join(pid_dir, "oom_score_adj")) as f:
+                self.assertEqual(f.read(), "500\n")
+
+            # Missing /proc or exited process returns False silently.
+            self.assertFalse(sup_mod.set_oom_score_adj(999999, 300, proc_root="/nonexistent/proc/root"))
+            self.assertFalse(sup_mod.set_oom_score_adj(None, 300, proc_root=proc_root))
+            self.assertFalse(sup_mod.set_oom_score_adj(0, 300, proc_root=proc_root))
+
+
+class SupervisorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="cmx-gpu-mem-")
+        self.root = self.tmp.name
+        self.proc_root = os.path.join(self.root, "proc")
+        self.cgroup_dir = os.path.join(self.root, "cgroup")
+        for sub in ("carts", "results", "library", "downloads", "saves", "runtime", "proc", "cgroup"):
+            os.makedirs(os.path.join(self.root, sub), exist_ok=True)
+        self.pipes = []
+        self.sups = []
+
+    def tearDown(self):
+        for sup in self.sups:
+            try:
+                sup.library.writer.flush()
+            except Exception:
+                pass
+            try:
+                sup.events.close(timeout=2.0)
+            except Exception:
+                pass
+            for fd in (getattr(sup, "wake_r", None), getattr(sup, "wake_w", None)):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        for fd in self.pipes:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.tmp.cleanup()
+
+    def make_supervisor(self, extra_args=()):
+        base = [
+            "--socket", os.path.join(self.root, "runtime", "couchmix.sock"),
+            "--runtime-dir", os.path.join(self.root, "runtime"),
+            "--carts", os.path.join(self.root, "carts"),
+            "--results", os.path.join(self.root, "results"),
+            "--library", os.path.join(self.root, "library"),
+            "--downloads", os.path.join(self.root, "downloads"),
+            "--saves", os.path.join(self.root, "saves"),
+            "--focus", "none",
+            "--no-scope",
+            "--drm", "",
+            "--memory-max", "1024M",
+        ]
+        args = sup_mod.arg_parser().parse_args(base + list(extra_args))
+        sup = sup_mod.Supervisor(args)
+        sup.proc_root = self.proc_root
+        self.sups.append(sup)
+        return sup
+
+    def test_probe_failure_and_recovery(self):
+        sup = self.make_supervisor()
+        for failure in (subprocess.TimeoutExpired("probe", 5), subprocess.CalledProcessError(-11, "probe")):
+            with mock.patch.object(sup_mod.subprocess, "run", side_effect=failure):
+                self.assertIsNone(sup.probe_hardware())
+                compat = sup_mod.hardware.evaluate({"graphics": {"gles": "3.0"}}, sup.hardware_profile)
+                self.assertEqual(compat["status"], "ok")
+        recovered = dict(sup.hardware_profile, graphics={"gles": "3.1"})
+        with mock.patch.object(sup.probe_stop, "wait", return_value=False), \
+             mock.patch.object(sup, "probe_hardware", return_value=recovered), \
+             mock.patch.object(sup.library, "recheck_hardware") as recheck:
+            sup.retry_hardware_probe()
+            recheck.assert_called_once()
+            self.assertEqual(sup.hardware_profile, recovered)
+
+    def test_spawn_game_passes_vram_budget_respects_game_env_and_sets_oom_score_adj(self):
+        # Create fake proc entries for wrapper pid 7100, jail reaper child_pid 7101, and game_pid 7102
+        for pid in (7100, 7101, 7102):
+            os.makedirs(os.path.join(self.proc_root, str(pid)), exist_ok=True)
+
+        def run_spawn(extra_args):
+            sup = self.make_supervisor(extra_args)
+            captured_jail_kwargs = {}
+
+            class FakeJail:
+                child_pid = 7101
+
+                def __init__(self, *args, **kwargs):
+                    captured_jail_kwargs.update(kwargs)
+
+                def build(self):
+                    return (["true"], ())
+
+                def close(self):
+                    pass
+
+                def release(self):
+                    pass
+
+                def game_pid(self, timeout=10.0):
+                    return 7102
+
+            fake_proc = types.SimpleNamespace(pid=7100, poll=lambda: 0, wait=lambda *a, **k: 0, returncode=0)
+            man = types.SimpleNamespace(save_max=1 << 20, exec=["/cart/bin"])
+            g = sup.new_game(
+                key="vkcart.cmx",
+                gid=None,
+                profile="default",
+                label="vkcart",
+                save_dir=os.path.join(self.root, "saves", "default", "dev-vkcart"),
+                cache_dir=os.path.join(self.root, "saves", "cache"),
+                man=man,
+                tree=os.path.join(self.root, "carts"),
+            )
+            sup.game = g
+            with mock.patch.object(sup_mod.cartjail, "Jail", FakeJail), \
+                 mock.patch.object(sup_mod.subprocess, "Popen", return_value=fake_proc), \
+                 mock.patch.object(sup_mod.threading, "Thread", return_value=mock.Mock()):
+                res = sup.spawn_game(g)
+                self.assertTrue(res["ok"])
+                sup.find_game(g)
+            return sup, captured_jail_kwargs["extra_env"]
+
+        # 1. Default --vram-budget auto with --memory-max 1024M -> 512 MiB, and oom_score_adj=300 on all 3 PIDs
+        _, extra_env = run_spawn(["--hardware-profile", '{"graphics":{"gles":"3.1"},"tier":"high"}'])
+        self.assertEqual(extra_env["COUCHMIX_MEMORY_MAX"], str(1024 << 20))
+        self.assertEqual(extra_env["COUCHMIX_HARDWARE_TIER"], "high")
+        self.assertEqual(extra_env["COUCHMIX_PREFERRED_GRAPHICS"], "gles")
+        self.assertEqual(extra_env["COUCHMIX_VRAM_BUDGET"], str(512 << 20))
+        for pid in (7100, 7101, 7102):
+            with open(os.path.join(self.proc_root, str(pid), "oom_score_adj")) as f:
+                self.assertEqual(f.read(), "300\n")
+
+        # 2. --game-env COUCHMIX_VRAM_BUDGET=... overrides --vram-budget auto
+        _, extra_env_override = run_spawn(["--game-env", "COUCHMIX_VRAM_BUDGET=134217728"])
+        self.assertEqual(extra_env_override["COUCHMIX_VRAM_BUDGET"], "134217728")
+
+        # 3. --vram-budget 0 and --oom-score-adj 0 omit COUCHMIX_VRAM_BUDGET and skip /proc writes
+        for pid in (7100, 7101, 7102):
+            os.remove(os.path.join(self.proc_root, str(pid), "oom_score_adj"))
+        _, extra_env_off = run_spawn(["--vram-budget", "0", "--oom-score-adj", "0"])
+        self.assertNotIn("COUCHMIX_VRAM_BUDGET", extra_env_off)
+        for pid in (7100, 7101, 7102):
+            self.assertFalse(os.path.exists(os.path.join(self.proc_root, str(pid), "oom_score_adj")))
+
+
+    def test_panthor_driver_memory_outside_the_scope_counts_once(self):
+        # Two dup()'d fds of one GPU context and a second context: 100 + 40 MiB.
+        fdinfo = os.path.join(self.proc_root, "7202", "fdinfo")
+        os.makedirs(fdinfo)
+        for fd, client, size in (("10", 1, "100 MiB"), ("11", 1, "100 MiB"), ("12", 2, "40960 KiB"), ("3", None, None)):
+            with open(os.path.join(fdinfo, fd), "w") as f:
+                f.write("pos:\t0\nflags:\t02\n")
+                if client:
+                    f.write(f"drm-driver:\tpanthor\ndrm-client-id:\t{client}\n"
+                            f"drm-resident-memory:\t400 MiB\npanthor-resident-memory:\t{size}\n")
+        self.assertEqual(sup_mod.panthor_kernel_bytes(7202, self.proc_root), 140 << 20)
+        self.assertEqual(sup_mod.panthor_kernel_bytes(7203, self.proc_root), 0)
+
+        sup = self.make_supervisor()
+        sup.kill_game = lambda reason, detail: setattr(sup, "killed", (reason, detail))
+        g = types.SimpleNamespace(unit="couchmix-game-1.scope", game_pid=7202, gpu_check_at=0.0, cgroup=self.cgroup_dir,
+                                  preparing=False, proc=object(), exited=threading.Event(), network_starting=False,
+                                  kill_by=None, kill_reason=None, front_since=None, oom_kills=0, oom_base=0)
+        sup.game = g
+        sup.read_oom_kills = sup.read_mem_peak = sup.read_tasks = lambda game: None
+        with open(os.path.join(self.cgroup_dir, "memory.current"), "w") as f:
+            f.write(f"{900 << 20}\n")  # 900 + 140 MiB is over 1024
+        sup.watchdog_tick(now=10.0)
+        self.assertEqual(sup.killed, ("oom", "1040 MiB with 140 MiB of GPU driver memory outside the scope, "
+                                             "over MemoryMax=1024 MiB"))
+
+
+if __name__ == "__main__":
+    unittest.main()
