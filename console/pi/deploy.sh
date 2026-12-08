@@ -27,7 +27,7 @@ rsync -az --delete \
   --exclude results/ --exclude '__pycache__/' \
   --exclude tests/ --exclude sim/ --exclude /bench/ --exclude /carts/ \
   --exclude 'test_*.py' --exclude /bt/Dockerfile.test --exclude /bt/run-tests.sh \
-  --exclude 'runner/couchmix-shim.so' --exclude 'runner/couchmix-wlproxy' --exclude 'runner/couchmix-audio-fader' \
+  --exclude 'runner/couchmix-shim.so' --exclude 'runner/couchmix-wlproxy' --exclude 'runner/couchmix-audio-fader' --exclude 'runner/libVkLayer_couchmix_vram.so' \
   -- ./ "$HOST:couchmix-console/"
 rsync -az --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ -- ../launcher/ "$HOST:couchmix-launcher/"
 rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ -- ../system/ "$HOST:couchmix-system/"

@@ -1,0 +1,13 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_COUCHMIX_vram",
+    "type": "GLOBAL",
+    "library_path": "/run/couchmix/libVkLayer_couchmix_vram.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Couchmix unified-memory game budget",
+    "enable_environment": { "COUCHMIX_VRAM_LAYER": "1" },
+    "disable_environment": { "COUCHMIX_DISABLE_VRAM_LAYER": "1" }
+  }
+}

@@ -50,10 +50,10 @@ rm -rf "$H/couchmix-console/results" "$H/couchmix-launcher/results"
 # What's there already: the shim built from this source,
 # cloud-init off, and the board's boot configuration with what setup.sh adds.
 mkdir -p "$H/couchmix/lib"
-touch "$H/couchmix/lib/couchmix-shim.so"
+touch "$H/couchmix/lib/couchmix-shim.so" "$H/couchmix/lib/libVkLayer_couchmix_vram.so" "$H/couchmix/lib/VkLayer_couchmix_vram.json"
 install -m 755 /dev/null "$H/couchmix/lib/couchmix-wlproxy"
 install -m 755 /dev/null "$H/couchmix/lib/couchmix-audio-fader"
-cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/audio_fader.c" "$H/couchmix-console/runner/wlproxy.c" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
+cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/audio_fader.c" "$H/couchmix-console/runner/wlproxy.c" "$H/couchmix-console/runner/vram_layer.c" "$H/couchmix-console/runner/VkLayer_couchmix_vram.json" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
   > "$H/couchmix/lib/couchmix-shim.stamp"
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud

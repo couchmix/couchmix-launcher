@@ -237,7 +237,8 @@ class Layout(unittest.TestCase):
 
         cases = ("runtime.py", "bt/test_bt.py", "bt/Dockerfile.test", "bt/run-tests.sh",
                  "input/test_input.py", "bench/soak.py", "carts/probe/couchmix.json", "runner/tests/test.py",
-                 "runner/couchmix-shim.so", "runner/couchmix-wlproxy", "runner/couchmix-audio-fader", "nested/__pycache__/compiled.pyc",
+                 "runner/couchmix-shim.so", "runner/couchmix-wlproxy", "runner/couchmix-audio-fader",
+                 "runner/libVkLayer_couchmix_vram.so", "runner/VkLayer_couchmix_vram.json", "nested/__pycache__/compiled.pyc",
                  "tests/test_ui.py", "sim/Dockerfile", "pi/check_display.py", "results/log")
         script = read("image", "customize.sh")
         with tempfile.TemporaryDirectory() as tmp:

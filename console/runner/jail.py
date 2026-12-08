@@ -37,6 +37,9 @@ except ImportError:  # the Mac's Python: build() needs it, the rest doesn't
 HERE = os.path.dirname(os.path.abspath(__file__))
 BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
+VRAM_LIBRARY = "libVkLayer_couchmix_vram.so"
+VRAM_MANIFEST = "VkLayer_couchmix_vram.json"
+JAIL_VRAM_DIR = "/run/couchmix/vulkan/implicit_layer.d"
 TMP_BYTES = 256 << 20
 RUN_BYTES = 16 << 20
 # The game's own cache directory (the supervisor's caches/<id>/), split into
@@ -138,6 +141,16 @@ def find_shim(environ=None):
     return None
 
 
+def find_vram_layer():
+    for place in SHIM_PLACES:
+        directory = os.path.dirname(place)
+        library = os.path.join(directory, VRAM_LIBRARY)
+        manifest = os.path.join(directory, VRAM_MANIFEST)
+        if os.path.isfile(library) and os.path.isfile(manifest):
+            return library, manifest
+    return None
+
+
 def find_wlproxy():
     for place in SHIM_PLACES:
         candidate = os.path.join(os.path.dirname(place), "couchmix-wlproxy")
@@ -235,6 +248,8 @@ class Jail:
         self.allow_software_gpu = (hardware.software_gpu_allowed(self.environ) if allow_software_gpu is None
                                    else allow_software_gpu)
         self.extra_env = dict(extra_env or {})
+        budget = self.extra_env.get("COUCHMIX_VRAM_BUDGET", self.environ.get("COUCHMIX_VRAM_BUDGET"))
+        self.vram_layer = find_vram_layer() if budget and budget != "0" else None
         self.dri = dri_nodes() if dri is None else list(dri)
         self.bwrap = bwrap
         # The supervisor's jails outlive it: the next supervisor SIGTERMs a
@@ -303,6 +318,9 @@ class Jail:
             e["COUCHMIX_CONTROL_FD"] = str(self.control_fd)
         # The game's own shared libraries, in its lib/.
         e["LD_LIBRARY_PATH"] = "/app/lib"
+        if self.vram_layer:
+            e["VK_ADD_IMPLICIT_LAYER_PATH"] = JAIL_VRAM_DIR
+            e["COUCHMIX_VRAM_LAYER"] = "1"
         e.update(self.extra_env)
         e.update(self.man.env)  # the manifest can't set any key above (manifest.env_key_allowed)
         return e
@@ -392,6 +410,10 @@ class Jail:
         a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
+        if self.vram_layer:
+            library, manifest = self.vram_layer
+            a += ["--ro-bind", library, f"/run/couchmix/{VRAM_LIBRARY}",
+                  "--ro-bind", manifest, f"{JAIL_VRAM_DIR}/{VRAM_MANIFEST}"]
         # The jail's own root (where /etc's files and the mount points
         # are) read-only too; /tmp, /save, /var/cache/mesa, /run and /dev
         # stay writable.

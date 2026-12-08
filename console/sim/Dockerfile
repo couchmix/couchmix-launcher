@@ -26,10 +26,11 @@ RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
 
 # The shim, where the runner looks for it when it isn't beside runner/ (the
 # repo is mounted read-only for some suites).
-COPY runner/shim.c runner/audio_fader.c runner/wlproxy.c runner/Makefile /build/shim/
+COPY runner/shim.c runner/audio_fader.c runner/wlproxy.c runner/vram_layer.c runner/VkLayer_couchmix_vram.json runner/Makefile /build/shim/
 RUN make -C /build/shim all \
     && install -D -m 755 /build/shim/couchmix-wlproxy /usr/local/lib/couchmix/couchmix-wlproxy \
     && install -D -m 755 /build/shim/couchmix-audio-fader /usr/local/lib/couchmix/couchmix-audio-fader \
+    && install -m 644 /build/shim/libVkLayer_couchmix_vram.so /build/shim/VkLayer_couchmix_vram.json /usr/local/lib/couchmix/ \
     && install -D -m 644 /build/shim/couchmix-shim.so /usr/local/lib/couchmix/couchmix-shim.so
 RUN useradd -m couch
 USER couch

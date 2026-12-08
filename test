@@ -135,7 +135,7 @@ def _run_runner_c(fail_fast: bool, sanitize: bool) -> bool:
         asan_dir = tmp_path / "asan"
         shutil.copytree(runner_src, asan_dir)
         asan_cflags = f"{SANITIZE_BASE_CFLAGS} -fsanitize=address,undefined -fno-sanitize-recover=all"
-        ok_asan = _run_cmd(["make", "-B", "-C", str(asan_dir), "test-proxy", f"CFLAGS={asan_cflags}"], cwd=ROOT)
+        ok_asan = _run_cmd(["make", "-B", "-C", str(asan_dir), "test-proxy", "test-vram", f"CFLAGS={asan_cflags}"], cwd=ROOT)
         all_ok = all_ok and ok_asan
     return all_ok
 

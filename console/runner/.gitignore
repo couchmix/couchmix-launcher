@@ -2,7 +2,8 @@ couchmix-shim.so
 couchmix-audio-fader
 couchmix-wlproxy
 tests/wlproxy_test
-tests/shim_vram_portable
 tests/walls/
 tests/toplevel/
 tests/density/
+libVkLayer_couchmix_vram.so
+tests/vram_layer_test

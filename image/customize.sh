@@ -98,7 +98,7 @@ say "Couchmix's code, as console/pi/deploy.sh lays it out"
 rsync -a --exclude results/ --exclude '__pycache__/' \
   --exclude tests/ --exclude sim/ --exclude /bench/ --exclude /carts/ \
   --exclude 'test_*.py' --exclude /bt/Dockerfile.test --exclude /bt/run-tests.sh \
-  --exclude 'runner/couchmix-shim.so' --exclude 'runner/couchmix-wlproxy' --exclude 'runner/couchmix-audio-fader' \
+  --exclude 'runner/couchmix-shim.so' --exclude 'runner/couchmix-wlproxy' --exclude 'runner/couchmix-audio-fader' --exclude 'runner/libVkLayer_couchmix_vram.so' \
   "$CM_REPO/console/" "$CM_HOME/couchmix-console/"
 rsync -a --exclude results/ --exclude '__pycache__/' --exclude tests/ "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
 rsync -a --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
@@ -341,7 +341,8 @@ if [ ${#leftover[@]} -gt 0 ]; then
     echo "kept ${leftover[*]}: removing them would take $takes"
   fi
 fi
-for helper in couchmix-shim.so couchmix-wlproxy couchmix-audio-fader; do
+test -r "$CM/lib/VkLayer_couchmix_vram.json"
+for helper in couchmix-shim.so couchmix-wlproxy couchmix-audio-fader libVkLayer_couchmix_vram.so; do
   deps=$(ldd "$CM/lib/$helper")
   if grep -q 'not found' <<< "$deps"; then
     echo "$helper is missing libraries" >&2

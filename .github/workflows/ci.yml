@@ -33,7 +33,7 @@ jobs:
           ENV DEBIAN_FRONTEND=noninteractive
           RUN apt-get update && apt-get install -y --no-install-recommends \
               gcc make libc6-dev binutils python3 python3-seccomp python3-evdev \
-              libwayland-client0 fdisk gdisk dosfstools mtools git openssh-client \
+              libwayland-client0 libpipewire-0.3-dev libvulkan1 mesa-vulkan-drivers fdisk gdisk dosfstools mtools git openssh-client \
               dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap passt libnftables1 \
             && rm -rf /var/lib/apt/lists/*
           RUN (getent group "$CI_GID" >/dev/null || groupadd -g "$CI_GID" ci) \
@@ -58,6 +58,7 @@ jobs:
             bash -ec '
               export USER="$(id -un)"
               /usr/bin/python3 -c "import seccomp, evdev"
+              make -C console/runner all
               /usr/bin/python3 ./test --sanitize
             '
 
