@@ -786,15 +786,6 @@ class GameInfo(Base):
         self.assertEqual(c.toasts_said[-1], "Updated Alpha.")
 
 
-def addon(aid, name, state="installed", **kw):
-    """An add-on as its game's page lists it (store.py addon_summary)."""
-    return {"id": aid, "manifest_id": f"com.example.{aid}", "name": name, "version": "1.0", "size": 2_000_000,
-            "state": state, "download": None, **kw}
-
-
-BLOCKS_ADDONS = [addon("w1", "Winter Levels"), addon("h2", "Hard Mode", state="not_installed")]
-
-
 class Launching(Base):
     def test_clear_first_then_launch(self):
         c = self.connect()

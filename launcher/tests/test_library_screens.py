@@ -465,6 +465,19 @@ class CoverArt(Base, unittest.TestCase):
     def tile_named(self, name):
         return next(t for t in self.continue_playing_tiles() if t.property("name") == name)
 
+    def test_missing_primary_uses_the_secondary_cover(self):
+        from pathlib import Path
+        from couchmix_launcher import covers
+
+        self.start("design")
+        tile = self.tile_named("Breakout")
+        secondary = self.png(str(Path(self.tmp, "secondary.png")), self.ART)
+        tile.setProperty("cover", {**covers.cover("breakout"), "image": Path(self.tmp, "missing.png").as_uri(),
+                                   "fallback": Path(secondary).as_uri()})
+        self.assertTrue(self.art_on(tile))
+        jacket = next(item for item in tile.childItems() if item.property("spec") is not None)
+        self.assertTrue(jacket.property("hasArtwork"))
+
     def test_a_library_games_cover_on_its_tile_its_page_and_the_starting_screen(self):
         la = self.start("design")
         self.view.rootObject().setProperty("focusPulseAmount", 0.0)

@@ -3005,7 +3005,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 remote = string(rec.get("cover_url"))
                 fallback = string(rec.get("cover_fallback_url"))
                 if remote and remote.startswith("https://raw.githubusercontent.com/"):
-                    art = {**art, "image": remote, "title": "#ffffff",
+                    art = {**art, "image": remote,
                            "fallback": fallback if fallback and fallback.startswith("https://raw.githubusercontent.com/") else ""}
             t.update(name=safe(lib.display_name(rec), 120), cover=art)
             if st == "downloading":

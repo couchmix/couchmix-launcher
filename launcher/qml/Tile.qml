@@ -52,6 +52,7 @@ Item {
     }
 
     Cover {
+        id: jacket
         visible: tile.art
         width: tile.side
         height: tile.side
@@ -91,7 +92,7 @@ Item {
         maximumLineCount: 1
         textFormat: Text.PlainText
         text: tile.name
-        color: tile.art ? (tile.cover.title || Theme.text) : Theme.text
+        color: jacket.hasArtwork ? "#ffffff" : tile.art ? (tile.cover.title || Theme.text) : Theme.text
         font.family: Theme.sans
         font.weight: Theme.bold
         font.pixelSize: px

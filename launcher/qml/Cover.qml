@@ -4,6 +4,7 @@ import QtQuick
 Canvas {
     property var spec: ({})
     property bool shadeTitle: false
+    property bool hasArtwork: false
     property real detailOpacity: 1
     readonly property url texture: spec.image ? Qt.resolvedUrl(spec.image) : ""
     readonly property color paper: Theme.ground
@@ -15,12 +16,18 @@ Canvas {
     onTextureChanged: {
         if (loadedTexture.toString()) unloadImage(loadedTexture)
         if (loadedAlternate.toString()) unloadImage(loadedAlternate)
+        hasArtwork = false
         loadedAlternate = ""
         loadedTexture = texture
-        if (texture.toString()) loadImage(texture)
+        if (texture.toString()) {
+            loadImage(texture)
+            hasArtwork = isImageLoaded(texture)
+        }
         requestPaint()
     }
     onImageLoaded: {
+        hasArtwork = (texture.toString() !== "" && isImageLoaded(texture))
+                  || (loadedAlternate.toString() !== "" && isImageLoaded(loadedAlternate))
         if (texture.toString() && isImageError(texture) && alternate.toString() && alternate !== loadedAlternate) {
             loadedAlternate = alternate
             loadImage(alternate)
