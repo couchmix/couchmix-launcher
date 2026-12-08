@@ -41,13 +41,33 @@ Item {
             path: Theme.icons.search
             color: parent.labelColor
         }
-        Label {
+        Item {
             x: 86 * browse.u
             width: parent.width - x - 27 * browse.u
-            anchors.verticalCenter: parent.verticalCenter
-            text: browse.info.query || browse.info.placeholder || "Search GitHub"
-            elide: Text.ElideLeft
-            color: parent.labelColor
+            height: parent.height
+            clip: true
+            readonly property real scroll: Math.max(0, before.advanceWidth - width + 6 * browse.u)
+            TextMetrics {
+                id: before
+                font: queryText.font
+                text: browse.info.before || ""
+            }
+            Label {
+                id: queryText
+                x: -parent.scroll
+                anchors.verticalCenter: parent.verticalCenter
+                text: browse.info.query || browse.info.placeholder || "Search GitHub"
+                color: searchField.labelColor
+            }
+            Rectangle {
+                objectName: "searchCaret"
+                visible: browse.info.editing === true
+                x: before.advanceWidth - parent.scroll
+                width: Math.max(1, 3 * browse.u)
+                height: 42 * browse.u
+                anchors.verticalCenter: parent.verticalCenter
+                color: searchField.labelColor
+            }
         }
     }
     Label {

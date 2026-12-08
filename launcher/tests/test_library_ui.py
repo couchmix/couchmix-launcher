@@ -124,7 +124,7 @@ class Facts(unittest.TestCase):
 
     def test_players(self):
         for p, want in [(1, "1 player"), (2, "Up to 2 players"), (4, "Up to 4 players"),
-                        (0, lib.NOT_PROVIDED), (64, "Up to 64 players"), (65, lib.NOT_PROVIDED), (1.5, lib.NOT_PROVIDED),
+                        (0, lib.NOT_PROVIDED), (5, "Up to 5 players"), (8, "Up to 8 players"), (9, lib.NOT_PROVIDED), (1.5, lib.NOT_PROVIDED),
                         (True, lib.NOT_PROVIDED), ("2", lib.NOT_PROVIDED), (None, lib.NOT_PROVIDED)]:
             self.assertEqual(lib.players_text({"validation": {}, "players": p}), want, p)
 

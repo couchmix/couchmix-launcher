@@ -16,7 +16,6 @@ With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 import os
 import sys
 import tempfile
-import threading
 import time
 import types
 import unittest
@@ -66,7 +65,8 @@ class Screens(Driver, unittest.TestCase):
         self.bt.paired[PRO] = {"name": "Pro Controller", "connected": True}
         self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
                                                    launch_seconds=launch_seconds))
-        threading.Thread(target=self.fake.serve, daemon=True).start()
+        self.fake.start()
+        self.addCleanup(self.fake.close)
         for _ in range(100):
             if os.path.exists(self.sock):
                 break

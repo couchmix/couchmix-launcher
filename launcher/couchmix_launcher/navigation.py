@@ -1,4 +1,6 @@
 """Home shelves, Library filters and Search navigation for the launcher."""
+from collections import OrderedDict
+
 from . import osk
 from .console import Console, dicts
 
@@ -20,6 +22,8 @@ class LauncherMenus(Console):
         self.discover = []
         self.discover_status = ""
         self.search_pending = set()
+        self.cover_pending = set()
+        self.cover_cache = OrderedDict()
         self.editing_search = False
         self.search_field = True
         super().__init__(*args, **kwargs)
@@ -47,9 +51,19 @@ class LauncherMenus(Console):
     def on_sup_down(self):
         super().on_sup_down()
         self.search_pending.clear()
+        self.cover_pending.clear()
         self.discover_status = self.search_status = "The console is offline."
 
     def on_sup(self, msg):
+        if msg.get("reply_to") == "github_cover":
+            key = msg.get("id"), msg.get("ref")
+            if all(isinstance(part, str) for part in key) and key in self.cover_pending:
+                self.cover_pending.discard(key)
+                # Missing artwork is also cached; don't retry it on every repaint.
+                self.cover_cache[key] = (msg.get("cover_file") if msg.get("ok") else None, self.clock())
+                while len(self.cover_cache) > 128:
+                    self.cover_cache.popitem(last=False)
+            return
         if msg.get("reply_to") == "github_search":
             query = msg.get("query")
             if not isinstance(query, str) or query not in self.search_pending:
@@ -68,6 +82,8 @@ class LauncherMenus(Console):
                 self.discover, self.discover_status = rows, status
             if query == self.search_query:
                 self.search_results, self.search_status = rows, status
+                if not rows:
+                    self.search_field = True
             return
         super().on_sup(msg)
         if self.screen == "shelves" and self.shelf >= len(self.collections()):
@@ -120,7 +136,8 @@ class LauncherMenus(Console):
             self.search_field, self.editing_search = True, False
             return
         self.search_query = query
-        self.search_field = self.editing_search = False
+        self.editing_search = False
+        self.search_field = False
         self.item_index, self.search_results, self.search_status = 0, [], ""
         self.request_search(query)
 
@@ -149,8 +166,20 @@ class LauncherMenus(Console):
         rows = self.collections()
         return rows[min(shelf, len(rows) - 1)][1]
 
-    def cards(self, entries):
-        return [self.tile(key, rec) for key, rec in entries]
+    def cards(self, entries, covers_visible=False):
+        cards = []
+        for key, rec in entries:
+            if rec and not rec.get("cover_file") and isinstance(rec.get("cover_ref"), str):
+                cover = rec["id"], rec["cover_ref"]
+                cached = self.cover_cache.get(cover)
+                if cached and self.clock() - cached[1] < 600:
+                    self.cover_cache.move_to_end(cover)
+                    rec = {**rec, "cover_file": cached[0]}
+                elif (covers_visible and self.sup.up and len(self.cover_pending) < 4 and cover not in self.cover_pending
+                      and self.sup.send(cmd="github_cover", id=cover[0], ref=cover[1])):
+                    self.cover_pending.add(cover)
+            cards.append(self.tile(key, rec))
+        return cards
 
     def home_view(self):
         # Save the selected place once the library has restored it.
@@ -170,8 +199,8 @@ class LauncherMenus(Console):
                 status = ""
                 if title == "Discover":
                     status = "Searching GitHub…" if "" in self.search_pending else self.discover_status
-                rows.append(dict(title=title, cards=self.cards(entries[first:first + 6]), index=selected - first,
-                                 status=status))
+                cards = self.cards(entries[first:first + 6], self.first_shelf <= i <= self.first_shelf + 2)
+                rows.append(dict(title=title, cards=cards, index=selected - first, status=status))
             return {"browse": dict(rows=rows, current=current, first=self.first_shelf)}
         if self.screen != "search":
             return {}
@@ -181,8 +210,9 @@ class LauncherMenus(Console):
         title = "Search results" if self.search_query else "Discover"
         status = "Searching GitHub…" if self.search_query in self.search_pending else self.search_status
         kb = self.search_keys
-        return {"browse": dict(title=title, cards=self.cards(entries[first:first + 6]), index=self.item_index - first,
-                               count=len(entries), query=kb.text, status=status,
+        cards = self.cards(entries[first:first + 6], not self.editing_search)
+        return {"browse": dict(title=title, cards=cards, index=self.item_index - first,
+                               count=len(entries), query=kb.text, before=kb.before(), status=status,
                                placeholder="Enter owner/repo" if self.repo_search else "Search GitHub",
                                field=self.search_field, editing=self.editing_search,
                                keyRow=kb.row, keyCol=kb.focused().col if kb.focused() else -1, shift=kb.shift)}
@@ -201,14 +231,13 @@ class LauncherMenus(Console):
         if search and self.editing_search:
             return self.press_search_keys(action)
         if search and self.search_field:
-            if action == "x":
-                self.search_keys.backspace()
+            if self.edit_search_field(action):
                 return
             if action == "start":
                 return self.submit_search()
             if action == "confirm":
                 self.editing_search = True
-            elif action == "down":
+            elif action == "down" and self.search_results:
                 self.search_field = False
             elif action == "up":
                 self.focus_tab("search")
@@ -268,9 +297,26 @@ class LauncherMenus(Console):
         else:
             super().caret_home_end(end)
 
+    def edit_search_field(self, action):
+        kb = self.search_keys
+        if action == "delete":
+            kb.delete()
+        elif action == "x":
+            kb.backspace()
+        elif action in ("lb", "rb"):
+            kb.caret(-1 if action == "lb" else 1)
+        elif not self.editing_search and action in ("left", "right"):
+            kb.caret(-1 if action == "left" else 1)
+        else:
+            return False
+        kb.focus_field()
+        return True
+
     def press_search_keys(self, action):
         kb = self.search_keys
         moves = osk.MOVES
+        if self.edit_search_field(action):
+            return
         if action in moves:
             kb.move(*moves[action])
         elif action == "start" or (action == "confirm" and kb.press() == "submit"):
@@ -279,8 +325,6 @@ class LauncherMenus(Console):
             self.editing_search = False
             if self.repo_search and not kb.text:
                 self.set_screen(self.search_from)
-        elif action == "x":
-            kb.backspace()
         elif action == "y":
             kb.toggle_shift()
         self.item_index = 0

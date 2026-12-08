@@ -1541,7 +1541,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Confirm destructive actions on this game."""
         self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
         if cmd == "remove":
-            self.confirm["rec"] = self.game_rec(gid) or {}
+            self.confirm["rec"] = dict(self.game_rec(gid) or {})
+            if self.page != gid:
+                self.send_game_cmd("game", gid)
         self.log("confirm_open", cmd=cmd, id=gid)
 
     def start_play(self, gid):
@@ -2853,6 +2855,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.refresh_details()
         games = msg.get("games")
         self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
+        if isinstance(msg.get("downloads"), dict):
+            self.downloads = {gid: clean_download(event, gid) for gid, event in msg["downloads"].items()
+                              if isinstance(gid, str) and isinstance(event, dict)}
         for g in self.games:
             self.sync_download(g)
         self.place_arrived()
@@ -2862,21 +2867,21 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         gid = rec.get("id")
         dl = rec.get("download")
         cur = self.downloads.get(gid)
-        if isinstance(dl, dict) and dl.get("state") in lib.ACTIVE:
-            if not cur or cur.get("state") not in lib.ACTIVE:
-                self.downloads[gid] = clean_download(dl, gid)
+        if not cur and isinstance(dl, dict) and dl.get("state") in (*lib.ACTIVE, "failed", "interrupted"):
+            self.downloads[gid] = clean_download(dl, gid)
 
     def on_game(self, msg):
         rec = msg.get("game")
         gid = string(msg.get("id")) or (string(rec.get("id")) if isinstance(rec, dict) else None)
         asked = self.replied("game", gid)
         if not msg.get("ok"):
-            gone = asked
-            if self.page and gone == self.page and self.screen == "game":
-                if msg.get("error") == "no_such_game" and not gone.startswith("github:"):
-                    self.close_game()
+            if msg.get("error") == "no_such_game" and asked:
+                was_open = self.page == asked
+                self.forget_game(asked)
+                if was_open:
                     self.say("That game isn't in the library anymore.")
-                    return
+                return
+            if self.page and asked == self.page and self.screen == "game":
                 self.page_rec["preview_error"] = safe(msg.get("detail") or "Couldn't load the game details.", 200)
                 self.say(safe(msg.get("detail") or "Couldn't load the game details.", 200))
             return
@@ -2893,14 +2898,22 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.page_rec = rec
         if self.confirm and self.confirm.get("cmd") == "remove" and self.confirm.get("id") == gid:
             self.confirm["rec"] = rec
-        for i, g in enumerate(self.games):
-            if g.get("id") == gid:
-                self.games[i] = {
-                    **g,
-                    **{k: rec[k] for k in ("state", "name", "has_save", "size",
-                                            "update", "cover_file")
-                                           if k in rec},
-                }
+        for game in self.games:
+            if game.get("id") == gid:
+                game.update(rec)
+
+    def forget_game(self, gid):
+        self.games = [game for game in self.games if game.get("id") != gid]
+        self.downloads.pop(gid, None)
+        if self.page == gid:
+            self.close_game()
+        if self.opts and self.opts["key"] == ("game", gid):
+            self.opts = None
+
+    def update_game_fields(self, gid, **fields):
+        for game in self.games + ([self.page_rec] if self.page_rec else []):
+            if game.get("id") == gid:
+                game.update(fields)
 
     def on_update_check(self, msg):
         gid = string(msg.get("id"))
@@ -2919,6 +2932,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         cmd = msg["reply_to"]
         gid = self.replied(cmd, string(msg.get("id")))
         if not msg.get("ok"):
+            if gid and msg.get("error") == "no_such_game":
+                self.forget_game(gid)
             self.say(lib.command_error(msg, self.other_game))
             self.log("command_refused", cmd=cmd, id=gid, error=msg.get("error"), detail=msg.get("detail"))
             return
@@ -2931,22 +2946,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         name = lib.display_name(rec) if rec else "the game"
         if cmd == "remove":
             kept = " Its save data is kept." if msg.get("save_kept") else ""
-            self.games = [g for g in self.games if g.get("id") != gid]
-            if self.page == gid:
-                self.close_game()
-            if self.opts and self.opts["key"] == ("game", gid):
-                self.opts = None
+            self.forget_game(gid)
             self.say(f"Uninstalled {name}.{kept}")
         elif cmd == "clear_save":
-            rec = self.game_rec(gid)
-            if rec:
-                rec.update(has_save=False, save={"state": "cleared"})
+            self.update_game_fields(gid, has_save=False, save={"state": "cleared"})
             self.say("Save data cleared.")
-        elif cmd == "set_internet" and rec and isinstance(msg.get("internet"), bool):
-            rec["internet"] = msg["internet"]
+        elif cmd == "set_internet" and isinstance(msg.get("internet"), bool):
+            self.update_game_fields(gid, internet=msg["internet"])
         elif cmd == "clear_data":
-            if rec:
-                rec.update(data_bytes=0, has_data=False)
+            self.update_game_fields(gid, data_bytes=0, has_data=False)
             self.say("Downloaded data cleared.")
         self.refresh_library()
 
@@ -3001,18 +3009,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             dl = self.downloads.get(key[1])
             st = lib.state_of(rec, dl)
             art = cover_view(key[1], rec.get("cover_file"))
-            if "image" not in art and key[1].startswith("github:"):
-                remote = string(rec.get("cover_url"))
-                fallback = string(rec.get("cover_fallback_url"))
-                if remote and remote.startswith("https://raw.githubusercontent.com/"):
-                    art = {**art, "image": remote,
-                           "fallback": fallback if fallback and fallback.startswith("https://raw.githubusercontent.com/") else ""}
             t.update(name=safe(lib.display_name(rec), 120), cover=art)
             if st == "downloading":
                 status = lib.row_status(dl)
                 frac, _ = lib.progress(dl)
                 t.update(badge=status, tone="sky", icon="busy",
                          progress=-1.0 if frac is None else float(frac))
+            elif st == "installed" and lib.failed_update(dl):
+                t.update(badge="Update failed", brief="Failed", tone="coral", icon="bad")
             elif st == "not_installed":
                 t.update(badge="Not installed", tone="muted", icon="busy")
             elif st == "failed":

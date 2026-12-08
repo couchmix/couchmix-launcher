@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""The time zone in the launcher, headless, as
-test_network_ui draws Wi-Fi: the first-time setup on a console from the
-image, Wi-Fi joined at step 2, the zone looked up then (one GET of a
-stand-in for the look-up service, on localhost) and set through a pretend
-timedated, and said under step 4's buttons; Settings > Time zone, its
-regions and then its cities over it, a city chosen, and the clock drawn
-again at once in the new zone. In light and dark.
+"""Exercise time zone selection during first-time setup and from Settings.
+The launcher renders its region and city pickers and redraws the clock after
+the time zone changes. The lookup fixture supplies a GeoJS response when the
+console connects to Wi-Fi.
 
 Against the fake library supervisor, couchmix-bt's fake, the real
 couchmix-system with the sim's pretend nmcli, and tzdata's zones (the launcher
@@ -24,10 +21,10 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -42,16 +39,16 @@ ZONEINFO = "/usr/share/zoneinfo"
 if qt:
     from couchmix_launcher import console, netsetup, theme
     from test_network_ui import NetSystem, PRO
-    from test_timezone import Server
+    from test_timezone import geojs
     import fake_nmcli
 
 
 class TzSystem(NetSystem if qt else object):
     """NetSystem with the time zone: /etc/localtime a link in tmp, the
-    never-chosen marker there when marked, the look-up at url, and
+    never-chosen marker there when marked, and
     timedatectl pretended (the link, and TZ for this process's clock)."""
 
-    def __init__(self, tmp, sup_sock, world, setup, url, marked):
+    def __init__(self, tmp, sup_sock, world, setup, marked):
         self.localtime = os.path.join(tmp, "localtime")
         self.point("Europe/London")
         self.tz_marker = os.path.join(tmp, "time-zone-auto")
@@ -60,7 +57,7 @@ class TzSystem(NetSystem if qt else object):
                 f.write("never chosen\n")
         self.set_calls = []
         super().__init__(tmp, sup_sock, world, setup, time_zone_marker=self.tz_marker, localtime=self.localtime,
-                         zoneinfo=ZONEINFO, time_zone_url=url, timedatectl="timedatectl")
+                         zoneinfo=ZONEINFO, timedatectl="timedatectl")
 
     def point(self, zone):
         if os.path.lexists(self.localtime):
@@ -106,21 +103,23 @@ class TimeZone(Driver, unittest.TestCase):
     def ready(self, world, setup, marked):
         import fake_bt
         import fake_library_supervisor as fls
-        self.server = Server()  # GeoJS's answer, Los Angeles in it
-        self.addCleanup(self.server.close)
+        # The system suite exercises the HTTP client and socket with a local server.
+        # Keep this GUI fixture independent of the transport while exercising the real lookup worker.
+        self.lookup = self.enterContext(mock.patch("couchmix_system.timezone.lookup", return_value=(geojs(), None)))
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
         self.addCleanup(self.bt.close)
         self.bt.paired[PRO] = {"name": "Pro Controller", "connected": True}
         self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
                                                    launch_seconds=0.2))
-        threading.Thread(target=self.fake.serve, daemon=True).start()
+        self.fake.start()
+        self.addCleanup(self.fake.close)
         for _ in range(100):
             if os.path.exists(self.sock):
                 break
             time.sleep(0.02)
         w = copy.deepcopy(fake_nmcli.WORLD)
         w.update(join_s=0.4, **world)
-        self.sys = TzSystem(self.tmp, self.sock, w, setup, self.server.url, marked)
+        self.sys = TzSystem(self.tmp, self.sock, w, setup, marked)
         self.addCleanup(self.sys.close)
         la = self.launcher(bt_socket=self.bt.path, system_socket=self.sys.path)
         self.input({"event": "pads", "pads": [{"key": PRO.lower(), "slot": 0, "name": "Pro Controller",
@@ -190,7 +189,7 @@ class TimeZone(Driver, unittest.TestCase):
         la = self.ready({"active": {"wlan0": None, "eth0": None}}, setup=True, marked=True)
         self.assertTrue(self.pump(lambda: la.setup and la.screen == "pairing"))
         self.assertEqual((la.tz["zone"], la.tz["auto"]), ("Europe/London", True))
-        self.assertEqual(self.server.seen, [], "offline: not looked up")
+        self.lookup.assert_not_called()
         self.tap("a")
         self.assertEqual(la.screen, "setupwifi")
         self.assertTrue(self.pump(lambda: len(self.backend.views["setupwifi"]["rows"]) > 1))
@@ -203,7 +202,7 @@ class TimeZone(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.screen == "home" and not la.setup))
         self.assertTrue(self.pump(lambda: la.tz.get("how") == "looked_up", timeout=10), la.tz)
         self.assertEqual(self.sys.set_calls, ["America/Los_Angeles"])
-        self.assertEqual(len(self.server.seen), 1, "one request")
+        self.lookup.assert_called_once()
         self.assertFalse(os.path.exists(self.sys.tz_marker), "never looked up again")
         self.assertTrue(self.pump(lambda: self.item("clock").property("text") == clock_text(), timeout=5),
                         "the clock in Los Angeles")
@@ -269,7 +268,7 @@ class TimeZone(Driver, unittest.TestCase):
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.tz.get("zone") == "Asia/Tokyo", timeout=5))
         self.assertEqual(self.sys.set_calls, ["Asia/Tokyo"])
-        self.assertEqual(self.server.seen, [], "never looked up")
+        self.lookup.assert_not_called()
         # Drawn again as the zone changes, not at the next minute.
         self.assertTrue(self.pump(lambda: self.item("clock").property("text") == clock_text(), timeout=2),
                         (self.item("clock").property("text"), clock_text()))

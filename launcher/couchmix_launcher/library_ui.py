@@ -19,6 +19,9 @@ ERRORS = {
     "too_many_redirects": "That address redirects too many times.",
     "too_large": "This game is bigger than this console allows.",
     "no_space": "There isn't enough free space. Uninstall a game to make room.",
+    "forbidden": "GitHub refused access to this release.",
+    "http_error": "GitHub couldn't serve this release.",
+    "bad_archive": "The release archive couldn't be installed.",
     "no_release": "This repository has no compatible Linux ARM64 release.",
     "rate_limited": "GitHub's request limit has been reached. Try again later.",
 }
@@ -180,7 +183,7 @@ def players_text(rec):
     # The supervisor's reading: absent already became 1, and None means
     # the manifest omitted it or supplied an unsupported count.
     p = rec.get("players")
-    if isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 64:
+    if isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 8:
         return NOT_PROVIDED
     return "1 player" if p == 1 else f"Up to {p} players"
 
@@ -262,6 +265,8 @@ def state_of(rec, dl=None):
     st = rec.get("state") or "not_installed"
     if dl and dl.get("state") in ACTIVE:
         return "downloading"
+    if st == "not_installed" and dl and dl.get("state") in ("failed", "interrupted"):
+        return "failed"
     if st == "downloading" and dl:
         return {"installed": "installed", "failed": "failed",
                 "interrupted": "failed", "cancelled": "not_installed"}.get(dl.get("state"), st)
@@ -359,6 +364,10 @@ def is_updating(dl):
     return bool(dl and dl.get("updating"))
 
 
+def failed_update(dl):
+    return is_updating(dl) and dl.get("state") in ("failed", "interrupted")
+
+
 def progress(dl):
     """(fraction or None, text) for a download in progress."""
     st = (dl or {}).get("state")
@@ -438,6 +447,9 @@ def status(rec, dl=None):
         detail = transfer_detail(dl) if dl and dl.get("state") == "downloading" else None
         return "busy", text, detail, frac if frac is not None else -1.0
     if st == "installed":
+        if failed_update(dl):
+            error = dl.get("error") or {}
+            return "bad", f"Update failed: {error_sentence(error)}", error_detail(error), None
         upd = update_info(rec)
         ust = upd.get("state")
         if ust == "checking":
@@ -482,7 +494,7 @@ def actions(rec, dl=None):
         out = [("Play", "play")]
         if is_updatable(rec):
             update = update_info(rec)
-            if rec.get("update_needed") or update.get("state") == "available":
+            if failed_update(dl) or rec.get("update_needed") or update.get("state") == "available":
                 out.append(("Update", "update"))
             else:
                 out.append(("Check for update", "check_update"))
@@ -495,7 +507,7 @@ def actions(rec, dl=None):
         return out + [("Uninstall", "remove")]
     if state == "unplayable":
         return [("Uninstall", "remove")]
-    if is_updatable(rec) and rec.get("installable"):
+    if is_updatable(rec) and (rec.get("installable") or state == "failed" and rec.get("installable") is not False):
         return [("Install", "download")]
     return []
 

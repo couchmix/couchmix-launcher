@@ -6,18 +6,14 @@ Canvas {
     property bool shadeTitle: false
     property bool hasArtwork: false
     property real detailOpacity: 1
-    readonly property url texture: spec.image ? Qt.resolvedUrl(spec.image) : ""
+    readonly property url texture: spec.image && spec.image.startsWith("file:") ? spec.image : ""
     readonly property color paper: Theme.ground
-    readonly property url alternate: spec.fallback ? Qt.resolvedUrl(spec.fallback) : ""
-    property url loadedAlternate
     property url loadedTexture
     antialiasing: true
 
     onTextureChanged: {
         if (loadedTexture.toString()) unloadImage(loadedTexture)
-        if (loadedAlternate.toString()) unloadImage(loadedAlternate)
         hasArtwork = false
-        loadedAlternate = ""
         loadedTexture = texture
         if (texture.toString()) {
             loadImage(texture)
@@ -26,12 +22,7 @@ Canvas {
         requestPaint()
     }
     onImageLoaded: {
-        hasArtwork = (texture.toString() !== "" && isImageLoaded(texture))
-                  || (loadedAlternate.toString() !== "" && isImageLoaded(loadedAlternate))
-        if (texture.toString() && isImageError(texture) && alternate.toString() && alternate !== loadedAlternate) {
-            loadedAlternate = alternate
-            loadImage(alternate)
-        }
+        hasArtwork = texture.toString() !== "" && isImageLoaded(texture)
         requestPaint()
     }
     onWidthChanged: requestPaint()
@@ -73,8 +64,7 @@ Canvas {
         if (!width || !height) return
         ctx.fillStyle = spec.bg || paper
         ctx.fillRect(0, 0, width, height)
-        const image = texture.toString() && isImageLoaded(texture) ? texture :
-                      loadedAlternate.toString() && isImageLoaded(loadedAlternate) ? loadedAlternate : ""
+        const image = texture.toString() && isImageLoaded(texture) ? texture : ""
         if (image) {
             ctx.drawImage(image, 0, 0, width, height)
         } else {

@@ -16,7 +16,6 @@ With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 import os
 import sys
 import tempfile
-import threading
 import time
 import types
 import unittest
@@ -52,7 +51,8 @@ class Profiles(Driver, unittest.TestCase):
                                                    launch_seconds=0.2))
         if people:
             self.fake.handle({"cmd": "fake", "op": "profiles", "profiles": people, "active": active})
-        threading.Thread(target=self.fake.serve, daemon=True).start()
+        self.fake.start()
+        self.addCleanup(self.fake.close)
         for _ in range(100):
             if os.path.exists(self.sock):
                 break

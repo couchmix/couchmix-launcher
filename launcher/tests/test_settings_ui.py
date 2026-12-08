@@ -59,7 +59,8 @@ class System:
         self.svc = Service(args, randr=self.randr, audio=self.audio, run=self.run)
         self.svc.start()
         self.path = args.listen
-        threading.Thread(target=self.loop, daemon=True).start()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
 
     @staticmethod
     def run(args, **kw):
@@ -74,8 +75,8 @@ class System:
             self.svc.step(0.02)
 
     def close(self):
-        self.svc.running = False
-        time.sleep(0.05)
+        self.svc.request_stop()
+        self.thread.join()
         self.svc.close()
 
     def logged(self, kind):
@@ -97,7 +98,8 @@ class Headless(Driver, unittest.TestCase):
         import fake_library_supervisor as fls
         args = types.SimpleNamespace(socket=self.sock, seed="demo", play_seconds=play_seconds)
         self.fake = fls.Fake(args)
-        threading.Thread(target=self.fake.serve, daemon=True).start()
+        self.fake.start()
+        self.addCleanup(self.fake.close)
         for _ in range(100):
             if os.path.exists(self.sock):
                 break

@@ -280,6 +280,36 @@ class Home(Base):
 
 
 class GitHubSearch(Base):
+    def test_empty_search_keeps_focus_and_an_editable_cursor(self):
+        c = self.connect(games=[])
+        c.start_search()
+        c.on_sup({"reply_to": "github_search", "query": "", "ok": True, "games": []})
+        self.press("down")
+        self.assertTrue(c.search_field)
+        c.type_text("puzzlle")
+        self.press("lb", "lb", "delete")
+        self.assertEqual(c.search_keys.value(), "puzzle")
+        self.assertEqual(c.home_view()["browse"]["before"], "puzzl")
+        self.press("rb", "start")
+        c.on_sup({"reply_to": "github_search", "query": "puzzle", "ok": True, "games": []})
+        self.assertTrue(c.search_field)
+        self.assertFalse(c.editing_search)
+
+    def test_cover_requests_are_bounded_deduplicated_and_tied_to_the_ref(self):
+        c = self.connect(games=[])
+        rows = [(("game", f"github:studio/game{i}"), {"id": f"github:studio/game{i}", "cover_ref": "main"})
+                for i in range(6)]
+        for _ in range(2):
+            c.cards(rows, covers_visible=True)
+        self.assertEqual(len(c.cover_pending), 4)
+        self.assertEqual(self.sup.cmds().count("github_cover"), 4)
+        gid = rows[0][1]["id"]
+        c.on_sup({"reply_to": "github_cover", "id": gid, "ref": "main", "ok": True, "cover_file": None})
+        self.assertNotIn("image", c.cards(rows, covers_visible=True)[0]["cover"])
+        self.assertEqual(self.sup.cmds().count("github_cover"), 5)
+        c.on_sup({"reply_to": "github_cover", "id": gid, "ref": "stale", "ok": True, "cover_file": "/tmp/old"})
+        self.assertNotIn((gid, "stale"), c.cover_cache)
+
     def test_only_the_current_query_changes_results(self):
         c = self.connect(games=[])
         c.start_search()
@@ -573,6 +603,43 @@ class GameInfo(Base):
         self.assertEqual((c.screen, c.page), ("game", gid))
         self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": gid})
         return c
+
+    def test_restored_failure_offers_retry_and_preserves_the_previous_install(self):
+        gid = "github:studio/orbit"
+        installed = game(gid, "Orbit", tag="1.0")
+        c = self.open(gid, [installed])
+        failure = {"id": gid, "state": "failed", "updating": True,
+                   "error": {"kind": "rate_limited", "detail": "Try again at 10:00."}}
+        c.on_sup({"reply_to": "library", "ok": True, "games": [installed], "downloads": {gid: failure}})
+        self.assertEqual(c.page_status_view()["detail"], "Try again at 10:00.")
+        self.assertEqual(self.labels()[:2], ["Play", "Update"])
+        c.on_sup({"event": "download", "id": gid, "state": "downloading",
+                  "updating": True, "got": 30, "total": 100, "rate": 10})
+        self.assertEqual(c.page_status_view()["progress"], 0.3)
+        c.on_sup({"event": "download", "id": gid, "state": "verifying", "updating": True})
+        self.assertEqual(c.page_status_view()["status"], "Checking the update...")
+
+    def test_unowned_failed_install_survives_reconnect(self):
+        gid = "github:studio/orbit"
+        c = self.connect(games=[])
+        c.on_sup({"reply_to": "library", "ok": True, "games": [], "downloads": {
+            gid: {"id": gid, "state": "failed", "error": {"kind": "bad_archive", "detail": "Invalid release."}}}})
+        self.assertTrue(c.empty_library())
+        c.open_game(gid)
+        self.assertEqual(c.page_status_view()["detail"], "Invalid release.")
+        self.assertEqual(self.labels(), ["Install"])
+
+    def test_action_replies_update_both_the_game_page_and_its_library_record(self):
+        c = self.open("a1")
+        c.on_sup({"reply_to": "game", "ok": True,
+                  "game": game("a1", "Alpha", has_save=True, has_data=True, internet=True)})
+        c.ask_confirm("remove", "a1")
+        self.assertIn("Downloaded content", c.dialog_view()["body"])
+        c.confirm = None
+        for cmd in ("clear_data", "clear_save", "set_internet"):
+            c.on_sup({"reply_to": cmd, "id": "a1", "ok": True, "internet": False})
+        for rec in (c.page_rec, next(row for row in c.games if row["id"] == "a1")):
+            self.assertFalse(rec["has_save"] or rec["has_data"] or rec["internet"])
 
     def test_out_of_order_game_replies_only_update_the_requested_page(self):
         c = self.open("a1")

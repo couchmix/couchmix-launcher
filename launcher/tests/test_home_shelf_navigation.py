@@ -1,7 +1,6 @@
 """Controller navigation within and across the Home viewport in the launcher."""
 import os
 import sys
-import threading
 import time
 import types
 import unittest
@@ -20,7 +19,8 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         import fake_library_supervisor as fls
         self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="empty", play_seconds=600,
                                                    launch_seconds=0.2))
-        threading.Thread(target=self.fake.serve, daemon=True).start()
+        self.fake.start()
+        self.addCleanup(self.fake.close)
         for _ in range(100):
             if os.path.exists(self.sock):
                 break

@@ -21,7 +21,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import types
 import unittest
@@ -68,7 +67,8 @@ class Headless(Driver, unittest.TestCase):
         args = types.SimpleNamespace(socket=self.sock, seed=seed, play_seconds=play_seconds,
                                      launch_seconds=0.5)
         self.fake = fls.Fake(args)
-        threading.Thread(target=self.fake.serve, daemon=True).start()
+        self.fake.start()
+        self.addCleanup(self.fake.close)
         for _ in range(100):
             if os.path.exists(self.sock):
                 break
@@ -464,6 +464,7 @@ class Headless(Driver, unittest.TestCase):
         self.fake_call({"cmd": "quit"})
         self.assertTrue(self.pump(lambda: la.state == "idle" and la.games[0]["id"] == off[1]))
         self.assertEqual([r["key"] for r in self.shelf_cards()], [":".join(k) for k in [off, *on_row[:5]]])
+        self.assertFalse(self.shelf_cards()[0]["badge"])
 
     def test_toasts_come_and_go(self):
         self.ready()
@@ -1153,7 +1154,8 @@ class Design(Driver, unittest.TestCase):
         import fake_library_supervisor as fls
         self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed="design", play_seconds=600,
                                                    launch_seconds=0.2))
-        threading.Thread(target=self.fake.serve, daemon=True).start()
+        self.fake.start()
+        self.addCleanup(self.fake.close)
         for _ in range(100):
             if os.path.exists(self.sock):
                 break

@@ -16,7 +16,6 @@ import os
 import socket
 import sys
 import tempfile
-import threading
 import time
 import types
 import unittest
@@ -47,7 +46,8 @@ class Base(Driver):
         import fake_library_supervisor as fls
         self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, seed=seed, play_seconds=600,
                                                    launch_seconds=0.2))
-        threading.Thread(target=self.fake.serve, daemon=True).start()
+        self.fake.start()
+        self.addCleanup(self.fake.close)
         for _ in range(100):
             if os.path.exists(self.sock):
                 break
@@ -465,18 +465,25 @@ class CoverArt(Base, unittest.TestCase):
     def tile_named(self, name):
         return next(t for t in self.continue_playing_tiles() if t.property("name") == name)
 
-    def test_missing_primary_uses_the_secondary_cover(self):
+    def test_discover_uses_generated_art_until_the_cached_image_arrives(self):
         from pathlib import Path
-        from couchmix_launcher import covers
 
-        self.start("design")
-        tile = self.tile_named("Breakout")
-        secondary = self.png(str(Path(self.tmp, "secondary.png")), self.ART)
-        tile.setProperty("cover", {**covers.cover("breakout"), "image": Path(self.tmp, "missing.png").as_uri(),
-                                   "fallback": Path(secondary).as_uri()})
+        c = self.start("design")
+        self.assertTrue(self.pump(lambda: "" not in c.search_pending))
+        gid = "github:studio/orbit"
+        game = {"id": gid, "name": "Orbit", "cover_ref": "main", "source": "github",
+                "state": "not_installed", "cover_url": "https://raw.githubusercontent.com/studio/orbit/main/cover.png"}
+        c.discover = [game]
+        c.cover_pending.add((gid, "main"))
+        before = c.cards([(("game", gid), game)], covers_visible=True)[0]
+        self.assertNotIn("image", before["cover"])
+        image = self.png(str(Path(self.tmp, "cover.jpg")), self.ART)
+        c.on_sup({"reply_to": "github_cover", "ok": True, "id": gid, "ref": "main", "cover_file": image})
+        self.backend.refresh()
+        self.tap("down", 2)
+        self.pump(timeout=.35)
+        tile = next(it for it in self.under("homeShelfFeed", "shelfTile") if it.property("name") == "Orbit")
         self.assertTrue(self.art_on(tile))
-        jacket = next(item for item in tile.childItems() if item.property("spec") is not None)
-        self.assertTrue(jacket.property("hasArtwork"))
 
     def test_a_library_games_cover_on_its_tile_its_page_and_the_starting_screen(self):
         la = self.start("design")
