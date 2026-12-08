@@ -1,0 +1,260 @@
+"""The platform-independent directory contract shared by the console and developer CLI."""
+
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from runner import manifest
+
+
+def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), elf_type=3,
+        align=0x10000, vaddr_skew=0):
+    """A minimal ELF64: a PT_LOAD covering the file, PT_INTERP, PT_DYNAMIC
+    with DT_NEEDED entries and their string table."""
+    strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)
+    loader = interp if isinstance(interp, str) else manifest.INTERP
+    interp_s = loader.encode() + b"\0"
+    phnum = 3 if interp else 2
+    phoff = 64
+    data = phoff + phnum * 56
+    interp_off = data
+    str_off = interp_off + len(interp_s)
+    dyn_off = (str_off + len(strtab) + 7) & ~7
+    offs, o = [], 1
+    for n in needed:
+        offs.append(o)
+        o += len(n) + 1
+    dyn = b"".join(struct.pack("<qQ", 1, x) for x in offs)
+    dyn += struct.pack("<qQ", 5, str_off + vaddr_skew) + struct.pack("<qQ", 10, len(strtab)) + struct.pack("<qQ", 0, 0)
+    size = dyn_off + len(dyn)
+    head = b"\x7fELF" + bytes([2, 1, 1, 0]) + bytes(8)
+    head += struct.pack("<HHIQQQIHHHHHH", elf_type, machine, 1, 0, phoff, 0, 0, 64, 56, phnum, 64, 0, 0)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, vaddr_skew, vaddr_skew, size, size, align)
+    if interp:
+        ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off + vaddr_skew, interp_off + vaddr_skew,
+                          len(interp_s), len(interp_s), 1)
+    ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off + vaddr_skew, dyn_off + vaddr_skew, len(dyn), len(dyn), 8)
+    out = bytearray(size)
+    out[:64] = head
+    out[64:64 + len(ph)] = ph
+    out[interp_off:interp_off + len(interp_s)] = interp_s
+    out[str_off:str_off + len(strtab)] = strtab
+    out[dyn_off:dyn_off + len(dyn)] = dyn
+    return bytes(out)
+
+
+def info_of(b):
+    return manifest.elf_info(lambda off, n: b[off:off + n], len(b))
+
+
+class Manifest(unittest.TestCase):
+    def ok(self, **kw):
+        obj = {"exec": ["bin/game"]}
+        obj.update(kw)
+        return manifest.Manifest(obj)
+
+    def refused(self, reason, obj):
+        with self.assertRaises(manifest.Refused) as c:
+            manifest.Manifest(obj)
+        self.assertEqual(c.exception.reason, reason, c.exception.detail)
+
+    def test_exec(self):
+        for bad in ([], ["/bin/sh"], ["../x"], ["a//b"], ["./a"], ["a/"], [1], "bin/game", ["x"] * 33, [r"C:\game"], [r"bin\game"], ["C:game"],
+                    ["bin/game", "\ud800"], ["bin/game", "x" * (manifest.MAX_ARG_LEN + 1)]):
+            self.refused("bad_exec", {"exec": bad})
+
+    def test_env(self):
+        self.assertEqual(self.ok(env={"GAME_DATA": "/app/assets"}).env, {"GAME_DATA": "/app/assets"})
+        for k in ("LD_PRELOAD", "COUCHMIX_HEARTBEAT_FD", "COUCHMIX_VRAM_BUDGET", "HOME", "PATH",
+                  "SDL_VIDEODRIVER", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "MESA_SHADER_CACHE_DIR",
+                  "MESA_SHADER_CACHE_MAX_SIZE", "MESA_DISK_CACHE_MULTI_FILE", "MESA_GLSL_CACHE_DISABLE",
+                  "1X", "A-B", ""):
+            self.refused("bad_env", {"exec": ["bin/game"], "env": {k: "x"}})
+        self.refused("bad_env", {"exec": ["bin/game"], "env": {"A": 1}})
+
+    def test_native_scale(self):
+        self.assertFalse(self.ok().native_scale)
+        self.assertTrue(self.ok(native_scale=True).native_scale)
+        self.refused("manifest_damaged", {"exec": ["bin/game"], "native_scale": 1})
+        self.refused("manifest_damaged", {"exec": ["bin/game"], "native_scale": "yes"})
+
+    def test_save(self):
+        self.assertEqual(self.ok(save={"max_bytes": 1024}).save_max, 1024)
+        self.refused("save_too_large", {"exec": ["bin/game"], "save": {"max_bytes": 257 << 20}})
+        self.refused("manifest_damaged", {"exec": ["bin/game"], "save": {"max_bytes": -1}})
+
+    def test_loads(self):
+        self.assertEqual(manifest.loads(b'{"a": 1}'), {"a": 1})
+        for bad in (b"[]", b"{", b'{"a": 1, "a": 2}', b'{"x": NaN}', b"\xff", b" " * (65 * 1024)):
+            with self.assertRaises(manifest.Refused):
+                manifest.loads(bad)
+
+
+class Elf(unittest.TestCase):
+    def test_good(self):
+        i = info_of(elf(needed=("libSDL2-2.0.so.0", "libm.so.6")))
+        self.assertEqual(i["needed"], ["libSDL2-2.0.so.0", "libm.so.6"])
+        self.assertEqual(i["interp"], "/lib/ld-linux-aarch64.so.1")
+        manifest.check_interp(i)
+
+    def refused(self, reason, b):
+        with self.assertRaises(manifest.Refused) as c:
+            manifest.check_interp(info_of(b))
+        self.assertEqual(c.exception.reason, reason, c.exception.detail)
+
+    def test_refusals(self):
+        self.refused("bad_elf", b"#!/bin/sh\n" + bytes(100))
+        self.refused("bad_elf", elf(machine=62))
+        self.refused("bad_elf", elf(elf_type=1))
+        self.refused("static_binary", elf(interp=False))
+        self.refused("bad_elf", elf()[:80])
+
+    def test_graphics_dependencies_are_diagnostic_only(self):
+        for needed in (("libc.so.6",), (), ("libEGL.so.1",), ("libSDL3.so.0",), ("libvulkan.so.1",)):
+            with self.subTest(needed=needed):
+                info = info_of(elf(needed=needed))
+                manifest.check_interp(info)
+                self.assertEqual(info["needed"], list(needed))
+
+    def test_16kib_page_alignment_enforced_for_pi5_and_rock5c_portability(self):
+        for align in (0x4000, 0x10000):
+            with self.subTest(align=hex(align)):
+                manifest.check_interp(info_of(elf(align=align)))
+        for bad in (elf(align=0x1000), elf(align=0x2000), elf(align=0x4000, vaddr_skew=0x1000)):
+            with self.assertRaises(manifest.Refused) as c:
+                info_of(bad)
+            self.assertEqual(c.exception.reason, "bad_elf")
+            self.assertIn("16 KiB", c.exception.detail)
+
+
+class DirectoryGame(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "Blocks"
+        self.root.mkdir()
+        self.metadata = self.root / "couchmix.json"
+
+    def file(self, rel, data, mode=0o644):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(mode)
+        return path
+
+    def configure(self, **obj):
+        self.metadata.write_text(json.dumps(obj), encoding="utf-8")
+
+    def test_zero_configuration_and_covers(self):
+        self.file("bin/blocks", elf(), 0o755)
+        self.file("README", b"Blocks\n")
+        self.file("lib/libengine.so.1", elf(interp=False), 0o755)
+        self.file("assets/tools/utility", elf(), 0o755)
+        game = manifest.load_tree(self.root)
+        self.assertEqual((game.name, game.description, game.players), ("Blocks", "", 1))
+        self.assertEqual((game.exec, game.host_exec()), (["bin/blocks"], ["/app/bin/blocks"]))
+        self.assertEqual((game.env, game.save_max, game.hardware), ({}, 64 << 20, None))
+        self.assertEqual((game.internet, game.native_scale, game.cover), (False, False, None))
+        self.assertEqual(manifest.load_tree(self.root, title="Repo name").name, "Repo name")
+        for cover in ("cover.jpeg", "cover.jpg", "cover.png"):
+            self.file(cover, b"cover")
+            self.assertEqual(manifest.load_tree(self.root).cover, cover)
+
+    def test_explicit_program_anywhere_and_launch_options(self):
+        self.file("scripts/go", b"#!/usr/bin/env python3\n", 0o755)
+        hardware = {"graphics": {"gles": "3.1"}, "memory_mb": 512, "tier": "light"}
+        argv = ["scripts/go", "--level", "two words"]
+        self.configure(title="A Game", description="Local multiplayer", players=4, exec=argv,
+                       env={"MODE": "ranked"}, hardware=hardware, internet=True, native_scale=True,
+                       save={"max_bytes": 1024})
+        game = manifest.load_tree(self.root, title="Repo fallback")
+        self.assertEqual((game.name, game.description, game.players), ("A Game", "Local multiplayer", 4))
+        self.assertEqual((game.exec, game.host_exec()), (argv, ["/app/scripts/go", "--level", "two words"]))
+        self.assertEqual((game.env, game.hardware, game.save_max), ({"MODE": "ranked"}, hardware, 1024))
+        self.assertTrue(game.internet and game.native_scale)
+
+    def test_discovery_selects_only_compatible_executables(self):
+        self.configure(title="Blocks 2")
+        self.file("blocks", b"#!/bin/sh\n", 0o755)
+        self.file("bin/other-platform", elf(machine=62), 0o755)
+        self.file("bin/resource", b"data", 0o755)
+        self.file("bin/libengine.so.1", elf(interp=False), 0o755)
+        self.assertEqual(manifest.load_tree(self.root).exec, ["blocks"])
+        self.file("bin/helper", elf(), 0o755)
+        with self.assertRaisesRegex(manifest.Refused, "multiple.*bin/helper.*blocks.*couchmix.json"):
+            manifest.load_tree(self.root)
+        self.configure(exec=["bin/helper"])
+        self.assertEqual(manifest.load_tree(self.root).program, "bin/helper")
+
+    def test_actionable_errors_for_missing_or_unsupported_program(self):
+        with self.assertRaisesRegex(manifest.Refused, "aarch64.*bin/"):
+            manifest.load_tree(self.root)
+        self.configure(exec=["missing"])
+        with self.assertRaisesRegex(manifest.Refused, "missing"):
+            manifest.load_tree(self.root)
+        self.metadata.unlink()
+        for content, message in ((elf(machine=62), "aarch64"), (elf(align=4096), "16 KiB"),
+                                 (elf(interp="/lib/ld-musl-aarch64.so.1"), "loader /lib/ld-musl"),
+                                 (elf(interp=False), "dynamically"), (b"#!/bin/sh\r\n", "Unix-style")):
+            with self.subTest(message=message):
+                self.file("blocks", content, 0o755)
+                with self.assertRaisesRegex(manifest.Refused, message):
+                    manifest.load_tree(self.root)
+        self.configure(exec=["blocks"])
+        self.file("blocks", b"ordinary data", 0o755)
+        with self.assertRaisesRegex(manifest.Refused, "ELF.*#!"):
+            manifest.load_tree(self.root)
+
+    def test_bundled_libraries_checked_for_both_script_and_elf_games(self):
+        for game in (b"#!/bin/sh\n", elf()):
+            self.file("bin/go", game, 0o755)
+            for lib, message in ((elf(interp=False, align=4096), "16 KiB"), (elf(machine=62), "aarch64"),
+                                 (b"\x7fELF", "ELF")):
+                self.file("lib/engine/libblocks.so.1", lib)
+                with self.assertRaisesRegex(manifest.Refused, "lib/engine/libblocks.so.1.*" + message):
+                    manifest.load_tree(self.root)
+            self.file("lib/engine/libblocks.so.1", elf(interp=False))
+            self.assertEqual(manifest.load_tree(self.root).program, "bin/go")
+
+    def test_file_modes(self):
+        self.file("play", b"#!/bin/sh\n")
+        self.configure(exec=["play"])
+        if os.name == "nt":
+            self.assertEqual(manifest.load_tree(self.root).program, "play")
+        else:
+            with self.assertRaisesRegex(manifest.Refused, "chmod"):
+                manifest.load_tree(self.root)
+            self.metadata.unlink()
+            with self.assertRaisesRegex(manifest.Refused, "executable"):
+                manifest.load_tree(self.root)
+
+    def test_bounded_metadata(self):
+        self.file("play", b"#!/bin/sh\n", 0o755)
+        self.metadata.write_bytes(b"{}".ljust(manifest.MANIFEST_MAX))
+        self.assertEqual(manifest.load_tree(self.root).program, "play")
+        with self.metadata.open("ab") as stream:
+            stream.write(b" ")
+        with self.assertRaisesRegex(manifest.Refused, "64 KiB"):
+            manifest.load_tree(self.root)
+        for obj in ({"internet": 1}, {"internet": None}, {"title": 7}, {"description": False},
+                    {"players": 0}, {"players": True}, {"players": 9}, {"hardware": {"graphics": []}},
+                    {"hardware": {"tier": "fast"}}, {"hardware": {"graphics": {"gl": 4}}}):
+            self.configure(**obj)
+            with self.subTest(obj=obj), self.assertRaises(manifest.Refused):
+                manifest.load_tree(self.root)
+
+    @unittest.skipIf(os.name == "nt", "creating Windows symlinks requires a host privilege")
+    def test_tree_only_contains_ordinary_files_and_directories(self):
+        self.file("play", b"#!/bin/sh\n", 0o755)
+        (self.root / "shortcut").symlink_to("play")
+        with self.assertRaisesRegex(manifest.Refused, "shortcut.*link"):
+            manifest.load_tree(self.root)
+        (self.root / "shortcut").unlink()
+        os.mkfifo(self.metadata)
+        with self.assertRaisesRegex(manifest.Refused, "couchmix.json.*regular file"):
+            manifest.load_tree(self.root)

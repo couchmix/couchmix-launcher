@@ -9,25 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from runner import jail, manifest, pack
-
-
-def check_tree(root, manifest_path=None):
-    """Validate the test cart and return its manifest.
-
-    Looks at manifest_path if provided; else for installed library/dev trees
-    (.../root) reads <parent>/manifest.json (never letting a manifest.json inside
-    root/ win); else reads root/manifest.json for unpacked test fixtures.
-    """
-    if manifest_path is not None:
-        mpath = manifest_path
-    else:
-        abs_root = os.path.abspath(root)
-        if os.path.basename(abs_root) == "root":
-            mpath = os.path.join(os.path.dirname(abs_root), "manifest.json")
-        else:
-            mpath = os.path.join(abs_root, "manifest.json")
-    return pack.check(root, manifest_path=mpath)
+from runner import jail, manifest
 
 
 def kill_jail(proc, j):
@@ -53,9 +35,8 @@ def kill_jail(proc, j):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Run a cart in the jail.")
-    p.add_argument("cart", help="a cart's tree")
-    p.add_argument("--manifest", dest="manifest_path", help="manifest JSON file (default: inside tree or beside root/)")
+    p = argparse.ArgumentParser(description="Run a game directory in the jail.")
+    p.add_argument("game", help="the game directory")
     p.add_argument("--save-dir", help="the game's saves (default: a temporary directory)")
     p.add_argument("--cache-dir", help="the game's shader cache, kept between runs (default: none, Mesa's "
                                        "cache is in the jail's /tmp)")
@@ -68,8 +49,8 @@ def main(argv=None):
     ctl_r = ctl_w = None
     handlers = {}
     try:
-        root = a.cart
-        man = check_tree(root, manifest_path=a.manifest_path)
+        root = a.game
+        man = manifest.load_tree(root)
         save = a.save_dir or os.path.join(tmp, "save")
         os.makedirs(save, exist_ok=True)
         hb = os.environ.get("COUCHMIX_HEARTBEAT_FD")
@@ -78,7 +59,7 @@ def main(argv=None):
             os.makedirs(a.cache_dir, exist_ok=True)
         j = jail.Jail(root, save, man, heartbeat_fd=int(hb) if hb else None, control_fd=ctl_r,
                       fullscreen=a.fullscreen, cache_dir=a.cache_dir,
-                      network=False, data_dir=os.path.join(tmp, "data"))
+                      data_dir=os.path.join(tmp, "data"))
         args, fds = j.build()
         if a.print:
             print(" ".join(args))
@@ -113,6 +94,7 @@ def main(argv=None):
         ctl_r = None
         for s in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGTERM, signal.SIGINT):
             handlers[s] = signal.signal(s, relay)
+        j.start_network()
         while True:
             try:
                 rc = proc.wait()

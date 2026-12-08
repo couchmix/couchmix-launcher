@@ -1,4 +1,4 @@
-"""Hardware profile and cartridge requirements. Run this module in a subprocess to probe drivers."""
+"""Hardware profile and game requirements. Run this module in a subprocess to probe drivers."""
 
 import argparse
 import json

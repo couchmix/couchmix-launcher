@@ -157,11 +157,11 @@ class GraphicsProbe(unittest.TestCase):
             self.assertTrue(hardware.software_gpu_allowed(env))
         self.assertFalse(hardware.software_gpu_allowed({}))
         path = "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"
-        game = manifest.Manifest({"id": "example.game", "couchmix": 1, "exec": ["game"],
+        game = manifest.Manifest({"exec": ["game"],
                                   "env": {"VK_DRIVER_FILES": path}})
         with mock.patch.object(jail.glob, "glob", return_value=[path]):
             def masked(allow):
-                argv = jail.Jail("/cart", None, game, allow_software_gpu=allow).argv(3, 4, 5, 6)
+                argv = jail.Jail("/games/example", None, game, allow_software_gpu=allow).argv(3, 4, 5, 6)
                 return any(argv[i:i + 3] == ["--ro-bind", "/dev/null", path] for i in range(len(argv)))
             self.assertTrue(masked(False))
             self.assertFalse(masked(True))

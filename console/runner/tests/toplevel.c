@@ -11,9 +11,7 @@
  * same with the output's events taken as wayland-rs's system backend
  * (winit's, and so Bevy's) takes them: through a dispatcher
  * (wl_proxy_add_dispatcher), which wl_proxy_get_listener says the mark of.
- * Packed with its manifest by "make
- * -C console/runner toplevel". It links libEGL only because the runner refuses a program
- * with no present library; it draws with shm. */
+ * Built by "make -C console/runner toplevel". */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdint.h>

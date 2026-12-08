@@ -91,7 +91,7 @@ def held_game(root, script, *, online=True):
     game.mkdir(exist_ok=True)
     (game / "play").write_text("#!/usr/bin/python3\n" + textwrap.dedent(script))
     (game / "play").chmod(0o755)
-    man = manifest.Manifest({"couchmix": 1, "id": "test.network", "exec": ["play"]})
+    man = manifest.load_tree(game)
     j = jail.Jail(game, None, man, network=online, data_dir=root / "data", environ={}, dri=[], shim="/dev/null")
     proc = None
     try:

@@ -122,29 +122,26 @@ test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test \
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_shader_cache_direct_test tests/shadercache/libegl-gl-stub.so tests/shadercache/libvulkan.so.1 tests/shadercache/layer.so active
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_shader_cache_direct_test tests/shadercache/libegl-gl-stub.so tests/shadercache/libvulkan.so.1 tests/shadercache/layer.so inactive
 
-# The walls cart (tests/test_runner.py, Walls): needs libsdl2-dev.
+# The walls fixture (tests/test_runner.py, Walls): needs libsdl2-dev.
 tests/walls/bin/walls: tests/walls.c
 	mkdir -p tests/walls/bin
 	$(CC) $(CFLAGS) -o $@ $< $$(pkg-config --cflags --libs sdl2)
-	printf '{"couchmix": 1, "id": "couchmix.test.walls", "name": "Walls", "exec": ["bin/walls"]}\n' > tests/walls/manifest.json
 
 walls: tests/walls/bin/walls
 
-# The toplevel cart (tests/test_runner.py, Toplevel): a window made as GLFW
+# The toplevel fixture (tests/test_runner.py, Toplevel): a window made as GLFW
 # makes one. Needs libegl-dev for its presentation calls.
 tests/toplevel/bin/toplevel: tests/toplevel.c
 	mkdir -p tests/toplevel/bin
 	$(CC) $(CFLAGS) -o $@ $< -ldl -Wl,--no-as-needed -lEGL
-	printf '{"couchmix": 1, "id": "couchmix.test.toplevel", "name": "Toplevel", "exec": ["bin/toplevel"]}\n' > tests/toplevel/manifest.json
 
 toplevel: tests/toplevel/bin/toplevel
 
-# The density cart (tests/test_runner.py, Density): an SDL2 game that asks
+# The density fixture (tests/test_runner.py, Density): an SDL2 game that asks
 # for a high-density window. Needs libsdl2-dev.
 tests/density/bin/density: tests/density.c
 	mkdir -p tests/density/bin
 	$(CC) $(CFLAGS) -o $@ $< $$(pkg-config --cflags --libs sdl2)
-	printf '{"couchmix": 1, "id": "couchmix.test.density", "name": "Density", "exec": ["bin/density"]}\n' > tests/density/manifest.json
 
 density: tests/density/bin/density
 

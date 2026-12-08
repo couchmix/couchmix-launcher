@@ -2,8 +2,7 @@
  * as many ports do for a Mac's screen), for the runner's Density test:
  * on its tenth frame it says the size of its window and the pixels it
  * draws ("density: window 1920x1080 pixels 1920x1080"), then draws until
- * it's told to quit. The console makes the window fullscreen. Packed with
- * its manifest by "make -C console/runner density". */
+ * it's told to quit. The console makes the window fullscreen. Built by "make -C console/runner density". */
 #include <SDL2/SDL.h>
 #include <stdio.h>
 
@@ -23,10 +22,17 @@ int main(int argc, char **argv)
     for (int frame = 1;; frame++) {
         SDL_Event e;
         while (SDL_PollEvent(&e))
-            if (e.type == SDL_QUIT)
+            if (e.type == SDL_QUIT) {
+                SDL_DestroyRenderer(r);
+                SDL_DestroyWindow(win);
+                SDL_Quit();
                 return 0;
+            }
         SDL_SetRenderDrawColor(r, 32, 96, 160, 255);
         SDL_RenderClear(r);
+        SDL_Rect square = {8, 8, 32, 32};
+        SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
+        SDL_RenderFillRect(r, &square);  /* Exercise the GPU shader cache. */
         SDL_RenderPresent(r);
         if (frame == 10) {
             int ww, wh, pw, ph;

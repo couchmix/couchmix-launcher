@@ -19,7 +19,7 @@ from runner.tests.test_game_network import held_game, namespace_tools
 
 class NetworkStartup(unittest.TestCase):
     def test_release_during_bwrap_info(self):
-        j = jail.Jail(".", None, manifest.Manifest({"couchmix": 1, "id": "test.info", "exec": ["play"]}))
+        j = jail.Jail(".", None, manifest.Manifest({"exec": ["play"], "internet": True}))
         reading, unblock = threading.Event(), threading.Event()
 
         def slow_info(timeout):

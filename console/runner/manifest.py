@@ -1,50 +1,18 @@
-"""A cart's manifest (.cmx.json) and its program, as the packer, the validator
-and the runner read them (docs/DEVELOPING.md, "The cart").
+"""Read a native game directory for the console or the developer CLI.
 
-A cart's first ZIP entry holds its manifest.json. An optional sibling
-.cmx.json adds distribution fields and can override display metadata:
-
-  {"couchmix": 1, "id": "com.example.blocks", "release": 2, "name": ...,
-   "version": ..., "creator": ..., "description": ..., "cover": "cover.png",
-   "players": 2, "exec": ["bin/game", "--fullscreen"],
-   "env": {"GAME_DATA": "/app/assets"}, "runtime": "couchmix-1",
-   "save": {"max_bytes": 67108864}, "native_scale": false,
-   "cart": {"url": "game.cmx", "sha256": "<64 hex chars>", "size": 12345678}}
-
-An add-on (docs/DEVELOPING.md, "Add-ons") is a cart of data for a game: it
-has "addon" in place of "exec", naming its game's id, and the game sees it
-read-only under /addons. It has no program, and the game-only fields
-(runtime, env, save, players, native_scale, hardware) mean nothing on it:
-
-  {"couchmix": 1, "id": "com.example.winter-levels", "release": 1,
-   "name": "Winter Levels", "version": "1.0.0", "cover": "cover.png",
-   "addon": {"for": "com.example.blocks"},
-   "cart": {"url": "winter-levels-1.0.0.cmx", "sha256": "...", "size": 48211968}}
-
-"id" names the game or add-on, lowercase and dotted ("com.example.blocks",
-"alice.hard-mode"). It's what an add-on's "for" names and where the game
-finds it (/addons/<id>); the library still keys a cart by its link, so two
-copies of one id from different links are two games.
-
-The library's validator checks a cart against its
-manifest at install; the supervisor checks them again at each launch.
-Standard library only.
+An optional couchmix.json describes the game. Without an explicit exec,
+look for a single ARM64 executable or executable script in the root and bin/.
+Paths in manifests and launch commands always use forward slashes.
 """
 
-import hashlib
+from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
 import re
 import stat
 import struct
-import urllib.parse
 
-FORMAT = 1
-# The libraries a cart's program may take for granted (docs/DEVELOPING.md,
-# "What a cart can count on"). A console that gains another set names it
-# here too.
-NATIVE = "couchmix-1"
-RUNTIMES = (NATIVE,)
 MiB = 1 << 20
 SAVE_DEFAULT = 64 * MiB
 SAVE_CAP = 256 * MiB
@@ -53,18 +21,13 @@ MAX_ARGS = 32
 MAX_ENV = 32
 MAX_ARG_LEN = 4096
 MANIFEST_MAX = 64 * 1024
-SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$")
-ID_MAX = 128
-GAME, ADDON = "game", "addon"
-# What only a game's manifest means: an add-on's are ignored (pack warns).
-GAME_ONLY = ("runtime", "env", "save", "players", "native_scale", "hardware")
+COVERS = ("cover.png", "cover.jpg", "cover.jpeg")
 HARDWARE_TIERS = ("light", "standard", "high")
 
-# The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
+# Both supported boards use little-endian aarch64.
 EM_AARCH64 = 183
 MACHINE = EM_AARCH64
-# The runtime's dynamic loader, which a cart's program must name.
+# Both boards use the same glibc dynamic loader.
 INTERP = "/lib/ld-linux-aarch64.so.1"
 
 # What the runner sets itself, which a manifest's "env" may not. Mesa's
@@ -82,14 +45,12 @@ ENV_KEYS = frozenset((
 
 
 class Refused(Exception):
-    """A cart this console can't run, with the reason the library records
-    and a sentence for the game page."""
+    """A reason code and a message for the CLI or the game page."""
 
-    def __init__(self, reason, detail, *, manifest=None):
+    def __init__(self, reason, detail):
         super().__init__(f"{reason}: {detail}")
         self.reason = reason
         self.detail = detail
-        self.manifest = manifest
 
 
 def _no_dup_keys(pairs):
@@ -101,14 +62,18 @@ def _no_dup_keys(pairs):
     return dict(pairs)
 
 
+def _invalid_constant(value):
+    raise Refused("manifest_damaged", f"{value} is not a JSON number")
+
+
 def loads(data):
-    """A manifest (.cmx.json)'s bytes as a dict, or Refused."""
+    """Decode the bounded UTF-8 couchmix.json object."""
     if len(data) > MANIFEST_MAX:
-        raise Refused("manifest_damaged", f"manifest is over {MANIFEST_MAX >> 10} KiB")
+        raise Refused("manifest_damaged", f"couchmix.json is over {MANIFEST_MAX >> 10} KiB")
     try:
-        obj = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_no_dup_keys)
+        obj = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_no_dup_keys, parse_constant=_invalid_constant)
     except (UnicodeDecodeError, ValueError):
-        raise Refused("manifest_damaged", "manifest isn't valid JSON") from None
+        raise Refused("manifest_damaged", "couchmix.json isn't valid UTF-8 JSON") from None
     except RecursionError:
         raise Refused("manifest_damaged", "manifest is nested too deeply") from None
     if not isinstance(obj, dict):
@@ -116,61 +81,30 @@ def loads(data):
     return obj
 
 
-def sidecar_path(cmx_path):
-    """The sibling .cmx.json manifest path for a .cmx archive."""
-    return f"{cmx_path}.json"
+def _link(st):
+    # Windows directory junctions and other reparse points can redirect reads.
+    return (stat.S_ISLNK(st.st_mode)
+            or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def read_file(path, *, label="manifest"):
-    """Read and parse a manifest JSON file without following symlinks."""
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        if not hasattr(os, "O_NOFOLLOW") and os.path.islink(path):
-            raise Refused("manifest_damaged", f"{label} is a symlink")
-        fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
-    except OSError as e:
-        raise Refused("manifest_damaged", f"can't read {label} ({e.strerror})") from None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise Refused("manifest_damaged", f"{label} isn't a regular file")
-        if st.st_size > MANIFEST_MAX:
-            raise Refused("manifest_damaged", f"{label} is over {MANIFEST_MAX >> 10} KiB")
-        with os.fdopen(fd, "rb") as f:
-            fd = -1
-            raw = f.read(MANIFEST_MAX + 1)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    return loads(raw)
+@contextmanager
+def _regular_file(path):
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+    st = path.lstat()
+    if _link(st) or not stat.S_ISREG(st.st_mode):
+        raise Refused("bad_tree", f"{path} must be a regular file")
+    with open(path, "rb", opener=opener) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise Refused("bad_tree", f"{path} must be a regular file")
+        yield stream
 
 
 def path_inside(s):
-    """A relative path inside the tree: no leading /, no empty, . or ..
-    component."""
-    if not isinstance(s, str) or not s or s.startswith("/") or "\0" in s:
-        return False
-    if os.name == "nt" and ("\\" in s or ":" in s):
-        return False
-    return all(part not in ("", ".", "..") for part in s.split("/"))
-
-
-def local_asset_path(ref):
-    """Decode a manifest asset URL into a path relative to the cart directory."""
-    if not isinstance(ref, str):
-        return None
-    try:
-        url = urllib.parse.urlsplit(ref.strip())
-    except ValueError:
-        return None
-    path = urllib.parse.unquote(url.path)
-    if url.scheme or url.netloc or path.startswith("/") or "\\" in path:
-        return None
-    parts = path.split("/")
-    if parts[-1] == "." or any(p == ".." or re.match(r"^[A-Za-z]:", p) for p in parts):
-        return None
-    relative = "/".join(p for p in parts if p != ".")
-    return relative if path_inside(relative) else None
+    """A relative POSIX filename, interpreted identically on every host."""
+    return (isinstance(s, str) and bool(s) and not any(c in s for c in ("\0", "\\", ":"))
+            and all(part not in ("", ".", "..") for part in s.split("/")))
 
 
 def env_key_allowed(k):
@@ -185,28 +119,6 @@ def env_key_allowed(k):
 
 def _whole(v):
     return isinstance(v, int) and not isinstance(v, bool) or isinstance(v, float) and v.is_integer()
-
-
-def id_problem(v, what='"id"'):
-    """Why v isn't a cart id, or None when it is one."""
-    if not isinstance(v, str) or not v:
-        return f"{what} isn't a name like \"com.example.blocks\""
-    if len(v) > ID_MAX:
-        return f"{what} is over {ID_MAX} characters"
-    if ID_RE.fullmatch(v) is None:
-        return (f"{what} {v[:ID_MAX]!r} isn't lowercase letters, digits and dashes in two or more "
-                "dotted parts, like \"com.example.blocks\"")
-    return None
-
-
-def valid_id(v):
-    return id_problem(v) is None
-
-
-def manifest_kind(obj):
-    """"addon" or "game", for a manifest that has passed Manifest(); a
-    guess for any other dict (whichever of "addon" and "exec" it has)."""
-    return ADDON if isinstance(obj, dict) and obj.get("addon") is not None and obj.get("exec") is None else GAME
 
 
 def parse_hardware(value):
@@ -237,76 +149,37 @@ def parse_hardware(value):
     return out
 
 
+def _valid_text(value, limit=None):
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        size = len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
+    return limit is None or size <= limit
+
+
+def _text(obj, key, fallback):
+    value = obj.get(key, fallback)
+    if not _valid_text(value):
+        raise Refused("manifest_damaged", f'"{key}" must be a UTF-8 string')
+    return value.strip()
+
+
 class Manifest:
-    """What the runner needs from a manifest, checked: a game's (kind
-    "game", with a program) or an add-on's (kind "addon", is_addon, with
-    addon_for its game's id and no program).
+    """Checked metadata and argv for a directory game."""
 
-    require_id=False reads a manifest installed before "id" was required:
-    a missing or bad id is None then, instead of refused. Everything new
-    (a download, a pack, a dev push) is read with it required."""
-
-    def __init__(self, obj, *, require_id=True):
-        fmt = obj.get("couchmix")
-        if isinstance(fmt, bool) or not isinstance(fmt, (int, float)):
-            raise Refused("manifest_damaged", "the manifest has no \"couchmix\" format number")
-        if fmt != FORMAT:
-            raise Refused("format_unsupported", f"made for cart format {fmt}; this console plays format {FORMAT}")
-        name = obj.get("name")
-        self.name = name if isinstance(name, str) else None
-
-        ident = obj.get("id")
-        problem = 'the manifest has no "id" (a name like "com.example.blocks")' if ident is None \
-            else id_problem(ident)
-        if problem and require_id:
-            raise Refused("bad_id", problem)
-        self.id = None if problem else ident
-
-        addon = obj.get("addon")
-        if addon is not None and obj.get("exec") is not None:
-            raise Refused("bad_addon", "the manifest has both \"exec\" and \"addon\": "
-                                       "a cart is a game or an add-on, not both")
-        if addon is not None:
-            if not isinstance(addon, dict):
-                raise Refused("bad_addon", "\"addon\" isn't an object")
-            problem = id_problem(addon.get("for"), '"addon"."for"')
-            if problem:
-                raise Refused("bad_addon", f"{problem}: it names the id of the game the add-on is for")
-            self.kind = ADDON
-            self.addon_for = addon["for"]
-            # The game-only fields mean nothing here: not read, not refused.
-            self.ignored = [k for k in GAME_ONLY if k in obj]
-            self.runtime = None
-            self.exec = None
-            self.env = {}
-            self.save_max = None
-            self.native_scale = False
-            self.hardware = None
-        else:
-            self.kind = GAME
-            self.addon_for = None
-            self.ignored = []
-            self._game(obj)
-
-        release = obj.get("release")
-        if release is not None:
-            if not _whole(release) or int(release) < 1:
-                raise Refused("manifest_damaged", '"release" must be a positive whole number')
-            release = int(release)
-        self.release = release
-
-        cover = obj.get("cover")
-        self.cover = cover if isinstance(cover, str) and cover.strip() else None
-
-    def _game(self, obj):
+    def __init__(self, obj, *, title="Untitled game", cover=None):
+        self.name = _text(obj, "title", title) or title
+        self.description = _text(obj, "description", "")
+        self.players = obj.get("players", 1)
+        if type(self.players) is not int or not 1 <= self.players <= 8:
+            raise Refused("manifest_damaged", '"players" must be an integer from 1 to 8')
+        self.cover = cover
         self.hardware = parse_hardware(obj["hardware"]) if "hardware" in obj else None
-        runtime = obj.get("runtime", NATIVE)
-        if not isinstance(runtime, str):
-            raise Refused("manifest_damaged", "\"runtime\" isn't a string")
-        if runtime not in RUNTIMES:
-            raise Refused("runtime_unsupported",
-                          f"built for runtime {runtime[:64]}; this console has {', '.join(RUNTIMES)}")
-        self.runtime = runtime
+        self.internet = obj.get("internet", False)
+        if type(self.internet) is not bool:
+            raise Refused("manifest_damaged", '"internet" must be true or false')
 
         exe = obj.get("exec")
         if not isinstance(exe, list) or not exe:
@@ -314,10 +187,10 @@ class Manifest:
         if len(exe) > MAX_ARGS:
             raise Refused("bad_exec", f"\"exec\" has more than {MAX_ARGS} items")
         for a in exe:
-            if not isinstance(a, str) or len(a.encode()) > MAX_ARG_LEN or "\0" in a:
+            if not _valid_text(a, MAX_ARG_LEN):
                 raise Refused("bad_exec", f"\"exec\" has an item that isn't a string of at most {MAX_ARG_LEN} bytes")
         if not path_inside(exe[0]):
-            raise Refused("bad_exec", f"the program {exe[0][:200]!r} isn't a path inside the cart")
+            raise Refused("bad_exec", f"the program {exe[0][:200]!r} must be a relative path inside the game directory")
         self.exec = list(exe)
 
         env = obj.get("env", {})
@@ -327,8 +200,8 @@ class Manifest:
             raise Refused("bad_env", f"\"env\" has more than {MAX_ENV} keys")
         for k, v in env.items():
             if not env_key_allowed(k):
-                raise Refused("bad_env", f"\"env\" may not set {k[:128]}")
-            if not isinstance(v, str) or len(v.encode()) > MAX_ARG_LEN or "\0" in v:
+                raise Refused("bad_env", f'"env" may not set {str(k)[:128]!r}')
+            if not _valid_text(v, MAX_ARG_LEN):
                 raise Refused("bad_env", f"\"env\": {k} isn't a string of at most {MAX_ARG_LEN} bytes")
         self.env = dict(env)
 
@@ -340,7 +213,7 @@ class Manifest:
             raise Refused("manifest_damaged", "\"save\".\"max_bytes\" isn't a whole number of bytes")
         if mb > SAVE_CAP:
             raise Refused("save_too_large",
-                          f"wants {mb / MiB:.0f} MiB of saves; this console allows {SAVE_CAP // MiB} MiB")
+                          f"save.max_bytes exceeds the console limit of {SAVE_CAP // MiB} MiB")
         self.save_max = int(mb)
 
         # A 4K TV is a 1920x1080 screen to a game: the shim hides its
@@ -353,81 +226,24 @@ class Manifest:
         self.native_scale = native
 
     @property
-    def is_addon(self):
-        return self.kind == ADDON
-
-    @property
     def program(self):
-        """The program's path in the tree; None for an add-on, which has none."""
-        return None if self.is_addon else self.exec[0]
-
-    def check_files(self, files):
-        """The tree's (rel, size) pairs checked against the manifest: the
-        program there and not empty, or for an add-on, some file at all (an
-        empty zip isn't a cart). Returns the bytes the files take."""
-        total = count = 0
-        found = False
-        for rel, size in files:
-            total += size
-            count += 1
-            if rel == self.program:
-                found = True
-                if not size:
-                    raise Refused("bad_exec", f"the program {rel} is empty")
-        if self.is_addon and not count:
-            raise Refused("bad_tree", "the add-on has no files")
-        if not self.is_addon and not found:
-            raise Refused("bad_exec", f"the program {self.program} is missing")
-        return total
-
-    def not_a_game(self):
-        """The Refused for running an add-on on its own."""
-        return Refused("bad_addon", f"this is an add-on for {self.addon_for}, not a game: "
-                                    "it's played from inside its game")
+        return self.exec[0]
 
     def host_exec(self):
-        """The game's command in the jail: its exec, from /app."""
-        if self.is_addon:
-            raise self.not_a_game()
-        return ["/app/" + self.exec[0], *self.exec[1:]]
+        """The command inside the jail, where the game is mounted at /app."""
+        return ["/app/" + self.program, *self.exec[1:]]
 
-
-def identity_change(old_obj, new_obj):
-    """Why a manifest can't replace an installed one (an update), or None:
-    a game can't become an add-on or the other way, an add-on can't change
-    its game, and an id can't change once there is one. old_obj is read as
-    installed (it may predate "id"), new_obj must have passed Manifest."""
-    if not isinstance(old_obj, dict):
-        return None
-    old_kind, new_kind = manifest_kind(old_obj), manifest_kind(new_obj)
-    if old_kind != new_kind:
-        return (f"the update turns this {'add-on' if old_kind == ADDON else 'game'} into "
-                f"{'an add-on' if new_kind == ADDON else 'a game'}")
-    if old_kind == ADDON:
-        old_addon = old_obj.get("addon")
-        new_addon = new_obj.get("addon")
-        old_for = old_addon.get("for") if isinstance(old_addon, dict) else None
-        new_for = new_addon.get("for") if isinstance(new_addon, dict) else None
-        if old_for != new_for:
-            return f"the update moves this add-on from {str(old_for)[:ID_MAX]} to {str(new_for)[:ID_MAX]}"
-    old_id = old_obj.get("id")
-    if valid_id(old_id) and old_id != new_obj.get("id"):
-        return f"the update changes the id from {old_id} to {str(new_obj.get('id'))[:ID_MAX]}"
-    return None
-
-
-# ─── the program ──────────────────────────────────────────────────────────
 
 PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
 DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
 ELF_HEAD = 64
 MAX_PHDRS = 256
 MAX_DYNAMIC = 64 * 1024
-MIN_PAGE_ALIGN = 16 * 1024  # 16 KiB: Pi 5's kernel_2712 page size, so a cart runs on every board
+MIN_PAGE_ALIGN = 16 * 1024  # 16 KiB: Pi 5's kernel_2712 page size, so a game runs on every board
 
 
 def is_bundled_lib(rel):
-    """Whether rel names a shared library in the cart's lib/ directory."""
+    """Whether rel names a shared library in the game's lib/ directory."""
     if not rel.startswith("lib/"):
         return False
     base = rel.rsplit("/", 1)[-1]
@@ -436,7 +252,7 @@ def is_bundled_lib(rel):
 
 def elf_info(read, size, what="the program", *, require_interp=True):
     """The program's ELF facts: {"machine", "interp", "needed"}, from
-    read(offset, n) -> bytes (a file, or a zip member read into memory).
+    read(offset, n) -> bytes (a file or in-memory reader).
     Refused if it isn't a dynamically linked ELF64 for this machine whose
     loadable segments satisfy 16 KiB page alignment (Pi 5 + ROCK 5C).
     DT_NEEDED is diagnostic, not a rendering check: engines can load EGL
@@ -463,6 +279,8 @@ def elf_info(read, size, what="the program", *, require_interp=True):
     for i in range(e_phnum):
         p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = struct.unpack_from("<IIQQQQQQ", ph, i * 56)
         if p_type == PT_LOAD:
+            if p_filesz > p_memsz or (p_filesz and p_offset + p_filesz > size):
+                raise Refused("bad_elf", f"{what} has a damaged loadable segment")
             if (p_filesz > 0 or p_memsz > 0) and (
                 p_align < MIN_PAGE_ALIGN or (p_vaddr - p_offset) % MIN_PAGE_ALIGN != 0
             ):
@@ -480,7 +298,7 @@ def elf_info(read, size, what="the program", *, require_interp=True):
     if not loads:
         raise Refused("bad_elf", f"{what} has no loadable segments")
     if require_interp and interp is None:
-        raise Refused("static_binary", f"{what} is statically linked; a cart's program is dynamically linked, "
+        raise Refused("static_binary", f"{what} is statically linked; link the program dynamically, "
                                        "so the console can see its frames")
     needed = []
     if dynamic:
@@ -510,7 +328,7 @@ def elf_info(read, size, what="the program", *, require_interp=True):
 def check_shared_lib(read, size, what="the library"):
     """Validate an ELF shared library in lib/ for architecture and 16 KiB page
     alignment. Non-ELF files (linker scripts or tiny test fixtures) are ignored."""
-    if size < ELF_HEAD or read(0, 4) != b"\x7fELF":
+    if read(0, 4) != b"\x7fELF":
         return None
     return elf_info(read, size, what, require_interp=False)
 
@@ -521,207 +339,120 @@ def check_interp(info, what="the program"):
         raise Refused("bad_elf", f"{what} asks for the loader {info['interp'][:100]}; this console's is {INTERP}")
 
 
-# ─── remote .cmx.json sidecar helpers ─────────────────────────────────────
-
-_GiB = 1 << 30
-
-
-def _mib(n):
-    if n >= _GiB:
-        return f"{n / _GiB:.1f}".removesuffix(".0") + " GiB"
-    return f"{n / MiB:.0f} MiB" if n >= MiB else f"{n} bytes"
-
-
-def looks_like_json(head, content_type=""):
-    """Heuristic sniff before reading up to MANIFEST_MAX bytes from a stream."""
-    if head[:4] in (b"PK\x03\x04", b"\x7fELF"):
-        return False
-    stripped = head.removeprefix(b"\xef\xbb\xbf").lstrip()
-    if stripped.startswith(b"<"):
-        return False
-    if stripped.startswith((b"{", b"[")):
-        return True
-    return "json" in (content_type or "").lower()
-
-
-def resolve_base_url(chain, fallback=None):
-    """Choose the base URL for resolving relative links in a .cmx.json manifest.
-
-    Returns the last URL in chain ([request_url, *redirect_hops]) that has no
-    query string, so hosts that redirect assets to signed blob URLs (such as
-    GitHub Releases) resolve relative links against the release/tag URL rather
-    than the signed blob URL.
-    """
-    urls_in_chain = [u for u in chain if isinstance(u, str) and u]
-    for u in reversed(urls_in_chain):
-        if "?" not in u.split("#", 1)[0]:
-            return u
-    if fallback is not None:
-        return fallback
-    return urls_in_chain[-1] if urls_in_chain else ""
+def _files(root):
+    """Inventory a staged tree. A release or dev push contains only directories and files."""
+    st = root.lstat()
+    if _link(st) or not stat.S_ISDIR(st.st_mode):
+        raise Refused("bad_tree", f"{root} must be a game directory")
+    files = {}
+    pending = [""]
+    while pending:
+        parent = pending.pop()
+        with os.scandir(root / parent) as entries:
+            for entry in entries:
+                rel = f"{parent}/{entry.name}" if parent else entry.name
+                st = entry.stat(follow_symlinks=False)
+                if _link(st):
+                    raise Refused("bad_tree", f"{rel} is a link; include the actual file or directory")
+                if stat.S_ISREG(st.st_mode):
+                    files[rel] = st.st_mode
+                elif stat.S_ISDIR(st.st_mode):
+                    if rel == "couchmix.json":
+                        raise Refused("manifest_damaged", "couchmix.json must be a regular file")
+                    pending.append(rel)
+                else:
+                    raise Refused("bad_tree", f"{rel} must be a regular file or directory")
+    return files
 
 
-def _resolve_link(raw_url, base_url, field_name, *, allow_http=False):
-    from library import urls
-
-    if (
-        not isinstance(raw_url, str)
-        or not raw_url.strip()
-        or len(raw_url.encode("utf-8", errors="surrogatepass")) > 4096
-        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_url)
-    ):
-        raise Refused("manifest_damaged", f'manifest "{field_name}" must be a non-empty URL string')
-    try:
-        resolved = urllib.parse.urljoin(base_url, raw_url.strip())
-        norm = urls.normalize(resolved)
-    except urls.BadURL as e:
-        raise Refused("manifest_damaged", f'manifest "{field_name}" is not valid: {e.detail}') from None
-    except ValueError as e:
-        raise Refused("manifest_damaged", f'manifest "{field_name}" is not valid: {e}') from None
-    if not allow_http and norm.startswith("http://"):
-        raise Refused("manifest_damaged", f'an https manifest cannot point to an http "{field_name}"')
-    return norm
+def _elf_reader(stream):
+    # The CLI also runs on Windows, where os.pread is unavailable.
+    def read(offset, size):
+        stream.seek(offset)
+        return stream.read(size)
+    return read
 
 
-def manifest_sha256(obj):
-    """Canonical SHA-256 hex digest of a parsed manifest JSON object."""
-    canonical = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(canonical).hexdigest()
-
-
-def resolve_cover(obj, base_url, *, allow_http=False):
-    """Resolve optional external artwork. An invalid cover contributes a display note."""
-    cover_url = None
-    cover_note = None
-    raw_cover = obj.get("cover")
-    if raw_cover is not None:
-        if not isinstance(raw_cover, str) or not raw_cover.strip():
-            cover_note = f"the cover {str(raw_cover)[:100]!r} isn't a valid image link"
+def _check_program(path, rel, *, detect):
+    """Return False for ordinary data when detecting, or explain a broken program."""
+    with _regular_file(path) as stream:
+        head = stream.read(4)
+        if head.startswith(b"#!"):
+            stream.seek(0)
+            line = stream.readline(256)
+            interpreter = line[2:].strip().split(None, 1)
+            if (not interpreter or not interpreter[0].startswith(b"/") or b"\x00" in line
+                    or b"\r" in line or (len(line) == 256 and not line.endswith(b"\n"))):
+                raise Refused("bad_exec", f"{rel} needs an absolute #! interpreter and a short Unix-style first line")
+        elif head == b"\x7fELF":
+            what = f"the program {rel}"
+            info = elf_info(_elf_reader(stream), os.fstat(stream.fileno()).st_size, what)
+            check_interp(info, what)
+        elif detect:
+            return False
         else:
-            try:
-                cover_url = _resolve_link(raw_cover, base_url, "cover", allow_http=allow_http)
-            except Refused as r:
-                cover_note = r.detail
-
-    return cover_url, cover_note
+            raise Refused("bad_exec", f"{rel} must be an aarch64 ELF executable or a script starting with #!")
+    return True
 
 
-def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None, require_id=True):
-    """Parse and validate a remote .cmx.json manifest.
+def _executable(mode):
+    # Windows has no POSIX execute bits. The uploader sets the remote mode.
+    return os.name == "nt" or bool(mode & 0o111)
 
-    Validates all execution rules (Manifest), required cart.sha256, optional
-    cart.url (defaulting to the sibling .cmx when base_url ends in .cmx.json),
-    optional cart.size, and optional cover URL (non-fatal note if invalid).
-    The result says what the cart is: "kind" ("game" or "addon"), "id", and
-    "addon_for" (an add-on's game's id, else None). require_id=False is
-    Manifest's, for a manifest published before "id" was required.
+
+def _detect(root, files):
+    found = []
+    first_error = None
+    for rel, mode in sorted(files.items()):
+        parent, _, name = rel.rpartition("/")
+        if parent not in ("", "bin") or not _executable(mode) or name.endswith(".so") or ".so." in name:
+            continue
+        try:
+            if _check_program(root / rel, rel, detect=True):
+                found.append(rel)
+        except Refused as error:
+            # A multi-platform build may ship programs for other systems.
+            if first_error is None:
+                first_error = error
+    if not found:
+        if first_error is not None:
+            raise first_error
+        raise Refused("bad_exec", "place one executable aarch64 program or #! script in the root or bin/, "
+                                  "mark it executable, or set exec in couchmix.json")
+    if len(found) > 1:
+        choices = ", ".join(found[:4])
+        raise Refused("bad_exec", f"multiple launch programs ({choices}); choose one with exec in couchmix.json")
+    return found[0]
+
+
+def load_tree(path, *, title=None) -> Manifest:
+    """Validate an unpacked game and resolve its launch command without executing it.
+
+    The manifest title takes precedence over the caller's repo/title fallback and
+    the folder name. The caller must keep this tree stable during validation and use.
     """
-    from library import urls
-
-    obj = loads(raw_or_obj) if isinstance(raw_or_obj, (bytes, bytearray)) else raw_or_obj
-    if not isinstance(obj, dict):
-        raise Refused("manifest_damaged", "manifest isn't a JSON object")
-
-    m = Manifest(obj, require_id=require_id)
-
-    cart = obj.get("cart")
-    if not isinstance(cart, dict):
-        raise Refused("manifest_damaged", 'manifest has no "cart" object')
-
-    sha = cart.get("sha256")
-    if not isinstance(sha, str) or SHA256_RE.fullmatch(sha) is None:
-        raise Refused(
-            "manifest_damaged",
-            'manifest "cart.sha256" must be a 64-character hex SHA-256 digest',
-        )
-    sha = sha.lower()
-
-    raw_url = cart.get("url")
-    if raw_url is None:
-        derived = urls.cart_url_from_manifest(base_url) if base_url else None
-        if not derived:
-            raise Refused("manifest_damaged", 'manifest "cart.url" is required')
-        cart_url = derived
-        if not allow_http and cart_url.startswith("http://"):
-            raise Refused("manifest_damaged", "an https manifest cannot point to an http cartridge")
-    else:
-        cart_url = _resolve_link(raw_url, base_url, "cart.url", allow_http=allow_http)
-
-    size = cart.get("size")
-    if size is not None:
-        if not _whole(size) or int(size) <= 0:
-            raise Refused("manifest_damaged", 'manifest "cart.size" must be a positive whole number of bytes')
-        size = int(size)
-        if max_cart_bytes is not None and size > max_cart_bytes:
-            raise Refused(
-                "too_large",
-                f"the cartridge is {_mib(size)}; the limit is {_mib(max_cart_bytes)}",
-            )
-
-    cover_url, cover_note = resolve_cover(obj, base_url, allow_http=allow_http)
-
-    return {
-        "manifest": obj,
-        "manifest_sha256": manifest_sha256(obj),
-        "base_url": base_url,
-        "release": m.release,
-        "save_max": m.save_max,
-        "hardware": m.hardware,
-        "kind": m.kind,
-        "id": m.id,
-        "addon_for": m.addon_for,
-        "cart": {
-            "url": cart_url,
-            "sha256": sha,
-            "size": size,
-        },
-        "cover_url": cover_url,
-        "cover_note": cover_note,
-    }
-
-
-def compare_update(installed_sha256, installed_release, remote_info, *, installed_manifest_sha256=None):
-    """Classify a remote sidecar or embedded manifest relative to the install.
-
-    Returns "rollback", "up_to_date", or "update_available".
-    """
-    remote_release = remote_info.get("release")
-    if installed_release is not None:
-        if remote_release is None or remote_release < installed_release:
-            return "rollback"
-    cart_sha = remote_info["cart"]["sha256"]
-    if cart_sha is None:
-        # A standalone cart cannot include its own archive checksum.
-        if remote_release is not None and (installed_release is None or remote_release > installed_release):
-            return "update_available"
-        if installed_manifest_sha256 and remote_info["manifest_sha256"] == installed_manifest_sha256.lower():
-            return "up_to_date"
-        return "update_available"
-    if installed_sha256 and cart_sha == installed_sha256.lower():
-        remote_man_sha = remote_info.get("manifest_sha256")
-        if installed_manifest_sha256 and remote_man_sha and remote_man_sha != installed_manifest_sha256.lower():
-            return "update_available"
-        return "up_to_date"
-    return "update_available"
-
-
-def build_sidecar(cmx_path, manifest_obj, *, cart_url=None, release=None):
-    """Build a complete .cmx.json dict for a packed .cmx archive."""
-    h = hashlib.sha256()
-    with open(cmx_path, "rb") as f:
-        while chunk := f.read(MiB):
-            h.update(chunk)
-    size = os.path.getsize(cmx_path)
-
-    out = dict(manifest_obj)
-    if release is not None:
-        if not _whole(release) or int(release) < 1:
-            raise ValueError("release must be a positive integer")
-        out["release"] = int(release)
-    out["cart"] = {
-        "url": cart_url or urllib.parse.quote(os.path.basename(cmx_path), safe="-._~"),
-        "sha256": h.hexdigest(),
-        "size": size,
-    }
-    return out
-
+    root = Path(os.path.abspath(path))
+    try:
+        files = _files(root)
+        obj = {}
+        if "couchmix.json" in files:
+            with _regular_file(root / "couchmix.json") as stream:
+                obj = loads(stream.read(MANIFEST_MAX + 1))
+        explicit = "exec" in obj
+        if not explicit:
+            obj["exec"] = [_detect(root, files)]
+        cover = next((name for name in COVERS if name in files), None)
+        man = Manifest(obj, title=title or root.name or "Untitled game", cover=cover)
+        if explicit:
+            if man.program not in files:
+                raise Refused("bad_exec", f"the program {man.program!r} is missing from the game directory")
+            if not _executable(files[man.program]):
+                raise Refused("bad_exec", f"mark {man.program!r} executable (chmod +x)")
+            _check_program(root / man.program, man.program, detect=False)
+        for rel in files:
+            if rel != man.program and is_bundled_lib(rel):
+                with _regular_file(root / rel) as stream:
+                    check_shared_lib(_elf_reader(stream), os.fstat(stream.fileno()).st_size, f"the library {rel}")
+        return man
+    except OSError as error:
+        raise Refused("bad_tree", f"cannot read {error.filename or root}: {error.strerror}") from error

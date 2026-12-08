@@ -1,6 +1,6 @@
 """The runner's Python side: the manifest, the ELF reader, the jail's
 command line and environment, and (where bwrap and a user namespace work,
-as in the sim image with --privileged) the walls cart in a real jail, and
+as in the sim image with --privileged) the walls game in a real jail, and
 under the sim's labwc a window made as GLFW makes one (Toplevel), and what
 a game is told of a 4K output (Density, which needs wlr-randr).
 
@@ -11,7 +11,6 @@ a game is told of a 4K output (Density, which needs wlr-randr).
 """
 
 import errno
-import io
 import json
 import os
 import re
@@ -25,431 +24,16 @@ import tempfile
 import threading
 import time
 import unittest
-import zipfile
 from unittest import mock
 
 CONSOLE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, CONSOLE)
 from runner.tests import harness as run
-from runner import cart_prefix, jail, manifest, pack, saves, wayland  # noqa: E402
+from runner import jail, manifest, saves, wayland  # noqa: E402
 
 WALLS = os.path.join(CONSOLE, "runner", "tests", "walls")
 TOPLEVEL = os.path.join(CONSOLE, "runner", "tests", "toplevel", "bin", "toplevel")
 DENSITY = os.path.join(CONSOLE, "runner", "tests", "density", "bin", "density")
-
-
-def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), elf_type=3,
-        align=0x10000, vaddr_skew=0):
-    """A minimal ELF64: a PT_LOAD covering the file, PT_INTERP, PT_DYNAMIC
-    with DT_NEEDED entries and their string table."""
-    strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)
-    interp_s = b"/lib/ld-linux-aarch64.so.1\0"
-    phnum = 3 if interp else 2
-    phoff = 64
-    data = phoff + phnum * 56
-    interp_off = data
-    str_off = interp_off + len(interp_s)
-    dyn_off = (str_off + len(strtab) + 7) & ~7
-    offs, o = [], 1
-    for n in needed:
-        offs.append(o)
-        o += len(n) + 1
-    dyn = b"".join(struct.pack("<qQ", 1, x) for x in offs)
-    dyn += struct.pack("<qQ", 5, str_off + vaddr_skew) + struct.pack("<qQ", 10, len(strtab)) + struct.pack("<qQ", 0, 0)
-    size = dyn_off + len(dyn)
-    head = b"\x7fELF" + bytes([2, 1, 1, 0]) + bytes(8)
-    head += struct.pack("<HHIQQQIHHHHHH", elf_type, machine, 1, 0, phoff, 0, 0, 64, 56, phnum, 64, 0, 0)
-    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, vaddr_skew, vaddr_skew, size, size, align)
-    if interp:
-        ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off + vaddr_skew, interp_off + vaddr_skew,
-                          len(interp_s), len(interp_s), 1)
-    ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off + vaddr_skew, dyn_off + vaddr_skew, len(dyn), len(dyn), 8)
-    out = bytearray(size)
-    out[:64] = head
-    out[64:64 + len(ph)] = ph
-    out[interp_off:interp_off + len(interp_s)] = interp_s
-    out[str_off:str_off + len(strtab)] = strtab
-    out[dyn_off:dyn_off + len(dyn)] = dyn
-    return bytes(out)
-
-
-# What every manifest has: the format and an id.
-GAME = {"couchmix": 1, "id": "com.example.game"}
-
-
-def info_of(b):
-    return manifest.elf_info(lambda off, n: b[off:off + n], len(b))
-
-
-class Manifest(unittest.TestCase):
-    def ok(self, **kw):
-        obj = {**GAME, "exec": ["bin/game"]}
-        obj.update(kw)
-        return manifest.Manifest(obj)
-
-    def refused(self, reason, obj):
-        with self.assertRaises(manifest.Refused) as c:
-            manifest.Manifest(obj)
-        self.assertEqual(c.exception.reason, reason, c.exception.detail)
-
-    def test_defaults(self):
-        m = self.ok()
-        self.assertEqual((m.exec, m.env, m.runtime, m.save_max),
-                         (["bin/game"], {}, "couchmix-1", 64 << 20))
-
-    def test_format(self):
-        self.refused("manifest_damaged", {"exec": ["bin/game"]})
-        self.refused("manifest_damaged", {"couchmix": True, "exec": ["bin/game"]})
-        self.refused("format_unsupported", {"couchmix": 2, "exec": ["bin/game"]})
-
-    def test_runtime(self):
-        self.refused("runtime_unsupported", {**GAME, "exec": ["bin/game"], "runtime": "couchmix-2"})
-
-    def test_exec(self):
-        for bad in ([], ["/bin/sh"], ["../x"], ["a//b"], ["./a"], ["a/"], [1], "bin/game", ["x"] * 33):
-            self.refused("bad_exec", {**GAME, "exec": bad})
-
-    def test_env(self):
-        self.assertEqual(self.ok(env={"GAME_DATA": "/app/assets"}).env, {"GAME_DATA": "/app/assets"})
-        for k in ("LD_PRELOAD", "COUCHMIX_HEARTBEAT_FD", "COUCHMIX_VRAM_BUDGET", "HOME", "PATH",
-                  "SDL_VIDEODRIVER", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "MESA_SHADER_CACHE_DIR",
-                  "MESA_SHADER_CACHE_MAX_SIZE", "MESA_DISK_CACHE_MULTI_FILE", "MESA_GLSL_CACHE_DISABLE",
-                  "1X", "A-B", ""):
-            self.refused("bad_env", {**GAME, "exec": ["bin/game"], "env": {k: "x"}})
-        self.refused("bad_env", {**GAME, "exec": ["bin/game"], "env": {"A": 1}})
-
-    def test_native_scale(self):
-        self.assertFalse(self.ok().native_scale)
-        self.assertTrue(self.ok(native_scale=True).native_scale)
-        self.refused("manifest_damaged", {**GAME, "exec": ["bin/game"], "native_scale": 1})
-        self.refused("manifest_damaged", {**GAME, "exec": ["bin/game"], "native_scale": "yes"})
-
-    def test_save(self):
-        self.assertEqual(self.ok(save={"max_bytes": 1024}).save_max, 1024)
-        self.refused("save_too_large", {**GAME, "exec": ["bin/game"], "save": {"max_bytes": 257 << 20}})
-        self.refused("manifest_damaged", {**GAME, "exec": ["bin/game"], "save": {"max_bytes": -1}})
-
-    def test_loads(self):
-        self.assertEqual(manifest.loads(b'{"a": 1}'), {"a": 1})
-        for bad in (b"[]", b"{", b'{"a": 1, "a": 2}', b"\xff", b" " * (65 * 1024)):
-            with self.assertRaises(manifest.Refused):
-                manifest.loads(bad)
-
-
-ADDON = {"couchmix": 1, "id": "com.example.winter-levels", "name": "Winter Levels",
-         "addon": {"for": "com.example.game"}}
-
-
-class Ids(unittest.TestCase):
-    def reason(self, obj, **kw):
-        with self.assertRaises(manifest.Refused) as c:
-            manifest.Manifest(obj, **kw)
-        return c.exception.reason, c.exception.detail
-
-    def test_good_ids(self):
-        for ident in ("com.example.blocks", "alice.hard-mode", "a.b", "0.9", "x-1.y-2.z", "a." + "b" * 126):
-            with self.subTest(ident=ident):
-                self.assertEqual(manifest.Manifest({**GAME, "id": ident, "exec": ["bin/game"]}).id, ident)
-                self.assertTrue(manifest.valid_id(ident))
-
-    def test_missing_id_refused(self):
-        reason, detail = self.reason({"couchmix": 1, "exec": ["bin/game"]})
-        self.assertEqual(reason, "bad_id")
-        self.assertIn('no "id"', detail)
-
-    def test_bad_ids_refused(self):
-        for ident in ("blocks", "Com.example.blocks", "com..blocks", ".com.blocks", "com.blocks.", "com.-blocks",
-                      "-com.blocks", "com.ex_ample", "com.example blocks", "com/example", "a." + "b" * 127,
-                      "", 7, None, ["a.b"], {"a": "b"}, "com.blocks\n", "cöm.blocks"):
-            with self.subTest(ident=ident):
-                obj = {"couchmix": 1, "exec": ["bin/game"]}
-                if ident is not None:
-                    obj["id"] = ident
-                self.assertEqual(self.reason(obj)[0], "bad_id")
-                self.assertFalse(manifest.valid_id(ident))
-        self.assertIn("over 128", self.reason({**GAME, "id": "a." + "b" * 127, "exec": ["bin/game"]})[1])
-
-    def test_format_is_judged_before_the_id(self):
-        self.assertEqual(self.reason({"couchmix": 2, "exec": ["bin/game"]})[0], "format_unsupported")
-
-    def test_an_installed_manifest_may_predate_the_id(self):
-        # require_id=False: what the console reads back from its own library.
-        for ident in (None, "blocks", 7):
-            obj = {"couchmix": 1, "exec": ["bin/game"]}
-            if ident is not None:
-                obj["id"] = ident
-            self.assertIsNone(manifest.Manifest(obj, require_id=False).id)
-        self.assertEqual(manifest.Manifest({**GAME, "exec": ["bin/game"]}, require_id=False).id, "com.example.game")
-        # The runtime is still judged.
-        self.assertEqual(self.reason({"couchmix": 1, "exec": ["bin/game"], "runtime": "x"}, require_id=False)[0],
-                         "runtime_unsupported")
-
-
-class Addons(unittest.TestCase):
-    def reason(self, obj):
-        with self.assertRaises(manifest.Refused) as c:
-            manifest.Manifest(obj)
-        return c.exception.reason, c.exception.detail
-
-    def test_an_addon(self):
-        m = manifest.Manifest(ADDON)
-        self.assertEqual((m.kind, m.is_addon, m.id, m.addon_for, m.name),
-                         ("addon", True, "com.example.winter-levels", "com.example.game", "Winter Levels"))
-        self.assertEqual((m.exec, m.program, m.runtime, m.env, m.save_max, m.native_scale, m.ignored),
-                         (None, None, None, {}, None, False, []))
-        self.assertEqual(manifest.manifest_kind(ADDON), "addon")
-        g = manifest.Manifest({**GAME, "exec": ["bin/game"]})
-        self.assertEqual((g.kind, g.is_addon, g.addon_for, g.program), ("game", False, None, "bin/game"))
-        self.assertEqual(manifest.manifest_kind({**GAME, "exec": ["bin/game"]}), "game")
-
-    def test_game_only_fields_are_ignored(self):
-        # Not read, so not refused, however wrong they'd be on a game.
-        extra = {"runtime": "couchmix-9", "env": {"LD_PRELOAD": "x"}, "save": {"max_bytes": 1 << 40},
-                 "players": "lots", "native_scale": "yes"}
-        m = manifest.Manifest({**ADDON, **extra})
-        self.assertEqual(m.ignored, ["runtime", "env", "save", "players", "native_scale"])
-        self.assertEqual((m.runtime, m.env, m.save_max, m.native_scale), (None, {}, None, False))
-
-    def test_shared_fields_are_checked_as_for_a_game(self):
-        self.assertEqual(manifest.Manifest({**ADDON, "release": 3, "cover": "c.png"}).release, 3)
-        self.assertEqual(self.reason({**ADDON, "release": 0})[0], "manifest_damaged")
-        self.assertEqual(self.reason({**ADDON, "id": None})[0], "bad_id")
-        self.assertEqual(self.reason({**ADDON, "couchmix": 2})[0], "format_unsupported")
-
-    def test_exec_or_addon_not_both(self):
-        reason, detail = self.reason({**ADDON, "exec": ["bin/game"]})
-        self.assertEqual(reason, "bad_addon")
-        self.assertIn("not both", detail)
-        # Neither is a game without its exec, as before.
-        self.assertEqual(self.reason({**GAME})[0], "bad_exec")
-        # A null either way is the same as leaving it out.
-        self.assertTrue(manifest.Manifest({**ADDON, "exec": None}).is_addon)
-        self.assertFalse(manifest.Manifest({**GAME, "exec": ["bin/game"], "addon": None}).is_addon)
-
-    def test_bad_addon_object(self):
-        for addon in ([], "com.example.game", 1, True, {}, {"for": None}, {"for": "game"}, {"for": "Com.Game"},
-                      {"for": 7}, {"for": "a." + "b" * 127}):
-            with self.subTest(addon=addon):
-                self.assertEqual(self.reason({**ADDON, "addon": addon})[0], "bad_addon")
-
-    def test_unknown_addon_keys_are_ignored(self):
-        m = manifest.Manifest({**ADDON, "addon": {"for": "com.example.game", "min_release": 4, "x": [1]}})
-        self.assertEqual(m.addon_for, "com.example.game")
-
-    def test_files_and_running(self):
-        m = manifest.Manifest(ADDON)
-        self.assertEqual(m.check_files([("levels/1.json", 10), ("cover.png", 5)]), 15)
-        with self.assertRaises(manifest.Refused) as c:
-            m.check_files([])
-        self.assertEqual(c.exception.reason, "bad_tree")
-        with self.assertRaises(manifest.Refused) as c:
-            m.host_exec()
-        self.assertEqual(c.exception.reason, "bad_addon")
-        self.assertIn("com.example.game", c.exception.detail)
-        with self.assertRaises(manifest.Refused) as c:
-            jail.Jail("/nonexistent", None, m)
-        self.assertEqual(c.exception.reason, "bad_addon")
-
-    def test_parse_remote(self):
-        sha = "a" * 64
-        r = manifest.parse_remote({**ADDON, "cart": {"sha256": sha}}, "https://example.com/w.cmx.json")
-        self.assertEqual((r["kind"], r["id"], r["addon_for"], r["save_max"]),
-                         ("addon", "com.example.winter-levels", "com.example.game", None))
-        self.assertEqual(r["cart"]["url"], "https://example.com/w.cmx")
-        r = manifest.parse_remote({**GAME, "exec": ["bin/game"], "cart": {"sha256": sha}}, "https://e.com/g.cmx.json")
-        self.assertEqual((r["kind"], r["id"], r["addon_for"]), ("game", "com.example.game", None))
-        with self.assertRaises(manifest.Refused) as c:
-            manifest.parse_remote({"couchmix": 1, "exec": ["bin/game"], "cart": {"sha256": sha}},
-                                  "https://e.com/g.cmx.json")
-        self.assertEqual(c.exception.reason, "bad_id")
-        r = manifest.parse_remote({"couchmix": 1, "exec": ["bin/game"], "cart": {"sha256": sha}},
-                                  "https://e.com/g.cmx.json", require_id=False)
-        self.assertEqual((r["kind"], r["id"]), ("game", None))
-
-    def test_identity_change(self):
-        game = {**GAME, "exec": ["bin/game"]}
-        self.assertIsNone(manifest.identity_change(game, game))
-        self.assertIsNone(manifest.identity_change(ADDON, {**ADDON, "version": "2"}))
-        # An installed manifest from before ids may gain one.
-        self.assertIsNone(manifest.identity_change({"couchmix": 1, "exec": ["bin/game"]}, game))
-        self.assertIsNone(manifest.identity_change(None, game))
-        for old, new in ((game, {**game, "id": "com.example.other"}),
-                         (game, {**ADDON, "id": "com.example.game"}),
-                         (ADDON, {**GAME, "id": ADDON["id"], "exec": ["bin/game"]}),
-                         (ADDON, {**ADDON, "addon": {"for": "com.example.other"}}),
-                         (ADDON, {**ADDON, "id": "com.example.spring-levels"}),
-                         ({"couchmix": 1, "id": ADDON["id"], "addon": "bad"}, ADDON)):
-            with self.subTest(old=old, new=new):
-                self.assertTrue(manifest.identity_change(old, new))
-
-
-class PackAddon(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="cmx-pack-addon-")
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.src = os.path.join(self.tmp, "tree")
-        os.makedirs(os.path.join(self.src, "levels"))
-        with open(os.path.join(self.src, "levels", "1.json"), "w") as f:
-            f.write("{}")
-        tool = os.path.join(self.src, "levels", "tool.sh")
-        with open(tool, "w") as f:
-            f.write("#!/bin/sh\n")
-        os.chmod(tool, 0o755)
-
-    def write_manifest(self, obj):
-        with open(os.path.join(self.src, "manifest.json"), "w") as f:
-            json.dump(obj, f)
-
-    def run_pack(self, out):
-        err = io.StringIO()
-        with mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", io.StringIO()):
-            rc = pack.main([self.src, "-o", out])
-        return rc, err.getvalue()
-
-    def test_an_addon_packs_with_no_program_and_no_exec_bits(self):
-        self.write_manifest(ADDON)
-        out = os.path.join(self.tmp, "out", "winter.cmx")
-        rc, err = self.run_pack(out)
-        self.assertEqual(rc, 0)
-        self.assertIn("set release", err)
-        with zipfile.ZipFile(out) as z:
-            modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
-        self.assertEqual(modes, {"manifest.json": 0o644, "levels/1.json": 0o644, "levels/tool.sh": 0o644})
-        with open(out + ".json") as f:
-            side = json.load(f)
-        self.assertEqual((side["id"], side["addon"], side["cart"]["url"]),
-                         ("com.example.winter-levels", {"for": "com.example.game"}, "winter.cmx"))
-        self.assertTrue(pack.check(self.src).is_addon)
-
-    def test_pack_writes_a_bounded_prefix_and_the_sibling_assets(self):
-        art = b"\x89PNG\r\n\x1a\nart"
-        obj = {**ADDON, "cover": "levels/art.png", "cart": {"url": "old.cmx"}}
-        self.write_manifest(obj)
-        with open(os.path.join(self.src, "levels", "art.png"), "wb") as f:
-            f.write(art)
-        out = os.path.join(self.tmp, "public", "winter.cmx")
-        pack.pack(self.src, out, release=4)
-        with zipfile.ZipFile(out) as z:
-            members = z.infolist()
-            self.assertEqual([i.filename for i in members[:2]], ["manifest.json", "cover.png"])
-            self.assertEqual([i.compress_type for i in members[:2]], [zipfile.ZIP_STORED] * 2)
-            self.assertEqual(members[2].compress_type, zipfile.ZIP_DEFLATED)
-            with open(out, "rb") as f:
-                # Use short reads, as on a stream. Checks stop before the artwork.
-                read = lambda n: f.read(min(n, 5))
-                embedded, cover = cart_prefix.read_prefix(read, include_cover=False)
-                self.assertEqual(f.tell(), members[1].header_offset)
-                self.assertIsNone(cover)
-                f.seek(0)
-                self.assertEqual(cart_prefix.read_prefix(read), (embedded, art))
-                self.assertEqual(f.tell(), members[2].header_offset)
-            self.assertEqual(embedded, {**ADDON, "release": 4, "cover": "cover.png"})
-        with open(out + ".json") as f:
-            sidecar = json.load(f)
-        self.assertEqual((sidecar["cover"], sidecar["release"]), ("levels/art.png", 4))
-        with open(os.path.join(self.tmp, "public", "levels", "art.png"), "rb") as f:
-            self.assertEqual(f.read(), art)
-
-    def test_rejects_noncanonical_or_damaged_prefix_before_payload(self):
-        archive = io.BytesIO()
-        with zipfile.ZipFile(archive, "w") as z:
-            pack.write_prefix(z, ADDON)
-        raw = archive.getvalue()
-        for pos, value, reason in [(6, 8, "zip_ambiguous"), (8, 8, "zip_ambiguous"),
-                                   (14, raw[14] ^ 1, "zip_damaged")]:
-            with self.subTest(pos=pos), self.assertRaises(manifest.Refused) as refused:
-                edited = bytearray(raw)
-                edited[pos] = value
-                cart_prefix.read_prefix(io.BytesIO(edited).read)
-            self.assertEqual(refused.exception.reason, reason)
-        with self.assertRaises(manifest.Refused) as refused:
-            cart_prefix.read_prefix(io.BytesIO(raw).read, manifest_limit=1)
-        self.assertEqual(refused.exception.reason, "manifest_damaged")
-
-    def test_game_only_fields_are_warned_about(self):
-        self.write_manifest({**ADDON, "players": 2, "save": {"max_bytes": 1}})
-        rc, err = self.run_pack(os.path.join(self.tmp, "w.cmx"))
-        self.assertEqual(rc, 0)
-        self.assertIn('warning: "save" is only for a game', err)
-        self.assertIn('warning: "players" is only for a game', err)
-
-    def test_the_id_is_required(self):
-        self.write_manifest({k: v for k, v in ADDON.items() if k != "id"})
-        rc, err = self.run_pack(os.path.join(self.tmp, "w.cmx"))
-        self.assertEqual(rc, 1)
-        self.assertIn("refused bad_id", err)
-        self.write_manifest({**ADDON, "exec": ["bin/game"]})
-        rc, err = self.run_pack(os.path.join(self.tmp, "w.cmx"))
-        self.assertEqual(rc, 1)
-        self.assertIn("refused bad_addon", err)
-
-
-class Elf(unittest.TestCase):
-    def test_good(self):
-        i = info_of(elf(needed=("libSDL2-2.0.so.0", "libm.so.6")))
-        self.assertEqual(i["needed"], ["libSDL2-2.0.so.0", "libm.so.6"])
-        self.assertEqual(i["interp"], "/lib/ld-linux-aarch64.so.1")
-        manifest.check_interp(i)
-
-    def refused(self, reason, b):
-        with self.assertRaises(manifest.Refused) as c:
-            manifest.check_interp(info_of(b))
-        self.assertEqual(c.exception.reason, reason, c.exception.detail)
-
-    def test_refusals(self):
-        self.refused("bad_elf", b"#!/bin/sh\n" + bytes(100))
-        self.refused("bad_elf", elf(machine=62))
-        self.refused("bad_elf", elf(elf_type=1))
-        self.refused("static_binary", elf(interp=False))
-        self.refused("bad_elf", elf()[:80])
-
-    def test_graphics_dependencies_are_diagnostic_only(self):
-        for needed in (("libc.so.6",), (), ("libEGL.so.1",), ("libSDL3.so.0",), ("libvulkan.so.1",)):
-            with self.subTest(needed=needed):
-                info = info_of(elf(needed=needed))
-                manifest.check_interp(info)
-                self.assertEqual(info["needed"], list(needed))
-
-    def test_16kib_page_alignment_enforced_for_pi5_and_rock5c_portability(self):
-        for align in (0x4000, 0x10000):
-            with self.subTest(align=hex(align)):
-                manifest.check_interp(info_of(elf(align=align)))
-        for bad in (elf(align=0x1000), elf(align=0x2000), elf(align=0x4000, vaddr_skew=0x1000)):
-            with self.assertRaises(manifest.Refused) as c:
-                info_of(bad)
-            self.assertEqual(c.exception.reason, "bad_elf")
-            self.assertIn("16 KiB", c.exception.detail)
-
-    def test_pack_enforces_16kib_alignment_on_program_and_bundled_libs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            src = os.path.join(tmp, "tree")
-            os.makedirs(os.path.join(src, "bin"))
-            os.makedirs(os.path.join(src, "lib"))
-            with open(os.path.join(src, "manifest.json"), "w") as f:
-                json.dump({**GAME, "name": "PackTest", "exec": ["bin/game"]}, f)
-            with open(os.path.join(src, "bin", "game"), "wb") as f:
-                f.write(elf(align=0x4000))
-            with open(os.path.join(src, "lib", "libhelper.so.1"), "wb") as f:
-                f.write(elf(interp=False, align=0x10000))
-            out = os.path.join(tmp, "ok.cmx")
-            pack.pack(src, out)
-            self.assertTrue(os.path.isfile(out))
-
-            with open(os.path.join(src, "lib", "libhelper.so.1"), "wb") as f:
-                f.write(elf(interp=False, align=0x1000))
-            with self.assertRaises(manifest.Refused) as c:
-                pack.pack(src, os.path.join(tmp, "badlib.cmx"))
-            self.assertEqual(c.exception.reason, "bad_elf")
-            self.assertIn("lib/libhelper.so.1", c.exception.detail)
-            self.assertIn("16 KiB", c.exception.detail)
-
-            os.remove(os.path.join(src, "lib", "libhelper.so.1"))
-            with open(os.path.join(src, "bin", "game"), "wb") as f:
-                f.write(elf(align=0x1000))
-            with self.assertRaises(manifest.Refused) as c:
-                pack.pack(src, os.path.join(tmp, "badprog.cmx"))
-            self.assertEqual(c.exception.reason, "bad_elf")
-            self.assertIn("bin/game", c.exception.detail)
 
 
 class Saves(unittest.TestCase):
@@ -838,19 +422,19 @@ class SaveProgress(unittest.TestCase):
 
 class Command(unittest.TestCase):
     def jail(self, **kw):
-        m = manifest.Manifest({**GAME, "exec": ["bin/game", "--level", "1"], "env": {"GAME_X": "y"},
+        m = manifest.Manifest({"exec": ["bin/game", "--level", "1"], "env": {"GAME_X": "y"},
                                "save": {"max_bytes": 4096}})
         env = {"WAYLAND_DISPLAY": "wayland-9", "XDG_RUNTIME_DIR": "/nonexistent", "SDL_AUDIODRIVER": "dummy",
                "LIBGL_ALWAYS_SOFTWARE": "1", "LD_PRELOAD": "/evil.so", "HOME": "/home/x", "SECRET": "s"}
-        return jail.Jail("/carts/x", "/saves/x", m, heartbeat_fd=7, control_fd=8, environ=env,
+        return jail.Jail("/games/x", "/saves/x", m, heartbeat_fd=7, control_fd=8, environ=env,
                          dri=["/dev/dri/card1", "/dev/dri/renderD128"], shim="/opt/shim.so", **kw)
 
-    def test_the_scale_is_hidden_unless_the_cart_says(self):
+    def test_the_scale_is_hidden_unless_the_game_says(self):
         """A 4K TV is a 1920x1080 screen to a game (the shim's
         COUCHMIX_HIDE_SCALE), unless its manifest says native_scale."""
         self.assertEqual(self.jail().env()["COUCHMIX_HIDE_SCALE"], "1")
-        m = manifest.Manifest({**GAME, "exec": ["bin/game"], "native_scale": True})
-        e = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so").env()
+        m = manifest.Manifest({"exec": ["bin/game"], "native_scale": True})
+        e = jail.Jail("/games/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so").env()
         self.assertNotIn("COUCHMIX_HIDE_SCALE", e)
 
     def test_env(self):
@@ -896,12 +480,12 @@ class Command(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(xdg_dir, "app.cache")))
 
     def test_vram_budget_passthrough_and_supervisor_override(self):
-        m = manifest.Manifest({**GAME, "exec": ["bin/game"]})
-        unset_jail = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so")
+        m = manifest.Manifest({"exec": ["bin/game"]})
+        unset_jail = jail.Jail("/games/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so")
         self.assertNotIn("COUCHMIX_VRAM_BUDGET", unset_jail.env())
 
         forwarded_jail = jail.Jail(
-            "/carts/x", "/saves/x", m,
+            "/games/x", "/saves/x", m,
             environ={"COUCHMIX_VRAM_BUDGET": "1073741824", "UNRELATED": "x"},
             dri=[], shim="/opt/shim.so",
         )
@@ -910,7 +494,7 @@ class Command(unittest.TestCase):
         self.assertIn("--setenv COUCHMIX_VRAM_BUDGET 1073741824", " ".join(forwarded_jail.argv(10, 11, 12, 13)))
 
         overridden_jail = jail.Jail(
-            "/carts/x", "/saves/x", m,
+            "/games/x", "/saves/x", m,
             environ={"COUCHMIX_VRAM_BUDGET": "1073741824"},
             extra_env={"COUCHMIX_VRAM_BUDGET": "1415577600"},
             dri=[], shim="/opt/shim.so",
@@ -919,9 +503,9 @@ class Command(unittest.TestCase):
 
     def test_panfrost_and_v3d_env_prefixes_and_etc_vulkan_reach_the_jail(self):
         j = jail.Jail(
-            "/carts/x",
+            "/games/x",
             "/saves/x",
-            manifest.Manifest({**GAME, "exec": ["bin/game"]}),
+            manifest.Manifest({"exec": ["bin/game"]}),
             environ={"V3D_DEBUG": "perf", "PAN_MESA_DEBUG": "sync", "PANFROST_DEBUG": "1", "OTHER_DEBUG": "no"},
             dri=["/dev/dri/card0", "/dev/dri/renderD128"],
             shim="/opt/shim.so",
@@ -939,7 +523,7 @@ class Command(unittest.TestCase):
                      "--die-with-parent", "--clearenv"):
             self.assertIn(flag, a)
         s = " ".join(a)
-        self.assertIn("--ro-bind /carts/x /app", s)
+        self.assertIn("--ro-bind /games/x /app", s)
         self.assertIn("--bind /saves/x /save", s)
         self.assertIn("--dev-bind /dev/dri/renderD128 /dev/dri/renderD128", s)
         self.assertIn("--dev-bind /dev/dri/card1 /dev/dri/card1", s)
@@ -958,14 +542,14 @@ class Command(unittest.TestCase):
         self.assertEqual(setenv, j.env())
 
     def test_missing_shim_fails_closed(self):
-        m = manifest.Manifest({**GAME, "exec": ["bin/game"]})
+        m = manifest.Manifest({"exec": ["bin/game"]})
         with tempfile.NamedTemporaryFile(suffix=".so") as custom:
             with mock.patch.object(jail, "SHIM_PLACES", ()):
                 self.assertEqual(jail.find_shim({"COUCHMIX_SHIM": custom.name}), custom.name)
-                found = jail.Jail("/carts/x", "/saves/x", m, environ={"COUCHMIX_SHIM": custom.name}, dri=[])
+                found = jail.Jail("/games/x", "/saves/x", m, environ={"COUCHMIX_SHIM": custom.name}, dri=[])
                 self.assertEqual(found.shim, custom.name)
 
-                missing = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim=None)
+                missing = jail.Jail("/games/x", "/saves/x", m, environ={}, dri=[], shim=None)
                 self.assertIsNone(missing.shim)
                 with self.assertRaisesRegex(RuntimeError, "couchmix-shim.so"):
                     missing.build()
@@ -975,6 +559,17 @@ class Command(unittest.TestCase):
         self.assertEqual(jail.exit_reason(3), (None, 3))
         self.assertEqual(jail.exit_reason(139), (11, None))
         self.assertEqual(jail.exit_reason(-9), (9, None))
+
+    def test_network_preference_and_shared_downloads(self):
+        self.assertFalse(self.jail().network)
+        self.assertTrue(self.jail(network=True).network)
+        online = manifest.Manifest({"exec": ["play"], "internet": True})
+        self.assertTrue(jail.Jail("/games/x", None, online).network)
+        self.assertFalse(jail.Jail("/games/x", None, online, network=False).network)
+        offline = self.jail(network=False, data_dir="/games-data/x")
+        self.assertIn("--bind /games-data/x /data", " ".join(offline.argv(10, 11, 12, 13)))
+        self.assertEqual(offline.env()["COUCHMIX_DATA_DIR"], "/data")
+        self.assertEqual(offline.env()["COUCHMIX_DATA_MAX"], str(saves.DATA_CAP))
 
     def test_private_network_namespace(self):
         args = self.jail().argv(10, 11, 12, 13)
@@ -1042,100 +637,33 @@ def _bwrap_runs():
     return r.returncode == 0
 
 
-class AddonsDir(unittest.TestCase):
-    """A game's add-ons in its jail: /addons for every game, each add-on
-    read-only at /addons/<id>, COUCHMIX_ADDONS_DIR, and nothing on
-    LD_LIBRARY_PATH."""
-
-    ADDONS = [{"id": "com.example.winter-levels", "root": "/library/b/root", "gid": "b"},
-              {"id": "alice.hard-mode", "root": "/library/a/root", "gid": "a"}]
-
-    def make(self, **kw):
-        m = manifest.Manifest({**GAME, "exec": ["bin/game"]})
-        return jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so", **kw)
-
-    def test_every_game_has_an_empty_one_at_least(self):
-        j = self.make()
-        a = j.argv(10, 11, 12, 13)
-        s = " ".join(a)
-        self.assertIn("--dir /addons", s)
-        self.assertNotIn("--ro-bind /library", s)
-        self.assertNotIn("--ro-bind-try /library", s)
-        e = j.env()
-        self.assertEqual(e["COUCHMIX_ADDONS_DIR"], "/addons")
-        self.assertEqual(e["LD_LIBRARY_PATH"], "/app/lib")
-        # Read-only with the rest of the jail's root, which comes after.
-        self.assertLess(a.index("/addons"), a.index("--remount-ro"))
-
-    def test_each_add_on_read_only(self):
-        j = self.make(addons=self.ADDONS)
-        a = j.argv(10, 11, 12, 13)
-        # -try: a tree gone since the supervisor picked it is skipped, not
-        # bwrap's failure.
-        binds = [(a[i + 1], a[i + 2]) for i, x in enumerate(a)
-                 if x == "--ro-bind-try" and a[i + 2].startswith("/addons")]
-        self.assertEqual(binds, [("/library/a/root", "/addons/alice.hard-mode"),
-                                 ("/library/b/root", "/addons/com.example.winter-levels")])
-        for i, x in enumerate(a):
-            if x == "--bind":
-                self.assertFalse(a[i + 2].startswith("/addons"), a[i + 2])
-        self.assertLess(a.index("--dir"), a.index("/addons/alice.hard-mode"))
-        self.assertNotIn("/addons", j.env()["LD_LIBRARY_PATH"])
-
-    def test_the_manifest_cant_move_it(self):
-        with self.assertRaises(manifest.Refused) as r:
-            manifest.Manifest({**GAME, "exec": ["bin/game"], "env": {"COUCHMIX_ADDONS_DIR": "/app"}})
-        self.assertEqual(r.exception.reason, "bad_env")
-
-    def test_bad_add_ons_are_the_callers_mistake(self):
-        good = self.ADDONS[0]
-        for bad in ([{**good, "id": "_x.json"}], [{**good, "id": "../x"}], [{**good, "id": None}],
-                    [{**good, "root": ""}], [{**good, "root": None}], [good, good], ["x"],
-                    [{**good, "id": f"com.example.a{i}"} for i in range(jail.ADDONS_MAX + 1)]):
-            with self.assertRaises(ValueError):
-                self.make(addons=bad)
-        self.assertEqual(len(self.make(addons=[{**good, "id": f"com.example.a{i}"}
-                                               for i in range(jail.ADDONS_MAX)]).addons), jail.ADDONS_MAX)
-        # A relative root is made absolute, as the game's own is.
-        j = self.make(addons=[{**good, "root": "lib/a/root"}])
-        self.assertEqual(j.addons[0]["root"], os.path.abspath("lib/a/root"))
-
-    @unittest.skipUnless(_bwrap_runs(), "needs bwrap with user namespaces and python3-seccomp")
-    def test_in_a_real_jail(self):
-        """bwrap itself: the add-on's files readable and neither they nor
-        /addons writable."""
-        tmp = tempfile.mkdtemp()
-        try:
-            root, levels, save = (os.path.join(tmp, d) for d in ("game", "levels", "save"))
-            for d in (root, os.path.join(levels, "maps"), save):
-                os.makedirs(d)
-            with open(os.path.join(levels, "maps", "1.txt"), "w") as f:
-                f.write("ice\n")
-            script = os.path.join(root, "run.sh")
-            with open(script, "w") as f:
-                f.write("#!/bin/sh\n"
-                        "cat \"$COUCHMIX_ADDONS_DIR/com.example.winter-levels/maps/1.txt\"\n"
-                        "touch /addons/x 2>/dev/null && echo WROTE_ADDONS\n"
-                        "touch /addons/com.example.winter-levels/x 2>/dev/null && echo WROTE_ADDON\n"
-                        "ls /addons\n")
+class DirectoryHarness(unittest.TestCase):
+    @unittest.skipUnless(_bwrap_runs() and jail.find_shim(), "needs bwrap with user namespaces, seccomp and the shim")
+    def test_launch_script_in_the_game_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = os.path.join(tmp, "play")
+            with open(script, "w") as stream:
+                stream.write('#!/bin/sh\nset -e\nprintf "%s %s\\n" "$PWD" "$1"\n'
+                             'echo played > "$COUCHMIX_SAVE_DIR/slot"\n'
+                             'echo downloaded > "$COUCHMIX_DATA_DIR/asset"\nexit 3\n')
             os.chmod(script, 0o755)
-            shim = os.path.join(tmp, "shim.so")
-            open(shim, "w").close()
-            m = manifest.Manifest({**GAME, "exec": ["run.sh"]})
-            j = jail.Jail(root, save, m, environ={}, dri=[], shim=shim,
-                          addons=[{**self.ADDONS[0], "root": levels}], network=False)
-            argv, fds = j.build()
-            try:
-                r = subprocess.run(argv, pass_fds=fds, capture_output=True, text=True, timeout=30)
-            finally:
-                j.release()
-            self.assertEqual(r.returncode, 0, r.stderr)
-            out = r.stdout
-            self.assertNotIn("WROTE", out)
-            self.assertIn("ice", out)
-            self.assertEqual(out.split("ice\n", 1)[1].split(), ["com.example.winter-levels"])
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            with open(os.path.join(tmp, "couchmix.json"), "w") as stream:
+                json.dump({"exec": ["play", "two words"]}, stream)
+            with tempfile.TemporaryDirectory() as save:
+                result = subprocess.run([sys.executable, "-m", "runner.tests.harness", tmp, "--save-dir", save],
+                                        cwd=CONSOLE, env={"PATH": os.defpath, "COUCHMIX_SHIM": jail.find_shim()},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(result.stdout.strip(), "/app two words")
+                with open(os.path.join(save, "slot")) as slot:
+                    self.assertEqual(slot.read().strip(), "played")
+
+    def test_bad_tree_is_reported_before_building_the_jail(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(jail.Jail, "build") as build:
+            with mock.patch("sys.stderr") as err:
+                self.assertEqual(run.main([tmp, "--print"]), 64)
+            self.assertIn("bad_exec", str(err.write.call_args_list))
+            build.assert_not_called()
 
 
 def libwayland_client():
@@ -1202,50 +730,6 @@ class ShimIdle(unittest.TestCase):
              "-fsanitize=undefined", "-fno-sanitize-recover=all"],
             check_poll_chk=True,
         )
-
-
-class RunTree(unittest.TestCase):
-    """What runner.tests.harness refuses in a cart's tree before it builds the jail."""
-
-    def tree(self, tmp):
-        cart_dir = os.path.join(tmp, "cart_dir")
-        os.makedirs(os.path.join(cart_dir, "bin"))
-        os.makedirs(os.path.join(cart_dir, "lib"))
-        with open(os.path.join(cart_dir, "manifest.json"), "w") as f:
-            json.dump({**GAME, "name": "RunTree", "exec": ["bin/game"]}, f)
-        with open(os.path.join(cart_dir, "bin", "game"), "wb") as f:
-            f.write(elf())
-        return cart_dir
-
-    def test_manifest_max_enforced_before_json_load(self):
-        huge = (b'{"couchmix": 1, "id": "com.example.game", "exec": ["bin/game"], "pad": "'
-                + (b"x" * manifest.MANIFEST_MAX) + b'"}')
-        with tempfile.TemporaryDirectory() as tmp:
-            cart_dir = self.tree(tmp)
-            with open(os.path.join(cart_dir, "manifest.json"), "wb") as f:
-                f.write(huge)
-            with self.assertRaises(manifest.Refused) as c:
-                run.check_tree(cart_dir)
-            self.assertEqual(c.exception.reason, "manifest_damaged")
-            self.assertEqual(run.main([cart_dir, "--print"]), 64)
-
-    def test_bundled_shared_libs_checked(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cart_dir = self.tree(tmp)
-            with open(os.path.join(cart_dir, "lib", "libbad.so.1"), "wb") as f:
-                f.write(elf(interp=False, align=0x1000))
-            with self.assertRaises(manifest.Refused) as c:
-                run.check_tree(cart_dir)
-            self.assertEqual(c.exception.reason, "bad_elf")
-            self.assertEqual(run.main([cart_dir, "--print"]), 64)
-
-    def test_symlinked_bundled_libs_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cart_dir = self.tree(tmp)
-            os.symlink("/etc/passwd", os.path.join(cart_dir, "lib", "libevil.so.1"))
-            with self.assertRaises(manifest.Refused) as c:
-                run.check_tree(cart_dir)
-            self.assertEqual(c.exception.reason, "bad_tree")
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
@@ -1441,7 +925,7 @@ class SecurityContext(unittest.TestCase):
         shell and the like from a client on a security context's socket."""
         from runner import wayland
         display = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
-        m = manifest.Manifest({**GAME, "exec": ["bin/game"]})
+        m = manifest.Manifest({"exec": ["bin/game"]})
         j = jail.Jail("/tmp", "/tmp", m, shim="/opt/shim.so")
         argv, _ = j.build()
         try:
@@ -1462,13 +946,14 @@ class SecurityContext(unittest.TestCase):
 
 
 def jail_works():
-    if not shutil.which("bwrap") or jail.seccomp is None or not os.path.isfile(os.path.join(WALLS, "bin", "walls")):
+    if (os.uname().machine not in ("aarch64", "arm64") or not shutil.which("bwrap") or jail.seccomp is None
+            or not os.path.isfile(os.path.join(WALLS, "bin", "walls"))):
         return False
     r = subprocess.run(["bwrap", "--unshare-user", "--ro-bind", "/", "/", "true"], capture_output=True)
     return r.returncode == 0
 
 
-@unittest.skipUnless(jail_works(), "needs bwrap, user namespaces, python3-seccomp and the walls cart "
+@unittest.skipUnless(jail_works(), "needs bwrap, user namespaces, python3-seccomp and the walls game "
                                    "(make -C console/runner walls), as in the sim image with --privileged")
 class Walls(unittest.TestCase):
     def test_walls(self):
@@ -1491,25 +976,22 @@ class Walls(unittest.TestCase):
         shutil.rmtree(save)
 
 
-HELLO_GL = os.path.join(CONSOLE, "carts", "out", "hello_gl.cmx")
-
-
-@unittest.skipUnless(jail_works() and os.path.isfile(HELLO_GL) and os.environ.get("WAYLAND_DISPLAY"),
+@unittest.skipUnless(jail_works() and os.path.isfile(DENSITY) and os.environ.get("WAYLAND_DISPLAY"),
                      "needs the jail (as Walls does) and the sim's labwc (. sim/start-labwc.sh)")
 class ShaderCache(unittest.TestCase):
     """Mesa's shader cache, kept between runs in the cache directory the
-    jail is given (its /var/cache/mesa): hello_gl's shaders compiled the
+    jail is given (its /var/cache/mesa): the SDL GLES renderer's shaders compiled the
     first time and found there the second (Mesa says so at exit with
     MESA_SHADER_CACHE_SHOW_STATS, which the jail passes on), and nothing
     of it in the saves."""
 
-    def run_once(self, cart, cache, save):
-        env = dict(os.environ, MESA_SHADER_CACHE_SHOW_STATS="true")
-        p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", cart, "--save-dir", save, "--cache-dir", cache],
+    def run_once(self, game, cache, save):
+        env = dict(os.environ, SDL_RENDER_DRIVER="opengles2", MESA_SHADER_CACHE_SHOW_STATS="true")
+        p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save, "--cache-dir", cache],
                              cwd=CONSOLE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
             out, end = "", time.monotonic() + 20
-            while "alive" not in out and time.monotonic() < end:  # its 120th frame
+            while "density: window" not in out and time.monotonic() < end:  # its tenth frame
                 if select.select([p.stdout], [], [], 0.5)[0]:
                     line = p.stdout.readline()
                     if not line:
@@ -1529,18 +1011,15 @@ class ShaderCache(unittest.TestCase):
     def test_compiled_once_found_after(self):
         top = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, top)
-        cart, cache, save = os.path.join(top, "cart"), os.path.join(top, "cache"), os.path.join(top, "save")
-        with zipfile.ZipFile(HELLO_GL) as z:  # runner.tests.harness takes a cart's tree
-            z.extractall(cart)
-            for zi in z.infolist():
-                if not zi.is_dir():
-                    os.chmod(os.path.join(cart, zi.filename), (zi.external_attr >> 16) & 0o777)
+        game, cache, save = os.path.join(top, "game"), os.path.join(top, "cache"), os.path.join(top, "save")
+        os.makedirs(game)
+        shutil.copy(DENSITY, os.path.join(game, "density"))
         os.makedirs(save)
-        hits, misses = self.run_once(cart, cache, save)
+        hits, misses = self.run_once(game, cache, save)
         self.assertEqual(hits, 0)
         self.assertGreater(misses, 0)
         self.assertTrue(os.listdir(cache), "Mesa's cache, in the directory given")
-        again = self.run_once(cart, cache, save)
+        again = self.run_once(game, cache, save)
         self.assertEqual(again, (misses, 0), "every shader found the second time")
         self.assertEqual(os.listdir(save), [])
 
@@ -1576,7 +1055,7 @@ def red_pixels():
 
 @unittest.skipUnless(jail_works() and os.path.isfile(TOPLEVEL) and shutil.which("wlrctl")
                      and os.environ.get("WAYLAND_DISPLAY"),
-                     "needs the jail (as Walls does), the toplevel cart (make -C console/runner toplevel), wlrctl "
+                     "needs the jail (as Walls does), the toplevel game (make -C console/runner toplevel), wlrctl "
                      "and the sim's labwc (. sim/start-labwc.sh)")
 class Toplevel(unittest.TestCase):
     """A window made as GLFW makes one (Defold's, many a port's: its
@@ -1588,15 +1067,15 @@ class Toplevel(unittest.TestCase):
     Close game does a game without a SIGTERM handler. And no pointer shows
     over it, though it sets a cursor of its own as GLFW does."""
 
-    def run_cart(self, *args):
-        cart, save = tempfile.mkdtemp(), tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, cart)
+    def run_game(self, *args):
+        game, save = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, game)
         self.addCleanup(shutil.rmtree, save)
-        os.makedirs(os.path.join(cart, "bin"))
-        shutil.copy(TOPLEVEL, os.path.join(cart, "bin", "toplevel"))
-        with open(os.path.join(cart, "manifest.json"), "w") as f:
-            json.dump({**GAME, "name": "Toplevel", "exec": ["bin/toplevel", *args]}, f)
-        p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", cart, "--save-dir", save], cwd=CONSOLE,
+        os.makedirs(os.path.join(game, "bin"))
+        shutil.copy(TOPLEVEL, os.path.join(game, "bin", "toplevel"))
+        with open(os.path.join(game, "couchmix.json"), "w") as f:
+            json.dump({"title": "Toplevel", "exec": ["bin/toplevel", *args]}, f)
+        p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save], cwd=CONSOLE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             mapped, end = "", time.monotonic() + 20
@@ -1618,30 +1097,30 @@ class Toplevel(unittest.TestCase):
         return listed.splitlines(), close.returncode, p.returncode, out
 
     def test_a_window_with_no_app_id_gets_the_consoles(self):
-        listed, close_rc, rc, out = self.run_cart()
+        listed, close_rc, rc, out = self.run_game()
         self.assertIn("couchmix-game: Toplevel", listed)
         self.assertEqual((close_rc, rc), (0, 0), out)
         self.assertIn("toplevel: closed", out)
 
     def test_a_window_with_its_own_app_id_gets_the_consoles(self):
-        listed, close_rc, rc, out = self.run_cart("its-own")
+        listed, close_rc, rc, out = self.run_game("its-own")
         self.assertIn("couchmix-game: Toplevel", listed)
         self.assertNotIn("its-own: Toplevel", listed)
         self.assertEqual((close_rc, rc), (0, 0), out)
 
     def cursor_shown(self, jailed):
-        """The cart fullscreen with --cursor, in the jail or not; the
+        """The game fullscreen with --cursor, in the jail or not; the
         pointer moved over it; once it has set its cursor (a 16x16 red
         square), the red on the screen."""
         if jailed:
-            cart, save = tempfile.mkdtemp(), tempfile.mkdtemp()
-            self.addCleanup(shutil.rmtree, cart)
+            game, save = tempfile.mkdtemp(), tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, game)
             self.addCleanup(shutil.rmtree, save)
-            os.makedirs(os.path.join(cart, "bin"))
-            shutil.copy(TOPLEVEL, os.path.join(cart, "bin", "toplevel"))
-            with open(os.path.join(cart, "manifest.json"), "w") as f:
-                json.dump({**GAME, "name": "Toplevel", "exec": ["bin/toplevel", "--cursor"]}, f)
-            cmd = [sys.executable, "-m", "runner.tests.harness", cart, "--save-dir", save]
+            os.makedirs(os.path.join(game, "bin"))
+            shutil.copy(TOPLEVEL, os.path.join(game, "bin", "toplevel"))
+            with open(os.path.join(game, "couchmix.json"), "w") as f:
+                json.dump({"title": "Toplevel", "exec": ["bin/toplevel", "--cursor"]}, f)
+            cmd = [sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save]
         else:
             cmd = [TOPLEVEL, "--cursor"]
         # Plugged in and moved first: a seat that has never had a pointer
@@ -1692,7 +1171,7 @@ def output_now():
 
 @unittest.skipUnless(jail_works() and os.path.isfile(TOPLEVEL) and os.path.isfile(DENSITY)
                      and shutil.which("wlr-randr") and os.environ.get("WAYLAND_DISPLAY"),
-                     "needs the jail (as Walls does), the toplevel and density carts (make -C console/runner "
+                     "needs the jail (as Walls does), the toplevel and density games (make -C console/runner "
                      "toplevel density), wlr-randr and the sim's labwc (. sim/start-labwc.sh)")
 class Density(unittest.TestCase):
     """A 4K output, which couchmix-system puts at scale 2, is a 1920x1080
@@ -1701,7 +1180,7 @@ class Density(unittest.TestCase):
     one that takes the output's events through a dispatcher, as winit
     does (wayland-rs's system backend); an SDL2 game that asks for a
     high-density window draws 1920x1080 pixels. Out of the jail the first
-    two are told of 3840x2160 at scale 2. A cart that says native_scale is
+    two are told of 3840x2160 at scale 2. A game that says native_scale is
     told the output as it is, and the SDL2 game draws 3840x2160. At 1080p
     and 720p, scale 1, every game is told the output as it is, as
     before."""
@@ -1720,22 +1199,22 @@ class Density(unittest.TestCase):
                        check=True)
         self.assertEqual(output_now()[1:], (size, scale))
 
-    def run_cart(self, program, until, *args, native=False, jailed=True):
+    def run_game(self, program, until, *args, native=False, jailed=True):
         """The program's lines until one starting with until, run in the
-        jail as a cart (fullscreen, as the supervisor runs games) or not;
+        jail as a game (fullscreen, as the supervisor runs games) or not;
         then it's told to quit."""
         if jailed:
-            cart, save = tempfile.mkdtemp(), tempfile.mkdtemp()
-            self.addCleanup(shutil.rmtree, cart)
+            game, save = tempfile.mkdtemp(), tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, game)
             self.addCleanup(shutil.rmtree, save)
-            os.makedirs(os.path.join(cart, "bin"))
-            shutil.copy(program, os.path.join(cart, "bin", "game"))
-            m = {**GAME, "name": "Density", "exec": ["bin/game", *args]}
+            os.makedirs(os.path.join(game, "bin"))
+            shutil.copy(program, os.path.join(game, "bin", "game"))
+            m = {"title": "Density", "exec": ["bin/game", *args]}
             if native:
                 m["native_scale"] = True
-            with open(os.path.join(cart, "manifest.json"), "w") as f:
+            with open(os.path.join(game, "couchmix.json"), "w") as f:
                 json.dump(m, f)
-            cmd = [sys.executable, "-m", "runner.tests.harness", cart, "--save-dir", save, "--fullscreen"]
+            cmd = [sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save, "--fullscreen"]
         else:
             cmd = [program, *args]
         p = subprocess.Popen(cmd, cwd=CONSOLE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -1757,10 +1236,10 @@ class Density(unittest.TestCase):
         return lines
 
     def told(self, *, native=False, jailed=True, dispatcher=False):
-        """(the output the toplevel cart is told of, the size it maps at),
+        """(the output the toplevel game is told of, the size it maps at),
         its events taken by a listener or a dispatcher."""
         how = "--fullscreen-dispatcher" if dispatcher else "--fullscreen"
-        lines = self.run_cart(TOPLEVEL, "toplevel: mapped", how, native=native, jailed=jailed)
+        lines = self.run_game(TOPLEVEL, "toplevel: mapped", how, native=native, jailed=jailed)
         out = [x.removeprefix("toplevel: output ") for x in lines if x.startswith("toplevel: output")]
         mapped = [x.removeprefix("toplevel: mapped ") for x in lines if x.startswith("toplevel: mapped")]
         self.assertTrue(out and mapped, lines)
@@ -1768,7 +1247,7 @@ class Density(unittest.TestCase):
 
     def drawn(self, *, native=False):
         """What the SDL2 game with a high-density window says."""
-        lines = self.run_cart(DENSITY, "density:", native=native)
+        lines = self.run_game(DENSITY, "density:", native=native)
         said = [x.removeprefix("density: ") for x in lines if x.startswith("density:")]
         self.assertTrue(said, lines)
         return said[0]
@@ -1781,7 +1260,7 @@ class Density(unittest.TestCase):
         self.assertEqual(self.told(dispatcher=True), ("1920x1080 scale 1", "1920x1080"))
         self.assertEqual(self.drawn(), "window 1920x1080 pixels 1920x1080")
 
-    def test_a_cart_that_says_native_scale_is_told_the_truth(self):
+    def test_a_game_that_says_native_scale_is_told_the_truth(self):
         self.output("3840x2160", 2)
         self.assertEqual(self.told(native=True), ("3840x2160 scale 2", "1920x1080"))
         self.assertEqual(self.told(native=True, dispatcher=True), ("3840x2160 scale 2", "1920x1080"))
