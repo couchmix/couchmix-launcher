@@ -20,7 +20,7 @@ from runner.saves import DISK_RESERVE
 
 from . import archives
 from .game_data import GameData, remove_tree
-from .github import CHANNELS, GitHub, ReleaseError, newer
+from .github import CACHE_TTL, CHANNELS, GitHub, ReleaseError, newer
 from .registry import MultiplePrograms, SLUG, canonical_id, directory_record, parts, repository, tree_size
 
 HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS history (
@@ -87,6 +87,10 @@ class Store:
                 CREATE TABLE IF NOT EXISTS game_programs (game TEXT PRIMARY KEY, program TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_channels (game TEXT PRIMARY KEY, channel TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS game_updates (
+                    game TEXT PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+                    checked_at REAL NOT NULL, channel TEXT NOT NULL, tag TEXT, asset_id TEXT
+                );
             """)
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
@@ -114,6 +118,20 @@ class Store:
                         self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {decl}")
                 if not self.profiles():
                     self._init_profiles()
+                self.db.execute("DROP VIEW IF EXISTS release_checks")
+                self.db.execute("""CREATE VIEW release_checks AS
+                    SELECT g.id AS game, g.channel, u.checked_at,
+                        u.tag IS NOT NULL AND u.asset_id IS NOT NULL AND
+                        (u.tag IS NOT g.tag OR u.asset_id IS NOT g.asset_id) AS update_needed
+                    FROM (
+                        SELECT g.id, g.tag, g.asset_id, COALESCE(
+                            CASE WHEN c.channel IN ('stable', 'prerelease') THEN c.channel END,
+                            (SELECT value FROM library_settings
+                             WHERE key='default_channel' AND value IN ('stable', 'prerelease')),
+                            'stable') AS channel
+                        FROM games g LEFT JOIN game_channels c ON c.game=g.id
+                        WHERE g.source='github'
+                    ) g LEFT JOIN game_updates u ON u.game=g.id AND u.channel=g.channel""")
             self.reconcile()
         self.client = GitHub(self.meta)
 
@@ -220,6 +238,7 @@ class Store:
         fields = asdict(record)
         keys = ",".join(fields)
         values = ",".join("?" for _ in fields)
+        # Replacing an installation also drops its release check via ON DELETE CASCADE.
         self.db.execute(f"INSERT OR REPLACE INTO games({keys}) VALUES ({values})", tuple(fields.values()))
 
     def _lock_path(self, gid):
@@ -341,6 +360,7 @@ class Store:
                         raise ValueError("Invalid install directory.")
                 except (OSError, ValueError):
                     self.db.execute("DELETE FROM games WHERE id=?", (row["id"],))
+            self.db.execute("DELETE FROM game_updates WHERE game NOT IN (SELECT id FROM games WHERE source='github')")
         # The SSH guest may have exited after publishing the folder, before registration.
         # Reading its published directory under the same lock also refreshes old metadata.
         for path in self.dev.iterdir():
@@ -415,8 +435,9 @@ class Store:
 
     def games(self):
         rows = self.db.execute(
-            """SELECT g.*, h.last_played, h.playtime_s, h.play_count
+            """SELECT g.*, h.last_played, h.playtime_s, h.play_count, u.update_needed
             FROM games g LEFT JOIN history h ON h.game=g.id AND h.profile=? AND h.account=''
+            LEFT JOIN release_checks u ON u.game=g.id
             ORDER BY COALESCE(h.last_played,0) DESC, g.title COLLATE NOCASE""",
             (self.active,),
         )
@@ -441,7 +462,7 @@ class Store:
             state="installed",
             kind="game",
             fully_installed=True,
-            update_needed=False,
+            update_needed=bool(game.get("update_needed")),
             repo=game["id"][7:] if game["source"] == "github" else None,
             playtime_s=game.get("playtime_s") or 0,
             play_count=game.get("play_count") or 0,
@@ -459,6 +480,9 @@ class Store:
         ).fetchone()
         raw_candidates = row["candidates"] if "candidates" in row.keys() else None
         game = self._tile({**dict(row), **dict(history or {})})
+        if game["source"] == "github":
+            check = self.db.execute("SELECT update_needed FROM release_checks WHERE game=?", (gid,)).fetchone()
+            game["update_needed"] = bool(check and check[0])
         game["profile"] = self.active
         if detail:
             usage = self.downloads.usage(self.data_dir(gid), priority=True)
@@ -540,17 +564,90 @@ class Store:
                 )
         return {"id": gid, **self.channel_info(gid)}
 
+    def _last_poll_at(self, now):
+        return self.db.execute("""
+            SELECT MAX(at) FROM (
+                SELECT checked_at AS at FROM game_updates
+                UNION ALL
+                SELECT CAST(value AS REAL) FROM library_settings WHERE key='last_poll_attempt'
+            ) WHERE at<=?""", (now,)).fetchone()[0]
+
+    def poll_wait(self, now=None, *, spacing=600):
+        """Seconds remaining before the next background poll slot opens."""
+        now = time.time() if now is None else now
+        last = self._last_poll_at(now)
+        return max(0.0, spacing - (now - last)) if last is not None else 0.0
+
+    def next_due(self, now=None, *, interval=8 * 3600, spacing=600, claim=None):
+        """Find the next due game. With claim, reserve a request only if that game is still next."""
+        with self.db:
+            if claim is not None:
+                self.db.execute("BEGIN IMMEDIATE")
+            now = time.time() if now is None else now
+            last = self._last_poll_at(now)
+            if last is not None and now - last < spacing:
+                return None
+            row = self.db.execute("""
+                SELECT game,channel FROM release_checks
+                WHERE checked_at IS NULL OR checked_at>? OR checked_at<=?
+                ORDER BY CASE WHEN checked_at<=? THEN checked_at END, game LIMIT 1""",
+                (now, now - interval, now),
+            ).fetchone()
+            if row is None:
+                return None
+            candidate = row["game"], parts(row["game"])[1], row["channel"]
+            if claim is not None:
+                if candidate != claim:
+                    return None
+                # Keep the budget across failures, uninstalls and supervisor restarts.
+                self.db.execute("INSERT OR REPLACE INTO library_settings VALUES ('last_poll_attempt',?)", (str(now),))
+        return candidate
+
+    def record_check(self, gid, channel, chosen, *, now=None):
+        """Record the selected release (including a yanked release's replacement)."""
+        now = time.time() if now is None else now
+        tag = chosen["tag"] if chosen else None
+        asset_id = self.client.fingerprint(chosen["asset"]) if chosen else None
+        return bool(self._record_release(gid, channel, tag, asset_id, checked_at=now))
+
+    def _record_release(self, gid, channel, tag, asset_id, *, checked_at):
+        """Return the change in badge visibility, or None if the observation was superseded."""
+        gid = canonical_id(gid)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            before = self.db.execute("SELECT * FROM release_checks WHERE game=?", (gid,)).fetchone()
+            if before is None or before["channel"] != channel:
+                return None  # Removed or switched channels during the request.
+            previous = before["checked_at"]
+            if previous is not None and checked_at < previous <= time.time():
+                return None  # A more recent observation arrived while the request was in flight.
+            self.db.execute(
+                "INSERT OR REPLACE INTO game_updates(game,checked_at,channel,tag,asset_id) VALUES (?,?,?,?,?)",
+                (gid, checked_at, channel, tag, asset_id),
+            )
+            after = self.db.execute("SELECT update_needed FROM release_checks WHERE game=?", (gid,)).fetchone()
+        return before["update_needed"] != after["update_needed"]
+
     def preview(self, gid, refresh=False):
         source, slug = parts(gid)
         if source != "github":
             return self.summary(self.game(gid), detail=True)
         channel = self.channel_info("github:" + slug)
         remote = {**self.client.preview(slug, channel=channel["channel"], refresh=refresh), **channel}
+        checked_at = remote.pop("release_checked_at")
         try:
             local = self.game(remote["id"])
         except MissingGame:
             return remote
+        if time.time() - checked_at >= CACHE_TTL:
+            # Offline previews can still browse the cached version list.
+            return {**self.summary(local, detail=True), "releases": remote["releases"],
+                    "has_prereleases": remote["has_prereleases"]}
         latest = remote["latest_tag"]
+        flipped = self._record_release(local["id"], channel["channel"], latest, remote["asset_id"],
+                                       checked_at=checked_at)
+        if flipped is None:
+            return self.summary(self.game(local["id"]), detail=True)
         update_needed = bool(
             remote["installable"] and (latest != local["tag"] or remote["asset_id"] != local["asset_id"])
         )
@@ -616,6 +713,7 @@ class Store:
             if prior and prior["asset_id"] == fingerprint and prior["tag"] == tag:
                 with self.db:
                     self.db.execute("UPDATE games SET prerelease=? WHERE id=?", (prerelease, gid))
+                    self.db.execute("DELETE FROM game_updates WHERE game=?", (gid,))
                     if opt_in:
                         self._opt_in(gid)
                 return self.summary(self.game(gid), detail=True)

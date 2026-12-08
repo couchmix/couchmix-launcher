@@ -18,6 +18,7 @@ import time
 import types
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 import zipfile
 
@@ -195,7 +196,6 @@ class GitHubReleases(unittest.TestCase):
             data = {"items": [self.responses[self.api_repo]]}
         else:
             if url not in self.responses:
-                from urllib.error import HTTPError
                 raise HTTPError(url, 404, "Not Found", {}, io.BytesIO())
             data = self.responses[url]
         response = io.BytesIO(data if isinstance(data, bytes) else json.dumps(data).encode())
@@ -233,6 +233,201 @@ class GitHubReleases(unittest.TestCase):
                           and event.get("state") in ("installed", "failed"), since=mark)
         self.assertIsNotNone(end)
         self.assertEqual(end["state"], expected, end)
+
+    def poll_at(self, when, service=None):
+        service = service or self.sup.library
+        with mock.patch("time.time", return_value=when):
+            service.poll_once()
+
+    def test_background_poll_updates_library_only_on_change(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        self.release("v2")
+        # The downloaded release list is still in the 15-minute interactive cache.
+        first = time.time() + 60
+        self.requests.clear()
+        service = self.sup.library
+        with mock.patch.dict(service.installing, {self.gid: {}}):
+            self.poll_at(first)
+        self.assertEqual(self.requests, [])
+        with mock.patch.object(service, "changed", wraps=service.changed) as changed:
+            mark = self.c.mark()
+            with mock.patch.object(self.sup, "state", "running"), mock.patch.object(self.sup, "game", mock.Mock()):
+                self.poll_at(first)
+            self.assertEqual(self.requests, [self.api_repo + "/releases?per_page=20"])
+            changed.assert_called_once_with()
+            self.assertIsNotNone(self.c.wait_event("library_changed", mark, 2))
+            row, = self.c.call("library")["games"]
+            self.assertTrue(row["update_needed"])
+            self.assertEqual(row["tag"], "v1")
+            self.assertEqual(self.c.events("update_check", mark), [])
+            self.poll_at(first + service.poll_interval - 1)
+            self.assertEqual(len(self.requests), 1)
+            self.poll_at(first + service.poll_interval)
+            self.assertEqual(len(self.requests), 2)
+            changed.assert_called_once_with()
+            # On the next check the installed version is once again the channel's choice.
+            self.release("v1")
+            self.poll_at(first + 2 * service.poll_interval)
+            self.assertEqual(changed.call_count, 2)
+            self.assertFalse(self.c.call("library")["games"][0]["update_needed"])
+
+    def test_background_poll_errors_preserve_or_advance_last_check(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        self.release("v2")
+        first = time.time() + 60
+        service = self.sup.library
+        self.poll_at(first)
+
+        def last_check():
+            return service.store.db.execute("SELECT checked_at,tag FROM game_updates WHERE game=?",
+                                            (self.gid,)).fetchone()
+
+        when = first + service.poll_interval
+        client = service.store.client
+        with mock.patch.object(service, "changed", wraps=service.changed) as changed:
+            for error in (ConnectionResetError(), HTTPError(self.api_repo, 429, "", {}, io.BytesIO())):
+                with mock.patch.object(client, "open", side_effect=error):
+                    self.poll_at(when)
+                self.assertEqual(tuple(last_check()), (first, "v2"))
+                changed.assert_not_called()
+                when += service.poll_spacing
+            for code in (403, 404):
+                with mock.patch.object(client, "open", side_effect=HTTPError(self.api_repo, code, "", {}, io.BytesIO())):
+                    self.poll_at(when)
+                self.assertEqual(tuple(last_check()), (when, None))
+                changed.assert_called_once_with()
+                when += service.poll_interval
+            self.responses[self.api_repo + "/releases?per_page=20"] = b"invalid json"
+            self.poll_at(when)
+            self.assertEqual(tuple(last_check()), (when, None))
+            changed.assert_called_once_with()
+
+    def test_failed_poll_is_paced_across_restart(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        first = time.time() + 60
+        service = self.sup.library
+        client = service.store.client
+        with mock.patch("time.time", return_value=first - 30) as clock, mock.patch.object(client, "network_lock") as lock, \
+             mock.patch.object(client, "open", side_effect=ConnectionResetError()) as offline:
+            # A foreground request holds the shared client for 30 seconds after selection.
+            def acquired():
+                clock.return_value = first
+
+            lock.__enter__.side_effect = acquired
+            service.poll_once()
+            offline.assert_called_once()
+        service.close()
+        self.assertFalse(service.poll_thread.is_alive())
+        restarted = couchmix_supervisor.LibraryService(self.sup, self.root)
+        self.addCleanup(restarted.close)
+        restarted.store.client.open = self.open_fixture
+        self.requests.clear()
+        self.poll_at(first + 599, restarted)
+        self.assertEqual(self.requests, [])
+        self.poll_at(first + 600, restarted)
+        self.assertEqual(self.requests, [self.api_repo + "/releases?per_page=20"])
+
+    def test_offline_and_superseded_previews_report_only_current_update_state(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        store = self.sup.library.store
+        delayed = store.client.preview(self.repo)
+        with mock.patch("library.store.time", wraps=time) as clock, mock.patch("library.github.time", clock):
+            clock.time.return_value = time.time() + 3600
+            with mock.patch.object(store.client, "open", side_effect=ConnectionResetError()):
+                offline = self.c.call("game", id=self.gid)["game"]
+            self.assertNotIn("update", offline)
+            self.assertFalse(offline["update_needed"])
+            self.assertEqual([r["tag"] for r in offline["releases"]], ["v1"])
+
+        # An older preview finishes loading its artwork after a newer release check.
+        self.release("v2")
+        latest = self.responses[self.api_repo + "/releases?per_page=20"][0]["assets"][0]
+        self.assertTrue(store.record_check(self.gid, "stable", {"tag": "v2", "asset": latest}))
+        mark = self.c.mark()
+        with mock.patch.object(store.client, "preview", return_value=delayed):
+            current = self.c.call("check_update", id=self.gid)["game"]
+        self.assertTrue(current["update_needed"])
+        self.assertNotIn("update", current)
+        self.assertEqual(self.c.events("update_check", mark), [])
+
+    def test_stable_fallback_uses_next_poll_slot(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        self.release("v2")
+        releases = self.api_repo + "/releases?per_page=20"
+        latest = self.api_repo + "/releases/latest"
+        self.responses[latest], = self.responses[releases]
+        self.responses[releases] = [{"tag_name": f"beta-{n}", "prerelease": True} for n in range(20)]
+        self.requests.clear()
+        service = self.sup.library
+        # A subsecond reservation must round-trip through the TEXT settings column.
+        first = int(time.time()) + 60.1234567
+        with mock.patch("library.store.time", wraps=time) as clock, mock.patch("library.github.time", clock):
+            clock.time.return_value = first
+
+            def wait(seconds):
+                self.assertEqual(seconds, 600)
+                self.assertEqual(self.requests, [releases])
+                clock.time.return_value += seconds
+                return False
+
+            with mock.patch.object(service.poll_stop, "wait", side_effect=wait) as waited:
+                service.poll_once()
+            waited.assert_called_once_with(600)
+        self.assertEqual(self.requests, [releases, latest])
+        self.assertTrue(self.c.call("library")["games"][0]["update_needed"])
+        self.assertIsNone(service.store.next_due(now=first + 1199, interval=0))
+
+    def test_stable_fallback_waits_out_wall_clock_slew(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        self.release("v2")
+        releases = self.api_repo + "/releases?per_page=20"
+        latest = self.api_repo + "/releases/latest"
+        self.responses[latest], = self.responses[releases]
+        self.responses[releases] = [{"tag_name": f"beta-{n}", "prerelease": True} for n in range(20)]
+        self.requests.clear()
+        service = self.sup.library
+        first = int(time.time()) + 60.0
+        waits = []
+        with mock.patch("library.store.time", wraps=time) as clock, mock.patch("library.github.time", clock):
+            clock.time.return_value = first
+
+            def wait(seconds):
+                waits.append(seconds)
+                # Simulate NTP slewing the wall clock slightly behind monotonic time on the first wait.
+                clock.time.return_value += seconds - (0.25 if len(waits) == 1 else 0.0)
+                return False
+
+            with mock.patch.object(service.poll_stop, "wait", side_effect=wait):
+                service.poll_once()
+        self.assertEqual(waits, [600, 0.25])
+        self.assertEqual(self.requests, [releases, latest])
+        self.assertTrue(self.c.call("library")["games"][0]["update_needed"])
+
+    def test_close_wakes_poller_waiting_for_stable_fallback(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        waiting = threading.Event()
+        requested = threading.Event()
+
+        def fallback(repo, *, channel, refresh, before_next_request, claim_request):
+            waiting.set()
+            before_next_request()
+            requested.set()
+
+        with mock.patch("library.github.GitHub.releases", side_effect=fallback):
+            service = couchmix_supervisor.LibraryService(self.sup, self.root, poll_startup_delay=0)
+            try:
+                self.assertTrue(waiting.wait(2))
+            finally:
+                service.close()
+            self.assertFalse(service.poll_thread.is_alive())
+            self.assertFalse(requested.is_set())
 
     def test_search_install_update_and_remove(self):
         first_asset = self.release("v1")

@@ -219,6 +219,25 @@ class AllGames(Base, unittest.TestCase):
         self.assertEqual(round(disc[0][2] - disc[0][0]), round(disc[0][3] - disc[0][1]))
         self.both("all-games-badges")
 
+    def test_checked_game_shows_update_pill_on_home_and_in_the_library(self):
+        la = self.start()
+        gid = "github:example/probe"
+        with self.fake.lock:
+            self.fake.games[gid]["update_needed"] = True
+        self.fake.changed()
+        self.assertTrue(self.pump(lambda: la.game_rec(gid).get("update_needed")))
+        for view in ("homeShelfFeed", "allView"):
+            if view == "allView":
+                la.open_all()
+            self.draw()
+            badge = next(b for b in self.under(view, "tileBadge")
+                         if b.isVisible() and b.parentItem().property("name") == "Probe")
+            tile = badge.parentItem()
+            self.assertEqual((tile.property("badge"), badge.property("words"), tile.property("tone"),
+                              tile.property("icon"), tile.property("progress")),
+                             ("Update available", "Update", "sky", "busy", -2.0))
+            self.assertGreater(badge.width(), badge.height())
+
     def test_download_progress_changes_the_badge_ring(self):
         la = self.start()
         la.open_all()

@@ -99,9 +99,17 @@ them change it later on the game page. The game page also shows updates,
 internet access, saved games and downloaded data. Uninstall preserves the
 profile's save.
 
+Home and Library show **Update** when an installed GitHub game differs from
+the release on its selected channel. This includes an older replacement if
+the developer withdraws a release. Choose Update in Options to install it.
+The console starts checking after one minute, spaces background requests ten
+minutes apart, and checks the oldest due game first. Each game becomes due
+again after eight hours. Game info can check sooner.
+
 A on an installed Home or Library tile starts the game. Options (+, Menu,
-Options or Start on the controller) opens Game info. Home suspends a game and
-returns to the launcher. A or Home resumes it, and Options offers Close game.
+Options or Start on the controller) opens the tile menu, which includes
+Game info. Home suspends a game and returns to the launcher. A or Home
+resumes it, and Options offers Close game.
 
 Up from Continue Playing focuses Home. Up from the first Library row focuses Library. Left and Right move between Home, Library, Search, Profile, and Settings. The focused icon expands into a labeled pill in the room’s accent color. The page heading identifies the open section. Press A
 to open the focused tab, Down to return to the visible page, or B to return

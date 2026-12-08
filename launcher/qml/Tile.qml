@@ -1,8 +1,8 @@
 // One tile: a game's cover (its own art, or a generated one) with its name
 // at the bottom, or the plain Add a game tile with its icon.
-// Square, its corners rounded at 8% of its side. A badge only when
-// something's off (downloading, not installed, can't be played) or for
-// the suspended game. A ring around the download arrow shows progress.
+// Square, its corners rounded at 8% of its side. Badges show downloads,
+// available updates, games needing attention and the suspended game.
+// A ring around the download arrow shows progress.
 //
 // size is the side now (animated by the screen), target the side it's
 // heading for: the name and the icon are laid out for target and scaled

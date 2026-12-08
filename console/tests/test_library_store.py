@@ -34,16 +34,17 @@ class DirectoryGames(unittest.TestCase):
     def release(self, tag, data=None):
         return self.publish((tag, False, data))[0]
 
-    def publish(self, *releases):
+    def publish(self, *releases, repo=REPO):
         """GitHub's release list, newest first: (tag, prerelease, archive or None)."""
         listed, artifacts = [], []
         for tag, prerelease, data in releases:
             data = zip_game() if data is None else data
             artifact = asset(data, tag=tag)
+            artifact["browser_download_url"] = artifact["browser_download_url"].replace(REPO, repo, 1)
             listed.append({"tag_name": tag, "prerelease": prerelease, "assets": [artifact]})
             self.network.routes[artifact["browser_download_url"]] = data
             artifacts.append(artifact)
-        self.network.routes[RELEASES] = listed
+        self.network.routes[RELEASES.replace(REPO, repo, 1)] = listed
         with closing(sqlite3.connect(self.store.client.database)) as db, db:
             db.execute("DELETE FROM responses")
         return artifacts
@@ -294,6 +295,82 @@ class DirectoryGames(unittest.TestCase):
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.default_channel(), "prerelease")
 
+    def test_yanked_release_survives_restart_and_tracks_the_effective_channel(self):
+        self.release("v2.0.0")
+        self.store.install(GID)
+        replacement = self.release("v1.0.0")
+        page = self.store.preview(GID)
+        self.assertEqual((page["latest_tag"], page["downgrade"], page["update_needed"]), ("v1.0.0", True, True))
+        self.assertNotIn("release_checked_at", page)
+        reopened = Store(self.home)
+        self.addCleanup(reopened.close)
+        self.assertTrue(reopened.games()[0]["update_needed"])
+        offline = reopened.summary(reopened.game(GID), detail=True)
+        self.assertTrue(offline["update_needed"])
+        self.assertNotIn("update", offline)
+        self.assertIsNone(reopened.next_due())
+        reopened.set_default_channel("prerelease")
+        self.assertFalse(reopened.games()[0]["update_needed"])
+        self.assertEqual(reopened.next_due(spacing=0), (GID, REPO, "prerelease"))
+        reopened.set_channel(GID, "stable")
+        self.assertTrue(reopened.games()[0]["update_needed"])
+        self.assertTrue(reopened.record_check(GID, "stable", None))
+        self.assertFalse(reopened.record_check(GID, "prerelease", {"tag": "v1.0.0", "asset": replacement}))
+        self.assertIsNone(reopened.next_due(spacing=0))  # The late result didn't replace the stable check.
+
+    def test_replaced_asset_changes_badge_and_successful_install_invalidates_the_check(self):
+        self.release("v1")
+        self.store.install(GID)
+        rebuilt = self.release("v1", zip_game(b"#!/bin/sh\nexit 1\n"))
+        chosen = {"tag": "v1", "asset": rebuilt}
+        self.assertTrue(self.store.record_check(GID, "stable", chosen))
+        self.assertFalse(self.store.record_check(GID, "stable", chosen))
+        self.assertFalse(self.store.install(GID)["update_needed"])
+        self.assertEqual(self.store.next_due(), (GID, REPO, "stable"))
+        self.store.record_check(GID, "stable", chosen)
+        self.assertIsNone(self.store.next_due(spacing=0))
+        self.store.install(GID, tag="v1")  # Already-installed early return.
+        self.assertEqual(self.store.next_due(), (GID, REPO, "stable"))
+        self.store.record_check(GID, "stable", chosen)
+        self.store.remove(GID)
+        self.assertFalse(self.store.record_check(GID, "stable", chosen))
+        self.assertEqual(list(self.store.db.execute("SELECT game FROM game_updates")), [])
+
+    def test_poll_spacing_and_stalest_first_survive_a_clock_jump(self):
+        other_repo = "sample/other"
+        other = "github:" + other_repo
+        for repo in (other_repo, REPO):
+            self.publish(("v1", False, None), repo=repo)
+            self.store.install("github:" + repo)
+        self.assertEqual(self.store.next_due(100), (GID, REPO, "stable"))
+        self.store.record_check(GID, "stable", None, now=100)
+        self.assertIsNone(self.store.next_due(699))
+        self.assertEqual(self.store.next_due(700), (other, other_repo, "stable"))
+        self.store.record_check(other, "stable", None, now=700)
+        self.assertIsNone(self.store.next_due(100 + 8 * 3600 - 1))
+        self.assertEqual(self.store.next_due(700 + 8 * 3600), (GID, REPO, "stable"))
+        self.store.record_check(GID, "stable", None, now=100000)
+        with patch("time.time", return_value=1300):
+            self.assertEqual(self.store.next_due(), (GID, REPO, "stable"))
+            self.store.record_check(GID, "stable", None)
+            self.assertIsNone(self.store.next_due(spacing=0))
+
+    def test_stale_offline_preview_and_late_poll_cannot_delay_or_undo_fresher_checks(self):
+        with patch("time.time", return_value=1000):
+            self.release("v1")
+            self.store.install(GID)
+            self.assertFalse(self.store.preview(GID)["update_needed"])
+        with patch("time.time", return_value=31000):
+            self.network.routes[RELEASES] = ConnectionResetError()
+            self.store.preview(GID)
+            self.assertEqual(self.store.next_due(), (GID, REPO, "stable"))
+            self.assertTrue(self.store.record_check(GID, "stable", {"tag": "v2", "asset": asset(b"new")}))
+            page = self.store.preview(GID)  # Same offline fallback still points to v1.
+            self.assertTrue(page["update_needed"])
+            self.assertNotIn("latest_tag", page)
+            self.assertFalse(self.store.record_check(GID, "stable", None, now=30999))
+            self.assertTrue(self.store.games()[0]["update_needed"])
+
     def test_switching_versions_keeps_one_install_and_the_shared_save(self):
         self.publish(("v0.2.0-beta.1", True, None), ("v0.1.0", False, None))
         stable = self.store.install(GID)
@@ -385,6 +462,9 @@ class DirectoryGames(unittest.TestCase):
     def test_a_pre_release_that_waits_for_a_program_keeps_its_channel(self):
         multi = self.multi_zip({"bin/editor": b"#!/bin/sh\nexit 1\n", "bin/play": b"#!/bin/sh\nexit 0\n"})
         self.publish(("v0.2.0-beta.1", True, multi), ("v0.1.0", False, None))
+        self.store.install(GID)
+        self.store.preview(GID)
+        self.assertIsNone(self.store.next_due(spacing=0))
         # Picked by hand from Switch version while the game follows stable.
         with self.assertRaises(ProgramChoiceRequired) as needed:
             self.store.install(GID, tag="v0.2.0-beta.1")
@@ -395,6 +475,7 @@ class DirectoryGames(unittest.TestCase):
                                            prerelease=pending.prerelease, opt_in=pending.opt_in)
         self.assertEqual((game["tag"], game["prerelease"], game["program"]), ("v0.2.0-beta.1", True, "bin/play"))
         self.assertEqual((game["channel"], game["channel_override"]), ("prerelease", "prerelease"))
+        self.assertEqual(list(self.store.db.execute("SELECT game FROM game_updates")), [])
 
     def test_multi_executable_install_cancel_complete_switch_and_updates(self):
         # Initial install with two ARM64 candidates stages a pending tree and does not commit.

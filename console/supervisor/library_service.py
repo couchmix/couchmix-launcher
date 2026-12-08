@@ -25,6 +25,10 @@ UNSCOPED = PROFILE_COMMANDS | {"library", "storage", "github_search", "dev_regis
 ERRORS = (ValueError, OSError, sqlite3.Error, Refused)
 
 
+class _PollDeferred(Exception):
+    """The poller no longer has a slot for a follow-up request."""
+
+
 def release_tag(tag):
     """A GitHub release tag the player picked: None for the channel's own."""
     if tag is None:
@@ -46,7 +50,7 @@ def bad_request(detail, gid=None):
 
 
 class LibraryService:
-    def __init__(self, supervisor, home):
+    def __init__(self, supervisor, home, *, poll_startup_delay=60, poll_spacing=600, poll_interval=8 * 3600):
         self.sup = supervisor
         self.store = Store(home)
         self.store.downloads.on_change = self.changed
@@ -59,8 +63,16 @@ class LibraryService:
         self.slots = threading.BoundedSemaphore(16)
         self.cover_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cover")
         self.cover_slots = threading.BoundedSemaphore(8)
+        self.poll_spacing = poll_spacing
+        self.poll_interval = poll_interval
+        self.poll_stop = threading.Event()
+        self.poll_thread = threading.Thread(target=self._poll_loop, args=(poll_startup_delay,),
+                                            name="update-poller", daemon=True)
+        self.poll_thread.start()
 
     def close(self):
+        self.poll_stop.set()
+        self.poll_thread.join()
         self.cover_pool.shutdown(wait=True, cancel_futures=True)
         self.pool.shutdown(wait=True, cancel_futures=True)
         for gid, pending in list(self.pending_programs.items()):
@@ -72,6 +84,61 @@ class LibraryService:
 
     def changed(self):
         self.sup.broadcast({"event": "library_changed"})
+
+    def _poll_loop(self, delay):
+        while not self.poll_stop.wait(delay):
+            try:
+                self.poll_once()
+            except Exception as exc:
+                if not self.poll_stop.is_set():
+                    self.sup.events.write("update_poll_error", error=repr(exc))
+            delay = self.poll_spacing
+
+    def _poll_candidate(self, claim=None):
+        if self.poll_stop.is_set() or self.installing:
+            return None
+        return self.store.next_due(interval=self.poll_interval, spacing=self.poll_spacing, claim=claim)
+
+    def poll_once(self):
+        """Check one installed game's release channel without starting a download."""
+        try:
+            candidate = self._poll_candidate()
+            if not candidate:
+                return
+            gid, repo, channel = candidate
+
+            def claim_request():
+                if not self._poll_candidate(claim=candidate):
+                    raise _PollDeferred
+
+            def before_next_request():
+                # A redirect or stable release outside the first page needs its own slot.
+                wait_for = self.poll_spacing
+                while True:
+                    if self.poll_stop.wait(wait_for):
+                        raise _PollDeferred
+                    wait_for = self.store.poll_wait(spacing=self.poll_spacing)
+                    if wait_for <= 0:
+                        return
+
+            checked_at = time.time()
+            try:
+                found = self.store.client.releases(repo, channel=channel, refresh=True,
+                                                   before_next_request=before_next_request, claim_request=claim_request)
+                selected = found["selected"]
+                checked_at = found["checked_at"]
+            except (_PollDeferred, MissingGame):
+                return
+            except ReleaseError as exc:
+                if exc.kind in ("offline", "rate_limited"):
+                    return
+                selected = None
+            except ValueError:
+                selected = None
+            if not self.poll_stop.is_set() and self.store.record_check(gid, channel, selected, now=checked_at):
+                self.changed()
+        finally:
+            self.store.close()
 
     @contextmanager
     def write_run_state(self):
@@ -345,14 +412,14 @@ class LibraryService:
                     # Installed games stay playable offline.
                     try:
                         rec = self.store.summary(self.store.game(gid), detail=True)
-                        rec.pop("update_needed", None)
                     except ValueError:
                         raise exc
-                if rec.get("repo") and rec.get("state") == "installed" and rec.get("update_needed") is not None:
-                    rec["update"] = {"state": "available" if rec["update_needed"] else "up_to_date",
-                                     "version": rec.get("latest_tag"),
-                                     "prerelease": bool(rec.get("latest_prerelease")),
-                                     "downgrade": bool(rec.get("downgrade"))}
+                else:
+                    if rec.get("state") == "installed" and "latest_tag" in rec:
+                        rec["update"] = {"state": "available" if rec["update_needed"] else "up_to_date",
+                                         "version": rec.get("latest_tag"),
+                                         "prerelease": bool(rec.get("latest_prerelease")),
+                                         "downgrade": bool(rec.get("downgrade"))}
                 payload = {"game": rec}
             result = {"ok": True, **payload}
         except ProgramChoiceRequired as exc:
@@ -411,8 +478,8 @@ class LibraryService:
                                 or self.failed_downloads.get(gid))
                     if transfer:
                         result["game"]["download"] = transfer
-                if cmd == "check_update" and result["ok"]:
-                    self.sup.broadcast({"event": "update_check", "id": gid, "update": result["game"].get("update")})
+                if cmd == "check_update" and result["ok"] and "update" in result["game"]:
+                    self.sup.broadcast({"event": "update_check", "id": gid, "update": result["game"]["update"]})
                 if cmd == "set_program" and result["ok"]:
                     self.changed()
                 self.sup.reply(conn, {"reply_to": cmd, "id": gid, "query": msg.get("query"),

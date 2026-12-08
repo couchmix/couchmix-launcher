@@ -167,6 +167,19 @@ class Home(Base):
         self.assertEqual(tiles["game:a1"]["cover"], covers.cover("a1"), "the generated cover for its id")
         self.assertEqual(c.row_index(), 0)
 
+    def test_transfer_and_suspension_badges_take_priority_over_an_update(self):
+        c = self.connect(games=[game("a1", "Alpha", update_needed=True)])
+        key = ("game", "a1")
+        for state, expected in (("downloading", "Updating"), ("choose_program", "Choose launch program"),
+                                ("failed", "Update failed")):
+            with self.subTest(state=state):
+                c.on_sup({"event": "download", "id": "a1", "updating": True, "state": state})
+                self.assertEqual(c.tile(key, c.game_rec("a1"))["badge"], expected)
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual(c.tile(key, c.game_rec("a1"))["badge"], "Suspended")
+        c.close_suspended("options")
+        self.assertEqual(c.tile(key, c.game_rec("a1"))["badge"], "Closing...")
+
     def test_the_shelves_and_search(self):
         c = self.connect(games=GAMES + [game("dev:duo", "Duo", players=2)])
         rows = c.home_view()["browse"]["rows"]
@@ -851,6 +864,36 @@ class GameInfo(Base):
         c.on_sup({"event": "download", "id": "a1", "state": "installed",
                   "got": 4_000_000, "total": 4_000_000, "updating": True})
         self.assertEqual(c.toasts_said[-1], "Updated Alpha.")
+
+    def test_older_release_badge_and_options_across_library_refresh(self):
+        installed = game("a1", "Alpha", tag="v2")
+        c = self.open("a1", [installed])
+        key = ("game", "a1")
+        c.on_sup({"event": "update_check", "id": "a1", "update": {
+            "state": "available", "version": "v1", "downgrade": True}})
+        self.assertEqual(c.tile(key, c.game_rec("a1"))["badge"], "Update available")
+        self.assertIn("Install older release", self.labels())
+
+        c.close_game()
+        c.on_sup({"event": "library_changed"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": [dict(installed, update_needed=True)]})
+        self.assertIn(("Update", "update"), c.option_items(key))
+        self.assertEqual(c.tile(key, c.game_rec("a1"))["brief"], "Update")
+
+        c.open_game("a1")
+        c.on_sup({"event": "update_check", "id": "a1", "update": {"state": "up_to_date"}})
+        self.assertIn("Check for update", self.labels())
+        c.close_game()
+        self.assertEqual(c.tile(key, c.game_rec("a1"))["badge"], "")
+        self.assertNotIn(("Update", "update"), c.option_items(key))
+
+    def test_offline_summary_replaces_a_previous_live_update_on_the_tile(self):
+        c = self.open("a1", [game("a1", "Alpha")])
+        c.on_sup({"event": "update_check", "id": "a1", "update": {"state": "available", "version": "v2"}})
+        c.on_sup({"reply_to": "game", "id": "a1", "ok": True,
+                  "game": game("a1", "Alpha", update_needed=False)})
+        c.close_game()
+        self.assertEqual(c.tile(("game", "a1"), c.game_rec("a1"))["badge"], "")
 
 
 class Launching(Base):

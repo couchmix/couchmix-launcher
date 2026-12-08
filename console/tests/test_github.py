@@ -17,6 +17,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.request import BaseHandler, build_opener
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library import archives, github
@@ -338,7 +340,14 @@ class Channels(unittest.TestCase):
         page = [release(f"v2.0.0-rc.{n}", prerelease=True) for n in range(github.RELEASE_PAGE, 0, -1)]
         self.network.routes[RELEASES] = page
         self.network.routes[LATEST] = release("v1.4.0")
-        stable = self.client.releases(REPO)
+        with patch.object(github.time, "time", return_value=1000) as clock:
+            def next_slot():
+                self.assertEqual(self.network.calls, [RELEASES])
+                clock.return_value += 600
+
+            stable = self.client.releases(REPO, before_next_request=next_slot)
+            self.assertEqual(clock.return_value, 1600)
+            self.assertEqual(stable["checked_at"], 1000)
         self.assertEqual(stable["selected"]["tag"], "v1.4.0")
         self.assertEqual(stable["latest_prerelease_tag"], f"v2.0.0-rc.{github.RELEASE_PAGE}")
         self.assertEqual(self.client.releases(REPO, channel="prerelease")["selected"]["tag"],
@@ -349,6 +358,54 @@ class Channels(unittest.TestCase):
         self.forget()
         self.client.releases(REPO)
         self.assertEqual(self.network.calls.count(LATEST), 1)
+
+    def test_poll_paces_redirects_without_blocking_the_interactive_client(self):
+        redirected = github.API + "/repositories/123/releases"
+        calls = []
+
+        class Routes(BaseHandler):
+            handler_order = 100
+
+            def https_open(self, req):
+                calls.append(req.full_url)
+                if req.full_url == RELEASES:
+                    reply = addinfourl(io.BytesIO(), {"location": redirected}, RELEASES, 301)
+                else:
+                    reply = addinfourl(io.BytesIO(json.dumps([release("v1")]).encode()), {}, req.full_url, 200)
+                reply.msg = "fixture"
+                return reply
+
+        self.client.open = build_opener(Routes(), github.GitHubRedirect()).open
+
+        def next_slot():
+            calls.append("next slot")
+            self.assertFalse(self.client.network_lock.locked())
+
+        found = self.client.releases(REPO, before_next_request=next_slot)
+        self.assertEqual(found["selected"]["tag"], "v1")
+        self.assertEqual(calls, [RELEASES, "next slot", redirected])
+        calls.clear()
+        self.client.releases(REPO)
+        self.assertEqual(calls, [RELEASES, redirected])
+
+    def test_offline_preview_keeps_the_release_observation_time(self):
+        self.network.routes[RELEASES] = [release("v1")]
+        with patch.object(github.time, "time", return_value=1000) as clock:
+            self.assertEqual(self.client.preview(REPO)["release_checked_at"], 1000)
+            clock.return_value += 9 * 3600
+            self.network.routes[RELEASES] = ConnectionResetError("offline")
+            self.assertEqual(self.client.preview(REPO)["release_checked_at"], 1000)
+            with self.assertRaises(github.ReleaseError):
+                self.client.releases(REPO, refresh=True)
+            clock.return_value += github.MAX_BACKOFF
+            self.network.routes[RELEASES] = 429
+            with self.assertRaises(github.ReleaseError):
+                self.client.releases(REPO, refresh=True)
+            # The clock is corrected after a future-dated response and backoff.
+            clock.return_value = 500
+            self.network.routes[RELEASES] = [release("v2")]
+            found = self.client.releases(REPO, refresh=True)
+            self.assertEqual((found["selected"]["tag"], found["checked_at"]), ("v2", 500))
 
     def test_prerelease_only_repository_still_previews(self):
         self.network.routes[RELEASES] = [release("v0.1.0-alpha.1", prerelease=True)]
@@ -384,6 +441,8 @@ class Channels(unittest.TestCase):
     def test_drafts_and_unpublished_assets_are_never_installable(self):
         self.assertIsNone(github.asset_for(release("v1", draft=True), REPO, allow_prerelease=True))
         self.assertIsNone(github.asset_for(release("v1", prerelease=True), REPO))
+        for malformed in (None, [None], [{**asset(b"x"), "browser_download_url": 123}]):
+            self.assertIsNone(github.release_entry({"tag_name": "v1", "assets": malformed}, REPO))
         self.assertIsNotNone(github.asset_for(release("v1", prerelease=True), REPO, allow_prerelease=True))
         self.network.routes[RELEASES] = [release("v2.0.0", draft=True), release("v1.0.0")]
         found = self.client.releases(REPO, channel="prerelease")

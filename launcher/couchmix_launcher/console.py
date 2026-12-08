@@ -3006,6 +3006,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.confirm["rec"] = rec
         for game in self.games:
             if game.get("id") == gid:
+                if "update_needed" in rec and "update" not in rec:
+                    # An offline summary carries the badge flag alone. Discard older live details.
+                    game.pop("update", None)
                 game.update(rec)
 
     def forget_game(self, gid):
@@ -3026,11 +3029,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not gid:
             return
         upd = msg.get("update") if isinstance(msg.get("update"), dict) else None
-        if self.page == gid and self.page_rec is not None:
-            self.page_rec["update"] = upd
-        for g in self.games:
-            if g.get("id") == gid:
-                g["update"] = upd
+        self.update_game_fields(gid, update=upd, update_needed=bool(upd and upd.get("state") == "available"))
 
     def on_done(self, msg):
         """A reply to a command on a game: from its Options menu, its tile
@@ -3134,12 +3133,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # ── what the screens show (read by backend.py after every change) ──
     def tile(self, key, rec):
-        """One tile, for home's shelves or All games. A game's
-        has its cover art, or else its generated cover. A badge only when something's off, or for
-        the suspended game: {badge (the whole of it, for a screen reader),
-        brief (the words drawn on the tile), tone (sky, text, muted, coral:
-        Theme.qml's), icon (busy, pause, bad)}. Progress is a fraction, -1
-        for an unknown total, or -2 when idle."""
+        """One tile for Home or All games. A game's badge shows its install,
+        update or suspended state. The full label is read aloud and the brief
+        label is drawn on the tile. Progress is a fraction, -1 for an unknown
+        total, or -2 when idle."""
         t = {"key": ":".join(key), "kind": key[0], "name": "", "badge": "", "brief": "", "tone": "text",
              "icon": "", "progress": -2.0, "cover": {}}
         if key[0] == "game":
@@ -3156,6 +3153,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 t.update(badge="Choose launch program", brief="Choose", tone="sky", icon="menu")
             elif st == "installed" and lib.failed_update(dl):
                 t.update(badge="Update failed", brief="Failed", tone="coral", icon="bad")
+            elif st == "installed" and (rec.get("update_needed") or lib.update_info(rec).get("state") == "available"):
+                t.update(badge="Update available", brief="Update", tone="sky", icon="busy")
             elif st == "not_installed":
                 t.update(badge="Not installed", tone="muted", icon="busy")
             elif st == "failed":

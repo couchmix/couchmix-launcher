@@ -173,9 +173,9 @@ class Fake:
 
     def summary(self, g):
         keep = ("id", "url", "repo", "source", "installable", "name", "version", "state", "size", "added", "players", "error", "unplayable",
-                "partial", "update", "cover_file")
+                "partial", "update_needed", "cover_file")
         out = {k: g[k] for k in keep if k in g}
-        out.update({k: v for k, v in self.channel_fields(g).items() if k not in ("update", "update_needed", "releases")})
+        out.update({k: v for k, v in self.channel_fields(g).items() if k not in ("update", "releases")})
         p = self.mine(g)
         out.update({k: p[k] for k in ("last_played", "playtime_s") if k in p})
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"

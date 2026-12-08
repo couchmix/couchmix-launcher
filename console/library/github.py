@@ -22,6 +22,7 @@ from .registry import repository
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
 CACHE_TTL = 900
+MAX_BACKOFF = 86400
 # One anonymous request lists this many recent releases for both channels.
 RELEASE_PAGE = 20
 CHANNELS = ("stable", "prerelease")
@@ -70,11 +71,18 @@ def raw_base(repo, ref):
     return f"{RAW}/{repository(repo)}/{quote(ref, safe='/')}"
 
 
+class _DeferredRedirect(Exception):
+    """Follow this validated URL once the poller has another request slot."""
+
+
 class GitHubRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = urlsplit(newurl)
         if target.scheme != "https" or target.netloc not in RESOURCE_HOSTS:
             raise ValueError("GitHub redirected to an unsupported download host.")
+        if getattr(req, "defer_redirects", False):
+            fp.close()
+            raise _DeferredRedirect(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -109,18 +117,24 @@ def asset_for(release, repo, *, allow_prerelease=False):
         or (release.get("prerelease") and not allow_prerelease)
     ):
         return None
+    listed = release.get("assets")
+    if not isinstance(listed, list):
+        return None
     assets = []
-    for asset in release.get("assets", []):
+    for asset in listed:
+        if not isinstance(asset, dict):
+            continue
         name = asset.get("name", "")
+        url = asset.get("browser_download_url")
         if (
             not isinstance(name, str)
+            or not isinstance(url, str)
             or asset.get("state", "uploaded") != "uploaded"
             or not name.lower().endswith((".tar.gz", ".zip"))
             or not ARM.search(name)
             or OTHER_OS.search(name)
         ):
             continue
-        url = asset.get("browser_download_url") or ""
         parsed = urlsplit(url)
         if (
             parsed.scheme != "https"
@@ -238,13 +252,15 @@ class GitHub:
             """)
 
     @contextmanager
-    def request(self, url, *, metadata=False, timeout=12):
+    def request(self, url, *, metadata=False, timeout=12, defer_redirects=False):
         headers = {
             "User-Agent": "Couchmix-Console",
             "Accept": "application/vnd.github+json" if metadata else "*/*",
         }
         try:
-            with self.open(Request(url, headers=headers), timeout=timeout) as response:
+            req = Request(url, headers=headers)
+            req.defer_redirects = defer_redirects
+            with self.open(req, timeout=timeout) as response:
                 yield response
         except HTTPError as error:
             with error:
@@ -269,7 +285,13 @@ class GitHub:
         except (TimeoutError, ConnectionError, URLError, HTTPException) as error:
             raise ReleaseError("offline", "GitHub is unavailable. Check the network and try again.") from error
 
-    def fetch(self, url, *, limit=2 << 20, refresh=False, optional=False, transform=None):
+    def fetch(self, url, **kwargs):
+        body, _ = self._fetch_with_time(url, **kwargs)
+        return body
+
+    def _fetch_with_time(self, url, *, limit=2 << 20, refresh=False, optional=False, transform=None,
+                         defer_redirects=False, claim_request=None):
+        """Return the body and the wall time it was fetched, including for offline cache hits."""
         # Only API JSON and the small raw manifest enter SQLite. Artwork has its own disk cache.
         resource = "raw"
         if url.startswith(API + "/"):
@@ -277,15 +299,21 @@ class GitHub:
         with self.network_lock, closing(sqlite3.connect(self.database)) as db:
             now = time.time()
             old = db.execute("SELECT expires,body FROM responses WHERE url=?", (url,)).fetchone()
-            if old and old[0] > now + (CACHE_TTL - 10 if refresh else 0):
-                return old[1]
+            if old:
+                fetched_at = old[0] - CACHE_TTL
+                if fetched_at > now:
+                    old = None  # The clock moved back since this response was cached.
+                elif now - fetched_at < (10 if refresh else CACHE_TTL):
+                    return old[1], fetched_at
             until = db.execute("SELECT until FROM backoff WHERE resource=?", (resource,)).fetchone()
-            if until and until[0] > now:
+            if until and now < until[0] <= now + MAX_BACKOFF:
                 if old and not refresh:
-                    return old[1]
+                    return old[1], fetched_at
                 raise ReleaseError("rate_limited", "GitHub is rate limited. Try again after the limit resets.")
             try:
-                with self.request(url, metadata=resource != "raw") as response:
+                if claim_request is not None:
+                    claim_request()
+                with self.request(url, metadata=resource != "raw", defer_redirects=defer_redirects) as response:
                     data = response.read(limit + 1)
                     if len(data) > limit:
                         raise ValueError("GitHub response is too large.")
@@ -299,7 +327,7 @@ class GitHub:
                 if error.kind == "not_found" and optional:
                     data = None
                 elif old and not refresh and error.kind in ("rate_limited", "offline"):
-                    return old[1]
+                    return old[1], fetched_at
                 else:
                     raise
             with db:
@@ -307,7 +335,7 @@ class GitHub:
                 db.execute(
                     "DELETE FROM responses WHERE url IN (SELECT url FROM responses ORDER BY expires DESC LIMIT -1 OFFSET 256)"
                 )
-            return data
+            return data, now
 
     @staticmethod
     def _backoff(db, resource, headers, now):
@@ -316,11 +344,26 @@ class GitHub:
         except (ValueError, TypeError):
             until = now + 60
         with db:
-            db.execute("INSERT OR REPLACE INTO backoff VALUES(?,?)", (resource, min(until, now + 86400)))
+            db.execute("INSERT OR REPLACE INTO backoff VALUES(?,?)", (resource, min(until, now + MAX_BACKOFF)))
 
     def api(self, path, **kwargs):
-        data = self.fetch(API + path, **kwargs)
-        return json.loads(data) if data is not None else None
+        data, _ = self._api_with_time(path, **kwargs)
+        return data
+
+    def _api_with_time(self, path, *, before_next_request=None, **kwargs):
+        url = API + path
+        visited = set()
+        while True:
+            try:
+                data, fetched_at = self._fetch_with_time(url, defer_redirects=before_next_request is not None, **kwargs)
+                return (json.loads(data) if data is not None else None), fetched_at
+            except _DeferredRedirect as redirect:
+                visited.add(url)
+                url, = redirect.args
+                if url in visited or len(visited) > GitHubRedirect.max_redirections:
+                    raise ValueError("Too many GitHub redirects.") from redirect
+                # Interactive requests can use the client while the poller waits.
+                before_next_request()
 
     def search(self, query):
         if not isinstance(query, str) or len(query) > 200:
@@ -333,20 +376,32 @@ class GitHub:
         result = self.api("/search/repositories?" + urlencode({"q": criteria, "per_page": 24}))
         return [tile(r) for r in result["items"] if not r.get("private")]
 
-    def releases(self, repo, *, channel="stable", tag=None, refresh=False):
-        """Recent installable releases from one cached request, and the one to
-        install: the newest stable, the newest of either kind for the
-        pre-release channel, or exactly tag.
+    def releases(self, repo, *, channel="stable", tag=None, refresh=False, before_next_request=None, claim_request=None):
+        """List recent installable releases and select the channel's release or an explicit tag.
+
+        A full page of prereleases can require a second request for Stable.
+        The poller waits for its next slot before any follow-up, including redirects,
+        and claims the slot only when the client is ready to send a request.
 
         {"selected", "entries" (newest first), "stable", "prerelease" (the
         newest of each), "has_prereleases", "latest_prerelease_tag",
-        "newest_tag" (any release, installable or not)}."""
+        "newest_tag" (any release, installable or not), "checked_at"
+        (the oldest response used to choose this release)}."""
         if channel not in CHANNELS:
             raise ValueError("The release channel must be stable or prerelease.")
-        raw = self.api(
+        observations = []
+
+        def release_api(path, **kwargs):
+            if observations and before_next_request is not None:
+                before_next_request()
+            data, fetched_at = self._api_with_time(path, optional=True, refresh=refresh,
+                                                   before_next_request=before_next_request,
+                                                   claim_request=claim_request, **kwargs)
+            observations.append(fetched_at)
+            return data
+
+        raw = release_api(
             f"/repos/{repo}/releases?per_page={RELEASE_PAGE}",
-            optional=True,
-            refresh=refresh,
             limit=8 << 20,
             transform=compact_releases,
         )
@@ -361,7 +416,7 @@ class GitHub:
             and not any(not r.get("prerelease") for r in listed)
         ):
             # A busy pre-release stream can push every stable release off page one.
-            latest = self.api(f"/repos/{repo}/releases/latest", optional=True, refresh=refresh)
+            latest = release_api(f"/repos/{repo}/releases/latest")
             entry = release_entry(latest, repo, len(raw)) if isinstance(latest, dict) else None
             if entry and not entry["prerelease"]:
                 entries.append(entry)
@@ -377,9 +432,7 @@ class GitHub:
             selected = next((e for e in entries if e["tag"] == tag), None)
             # A listed release without a native build needs no second request.
             if selected is None and not any(_tag(r) == tag for r in listed):
-                release = self.api(
-                    f"/repos/{repo}/releases/tags/{quote(tag, safe='')}", optional=True, refresh=refresh
-                )
+                release = release_api(f"/repos/{repo}/releases/tags/{quote(tag, safe='')}")
                 selected = release_entry(release, repo, len(raw)) if isinstance(release, dict) else None
                 if selected and selected["tag"] != tag:
                     selected = None
@@ -390,6 +443,7 @@ class GitHub:
         pending = prerelease["tag"] if channel == "stable" and ahead else None
         newest = next((t for r in listed for t in [_tag(r)] if t), None)
         return {
+            "checked_at": min(observations),
             "selected": selected,
             "entries": ordered,
             "stable": stable,
@@ -418,6 +472,7 @@ class GitHub:
         asset = chosen["asset"] if chosen else None
         game.update(
             channel=channel,
+            release_checked_at=found["checked_at"],
             latest_tag=chosen["tag"] if chosen else None,
             latest_prerelease=bool(chosen and chosen["prerelease"]),
             latest_prerelease_tag=found["latest_prerelease_tag"],
