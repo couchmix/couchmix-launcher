@@ -119,6 +119,8 @@ static void vulkan_clamp_memory_properties2(struct vk_physical_device_memory_pro
  * libvulkan; each call continues through the next layer in this instance. */
 typedef void (*Proc)(void);
 typedef Proc (*Resolver)(void *, const char *);
+typedef int32_t (*Create)(const struct vk_base_out *, const void *, void **);
+typedef void (*Destroy)(void *, const void *);
 typedef void (*Memory)(void *, struct vk_physical_device_memory_properties *);
 typedef void (*Memory2)(void *, struct vk_physical_device_memory_properties2 *);
 struct Link {
@@ -140,13 +142,20 @@ struct Negotiation {
 _Static_assert(offsetof(struct Chain, link) == 24 && offsetof(struct Negotiation, instance) == 24,
                "64-bit Vulkan loader interface");
 
+enum Query { MEMORY, MEMORY2, MEMORY2_KHR, QUERY_COUNT };
+enum Path { VIA_INSTANCE, VIA_PHYSICAL, PATH_COUNT };
+static const char *const names[QUERY_COUNT] = {
+    "vkGetPhysicalDeviceMemoryProperties",
+    "vkGetPhysicalDeviceMemoryProperties2",
+    "vkGetPhysicalDeviceMemoryProperties2KHR",
+};
+
 struct Dispatch {
     struct Dispatch *next;
     void *key;
-    Resolver instance, physical;
-    void (*destroy)(void *, const void *);
-    Memory memory;
-    Memory2 memory2, memory2_khr;
+    Resolver resolve[PATH_COUNT];
+    Destroy destroy;
+    Proc memory[PATH_COUNT][QUERY_COUNT];
     uint64_t budget;
 };
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -156,6 +165,7 @@ static struct Dispatch *instances;
  * of that instance. The mutex only protects the list across distinct instances. */
 static struct Dispatch *dispatch(void *handle)
 {
+    if (!handle) return NULL;
     void *key = *(void **)handle;
     pthread_mutex_lock(&mutex);
     struct Dispatch *d = instances;
@@ -166,30 +176,32 @@ static struct Dispatch *dispatch(void *handle)
 
 static int32_t create_instance(const struct vk_base_out *info, const void *allocator, void **instance)
 {
+    if (!info || !instance) return -3;
     struct Chain *chain = (void *)info->next;
     while (chain && !(chain->type == 47 && chain->function == 0))
         chain = (void *)chain->next;
-    if (!chain || !chain->link) return -3; /* VK_ERROR_INITIALIZATION_FAILED */
+    if (!chain || !chain->link || !chain->link->instance) return -3; /* VK_ERROR_INITIALIZATION_FAILED */
     struct Link *next = chain->link;
     Resolver resolve = next->instance, physical = next->physical;
-    int32_t (*create)(const void *, const void *, void **) =
-        (void *)resolve(NULL, "vkCreateInstance");
+    Create create = (Create)resolve(NULL, "vkCreateInstance");
     if (!create) return -3;
     struct Dispatch *d = calloc(1, sizeof *d);
     if (!d) return -1; /* VK_ERROR_OUT_OF_HOST_MEMORY */
     chain->link = next->next;
     int32_t result = create(info, allocator, instance);
-    if (result) {
+    if (result || !*instance) {
         free(d);
-        return result;
+        return result ? result : -3;
     }
     d->key = *(void **)*instance;
-    d->instance = resolve;
-    d->physical = physical;
-    d->destroy = (void *)resolve(*instance, "vkDestroyInstance");
-    d->memory = (Memory)resolve(*instance, "vkGetPhysicalDeviceMemoryProperties");
-    d->memory2 = (Memory2)resolve(*instance, "vkGetPhysicalDeviceMemoryProperties2");
-    d->memory2_khr = (Memory2)resolve(*instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
+    d->resolve[VIA_INSTANCE] = resolve;
+    d->resolve[VIA_PHYSICAL] = physical;
+    d->destroy = (Destroy)resolve(*instance, "vkDestroyInstance");
+    for (unsigned path = 0; path < PATH_COUNT; ++path) {
+        if (!d->resolve[path]) continue;
+        for (unsigned query = 0; query < QUERY_COUNT; ++query)
+            d->memory[path][query] = d->resolve[path](*instance, names[query]);
+    }
     d->budget = parse_vram_budget(getenv("COUCHMIX_VRAM_BUDGET"));
     pthread_mutex_lock(&mutex);
     d->next = instances;
@@ -200,6 +212,7 @@ static int32_t create_instance(const struct vk_base_out *info, const void *alloc
 
 static void destroy_instance(void *instance, const void *allocator)
 {
+    if (!instance) return;
     pthread_mutex_lock(&mutex);
     struct Dispatch **link = &instances;
     while (*link && (*link)->key != *(void **)instance) link = &(*link)->next;
@@ -207,53 +220,88 @@ static void destroy_instance(void *instance, const void *allocator)
     if (d) *link = d->next;
     pthread_mutex_unlock(&mutex);
     if (d) {
-        d->destroy(instance, allocator);
+        if (d->destroy) d->destroy(instance, allocator);
         free(d);
     }
 }
 
-static void memory_properties(void *device, struct vk_physical_device_memory_properties *p)
+/* The two resolvers can expose different commands or route the same command
+ * through different downstream layers. Keep the lookup path in its trampoline. */
+static void read_memory(void *device, struct vk_physical_device_memory_properties *p, enum Path path)
 {
     struct Dispatch *d = dispatch(device);
-    d->memory(device, p);
+    if (!d || !p || !d->memory[path][MEMORY]) return;
+    ((Memory)d->memory[path][MEMORY])(device, p);
     vulkan_clamp_memory_properties(p, d->budget);
 }
-static void memory_properties2(void *device, struct vk_physical_device_memory_properties2 *p)
+
+static void read_memory2(void *device, struct vk_physical_device_memory_properties2 *p,
+                         enum Path path, enum Query query)
 {
     struct Dispatch *d = dispatch(device);
-    d->memory2(device, p);
-    vulkan_clamp_memory_properties2(p, d->budget);
-}
-static void memory_properties2_khr(void *device, struct vk_physical_device_memory_properties2 *p)
-{
-    struct Dispatch *d = dispatch(device);
-    d->memory2_khr(device, p);
+    if (!d || !p || !d->memory[path][query]) return;
+    ((Memory2)d->memory[path][query])(device, p);
     vulkan_clamp_memory_properties2(p, d->budget);
 }
 
-static Proc memory_proc(const char *name, Proc next)
+static void instance_memory(void *dev, struct vk_physical_device_memory_properties *p)
 {
-    if (!next) return NULL; /* Never advertise an unavailable entry point. */
-    if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties")) return (Proc)memory_properties;
-    if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties2")) return (Proc)memory_properties2;
-    if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR")) return (Proc)memory_properties2_khr;
-    return next;
+    read_memory(dev, p, VIA_INSTANCE);
+}
+
+static void physical_memory(void *dev, struct vk_physical_device_memory_properties *p)
+{
+    read_memory(dev, p, VIA_PHYSICAL);
+}
+
+static void instance_memory2(void *dev, struct vk_physical_device_memory_properties2 *p)
+{
+    read_memory2(dev, p, VIA_INSTANCE, MEMORY2);
+}
+
+static void physical_memory2(void *dev, struct vk_physical_device_memory_properties2 *p)
+{
+    read_memory2(dev, p, VIA_PHYSICAL, MEMORY2);
+}
+
+static void instance_memory2_khr(void *dev, struct vk_physical_device_memory_properties2 *p)
+{
+    read_memory2(dev, p, VIA_INSTANCE, MEMORY2_KHR);
+}
+
+static void physical_memory2_khr(void *dev, struct vk_physical_device_memory_properties2 *p)
+{
+    read_memory2(dev, p, VIA_PHYSICAL, MEMORY2_KHR);
+}
+
+static Proc next_proc(struct Dispatch *d, enum Path path, void *instance, const char *name)
+{
+    static const Proc wrappers[PATH_COUNT][QUERY_COUNT] = {
+        [VIA_INSTANCE] = {(Proc)instance_memory, (Proc)instance_memory2, (Proc)instance_memory2_khr},
+        [VIA_PHYSICAL] = {(Proc)physical_memory, (Proc)physical_memory2, (Proc)physical_memory2_khr},
+    };
+    if (!d || !name || !d->resolve[path]) return NULL;
+    for (unsigned query = 0; query < QUERY_COUNT; ++query) {
+        if (!strcmp(name, names[query]))
+            return d->memory[path][query] ? wrappers[path][query] : NULL;
+    }
+    return d->resolve[path](instance, name);
 }
 
 static Proc physical_proc(void *instance, const char *name)
 {
-    struct Dispatch *d = dispatch(instance);
-    return d && d->physical ? memory_proc(name, d->physical(instance, name)) : NULL;
+    return next_proc(dispatch(instance), VIA_PHYSICAL, instance, name);
 }
 
 static Proc instance_proc(void *instance, const char *name)
 {
+    if (!name) return NULL;
     if (!strcmp(name, "vkGetInstanceProcAddr")) return (Proc)instance_proc;
     if (!strcmp(name, "vkCreateInstance")) return (Proc)create_instance;
-    if (!instance) return NULL;
-    if (!strcmp(name, "vkDestroyInstance")) return (Proc)destroy_instance;
     struct Dispatch *d = dispatch(instance);
-    return d ? memory_proc(name, d->instance(instance, name)) : NULL;
+    if (!d) return NULL;
+    if (!strcmp(name, "vkDestroyInstance")) return (Proc)destroy_instance;
+    return next_proc(d, VIA_INSTANCE, instance, name);
 }
 
 EXPORT int32_t vkNegotiateLoaderLayerInterfaceVersion(struct Negotiation *loader)

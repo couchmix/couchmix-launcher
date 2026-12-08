@@ -14,6 +14,8 @@ DATA_FILES_CAP = 100_000
 CACHE_FILES_CAP = 10_000
 SAVE_SCAN_GUARD = 100_000
 DISK_RESERVE = 256 << 20
+LARGE_SAVE_SCAN_INTERVAL = 30
+PRESSURE_SCAN_INTERVAL = 4
 
 SYNC_HISTORY_LIMIT = 16
 SYNC_EVENT_LIMIT = 128
@@ -218,9 +220,13 @@ def data_over(path, usage, initial_usage):
         return "the console could not check free space for its downloaded data"
 
 
-def below_reserve(path):
+def _free_bytes(path):
     st = os.statvfs(path)
-    return st.f_bavail * st.f_frsize < DISK_RESERVE
+    return st.f_bavail * st.f_frsize
+
+
+def below_reserve(path):
+    return _free_bytes(path) < DISK_RESERVE
 
 
 def growth_over_reserve(path, usage, initial, label):
@@ -230,12 +236,17 @@ def growth_over_reserve(path, usage, initial, label):
     return None
 
 
-def cache_usage(path):
-    usage, _ = _measure(path, float("inf"), fingerprint=False)
+def _read_tree(path, max_entries, *, fingerprint, digest=False):
+    usage, fp = _measure(path, max_entries, fingerprint=fingerprint, digest=digest)
     if usage.unreadable:
         chmod_dirs_nofollow(path)
-        usage, _ = _measure(path, float("inf"), fingerprint=False)
-    return usage
+        usage, fp = _measure(path, max_entries, fingerprint=fingerprint, digest=digest)
+    return usage, fp
+
+
+def cache_usage(path, max_entries=float("inf")):
+    # An entry count above the launch baseline already proves cache growth.
+    return _read_tree(path, max_entries, fingerprint=False)[0]
 
 
 def scan(path, max_files=SAVE_SCAN_GUARD):
@@ -473,7 +484,8 @@ class SaveWatch:
             while parent != root:
                 parent = os.path.dirname(parent)
                 self.parents.append(parent)
-        self.next_large_scan = 0
+        self.last_large_scan = None
+        self.last_scan_free = 0
         self.initial, self.reported = self.measure()
         self.last = self.synced = self.reported
         self.parent_synced = False
@@ -481,34 +493,42 @@ class SaveWatch:
         self.progress = SyncProgress()
 
     def measure(self):
-        usage, fp = _measure(self.path, SAVE_SCAN_GUARD, fingerprint=True)
-        if usage.unreadable:
-            chmod_dirs_nofollow(self.path)
-            usage, fp = _measure(self.path, SAVE_SCAN_GUARD, fingerprint=True)
+        large = self.last_large_scan is not None
+        if large:
+            usage, fp = _read_tree(self.path, float("inf"), fingerprint=False, digest=True)
+        if not large or usage.entries <= SAVE_SCAN_GUARD:
+            # Small trees use individual file records again after shrinking.
+            usage, fp = _read_tree(self.path, SAVE_SCAN_GUARD, fingerprint=True)
+            if usage.entries > SAVE_SCAN_GUARD:
+                usage, fp = _read_tree(self.path, float("inf"), fingerprint=False, digest=True)
         if usage.entries > SAVE_SCAN_GUARD:
-            # Do not keep hundreds of thousands of per-file records in memory.
-            # Compare compact fingerprints less often and sync the filesystem as a unit.
-            usage, fp = _measure(self.path, float("inf"), fingerprint=False, digest=True)
-            if usage.unreadable:
-                chmod_dirs_nofollow(self.path)
-                usage, fp = _measure(self.path, float("inf"), fingerprint=False, digest=True)
-            self.next_large_scan = time.monotonic() + 30
+            self.last_scan_free = _free_bytes(self.path)
+            self.last_large_scan = time.monotonic()
         else:
-            self.next_large_scan = 0
+            self.last_large_scan = None
         return usage, fp
 
     def poll(self, *, final=False):
-        if not final and time.monotonic() < self.next_large_scan and not below_reserve(self.path):
-            return False, None
+        if self.last_large_scan is not None and not final:
+            elapsed = time.monotonic() - self.last_large_scan
+            if elapsed < PRESSURE_SCAN_INTERVAL:
+                return False, None
+            if elapsed < LARGE_SAVE_SCAN_INTERVAL:
+                # Check a falling volume early, without walking an unchanged
+                # large tree on every tick merely because free space is low.
+                free = _free_bytes(self.path)
+                if free >= DISK_RESERVE or free >= self.last_scan_free:
+                    return False, None
         usage, fp = self.measure()
         self.total = usage.bytes
         if usage.unreadable:
             raise OSError(errno.EACCES, "could not read the game's saves", self.path)
+        over = growth_over_reserve(self.path, usage, self.initial, "saves")
         saved = (final or fp == self.last) and fp != self.reported
         if saved:
             self.reported = fp
         self.last = fp
-        return saved, growth_over_reserve(self.path, usage, self.initial, "saves")
+        return saved, over
 
     def sync_progress(self):
         """Return a bounded snapshot without waiting for the save worker."""
