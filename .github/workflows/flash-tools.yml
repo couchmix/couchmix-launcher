@@ -32,6 +32,7 @@ jobs:
       - name: Build pinned tools and payload
         env:
           TARGET: ${{ matrix.target }}
+          WINDOWS_SMOKE_DIR: ${{ runner.temp }}/windows-smoke
         run: |
           mkdir "$RUNNER_TEMP/native"
           cd "$RUNNER_TEMP/native"
@@ -48,6 +49,12 @@ jobs:
         with:
           name: flash-tools-${{ matrix.target }}
           path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: startsWith(matrix.target, 'windows-')
+        with:
+          name: test-bind-rockusb-${{ matrix.target }}
+          path: ${{ runner.temp }}/windows-smoke/test-bind-rockusb.exe
           if-no-files-found: error
   windows-smoke:
     timeout-minutes: 10
@@ -66,6 +73,10 @@ jobs:
         with:
           name: flash-tools-common
           path: common
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-bind-rockusb-${{ matrix.target }}
+          path: smoke
       - name: Exercise native Windows binaries
         env:
           TARGET: ${{ matrix.target }}
@@ -78,6 +89,15 @@ jobs:
           if (!(& ".\rkdeveloptool-$env:TARGET.exe" --help | Select-String ChangeStorage)) { exit 1 }
           & ".\bind-rockusb-$env:TARGET.exe" --check-driver
           if ($LASTEXITCODE -ne 0) { throw "No matching model in Microsoft's inbox winusb.inf" }
+      - name: Bind and verify WinUSB on a disposable PnP device
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          & .\smoke\test-bind-rockusb.exe
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content "$env:SystemRoot\INF\setupapi.dev.log" -Tail 180
+            throw "Could not bind the inbox driver to the test device"
+          }
       - name: Validate Raspberry Pi driver catalog
         shell: pwsh
         run: |

@@ -53,7 +53,7 @@ if [[ "$target" == common ]]; then
     mkdir sources
     git -C pi archive --prefix=usbboot/ HEAD -- '*.c' '*.h' LICENSE LICENSE.firmware Makefile msd/bootcode.bin msd/start.elf | tar x -C sources
     git -C rk archive --prefix=rkdeveloptool/ HEAD | tar x -C sources
-    cp libusb.tar.bz2 "$recipe"/*.patch "$recipe/build.sh" "$recipe/windows-stream.h" "$recipe/windows.manifest" "$recipe/bind-rockusb.c" sources/
+    cp libusb.tar.bz2 "$recipe"/*.patch "$recipe/build.sh" "$recipe/windows-stream.h" "$recipe/windows.manifest" "$recipe/"*bind-rockusb.c sources/
     tar czf "$out/flash-tools-source.tar.gz" -C sources .
     exit
 fi
@@ -87,8 +87,15 @@ case "$target" in
         echo '1 24 "windows.manifest"' > manifest.rc
         "$host-windres" manifest.rc -o manifest.o
         resource+=("$PWD/manifest.o")
-        "$CC" -municode -O2 -Wall -Wextra -static "$recipe/bind-rockusb.c" manifest.o \
-            -lsetupapi -lcfgmgr32 -ladvapi32 -o "$out/bind-rockusb-$target.exe"
+        binder="$out/bind-rockusb-$target.exe"
+        binding_flags=(-municode -O2 -Wall -Wextra -static)
+        binding_libs=(manifest.o -lsetupapi -lcfgmgr32 -ladvapi32)
+        "$CC" "${binding_flags[@]}" "$recipe/bind-rockusb.c" "${binding_libs[@]}" -o "$binder"
+        if [[ -n "${WINDOWS_SMOKE_DIR:-}" ]]; then
+            mkdir -p "$WINDOWS_SMOKE_DIR"
+            "$CC" "${binding_flags[@]}" "$recipe/test-bind-rockusb.c" "${binding_libs[@]}" \
+                -o "$WINDOWS_SMOKE_DIR/test-bind-rockusb.exe"
+        fi
         ;;
     *) exit 2 ;;
 esac
@@ -118,7 +125,7 @@ if [[ "$target" == darwin-* ]]; then
         fi
     done
 elif [[ "$target" == windows-* ]]; then
-    for binary in "$pi" "$rk"; do
+    for binary in "$pi" "$rk" "$binder"; do
         if "$host-objdump" -p "$binary" | grep -Ei 'DLL Name: (lib|cyg|msys)'; then
             echo "unexpected external DLL" >&2; exit 1
         fi
