@@ -25,7 +25,7 @@ class FlashToolTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.cache = self.root / "cache"
         self.enterContext(mock.patch.object(ft, "cache_dir", return_value=self.cache))
         self.enterContext(mock.patch.dict(os.environ, {"COUCHMIX_FLASH_USE_PATH": "", "COUCHMIX_FLASH_TOOLS_DIR": ""}))
