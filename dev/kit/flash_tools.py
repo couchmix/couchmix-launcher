@@ -148,13 +148,14 @@ def _install_windows_driver(command):
     return result.returncode
 
 
-def ensure_windows_driver(board):
+def ensure_windows_driver(selected):
     if sys.platform != "win32":
         return
     from .flash_host import DiscoveryPending, recovery_devices
     devices = recovery_devices()
-    if len(devices) != 1 or devices[0].board != board:
-        raise Fail(f"connect exactly one {board} recovery device before installing the USB driver")
+    board = selected.board
+    if len(devices) != 1 or (devices[0].board, devices[0].location) != (board, selected.location):
+        raise Fail(f"connect exactly the selected {board} at its original USB port before installing the driver")
     device = devices[0]
     if not device.needs_driver:
         return

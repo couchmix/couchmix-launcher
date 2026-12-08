@@ -113,14 +113,16 @@ class FlashToolTests(unittest.TestCase):
         bound = flash_host.Recovery("rock5c", "usb-port", True, False)
         unbound = flash_host.Recovery("rock5c", "usb-port", False, True)
         with mock.patch.object(flash_host, "recovery_devices", return_value=[bound]):
-            ft.ensure_windows_driver("rock5c")
+            ft.ensure_windows_driver(unbound)
+            with self.assertRaisesRegex(Fail, "original USB port"):
+                ft.ensure_windows_driver(flash_host.Recovery("rock5c", "other-port", False, True))
         command.assert_not_called()
         with mock.patch.object(flash_host, "recovery_devices", side_effect=[[unbound], [unbound], [bound]]):
-            ft.ensure_windows_driver("rock5c")
+            ft.ensure_windows_driver(unbound)
         runner.assert_called_once_with(["pinned-helper"])
         with mock.patch.object(flash_host, "recovery_devices", side_effect=[[unbound], []]):
             with self.assertRaisesRegex(Fail, "changed"):
-                ft.ensure_windows_driver("rock5c")
+                ft.ensure_windows_driver(unbound)
         runner.assert_called_once()
 
     def test_platforms(self):

@@ -180,7 +180,7 @@ def rock_storage(tools, recovery, work):
                 if len(devices) != 1 or (devices[0].board, devices[0].location) != (recovery.board, recovery.location):
                     raise Fail("USB target changed while the ROCK 5C loader was starting")
                 if devices[0].needs_driver:
-                    flash_tools.ensure_windows_driver(recovery.board)
+                    flash_tools.ensure_windows_driver(recovery)
                 try:
                     current = rock_device(exe, recovery, work)
                     break
@@ -335,7 +335,7 @@ def run(args, command, pair_key):
                 vid, pid = ("0a5c", "2712") if recovery.board == "pi5" else ("2207", "350b")
                 say("The USB tool will request sudo. Optional udev rule for future local logins:\n"
                     f'  SUBSYSTEM=="usb", ATTR{{idVendor}}=="{vid}", ATTR{{idProduct}}=="{pid}", TAG+="uaccess"')
-            flash_tools.ensure_windows_driver(recovery.board)
+            flash_tools.ensure_windows_driver(recovery)
             if rock:
                 capacity = rock_storage(tools, recovery, work)
                 label = f"ROCK 5C eMMC ({capacity:,} bytes, USB {clean_text(recovery.location)})"
@@ -373,7 +373,10 @@ def run(args, command, pair_key):
             except (Fail, OSError) as exc:
                 say(f"The image was written. Disconnect USB and power-cycle the ROCK 5C. "
                     f"Automatic reboot could not be confirmed ({exc}).", stream=sys.stderr)
-    say("Flash complete. Disconnect USB, connect the console to the TV, and power it on.")
+    if rock:
+        say("Flash complete. Disconnect the USB data cable and connect the console to the TV.")
+    else:
+        say("Flash complete. After the drive ejects, disconnect USB, connect the console to the TV, and power it on.")
     if not args.no_prepare:
         say(f"Once it joins the network, run '{command} dev' from your game folder.")
     return 0

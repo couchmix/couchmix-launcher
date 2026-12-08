@@ -81,18 +81,18 @@ class WindowsDriverStatus(unittest.TestCase):
                 self.run.return_value = subprocess.CompletedProcess([], code)
                 self.snapshot.side_effect = [[self.unbound], [self.unbound],
                                              flash_host.DiscoveryPending("enumerating"), [self.bound]]
-                flash_tools.ensure_windows_driver("pi5")
+                flash_tools.ensure_windows_driver(self.unbound)
                 self.snapshot.side_effect = None
                 self.snapshot.return_value = [self.unbound]
                 with self.assertRaisesRegex(Fail, "restart" if code == 3010 else "not bound"):
-                    flash_tools.ensure_windows_driver("pi5")
+                    flash_tools.ensure_windows_driver(self.unbound)
 
     def test_other_drivers_and_other_failure_codes_are_fatal(self):
         self.snapshot.return_value = [self.unbound]
         self.run.return_value = subprocess.CompletedProcess([], 5)
         with self.assertRaisesRegex(Fail, "installer exit 5"):
-            flash_tools.ensure_windows_driver("pi5")
+            flash_tools.ensure_windows_driver(self.unbound)
         self.command.return_value = ["/sample/helper.exe"]
         self.run.return_value = subprocess.CompletedProcess([], 259)
         with self.assertRaisesRegex(Fail, "installer exit 259"):
-            flash_tools.ensure_windows_driver("pi5")
+            flash_tools.ensure_windows_driver(self.unbound)

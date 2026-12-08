@@ -1,7 +1,5 @@
 name: Native flash tools
 on:
-  push:
-    branches: [verify/flash-tools-candidate]
   workflow_dispatch:
     inputs:
       publish_run:
