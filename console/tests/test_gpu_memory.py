@@ -144,9 +144,9 @@ class SupervisorTests(unittest.TestCase):
         recovered = dict(sup.hardware_profile, graphics={"gles": "3.1"})
         with mock.patch.object(sup.probe_stop, "wait", return_value=False), \
              mock.patch.object(sup, "probe_hardware", return_value=recovered), \
-             mock.patch.object(sup.library, "recheck_hardware") as recheck:
+             mock.patch.object(sup, "broadcast") as broadcast:
             sup.retry_hardware_probe()
-            recheck.assert_called_once()
+            broadcast.assert_called_once_with({"event": "hardware_changed"})
             self.assertEqual(sup.hardware_profile, recovered)
 
     def test_spawn_game_passes_vram_budget_respects_game_env_and_sets_oom_score_adj(self):
