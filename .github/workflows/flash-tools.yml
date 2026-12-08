@@ -50,6 +50,7 @@ jobs:
           path: ${{ runner.temp }}/dist/
           if-no-files-found: error
   windows-smoke:
+    timeout-minutes: 10
     needs: build
     strategy:
       matrix:
@@ -77,10 +78,27 @@ jobs:
           if (!(& ".\rkdeveloptool-$env:TARGET.exe" --help | Select-String ChangeStorage)) { exit 1 }
           & ".\bind-rockusb-$env:TARGET.exe" --check-driver
           if ($LASTEXITCODE -ne 0) { throw "No matching model in Microsoft's inbox winusb.inf" }
+      - name: Validate Raspberry Pi driver catalog
+        shell: pwsh
+        run: |
           $cat = Get-AuthenticodeSignature common/rpiboot-winusb.cat
           if ($cat.Status -ne 'Valid' -or $cat.SignerCertificate.Subject -notmatch 'Raspberry Pi') {
             throw "Unexpected Raspberry Pi WinUSB catalog signature: $($cat.Status)"
           }
+          # A physical developer machine confirms a new publisher in the system
+          # dialog. This isolated runner can trust this exact validated publisher
+          # for the duration of this smoke test without an interactive desktop.
+          $store = [Security.Cryptography.X509Certificates.X509Store]::new("TrustedPublisher", "LocalMachine")
+          try {
+            $store.Open("ReadWrite")
+            $store.Add($cat.SignerCertificate)
+          } finally {
+            $store.Close()
+          }
+      - name: Stage the verified driver on the test host
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
           pnputil.exe /add-driver common/rpiboot-winusb.inf
           if ($LASTEXITCODE -ne 0) { throw "Unable to stage Raspberry Pi's signed WinUSB package" }
 
