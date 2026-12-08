@@ -23,20 +23,19 @@ from cli_common import Fail, clean_text, say
 BOOT_IDS = {("0a5c", "2712"): "pi5", ("2207", "350b"): "rock5c"}
 GADGET = ("0a5c", "0104")
 BLOCK = 1024 * 1024
-_sudo_validated = False
 
 
 def sudo_argv(argv):
-    """Obtain credentials on the terminal once. Child stdin is reserved for data."""
-    global _sudo_validated
+    """Ensure sudo credentials are fresh. Child stdin is reserved for data."""
     sudo = shutil.which("sudo")
     if not sudo:
         raise Fail("Raw USB/disk access requires sudo on this host. Install sudo or grant USB access "
                    "with a udev rule for a board in recovery mode.")
-    if sys.stdin.isatty() and not _sudo_validated:
-        if subprocess.run([sudo, "-v"]).returncode:
+    if sys.stdin.isatty():
+        cached = subprocess.run([sudo, "-n", "true"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if cached.returncode and subprocess.run([sudo, "-v"]).returncode:
             raise Fail("sudo could not authorize the flash. Check the account's sudo access and retry.")
-        _sudo_validated = True
     return [sudo, "-n", "--", *argv]
 
 
@@ -154,14 +153,17 @@ def _linux_disk(row):
                 identity, location, gadget, tuple(mounts), int(row["log-sec"]))
 
 
-def _mac_plist(*args):
-    return plistlib.loads(command(*args))
+def _mac_plist(*args, empty=None):
+    raw = command(*args)
+    if empty is not None and not raw.strip():
+        return empty
+    return plistlib.loads(raw)
 
 
 def _mac_usb_tree():
     # IOService children connect a USB host device to its SCSI LUN's IOMedia
     # and BSD Name. The USB plane alone has no BSD disk children.
-    roots = _mac_plist("ioreg", "-a", "-r", "-c", "IOUSBHostDevice", "-p", "IOService", "-w", "0")
+    roots = _mac_plist("ioreg", "-a", "-r", "-c", "IOUSBHostDevice", "-p", "IOService", "-w", "0", empty=[])
     recovery, media = {}, {}
 
     def visit(node, port="", vidpid=None):
@@ -218,7 +220,7 @@ def _mac_disks():
         if (not info.get("WholeDisk", info.get("Whole")) or info.get("Writable") is not True
                 or not info.get("TotalSize") or not info.get("DeviceBlockSize")):
             continue
-        if info.get("Internal") is not False and not (info.get("BusProtocol") == "Secure Digital"
+        if info.get("Internal") is not False and not (info.get("BusProtocol") in ("Secure Digital", "USB")
                                                       and info.get("RemovableMedia") is True):
             continue
         port, vidpid, entry = media.get(name, ("", None, None))
@@ -284,7 +286,7 @@ def get_disk(path):
                "System disks and disks in active system use are excluded.")
 
 
-def wait_pi_disk(before, timeout=60, location=None):
+def wait_pi_disk(before, timeout=90, location=None):
     existing = {d.path for d in before}
     deadline = time.monotonic() + timeout
     candidate = None
@@ -363,13 +365,14 @@ def _unix_target(disk):
         if not mac:
             # Retain the exclusive disk handle through detach: udev may
             # otherwise remount the freshly written partitions first.
-            with best_effort_eject():
-                node = Path("/sys/class/block") / Path(disk.path).name / "device/delete"
-                # Revalidate *after* opening the attribute. A USB disconnect
-                # then can't redirect this write to the next drive at sdb.
-                with os.fdopen(os.open(node, os.O_WRONLY | os.O_NOFOLLOW), "w") as detach:
-                    _same_disk(disk)
-                    detach.write("1\n")
+            node = Path("/sys/class/block") / Path(disk.path).name / "device/delete"
+            if node.exists() or not Path(disk.path).name.startswith("mmcblk"):
+                with best_effort_eject():
+                    # Revalidate *after* opening the attribute. A USB disconnect
+                    # then can't redirect this write to the next drive at sdb.
+                    with os.fdopen(os.open(node, os.O_WRONLY | os.O_NOFOLLOW), "w") as detach:
+                        _same_disk(disk)
+                        detach.write("1\n")
     if mac:
         with best_effort_eject():
             _same_disk(disk)

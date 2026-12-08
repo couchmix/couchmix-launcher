@@ -287,15 +287,33 @@ class FlashCommand(unittest.TestCase):
         self.fail_cli("--yes", text="--board rock5c")
         self.native.assert_not_called()
 
-    def test_board_mismatch_and_storage_too_small(self):
+    def test_board_mismatch_sector_size_and_storage_too_small(self):
         image = self.make_image()
         self.board("rock5c")
         self.fail_cli("--image", image, "--board", "rock5c", "--yes", text="board mismatch")
         self.disks.return_value = [replace(self.disk, size=512)]
         self.fail_cli("--device", self.disk.path, "--image", image, "--yes", text="exceeds target capacity")
+        self.board("pi5")
+        self.disk = replace(self.disk, sector=4096)
+        self.fail_cli("--image", image, "--yes", text="512-byte")
         self.key.assert_not_called()
         self.disk_writer.assert_not_called()
-        self.native.assert_not_called()
+        self.patch_fat.assert_not_called()
+
+    def test_interactive_board_prompt_handles_eof_and_uppercase(self):
+        image = self.make_image("pi5")
+        cached = self.home / hashlib.sha256(image.read_bytes()).hexdigest() / image.name
+        cached.parent.mkdir()
+        cached.write_bytes(image.read_bytes())
+        tty = mock.Mock(isatty=mock.Mock(return_value=True))
+        with (mock.patch.object(flash.sys, "stdin", tty),
+              mock.patch.object(flash.flash_image, "resolve", return_value=cached),
+              mock.patch("builtins.input", side_effect=EOFError)):
+            self.fail_cli("--device", self.disk.path, text="specify --board")
+        with (mock.patch.object(flash.sys, "stdin", tty),
+              mock.patch.object(flash.flash_image, "resolve", return_value=cached),
+              mock.patch("builtins.input", side_effect=["PI5", "y"])):
+            self.assertEqual(self.run_cli("--device", self.disk.path, "--no-prepare"), 0)
 
     def test_bad_image_rejected_before_usb_bootstrap_or_write(self):
         self.board("pi5")

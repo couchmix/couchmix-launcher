@@ -39,6 +39,11 @@ def recovery():
         board = BOOT_IDS[tuple(s.lower() for s in ids.groups())]
         service = str(row["service"] or "").casefold()
         problem = row["problem"]
+        if problem == 1:
+            raise DiscoveryPending("Waiting for Windows to configure the recovery device")
+        if problem == 14:
+            raise Fail(f"Windows requires a restart before using the {board} recovery device. "
+                       "Restart Windows, reconnect the board in recovery mode and retry.")
         if problem not in (None, 0, 28):
             raise Fail(f"The {board} recovery device reports Windows problem {problem}. "
                        "Resolve it in Device Manager and reconnect the board.")
@@ -195,6 +200,7 @@ def _lock_volume(path):
 @contextlib.contextmanager
 def target(disk):
     current = _same_disk(disk)
+    locked = set(current.mounts)
     with contextlib.ExitStack() as stack:
         for volume in current.mounts:
             if not re.fullmatch(r"\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}\\", volume):
@@ -205,7 +211,7 @@ def target(disk):
         raw = _open_device(disk.path)
         stack.callback(_close, raw)
         current = _same_disk(disk)
-        if set(current.mounts) - set(disk.mounts):
+        if set(current.mounts) - locked:
             raise Fail("A new volume appeared while locking the selected disk")
         # Windows can treat a raw DASD handle as noncached even without
         # FILE_FLAG_NO_BUFFERING. Give WriteFile sector-aligned buffers.
