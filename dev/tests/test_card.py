@@ -13,6 +13,7 @@ when no one is at the keyboard or nothing is found.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import hmac
@@ -183,6 +184,17 @@ class Protocol(CardState):
             card.exchange("127.0.0.1", f.port, entry, "laptop", refuse)
         time.sleep(0.05)
         self.assertEqual(len(f.received), 1)
+
+    def test_concurrent_flashes_keep_each_others_pairings(self):
+        simultaneous = threading.Barrier(4)
+
+        def remember_one(_):
+            simultaneous.wait(timeout=5)
+            return self.new_card()[1]["card_id"]
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            ids = set(workers.map(remember_one, range(4)))
+        self.assertEqual({c["card_id"] for c in card.pending()}, ids)
 
     def test_pending_cards_last_thirty_days(self):
         _, old = self.new_card(created=time.time() - 31 * 86400)

@@ -12,6 +12,10 @@ on:
           - rock5c
         default: all
         required: true
+      publish:
+        description: Publish verified board images from main for couchmix flash
+        type: boolean
+        default: false
       run_firstboot:
         description: Run container first-boot and developer mode verification (image/test-firstboot.sh)
         type: boolean
@@ -111,3 +115,26 @@ jobs:
           retention-days: 14
           compression-level: 0
           if-no-files-found: warn
+
+
+  publish:
+    needs: build-and-verify
+    if: inputs.publish && inputs.run_firstboot && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: couchmix-image-*
+          path: images
+      - name: Publish images and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(images/*/*.img.xz images/*/*.img.xz.sha256)
+          tag="images-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --latest=false --title "Couchmix board images ($GITHUB_RUN_ID)" \
+            --notes "Board images verified by the rootfs and first-boot checks."

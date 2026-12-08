@@ -32,11 +32,21 @@ base and output, plus a scratch volume holding the expanded root filesystem.
 To build and verify `pi5` and `rock5c` images on native arm64 runners (`ubuntu-24.04-arm`) without a local Linux/Mac arm64 host, run the `.github/workflows/images.yml` workflow via `workflow_dispatch`:
 
 - `board`: `all` (default), `pi5`, or `rock5c`
+- `publish`: publish images and their SHA-256 files for `couchmix flash` (requires `main` and first-boot verification)
 - `run_firstboot`: `true` (default) to run `image/test-firstboot.sh` after `image/check-rootfs.sh`
 
 The workflow caches `image/cache` per board config, writes `.info` and `.check.txt` to the job summary, and uploads `image/out/` as `couchmix-image-<board>` artifacts (retained for 14 days).
 
-Flash the `.img.xz` with Raspberry Pi Imager 2 ("Use custom", and no OS
+Use the dev kit to flash the Pi 5 over USB-C or a ROCK 5C eMMC over its upper USB-A OTG port. The CLI verifies the image, confirms the target, and provisions SSH pairing and optional Wi-Fi before the first boot.
+
+```sh
+couchmix flash --board pi5 --image OUT/<pi5-image>.img.xz --wifi "Home Wi-Fi"
+couchmix flash --board rock5c --image OUT/<rock5c-image>.img.xz
+```
+
+For cable setup, removable drive selection and the stock-image option, see the [dev kit flashing instructions](../dev/README.md#flash-a-console-over-usb).
+
+You can also flash the `.img.xz` with Raspberry Pi Imager 2 ("Use custom", and no OS
 customisation: the console sets itself up), BalenaEtcher, Armbian Imager, or `dd`.
 On a Radxa ROCK 5C, attach an **external IPEX 2.4/5 GHz Wi-Fi/Bluetooth antenna**
 (there is no PCB trace antenna) and power the board with a **fixed 5V / 3A–5A**

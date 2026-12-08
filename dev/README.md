@@ -8,6 +8,30 @@ Run the release installer with `sh install.sh` on macOS or Linux, or `. ./instal
 
 Open Developer mode in the TV’s Settings. On the laptop, run `couchmix find` and `couchmix pair`. Match the codes shown on both screens and select Allow. To pair before first boot, flash an SD card, mount its FAT boot partition, and run `couchmix prepare-card`. Add `--wifi SSID` to configure Wi-Fi.
 
+## Flash a console over USB
+
+```sh
+couchmix flash --wifi "Home Wi-Fi"
+```
+
+Run this as your usual user. The CLI finds the board, verifies the image and USB tools, shows the target model and capacity, and asks before erasing it. It creates or reuses your Couchmix SSH key and adds its public half and a fresh pairing secret to the boot partition. Enter the Wi-Fi password at the prompt, or omit `--wifi` to use Ethernet. After first boot, run `couchmix dev` from your game folder.
+
+| Board | Connect to the computer | Storage written |
+| --- | --- | --- |
+| Raspberry Pi 5 | Remove power, hold the Pi’s Power button, and connect a USB-C **data** cable. | An inserted microSD or attached NVMe that the Pi exposes over USB. For NVMe, the Pi firmware must already support booting from it. |
+| Radxa ROCK 5C | Remove power and microSD. Install eMMC, short the MaskROM pins, connect the upper blue USB-A OTG port to the computer, and apply power. Release the short after detection. | The installed eMMC module. Verify the model on the board, since multiple Rockchip boards share its USB ID. |
+
+You can also flash a card reader or external enclosure. Supply the **whole drive** and a board or image. Examples below use Linux device names.
+
+```sh
+couchmix flash --board rock5c --device /dev/sdX
+couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz
+```
+
+`--image` accepts local `.img` and `.img.xz` files. Keep the matching `.sha256` beside the file for verification. Without `--image`, the CLI looks up the latest published image for the board. Pass `--no-prepare` for a stock image, or `--system` to grant the console user passwordless sudo. Scripts can pass `--yes` and read Wi-Fi credentials with `--wifi-psk-stdin`. Specify `--board rock5c` when scripting direct eMMC flashing.
+
+The CLI caches native tools separately from the Python kit. A raw disk write may prompt for sudo or UAC, and Windows may request permission to bind a recovery driver. ROCK 5C USB flashing also needs temporary space for the **uncompressed image**. The Pi and card-reader paths stream the image and stage only its FAT partition for provisioning.
+
 ## Start a game
 
 ```sh
