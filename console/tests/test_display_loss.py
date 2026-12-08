@@ -138,7 +138,7 @@ class SupervisorDisplayLossBase(unittest.TestCase):
         sup.test_client = client
         return sup
 
-    def attach_game(self, sup, clock, state="running", cart="sbc-defold-vk.cmx", game_id="defold-vk",
+    def attach_game(self, sup, clock, state="running", cart="dev:defold-vk", game_id="dev:defold-vk",
                     warmup_done=True):
         game = sup.new_game(
             key=cart,
@@ -402,7 +402,7 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
         with mock.patch.object(sup_mod.time, "monotonic", clock):
             write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
             sup = self.make_supervisor()
-            game = self.attach_game(sup, clock, state="running", cart="sbc-defold-vk.cmx", game_id="defold-vk")
+            game = self.attach_game(sup, clock, state="running", cart="dev:defold-vk", game_id="dev:defold-vk")
             sup.watchdog_tick(clock.now)  # t = 1000.0: display_lost_since = 1000.0
 
             # At 4.9s: still running
@@ -430,8 +430,8 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
             events = self.read_events(sup)
             pause_ev = [e for e in events if e["kind"] == "display_loss_pause"]
             self.assertEqual(len(pause_ev), 1)
-            self.assertEqual(pause_ev[0]["cart"], "sbc-defold-vk.cmx")
-            self.assertEqual(pause_ev[0]["game"], "defold-vk")
+            self.assertEqual(pause_ev[0]["cart"], "dev:defold-vk")
+            self.assertEqual(pause_ev[0]["game"], "dev:defold-vk")
             self.assertEqual(pause_ev[0]["disconnected_s"], 5.0)
             self.assertIn("pause", [e["kind"] for e in events])
             self.assertIn("home_done", [e["kind"] for e in events])
@@ -462,7 +462,7 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
         with mock.patch.object(sup_mod.time, "monotonic", clock):
             write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
             sup = self.make_supervisor()
-            game = self.attach_game(sup, clock, state="running", cart="sbc-godot-mobile.cmx", game_id="godot-mobile")
+            game = self.attach_game(sup, clock, state="running", cart="dev:godot-mobile", game_id="dev:godot-mobile")
             sup.watchdog_tick(clock.now)
 
             for _ in range(49):
@@ -577,8 +577,8 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
         self.pipes.extend([hb_r, hb_w, ctl_r, ctl_w])
 
         game = sup.new_game(
-            key="live-cart.cmx",
-            gid="live-cart",
+            key="dev:live-game",
+            gid="dev:live-game",
             profile="default",
             label="livecart",
             save_dir=os.path.join(self.root, "saves", "default", "livecart"),
