@@ -69,6 +69,10 @@ class RecoveryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 host._linux_disks()
 
+    def test_linux_recovery_handles_missing_usb_sysfs(self):
+        with mock.patch.object(Path, "iterdir", side_effect=FileNotFoundError()):
+            self.assertEqual(host._linux_recovery(), [])
+
     def test_incomplete_recovery_identification_retries_the_whole_snapshot(self):
         dev = host.Recovery("rock5c", "usb2", True)
         with (mock.patch.object(host, "_recovery_snapshot", side_effect=[host.DiscoveryPending("..."), [dev]]) as snap,

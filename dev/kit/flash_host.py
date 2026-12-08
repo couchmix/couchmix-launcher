@@ -66,7 +66,7 @@ class Disk:
 def command(*args):
     try:
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, timeout=45)
+                                stderr=subprocess.PIPE, timeout=90)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Fail(f"Couldn't run {args[0]}: {exc}") from None
     if result.returncode:
@@ -83,7 +83,11 @@ def _linux_usb_id(node):
 
 def _linux_recovery():
     found = []
-    for node in Path("/sys/bus/usb/devices").iterdir():
+    try:
+        nodes = list(Path("/sys/bus/usb/devices").iterdir())
+    except FileNotFoundError:
+        return found
+    for node in nodes:
         board = BOOT_IDS.get(_linux_usb_id(node))
         if board:
             try:
