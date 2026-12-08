@@ -126,6 +126,7 @@ DENY = (
 CLONE_NEWUSER = 0x10000000
 TIOCSTI = 0x5412
 TIOCLINUX = 0x541C
+DRM_IOCTL_SET_MASTER = 0x641E
 
 
 def find_shim(environ=None):
@@ -135,6 +136,14 @@ def find_shim(environ=None):
         if p and os.path.isfile(p):
             return p
     return None
+
+
+def find_wlproxy():
+    for place in SHIM_PLACES:
+        candidate = os.path.join(os.path.dirname(place), "couchmix-wlproxy")
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    raise RuntimeError("couchmix-wlproxy isn't installed")
 
 
 def dri_nodes():
@@ -170,8 +179,8 @@ def seccomp_filter_fd():
             pass  # not on this machine
     # Only clone without CLONE_NEWUSER (bwrap's --disable-userns also says so).
     f.add_rule(seccomp.ERRNO(errno.EPERM), "clone", seccomp.Arg(0, seccomp.MASKED_EQ, CLONE_NEWUSER, CLONE_NEWUSER))
-    # No pushing keys into a terminal.
-    for cmd in (TIOCSTI, TIOCLINUX):
+    # No injecting terminal input or claiming DRM master on a primary node.
+    for cmd in (TIOCSTI, TIOCLINUX, DRM_IOCTL_SET_MASTER):
         f.add_rule(seccomp.ERRNO(errno.EPERM), "ioctl", seccomp.Arg(1, seccomp.MASKED_EQ, 0xFFFFFFFF, cmd))
     # The default persona only (no ADDR_NO_RANDOMIZE, READ_IMPLIES_EXEC...).
     f.add_rule(seccomp.ERRNO(errno.EPERM), "personality", seccomp.Arg(0, seccomp.NE, 0))
@@ -239,6 +248,7 @@ class Jail:
         except KeyError:
             self.user = "couch"
         self.fds = []
+        self.proxy = None
         self.wayland = None  # the game's security-context socket, until release()
         # bwrap's info fd, read once (read_info): what it has said so far,
         # and one reader at a time.
@@ -329,8 +339,8 @@ class Jail:
         """The socket the game gets as its wayland-0: its security context's
         once build() has made it (labwc keeps screen capture, a virtual
         keyboard and the like from clients on it)."""
-        if self.wayland is not None:
-            return self.wayland.path
+        if self.proxy is not None:
+            return self.proxy.path
         return self.display_socket()
 
     def argv(self, seccomp_fd, passwd_fd, group_fd, info_fd):
@@ -418,7 +428,14 @@ class Jail:
         display = self.display_socket()
         if display and self.wayland is None:
             path = os.path.join(self.runtime_dir(), f"couchmix-game-{os.getpid()}-{id(self) & 0xFFFFFF:x}.wayland")
+            binary = find_wlproxy()
             self.wayland = wayland.SecurityContext.open(display, path)
+            try:
+                self.proxy = wayland.GameProxy.open(binary, self.wayland, self.runtime_dir())
+            except BaseException:
+                self.wayland.close()
+                self.wayland = None
+                raise
         home_dir = "/save" if self.save_dir else "/tmp"
         passwd = (f"{self.user}:x:{self.uid}:{self.gid}:Couchmix game:{home_dir}:/usr/sbin/nologin\n"
                   "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n").encode()
@@ -508,6 +525,9 @@ class Jail:
         try:
             self._end_network()
         finally:
+            if self.proxy is not None:
+                self.proxy.close()
+                self.proxy = None
             if self.wayland is not None:
                 self.wayland.close()
                 self.wayland = None

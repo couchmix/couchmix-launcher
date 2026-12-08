@@ -13,9 +13,12 @@ A Wayland client of a few messages, in the wire format: no libwayland.
 """
 
 import array
+import contextlib
 import os
 import socket
 import struct
+import subprocess
+import tempfile
 
 INTERFACE = "wp_security_context_manager_v1"
 
@@ -153,3 +156,58 @@ class SecurityContext:
             os.unlink(self.path)
         except OSError:
             pass
+
+
+class GameProxy:
+    """Host-side proxy for one game's restricted compositor connection."""
+
+    def __init__(self, path, process, control, notify, directory):
+        self.path = path
+        self.process = process
+        self.control = control
+        self.notify = notify
+        self.directory = directory
+
+    @classmethod
+    def open(cls, binary, context, runtime_dir, flags=()):
+        # A private, unique directory also separates successive launches after
+        # an unclean supervisor exit. Only our listening socket enters the jail.
+        with contextlib.ExitStack() as cleanup:
+            directory = tempfile.TemporaryDirectory(prefix="cm-wl-", dir=runtime_dir)
+            cleanup.callback(directory.cleanup)
+            path = os.path.join(directory.name, "display")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(path)
+                listener.listen(16)
+                with contextlib.ExitStack() as child_ends:
+                    ctl_r, ctl_w = os.pipe()
+                    child_ends.callback(os.close, ctl_r)
+                    control = cleanup.enter_context(os.fdopen(ctl_w, "wb", buffering=0))
+                    notify_r, notify_w = os.pipe()
+                    child_ends.callback(os.close, notify_w)
+                    notify = cleanup.enter_context(os.fdopen(notify_r, "rb", buffering=0))
+                    proc = subprocess.Popen(
+                        [binary, "--listen-fd", str(listener.fileno()), "--upstream", context.path,
+                         "--control-fd", str(ctl_r), "--notify-fd", str(notify_w), *flags],
+                        pass_fds=(listener.fileno(), ctl_r, notify_w), stdin=subprocess.DEVNULL,
+                    )
+            cleanup.pop_all()
+            return cls(path, proc, control, notify, directory)
+
+    def take_notification(self):
+        """Transfer the pipe to its single reader, which closes it after M or EOF."""
+        pipe, self.notify = self.notify, None
+        return pipe
+
+    def close(self):
+        try:
+            self.control.close()
+            try:
+                self.process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        finally:
+            if self.notify is not None:
+                self.notify.close()
+            self.directory.cleanup()

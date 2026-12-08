@@ -18,3 +18,5 @@ tests/shim_vulkan_direct_test
 tests/vulkan/
 tests/toplevel/
 tests/density/
+couchmix-wlproxy
+tests/wlproxy_test

@@ -418,11 +418,11 @@ def check_code(img):
     r = img.run("python3", "-B", f"{HOME}/couchmix-console/supervisor/couchmix_supervisor.py", "--help")
     check("the installed supervisor imports and accepts --home",
           r.returncode == 0 and "--home" in r.stdout, r.stderr.strip())
-    shim = img.p(f"{HOME}/couchmix/lib/couchmix-shim.so")
-    check("the runner's shim built", os.path.isfile(shim) and os.stat(shim).st_uid == UID)
-    r = img.run("ldd", f"{HOME}/couchmix/lib/couchmix-shim.so")
-    missing = [l.strip() for l in r.stdout.splitlines() if "not found" in l]
-    check("the shim's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
+    for helper in ("couchmix-shim.so", "couchmix-wlproxy"):
+        path = f"{HOME}/couchmix/lib/{helper}"
+        check(f"{helper} installed", os.path.isfile(img.p(path)) and os.stat(img.p(path)).st_uid == UID)
+        r = img.run("ldd", path)
+        check(f"{helper} has its libraries", r.returncode == 0 and "not found" not in r.stdout, r.stderr.strip())
     for lib in ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libGLESv2.so.2", "libvulkan.so.1",
                 "libopenal.so.1", "libSDL2_mixer-2.0.so.0", "libSDL2_image-2.0.so.0", "libSDL2_ttf-2.0.so.0"):
         check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))
@@ -688,7 +688,8 @@ def packaged(path):
             return False
         if name.startswith("test_") and name.endswith(".py"):
             return False
-        return path not in ("console/bt/Dockerfile.test", "console/bt/run-tests.sh", "console/runner/couchmix-shim.so")
+        return path not in ("console/bt/Dockerfile.test", "console/bt/run-tests.sh", "console/runner/couchmix-shim.so",
+                            "console/runner/couchmix-wlproxy")
     return True
 
 

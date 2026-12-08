@@ -51,7 +51,8 @@ rm -rf "$H/couchmix-console/results" "$H/couchmix-launcher/results"
 # cloud-init off, and the board's boot configuration with what setup.sh adds.
 mkdir -p "$H/couchmix/lib"
 touch "$H/couchmix/lib/couchmix-shim.so"
-cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/shim_pulse.c" "$H/couchmix-console/runner/shim_pulse.h" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
+install -m 755 /dev/null "$H/couchmix/lib/couchmix-wlproxy"
+cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/shim_pulse.c" "$H/couchmix-console/runner/shim_pulse.h" "$H/couchmix-console/runner/wlproxy.c" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
   > "$H/couchmix/lib/couchmix-shim.stamp"
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud

@@ -10,7 +10,17 @@
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 
-all: couchmix-shim.so
+all: couchmix-shim.so couchmix-wlproxy
+
+couchmix-wlproxy: wlproxy.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+tests/wlproxy_test: tests/wlproxy_test.c
+	$(CC) $(CFLAGS) -o $@ $<
+
+test-proxy: couchmix-wlproxy tests/wlproxy_test
+	tests/wlproxy_test ./couchmix-wlproxy
+
 
 couchmix-shim.so: shim.c shim_pulse.c shim_pulse.h
 	$(CC) $(CFLAGS) -fvisibility=hidden -shared -o $@ shim.c shim_pulse.c -ldl -lpthread
@@ -78,7 +88,7 @@ tests/local/%: tests/native_stub.c
 tests/shim_local_test: tests/shim_local_test.c
 	$(CC) $(CFLAGS) -o $@ $< -lpthread -ldl
 
-test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test \
+test: test-proxy couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test \
       tests/shim_scale_test tests/shim_local_test tests/shim_idle_test tests/shim_pulse_test \
       tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan/layer.so $(LOCAL_LIBS)
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
@@ -122,10 +132,10 @@ tests/density/bin/density: tests/density.c
 density: tests/density/bin/density
 
 clean:
-	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
+	rm -rf couchmix-wlproxy tests/wlproxy_test couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
 	  tests/libnative-stub.so tests/shim_native_test tests/shim_scale_test tests/local \
 	  tests/shim_idle_test tests/libpulse-stub.so tests/shim_pulse_test \
 	  tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan \
 	  tests/shim_local_test tests/walls tests/toplevel tests/density
 
-.PHONY: all test walls toplevel density clean
+.PHONY: all test test-proxy walls toplevel density clean

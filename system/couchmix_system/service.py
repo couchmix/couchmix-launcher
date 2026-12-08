@@ -1271,7 +1271,7 @@ def main(argv=None):
     p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))
     p.add_argument("--console-dir", default=os.path.join(home, "couchmix-console"))
     p.add_argument("--runner-stamp", default=os.path.join(home, "couchmix", "lib", "couchmix-shim.stamp"),
-                   help="the runner's revision for About: its shim's source hash, which setup.sh writes")
+                   help="the runner's revision for About: its native helpers' source hash, which setup.sh writes")
     p.add_argument("--send", metavar="JSON", help="send one command to a running service and print the reply")
     p.add_argument("--follow", type=float, default=0.0, help="with --send: print events for this long too")
     args = p.parse_args(argv)

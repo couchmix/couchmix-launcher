@@ -1135,6 +1135,8 @@ class Supervisor:
             launch_id=g.launch_id,
             **self.thread_sampler.identity,
         )
+        if j.proxy:
+            threading.Thread(target=self.read_proxy_notify, args=(g, j.proxy.take_notification()), daemon=True).start()
         g.hb_thread = threading.Thread(target=self.read_heartbeat, args=(g,), daemon=True)
         g.hb_thread.start()
         if g.data_path:
@@ -1518,6 +1520,11 @@ class Supervisor:
                 long = True
                 continue
             yield line
+
+    def read_proxy_notify(self, game, pipe):
+        with pipe:
+            if pipe.readline() == b"M\n":
+                self.events.write("window_mapped", cart=game.cart, game=game.game_id)
 
     def read_heartbeat(self, game):
         for line in self.heartbeat_lines(game):

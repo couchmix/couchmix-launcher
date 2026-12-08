@@ -159,6 +159,7 @@ class SupervisorTests(unittest.TestCase):
             captured_jail_kwargs = {}
 
             class FakeJail:
+                proxy = None
                 child_pid = 7101
 
                 def __init__(self, *args, **kwargs):

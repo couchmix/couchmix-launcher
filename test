@@ -162,7 +162,8 @@ def _run_runner_c(fail_fast: bool, sanitize: bool) -> bool:
                 cwd=asan_dir,
                 env=asan_env,
             )
-        all_ok = all_ok and ok_asan
+        ok_proxy = _run_cmd(["make", "-C", str(asan_dir), "test-proxy", f"CFLAGS={asan_cflags}"], cwd=ROOT)
+        all_ok = all_ok and ok_asan and ok_proxy
     return all_ok
 
 
