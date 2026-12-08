@@ -1,0 +1,67 @@
+name: Native flash tools
+on:
+  push:
+    branches: [verify/flash-tools-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: common, os: ubuntu-24.04}
+          - {target: linux-x64, os: ubuntu-24.04}
+          - {target: linux-arm64, os: ubuntu-24.04-arm}
+          - {target: darwin-x64, os: macos-15-intel}
+          - {target: darwin-arm64, os: macos-15}
+          - {target: windows-x64, os: ubuntu-24.04}
+          - {target: windows-arm64, os: ubuntu-24.04}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build pinned tools and payload
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir "$RUNNER_TEMP/native"
+          cd "$RUNNER_TEMP/native"
+          "$GITHUB_WORKSPACE/dev/flash-tools/build.sh" "$TARGET" "$RUNNER_TEMP/dist"
+      - name: Smoke test native executables
+        if: startsWith(matrix.target, 'darwin-') || startsWith(matrix.target, 'linux-')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          "$RUNNER_TEMP/dist/rpiboot-$TARGET" -V
+          "$RUNNER_TEMP/dist/rkdeveloptool-$TARGET" --version
+          "$RUNNER_TEMP/dist/rkdeveloptool-$TARGET" --help | grep ChangeStorage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flash-tools-${{ matrix.target }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+  windows-smoke:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - {target: windows-x64, os: windows-2025}
+          - {target: windows-arm64, os: windows-11-arm}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: flash-tools-${{ matrix.target }}
+      - name: Exercise native Windows binaries
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: pwsh
+        run: |
+          & ".\rpiboot-$env:TARGET.exe" -V
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & ".\rkdeveloptool-$env:TARGET.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (!(& ".\rkdeveloptool-$env:TARGET.exe" --help | Select-String ChangeStorage)) { exit 1 }

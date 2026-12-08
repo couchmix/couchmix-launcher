@@ -1,0 +1,73 @@
+diff --git a/main.cpp b/main.cpp
+index 42bfbab..08b7d8b 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -2945,10 +2945,13 @@ bool write_lba(STRUCT_RKDEVICE_DESC &dev, UINT uiBegin, char *szFile)
+ 
+ 		iRet = fseeko(file, 0, SEEK_END);
+ 		iFileSize = ftello(file);
+-		fseeko(file, 0, SEEK_SET);
++		if (iRet || iFileSize <= 0 || fseeko(file, 0, SEEK_SET))
++			goto Exit_WriteLBA;
+ 		while(iTotalWrite < iFileSize) {
+ 			memset(pBuf, 0, nSectorSize * DEFAULT_RW_LBA);
+ 			iWrite = iRead= fread(pBuf, 1, nSectorSize * DEFAULT_RW_LBA, file);
++			if (!iRead || ferror(file))
++				goto Exit_WriteLBA;
+ 			uiLen = ((iWrite % 512) == 0) ? (iWrite / 512) : (iWrite / 512 + 1);
+ 			iRet = pComm->RKU_WriteLBA( uiBegin, uiLen, pBuf);
+ 			if(ERR_SUCCESS == iRet) {
+@@ -3357,47 +3360,14 @@ int main(int argc, char* argv[])
+ {
+ 	CRKScan *pScan = NULL;
+ 	int ret;
+-	char szProgramProcPath[100];
+-	char szProgramDir[256];
+-	string strLogDir,strConfigFile;
+-	struct stat statBuf;
+-
++	// All Couchmix commands provide explicit arguments. Avoid loading per-directory
++	// config or creating logs when the USB process is running with elevation.
+ 	g_ConfigItemVec.clear();
+ 
+-#ifndef __MINGW32__
+-	snprintf(szProgramProcPath, sizeof(szProgramProcPath), "/proc/%d/exe", getpid());
+-	if (readlink(szProgramProcPath, szProgramDir, 256) == -1)
+-		strcpy(szProgramDir, ".");
+-	else
+-#else
+-	strcpy(szProgramDir, ".");
+-#endif
+-	{
+-		char *pSlash;
+-		pSlash = strrchr(szProgramDir, '/');
+-		if (pSlash)
+-			*pSlash = '\0';
+-	}
+-
+-	strLogDir = szProgramDir;
+-	strLogDir +=  "/log/";
+-	strConfigFile = szProgramDir;
+-	strConfigFile += "/config.ini";
+-	if (opendir(strLogDir.c_str()) == NULL)
+-#ifndef __MINGW32__
+-		mkdir(strLogDir.c_str(), S_IRWXU | S_IRWXG | S_IROTH);
+-#else
+-		mkdir(strLogDir.c_str());
+-#endif
+-	g_pLogObject = new CRKLog(strLogDir.c_str(), "log",true);
+-
+-	if(stat(strConfigFile.c_str(), &statBuf) < 0) {
+-		if (g_pLogObject) {
+-			g_pLogObject->Record("Error: failed to stat config.ini, err=%d", errno);
+-		}
+-	} else if (S_ISREG(statBuf.st_mode)) {
+-		parse_config_file(strConfigFile.c_str(), g_ConfigItemVec);
+-	}
++	// Help/version work on build hosts without a USB bus.
++	if (argc == 2 && (!strcasecmp(argv[1], "--version") || !strcasecmp(argv[1], "-v") ||
++	                  !strcasecmp(argv[1], "--help") || !strcasecmp(argv[1], "-h")))
++		return handle_command(argc, argv, NULL) ? 0 : 1;
+ 
+ 	ret = libusb_init(NULL);
+ 	if (ret < 0) {

@@ -1,0 +1,15 @@
+diff --git a/main.c b/main.c
+index da6f614..68575a0 100644
+--- a/main.c
++++ b/main.c
+@@ -22,7 +22,9 @@
+  * we're on a BSD compatible system and define a fallback fmemopen()
+  * that depends on funopen().
+  */
+-#if _POSIX_VERSION <= 200112L
++#ifdef __MINGW32__
++#include "windows-stream.h"
++#elif _POSIX_VERSION <= 200112L
+ #include "fmemopen.c"
+ #endif
+ 
