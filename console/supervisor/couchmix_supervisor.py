@@ -839,10 +839,6 @@ class Supervisor:
                 publication, directory = store.hold_launch(game)
                 rec = store.game(game)
                 tree = rec["install_dir"]
-                man = cartmanifest.load_tree(tree, title=rec["title"])
-                compatibility = hardware.evaluate(man.hardware, self.hardware_profile)
-                if compatibility["status"] == "refuse":
-                    raise cartmanifest.Refused(compatibility["reason"], compatibility["detail"])
                 save_dir, cache_dir = str(store.save_dir(game)), str(store.cache_dir(game))
                 for path in (save_dir, cache_dir):
                     os.makedirs(path, exist_ok=True)
@@ -850,7 +846,7 @@ class Supervisor:
                 internet = store.internet(game)
                 initial = store.downloads.usage(data_dir)
                 label = game.replace(":", "-").replace("/", "-")
-                g = self.new_game(game, game, profile, label, save_dir, cache_dir, man, tree)
+                g = self.new_game(game, game, profile, label, save_dir, cache_dir, tree=tree)
                 g.publication, g.directory_fd = publication, directory
                 publication = directory = None
             except cartmanifest.Refused as exc:
@@ -867,16 +863,10 @@ class Supervisor:
             g.internet = internet
             g.initial_data = initial
             wait = self.pads_wait()
-            measure = g.initial_data is None and os.path.lexists(g.data_path)
-            if not wait and not measure:
-                r = self.start_game(g)
-                if r.get("ok") and self.state != "launching":
-                    self.set_state("launching")
-                return r
             # couchmix-input makes the game's pads on this, and says so.
-            g.pads_due = time.monotonic() + wait
+            g.pads_due = time.monotonic() + wait if wait else 0.0
             self.set_state("launching")
-            threading.Thread(target=self.start_when_ready, args=(g, conn), daemon=True).start()
+            threading.Thread(target=self.start_when_ready, args=(g, conn, rec["title"]), daemon=True).start()
             return None
 
     def pads_wait(self):
@@ -922,7 +912,7 @@ class Supervisor:
             return False
         return want is None or st.st_rdev == want
 
-    def start_when_ready(self, game, conn):
+    def start_when_ready(self, game, conn, title):
         """A launch waiting for its pads, on a thread of its own: bwrap
         starts once pads_ready has come and the nodes it named are there, or
         at game.pads_due without them, whichever is first. Not under the
@@ -931,8 +921,20 @@ class Supervisor:
         # A prior run may have ended before its final /data scan. Establish
         # the reserve baseline before bwrap starts, off the command loop.
         initial = game.initial_data
-        if game.data_path and initial is None:
-            initial = data_usage(game.data_path)
+        problem = None
+        try:
+            # A full tree can take seconds to inventory on an SD card.
+            # The publication lock pins this version while controls stay responsive.
+            game.man = cartmanifest.load_tree(game.tree, title=title)
+            compatibility = hardware.evaluate(game.man.hardware, self.hardware_profile)
+            if compatibility["status"] == "refuse":
+                raise cartmanifest.Refused(compatibility["reason"], compatibility["detail"])
+            if game.data_path and initial is None:
+                initial = data_usage(game.data_path)
+        except cartmanifest.Refused as exc:
+            problem = (exc.reason, exc.detail)
+        except OSError as exc:
+            problem = ("not_installed", str(exc))
         game.go.wait(max(0.0, game.pads_due - time.monotonic()))
         nodes = game.pads or []
         # On the console udev makes the nodes (couchmix-pad-node), a moment
@@ -946,11 +948,15 @@ class Supervisor:
             if game.kill_reason:
                 self.game_ended(game, None)
                 r = {"ok": True, "pid": None, "unit": None, "ended": game.kill_reason}
+            elif problem:
+                r = self.abandon(game, *problem)
+                self.back_to_idle()
             else:
                 game.initial_data = initial
-                self.events.write("pads", cart=game.cart, game=game.game_id, ready=game.pads is not None,
-                                  nodes=nodes, missing=[n for n in nodes if not self.pad_there(game, n)],
-                                  waited=time.monotonic() - game.started)
+                if game.pads_due:
+                    self.events.write("pads", cart=game.cart, game=game.game_id, ready=game.pads is not None,
+                                      nodes=nodes, missing=[n for n in nodes if not self.pad_there(game, n)],
+                                      waited=time.monotonic() - game.started)
                 r = self.start_game(game)
                 if not r.get("ok"):
                     if conn is None and not r.get("reason"):
