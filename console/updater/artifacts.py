@@ -1,8 +1,10 @@
 """Signed board manifests shared by the console, repair kit and release pipeline."""
+import base64
 import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -60,6 +62,26 @@ def check_manifest(doc):
     if not isinstance(doc.get("notes", ""), str) or len(doc.get("notes", "")) > 4096:
         raise ValueError("Invalid release notes")
     return doc
+
+
+def production_keys(path):
+    keys = set()
+    contents = path.read_text()
+    if "PLACEHOLDER" in contents:
+        raise ValueError("Replace both OTA signing placeholders before making an A/B release")
+    for line in contents.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.fullmatch(r'release@couchmix\s+(?:namespaces="couchmix-ota-v1"\s+)?ssh-ed25519\s+(\S+)(?:\s+.*)?', line)
+        if not match:
+            raise ValueError("Expected release@couchmix Ed25519 allowed signers")
+        key = base64.b64decode(match[1], validate=True)
+        prefix = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32)
+        if len(key) != len(prefix) + 32 or not key.startswith(prefix):
+            raise ValueError("Invalid release public key")
+        keys.add(key)
+    if len(keys) < 2:
+        raise ValueError("A release and a distinct recovery key are required")
 
 
 def verify_manifest(raw, signature, signers):

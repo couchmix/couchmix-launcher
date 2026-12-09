@@ -81,7 +81,9 @@ def inactive_devices(board, slot):
         if (sysfs.parent != disk or device.st_rdev == root_id or
                 f"PARTNAME={label}" not in (sysfs / "uevent").read_text().splitlines()):
             raise ValueError(f"{label} does not identify an inactive partition on this console")
-        devices.append((path, int((sysfs / "size").read_text()) * 512))
+        # The by-partlabel symlink can be retargeted when a second card is
+        # inserted. Pin the verified kernel device number for every later open.
+        devices.append((Path("/dev/block") / num, int((sysfs / "size").read_text()) * 512))
     return devices
 
 

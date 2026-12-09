@@ -145,6 +145,20 @@ class UpdatesUI(Driver, unittest.TestCase):
         self.assertEqual(self.rows()["Version"]["detail"], "v1.2.0")
         self.assertEqual(self.rows()["System slot"]["detail"], "Slot A")
 
+    def test_suspended_game_confirmation_and_install_busy_reply(self):
+        self.sup_msg({"event": "state", "state": "paused", "game": "demo"})
+        self.status(state="ready", available=self.candidate)
+        self.la.open_settings("updates")
+        self.tap("a", 2)
+        dialog = self.backend.views["dialog"]
+        self.assertIn("close and save", dialog["body"])
+        self.assertEqual(dialog["yes"], "Close game & Update")
+        self.tap("left")
+        self.tap("a")
+        self.send.assert_any_call(cmd="update_apply", version=self.candidate["version"])
+        self.sup_msg({"reply_to": "update_apply", "ok": False, "error": "install_in_progress"})
+        self.assertIn("Wait for game downloads or deployments to finish.", self.la.toasts_said)
+
 
 if __name__ == "__main__":
     unittest.main()

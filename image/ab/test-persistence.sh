@@ -9,6 +9,10 @@ tag_b=couchmix-ab-b:$$
 con=couchmix-ab-runtime-$$
 tmp=$(mktemp -d)
 clean() {
+  if [ "$?" -ne 0 ]; then
+    docker exec "$con" systemctl --failed --no-legend --plain >&2 || true
+    docker exec "$con" journalctl --no-pager -b -n 100 -u couchmix-data -u couchmix-firstboot -u couchmix-devmode-boot >&2 || true
+  fi
   docker rm -f "$con" >/dev/null 2>&1 || true
   docker volume rm "$data" >/dev/null 2>&1 || true
   docker image rm -f "$tag_b" >/dev/null 2>&1 || true
@@ -53,7 +57,7 @@ stop() {
 }
 
 inventory() {
-  docker exec "$con" sh -c 'sha256sum /data/system/console-id /etc/ssh/ssh_host_ed25519_key.pub \
+  docker exec "$con" bash -euo pipefail -c 'sha256sum /data/system/console-id /etc/ssh/ssh_host_ed25519_key.pub \
     /home/couchmix/.ssh/authorized_keys /home/couchmix/couchmix/settings.json \
     /home/couchmix/couchmix/saves/ota-test \
     /var/lib/bluetooth/test-controller/info /etc/NetworkManager/system-connections/* \

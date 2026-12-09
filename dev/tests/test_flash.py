@@ -101,6 +101,24 @@ class FlashCommand(unittest.TestCase):
     def run_cli(self, *flags):
         return cd.main(["flash", *map(str, flags)])
 
+    def test_repair_cli_selects_local_candidate_and_scoped_writer(self):
+        from kit import repair
+        candidate = self.home / "couchmix-ota-pi5-v1.2.3.tar.zst"
+        signers = self.home / "update-signers"
+        images = {"ROOT_A": self.home / "root.img"}
+        with mock.patch.object(repair.shutil, "which", return_value="ssh-keygen"), \
+                mock.patch.object(repair, "repair_assets", return_value=("v1.2.3", images)) as verified, \
+                mock.patch.object(flash_host, "repair_disk") as writer:
+            self.assertEqual(self.run_cli("--repair", "--device", self.disk.path, "--image", candidate,
+                                          "--version", "v1.2.3", "--repair-signers", signers, "--yes"), 0)
+            self.assertEqual(verified.call_args.args[:2], ("pi5", "v1.2.3"))
+            self.assertEqual(verified.call_args.kwargs, {"local": str(candidate), "signers": str(signers)})
+            writer.assert_called_once_with(self.disk, "pi5", "1.2.3", images)
+            self.disk_writer.assert_not_called()
+            self.key.assert_not_called()
+            self.fail_cli("--repair-signers", signers, text="requires --repair and a local --image")
+            self.fail_cli("--repair", "--repair-signers", signers, text="requires a local repair bundle")
+
     def fail_cli(self, *flags, text, code=1):
         with self.assertRaises(SystemExit) as caught:
             self.run_cli(*flags)

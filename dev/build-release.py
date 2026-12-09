@@ -14,6 +14,7 @@ import zipfile
 from kit_source import DEFAULT_REPOSITORY as REPO, INSTALLERS, installer_bytes, repository_name
 
 DEV = Path(__file__).resolve().parent
+SIGNERS = DEV.parent / "image/update-keys/update-signers"
 STARTER = {f"kit/starter/{name}" for name in ("couchmix.json", "bin/game", "cover.png",
                                                ".github/workflows/release.yml", "build.py", "src/main.c")}
 
@@ -67,6 +68,8 @@ def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None, ota=False)
             raise ValueError(f"CLI repository does not match {repository}")
         if not STARTER <= set(app.namelist()):
             raise ValueError("CLI is missing couchmix new's starter project")
+        if ota and ("kit/update-signers" not in app.namelist() or app.read("kit/update-signers") != SIGNERS.read_bytes()):
+            raise ValueError("The repair kit and OS must trust the same release keys")
     for name in INSTALLERS:
         if (dist / name).read_bytes() != installer_bytes(name, tag, kit_hashes["couchmix.pyz"], repository):
             raise ValueError(f"{name} does not install the verified CLI")
@@ -89,17 +92,17 @@ def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None, ota=False)
         notes += "\n\nBoard images (verified by rootfs and first-boot checks):\n" + "\n".join(image_lines)
     if ota:
         sys.path.insert(0, str(DEV.parent / "console"))
-        from updater.artifacts import BOARDS, manifest_name, verify_bundle, verify_manifest
+        from updater.artifacts import BOARDS, manifest_name, production_keys, verify_bundle, verify_manifest
         if repository != REPO or images_dir is None:
             raise ValueError("Signed OTA publication requires the official release repository and both images")
-        signers = DEV.parent / "image/update-keys/update-signers"
+        production_keys(SIGNERS)
         for board in BOARDS:
             manifests = list(images_dir.rglob(manifest_name(board, tag)))
             if len(manifests) != 1:
                 raise ValueError(f"Expected one signed {board} manifest")
             path = manifests[0]
             sig = Path(str(path) + ".sig")
-            doc = verify_manifest(path.read_bytes(), sig.read_bytes(), signers)
+            doc = verify_manifest(path.read_bytes(), sig.read_bytes(), SIGNERS)
             if (doc["board"], doc["tag"], doc["revision"]) != (board, tag, sha):
                 raise ValueError("OTA manifest does not identify this board, tag and commit")
             bundle = path.parent / doc["asset"]

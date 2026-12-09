@@ -160,9 +160,11 @@ def reconcile(state, current, info):
         elif not info["trial"]:
             raise ValueError("expected a bootloader trial")
         else:
+            print(f"Checking trial slot {current['SLOT']} version {current['VERSION']}", flush=True)
             save(state, state="verifying")
             health("soak", current["VERSION"], current["REVISION"], json.dumps(state["pre_boot_hw"]), timeout=140)
             save(state, commit_intent=True)
+            print(f"Committing slot {current['SLOT']} to boot selector", flush=True)
             board_slot.run("confirm")
             finish(state)
     elif info["trial"]:
@@ -199,7 +201,9 @@ def dispatch(action):
                 if not info["trial"]:
                     raise
                 # A crash after the FAT commit is recovered by reconcile.
-                save(state, reason=str(error)[:400])
+                reason = str(error)[:400]
+                print(f"Trial failed: {reason}", flush=True)
+                save(state, reason=reason)
                 earlyboot.keep_journal()
                 subprocess.run(["systemctl", "reboot"], check=True)
             return

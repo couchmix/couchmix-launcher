@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -161,9 +162,7 @@ class Release(unittest.TestCase):
             release.publish(TAG, self.dist)
         remote.assert_not_called()
 
-    def test_release_publishes_cli_and_board_images_together(self):
-        sha = "cd" * 20
-        release.build(TAG, self.dist)
+    def make_board_images(self):
         images_dir = self.root / "images"
         images_dir.mkdir()
         expected_images = []
@@ -178,6 +177,61 @@ class Release(unittest.TestCase):
             self.asset_files[img.name] = img
             self.asset_files[sidecar.name] = sidecar
             expected_images.append(img.name)
+        return images_dir, expected_images
+
+    def test_signed_release_checks_repair_keys_and_payload_before_publishing(self):
+        sha = "cd" * 20
+        release.build(TAG, self.dist)
+        images_dir, _ = self.make_board_images()
+        signers = self.root / "update-signers"
+        for name in ("release", "recovery"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", self.root / name], check=True)
+            with signers.open("a") as allowed:
+                allowed.write("release@couchmix " + (self.root / (name + ".pub")).read_text())
+        self.enter_patch(mock.patch.object(release, "SIGNERS", signers))
+        self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
+        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
+        def publish():
+            with mock.patch.object(subprocess, "check_output", return_value=sha + "\n"):
+                release.publish(TAG, self.dist, images_dir=images_dir, sha=sha, ota=True)
+
+        with self.assertRaisesRegex(ValueError, "repair kit"):
+            publish()
+        cli = self.dist / "couchmix.pyz"
+        with zipfile.ZipFile(cli) as original, zipfile.ZipFile(self.root / "new.pyz", "w") as updated:
+            for name in original.namelist():
+                updated.writestr(name, signers.read_bytes() if name == "kit/update-signers" else original.read(name))
+        (self.root / "new.pyz").replace(cli)
+        for name in release.INSTALLERS:
+            (self.dist / name).write_bytes(release.installer_bytes(name, TAG, release.sha256(cli), self.repo))
+        for board in ("pi5", "rock5c"):
+            folder = images_dir / ("couchmix-image-" + board)
+            stem = f"couchmix-ota-{board}-{TAG}"
+            bundle = folder / (stem + ".tar.zst")
+            bundle.write_bytes(board.encode())
+            manifest = folder / (stem + "-manifest.json")
+            manifest.write_text(json.dumps(dict(schema=1, board=board, version=TAG[1:], tag=TAG, channel="stable",
+                                                revision=sha, asset=bundle.name, size=bundle.stat().st_size,
+                                                sha256=release.sha256(bundle))))
+            subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", self.root / "release", "-n",
+                            "couchmix-ota-v1", manifest], check=True)
+            self.asset_files.update({p.name: p for p in folder.glob(stem + "*")})
+        changed = self.asset_files[f"couchmix-ota-rock5c-{TAG}.tar.zst"]
+        original = changed.read_bytes()
+        changed.write_bytes(b"modified")
+        with self.assertRaisesRegex(ValueError, "bundle size"):
+            publish()
+        self.assertEqual(self.writes, [])
+        changed.write_bytes(original)
+        publish()
+        self.assertEqual(self.writes, ["create", "upload", "edit"])
+        self.assertEqual({a["name"] for a in self.remote["assets"]},
+                         {"couchmix.pyz", "install.sh", "install.ps1", *self.asset_files})
+
+    def test_release_publishes_cli_and_board_images_together(self):
+        sha = "cd" * 20
+        release.build(TAG, self.dist)
+        images_dir, expected_images = self.make_board_images()
 
         self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
         self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))

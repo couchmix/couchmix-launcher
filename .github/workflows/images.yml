@@ -82,7 +82,7 @@ jobs:
         board: ${{ (inputs.board == '' || inputs.board == 'all') && fromJSON('["pi5", "rock5c"]') || fromJSON(format('["{0}"]', inputs.board)) }}
     env:
       BOARD: ${{ matrix.board }}
-      COUCHMIX_AB_UPDATES: ${{ ((github.ref_type == 'tag' && vars.COUCHMIX_AB_UPDATES == '1') || inputs.ab_candidate || github.event_name == 'pull_request') && '1' || '0' }}
+      COUCHMIX_AB_UPDATES: ${{ ((github.repository == 'couchmix/couchmix-launcher' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && vars.COUCHMIX_AB_UPDATES == '1') || inputs.ab_candidate || github.event_name == 'pull_request') && '1' || '0' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -128,9 +128,13 @@ jobs:
             echo "COUCHMIX_AB_VERSION=0.1.1-beta.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
           else
             test "$GITHUB_REPOSITORY" = couchmix/couchmix-launcher
-            test "$GITHUB_REF_TYPE" = tag && test "$REF_PROTECTED" = true
             python3 image/ota.py check-keys
-            echo "COUCHMIX_AB_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+              test "$REF_PROTECTED" = true
+              echo "COUCHMIX_AB_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            else
+              test "$GITHUB_REF" = refs/heads/main
+            fi
           fi
 
       - name: Build ${{ matrix.board }} image
@@ -153,7 +157,7 @@ jobs:
         run: image/test-firstboot.sh "$IMG"
 
       - name: Package OTA and verify the candidate signature
-        if: env.COUCHMIX_AB_UPDATES == '1'
+        if: env.COUCHMIX_AB_UPDATES == '1' && (github.ref_type == 'tag' || inputs.ab_candidate || github.event_name == 'pull_request')
         run: |
           tag="v$COUCHMIX_AB_VERSION"
           slots="${IMG%.img.xz}.slots"

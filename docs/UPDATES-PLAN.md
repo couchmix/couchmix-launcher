@@ -44,7 +44,7 @@ These steps require credentials or physical hardware and must be completed by th
 
 ## 3. Milestone 1 (PR 0): Pi 5 & ROCK 5C Bootloader & Partition Spike
 
-**Front-load this spike on real `pi5` and `rock5c` hardware before building the full updater.** Its deliverable is a verified GPT A/B + `/data` partition table (`PARTLABEL`), working Pi 5 `tryboot` and ROCK 5C vendor U-Boot automatic fallback, FAT confirm power-cut safety, and confirmed fixed slot sizing on both boards.
+The implemented layouts and selectors below are available for testing. Before enabling production releases, exercise automatic boot fallback and pull power during the FAT confirmation write on both physical boards. Record the firmware, media and result using the hardware procedure.
 
 ### 3.1 Partition Layouts (GPT + `PARTLABEL` Addressing on Both Boards)
 Current images use 2-partition MBR on `pi5` and 2-partition GPT on `rock5c` (`COUCHMIX` FAT + single rootfs). Five or six partitions exceed MBR's 4-primary limit, so **both boards move to GPT**, keeping `couchmix prepare-card` (`couchmix-boot.txt`, `MARKER_LINE = b"couchmix-boot 1"` in `dev/kit/card.py`) working on macOS, Windows, and Linux.
@@ -74,15 +74,11 @@ Current images use 2-partition MBR on `pi5` and 2-partition GPT on `rock5c` (`CO
 | p3 | `ROOT_B` | ext4 | 4 GiB (fixed) | Slot B OS (zero-filled in initial `.img.xz`) |
 | p4 | `DATA` | ext4 | Remainder | Persistent `/data`, grown to fill SD/eMMC/NVMe on first boot by `couchmix-firstboot` |
 
-- **CRITICAL SPIKE QUESTION FOR ROCK 5C**: Armbian RK3588 vendor `u-boot.itb` (`Armbian_26.11.3_Rock-5c_trixie_vendor_6.1.172_minimal`) commonly ships with `CONFIG_ENV_IS_NOWHERE=y` (no `saveenv`). Verify reliable persistent fallback *without* a custom U-Boot fork if possible:
-  1. Inspect vendor `u-boot.itb` for `fatrm` / `fatwrite`, `CONFIG_BOOTCOUNT_LIMIT`, `mmc write`, and `boot.scr` load order across partitions.
-  2. **Preferred zero-fork pattern (if `fatrm` or `fatwrite` is present)**: Emulate Pi 5 `tryboot` directly on p1 (`COUCHMIX`) using `default.env` (active slot) + a one-shot `try.env` (candidate slot): `boot.scr` loads `try.env` if present, **deletes (`fatrm`) or clears (`fatwrite`) `try.env` before calling `booti`**, and boots the candidate slot once; if the candidate fails to confirm and update `default.env`, the next boot automatically loads `default.env` (previous good slot).
-  3. **Alternative zero-fork pattern (if FAT write is absent)**: Use `mmc write` in `boot.scr` against a tiny dedicated raw `BOOTCTRL` partition (1 MiB) holding the slot-selection / attempt counter.
-  4. **Last resort**: Only if vendor `u-boot.itb` lacks all persistent write primitives (`saveenv`, `fatrm`/`fatwrite`, and `mmc write`), stop at the end of PR 0 and decide on shipping a minimal pinned U-Boot rebuild (SHA-256 pinned in `image/boards/rock5c.conf`). Do **not** ship ROCK 5C A/B without verified automatic boot-failure fallback.
+- The vendor U-Boot supports `fatwrite`. The shared `boot.scr` reads the committed slot from `default.env` with `backup.env` as a fallback. It clears and reads back a one-shot `try.env` record before entering the trial slot. The next reset returns to the committed slot. Physical tests must establish whether a hang before Linux arms the watchdog resets automatically. See the [ROCK bootloader notes](../image/spike/rock5c/README.md).
 
 ### 3.2 Slot Sizing & Card Space
-- Measure actual used bytes of customized `pi5` and `rock5c` rootfs in PR 0 (currently ~2.0–2.5 GiB).
-- Default fixed slot size: **4 GiB per root slot** (or **5 GiB** if PR 0 shows >2.8 GiB used), giving ~1.5–2 GiB of headroom per slot for Debian/Mesa/Qt growth over multiple years.
+- The initial gated images use **4 GiB per root slot**. With the updater and zstd installed, Pi 5 used 2,681,110,528 bytes and ROCK 5C used 2,900,496,384 bytes. That leaves about 1.50 GiB and 1.30 GiB per slot respectively. Recheck the margin before publishing the first A/B layout.
+
 - Total OS footprint: ~8.6 GiB on Pi 5 (~8.1 GiB on ROCK 5C), leaving ~6–7 GiB on a 16 GB card and ~22+ GiB on a 32 GB card (document **32 GB recommended**, 16 GB minimum).
 - Because `BOOT_B` and `ROOT_B` are zero-filled before `xz` compression in `image/inside.sh`, the downloadable `.img.xz` stays roughly the same size as today.
 
@@ -93,19 +89,19 @@ Lock in a narrow root helper `/usr/local/libexec/couchmix-updater-root` followin
   - `install`, in this order:
     1. Verifies `manifest.json` + `.sig` via `ssh-keygen -Y verify` against `/etc/couchmix/update-keys/update-signers` (`root:root 0644`).
     2. **Enforces policy itself, not trusting the supervisor**: the signed manifest's `board` must equal this console's `BOARD`, and its `version` must be strictly newer than the running slot's (`rollback` is the only way to an older release).
-    3. **Opens the staged bundle once and hashes the bytes as it writes them.** The bundle sits in `/data/updater/staging/`, which the `couchmix` user can write, so a separate "check the hash, then open again to write" lets the file be swapped in between. The helper reads from the one file descriptor, streams the decompressed slot image(s) into the inactive block device(s) (`/dev/disk/by-partlabel/ROOT_A|ROOT_B` and `BOOT_A|BOOT_B` on `pi5`) and computes SHA-256 and size over the same bytes.
-    4. **If the hash or size differs from the signed manifest**: marks the inactive slot invalid, sets no trial flag, and fails. (The inactive slot's previous release is lost in that case; the running slot is untouched.)
-    5. **Rewrites the per-slot root pointer.** The bundle is slot-agnostic (the same `rootfs.img` / `boot.img` goes to either slot), so after writing the helper mounts the new slot and points it at itself: `root=PARTLABEL=ROOT_<slot>` in `cmdline.txt` on `pi5`; `armbianEnv.txt` and `/etc/fstab` on `rock5c`; and any other per-slot `fstab` entry (the `BOOT_<slot>` mount on `pi5`). Without this, slot B boots slot A's root and the health check passes on the wrong system.
+    3. Opens the user-staged bundle once and hashes it while copying it into a private root-owned temporary file. Size and SHA-256 must match the signed manifest before raw device writes begin.
+    4. Opens only the inactive partitions on the running disk, records the inactive slot as unavailable for rollback, then decompresses the verified copy into those partitions. A rejected staged file leaves both slots intact. An interruption during flashing leaves the boot selector on the current slot.
+    5. Uses the archive’s signed block differences to produce the slot-specific root and boot filesystems. After flushing them, the helper mounts the result and checks its board, slot, version, revision, fstab and boot command line against the intended target.
     6. Syncs `/data/system/wifi-country` into the new slot's boot config.
-    7. Only then sets the one-shot trial boot flag (`tryboot` on Pi 5; `try.env` / `BOOTCTRL` on ROCK 5C).
-  - `confirm`: permanently switches the active boot slot (`autoboot.txt` on Pi 5; `default.env` / `BOOTCTRL` on ROCK 5C), clears trial state, and cancels `couchmix-update-deadline.service`.
+    7. Only then sets the one-shot trial boot flag (`tryboot` on Pi 5, `try.env` on ROCK 5C).
+  - `confirm`: permanently switches the active boot slot (`autoboot.txt` on Pi 5, `default.env` on ROCK 5C), clears trial state, and cancels `couchmix-update-deadline.service`.
   - `mark-bad` / `fallback`: records the failure reason, copies the failed slot's journal for this boot to `/data/updater/failed-boot.journal` (a slot's logs live on that slot, so after the fallback nothing else says why it failed), ensures the trial flag is cleared so the next reboot returns to the previous slot, and reboots. `couchmix-update-deadline.service` copies the journal the same way before its forced reboot when `/data` is mounted.
   - `rollback`: verifies the inactive slot holds a valid previous release, switches the active boot pointer back to it, and reboots.
 
 ### 3.4 Bundle Format & Download Strategy on GitHub Releases
 - **Per-board bundle format**: Compressed slot archive `couchmix-ota-<board>-<tag>.tar.zst` (containing `rootfs.img`—plus `boot.img` on `pi5`—with `zstd` added to `PKGS_CONSOLE` for fast decompression on SBCs) published alongside `couchmix-ota-<board>-<tag>-manifest.json` and detached OpenSSH signature `couchmix-ota-<board>-<tag>-manifest.json.sig`.
 - **v1 delivery: Staged download to `/data/updater/staging/` with HTTP Range resume.**
-  - Compressed A/B update bundles are ~500–700 MB per board.
+  - Test bundles built from the v0.1.0 base used about 927 MiB on Pi 5 and 792 MiB on ROCK 5C. The signed manifest supplies the size for each release.
   - **Why not HTTP streaming / casync on GitHub Releases in v1**: GitHub Releases redirects (`github.com/.../releases/download/...` → `release-assets.githubusercontent.com` / `objects.githubusercontent.com`) issue short-lived signed SAS URLs (~5 minutes) that break long-lived range streaming on slow home connections unless fronted by a CDN/R2 or re-resolved on every 403/410.
   - Staged download to `/data` with Range resume works reliably against GitHub Releases today, allows full cryptographic verification before touching any block device, and the staged file is **deleted immediately** once flashed into the inactive slot (so zero persistent `/data` bloat remains).
   - Keep the manifest format extensible so optional chunked/delta streaming (e.g., `desync`/`casync` on R2/CDN) can be added later without changing the partition layout.
@@ -240,7 +236,7 @@ Even after a new slot passes automated health checks and commits, the previous g
 1. **In-UI (`Settings → Updates`)**: Whenever the inactive slot holds a valid, previously confirmed release (`previous_version` != null and inactive slot status is good), show a `"Roll back to vX.Y.Z"` action. Confirming flips the boot pointer back to the inactive slot and reboots—instant, offline, zero download.
 2. **Out-of-band repair from a computer (`couchmix flash --repair`)**: The single recovery path when the console can't help itself (broken display, Bluetooth or Linux boot, one slot or both). It replaces any card-side rollback switch: there is no `prepare-card --rollback` and no trigger file on p1.
    - Run from a computer with the card attached, or the board over USB, as `couchmix flash` already supports.
-   - Rewrites **only the system slots** (`ROOT_A`/`ROOT_B`, plus `BOOT_A`/`BOOT_B` on `pi5`) and resets the boot pointer (`autoboot.txt` on Pi 5; `default.env` / `BOOTCTRL` on ROCK 5C) to a known-good slot, clearing any trial state.
+   - Rewrites **only the system slots** (`ROOT_A`/`ROOT_B`, plus `BOOT_A`/`BOOT_B` on `pi5`) and resets the boot pointer (`autoboot.txt` on Pi 5, `default.env` on ROCK 5C) to a known-good slot, clearing any trial state.
    - **Never touches `DATA`**, so games, saves, Wi-Fi and paired controllers survive. It finds partitions by `PARTLABEL` and refuses to run if the card doesn't have the expected A/B layout, telling the user a full flash is needed instead.
    - Reuses the signed per-board OTA bundle (`couchmix-ota-<board>-<tag>.tar.zst` + manifest + `.sig`), verifying the signature and SHA-256 before writing anything. Takes an optional version to repair to a specific release; defaults to the latest stable.
    - Rewrites the per-slot root pointer after writing, as the on-console root helper does (§3.3).
@@ -314,7 +310,7 @@ Carry over the Settings UX from `Settings.qml`, `Dialog.qml`, `Picker.qml`, and 
   - *Scope note*: Container CI verifies updater logic, signature checks, state preservation, and fake/loopback slot switching, **not** real Pi EEPROM / ROCK 5C U-Boot bootloader fallback. Real slot-switching fallback must be verified on physical `pi5` and `rock5c` hardware for each release (manually by the owner before tagging, or automated later on the shared hardware).
 - **`console/tests/test_update_apply.py`**:
   - Signature verification inside `couchmix-updater-root` (OpenSSH `ssh-keygen -Y verify`; active key, recovery key, tampered manifest/bundle, wrong namespace, untrusted key, placeholder-key release blocker, wrong board).
-  - Root helper policy and write path: refuses a wrong-board or not-strictly-newer manifest even when asked directly; a bundle swapped or altered after staging leaves the slot marked invalid with no trial flag set; the root pointer (`cmdline.txt` on `pi5`; `armbianEnv.txt` and `fstab` on `rock5c`) names the slot that was written, for both A and B.
+  - Root helper policy and write path: refuses a wrong-board or not-strictly-newer manifest even when asked directly; a bundle swapped or altered after staging is rejected before opening the inactive slot; the root pointer (`cmdline.txt` on `pi5`; `armbianEnv.txt` and `fstab` on `rock5c`) names the slot that was written, for both A and B.
   - A failed trial boot leaves its journal at `/data/updater/failed-boot.journal`.
   - Post-boot `healthcheck.py` auto-commit soak pass → `couchmix-updater-root confirm` + cancel deadline + `state="idle"` + `rollback_target` recorded; soak fail (non-zero exit, timeout, service restart, `frames_swapped == 0` when `drm_connected` was true, or regression vs `pre_boot_hw` on BT HCI / Wi-Fi / DRM / HDMI audio) → `couchmix-updater-root mark-bad` + fallback reboot; no false rollback when `pre_boot_hw` lacked HDMI audio (speakerless monitor); fallback detection on Slot A → `state="rolled_back"`.
   - Early-boot deadline unit (`couchmix-update-deadline.service`), `emergency.service` reboot override, and `couchmix-reboot@` pending-boot reboot trigger.

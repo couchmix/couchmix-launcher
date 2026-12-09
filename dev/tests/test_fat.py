@@ -226,6 +226,8 @@ class RealVolumes(unittest.TestCase):
                 source = self.base / "script"
                 source.write_bytes(bytes(range(256)) * 40)
                 run("mcopy", "-i", self.vol, source, "::boot.scr")
+                run("mmd", "-i", self.vol, "::extra")
+                run("mcopy", "-i", self.vol, source, "::extra/user-file")
                 with self.vol.open("r+b") as vol:
                     fat.patch(vol, part, self.files, slice_only=True)
                     fat.reset_boot_selector(vol, part)
@@ -251,6 +253,7 @@ class RealVolumes(unittest.TestCase):
                         self.assertEqual(orphan, marker.cluster)
                 self.check_contents()
                 self.assertEqual(run("mtype", "-i", self.vol, "::boot.scr"), source.read_bytes())
+                self.assertEqual(run("mtype", "-i", self.vol, "::extra/user-file"), source.read_bytes())
                 with self.vol.open("r+b") as vol:
                     script = entries["boot.scr"]
                     first = recovered.link(script.cluster)

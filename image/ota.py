@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """Package per-board OTA artifacts and sign the manifest in the release environment."""
 import argparse
-import base64
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-import re
-import struct
 import subprocess
 import sys
 import tarfile
@@ -15,30 +12,10 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "console"))
-from updater.artifacts import BOARDS, NAMESPACE, PUBLIC_TAG, SIGNER, check_manifest, manifest_name, verify_manifest
+from updater.artifacts import BOARDS, NAMESPACE, PUBLIC_TAG, check_manifest, manifest_name, production_keys, verify_manifest
 from updater.slots import encode_delta
 
 SIGNERS = REPO / "image/update-keys/update-signers"
-
-
-def production_keys(path):
-    keys = set()
-    contents = path.read_text()
-    if "PLACEHOLDER" in contents:
-        raise ValueError("Replace both OTA signing placeholders before making an A/B release")
-    for line in contents.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        match = re.fullmatch(r'release@couchmix\s+(?:namespaces="couchmix-ota-v1"\s+)?ssh-ed25519\s+(\S+)(?:\s+.*)?', line)
-        if not match:
-            raise ValueError("Expected release@couchmix Ed25519 allowed signers")
-        key = base64.b64decode(match[1], validate=True)
-        prefix = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32)
-        if len(key) != len(prefix) + 32 or not key.startswith(prefix):
-            raise ValueError("Invalid release public key")
-        keys.add(key)
-    if len(keys) < 2:
-        raise ValueError("A release and a distinct recovery key are required")
 
 
 def pack(board, tag, revision, slots, out, notes):
