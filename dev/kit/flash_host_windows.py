@@ -222,8 +222,33 @@ def target(disk):
         stack.callback(release, buffer, 0, 0x8000)
         write = _api(k, "WriteFile", wt.BOOL, wt.HANDLE, wt.LPCVOID, wt.DWORD,
                      ctypes.POINTER(wt.DWORD), wt.LPVOID)
+        read = _api(k, "ReadFile", wt.BOOL, wt.HANDLE, wt.LPVOID, wt.DWORD,
+                    ctypes.POINTER(wt.DWORD), wt.LPVOID)
+        seek = _api(k, "SetFilePointerEx", wt.BOOL, wt.HANDLE, ctypes.c_longlong,
+                    ctypes.POINTER(ctypes.c_longlong), wt.DWORD)
 
         class RawWriter:
+            def seek(self, offset):
+                if offset < 0 or offset % disk.sector or offset > disk.size:
+                    raise Fail("Invalid repair sector offset")
+                _checked(seek(raw, offset, None, 0))
+
+            def read(self, size):
+                if size % disk.sector or size < 0:
+                    raise Fail("Unaligned raw disk read")
+                result = bytearray()
+                while len(result) < size:
+                    count = min(size - len(result), BLOCK)
+                    actual = wt.DWORD()
+                    _checked(read(raw, buffer, count, ctypes.byref(actual), None))
+                    if actual.value != count:
+                        raise Fail("Short raw disk read")
+                    result.extend(ctypes.string_at(buffer, count))
+                return bytes(result)
+
+            def flush(self):
+                _checked(_api(k, "FlushFileBuffers", wt.BOOL, wt.HANDLE)(raw))
+
             def write(self, data):
                 count = min(len(data), BLOCK)
                 if count % disk.sector:

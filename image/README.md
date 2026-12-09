@@ -19,8 +19,11 @@ its next boot (a key, a pairing secret, a Wi-Fi network, and with
 image/build.sh [--board <board>] [--out DIR] [--cache DIR]      # pi5, image/out and image/cache by default
 image/check-rootfs.sh OUT/<image>.img.xz                        # read-only
 image/test-firstboot.sh OUT/<image>.img.xz                      # the first boot and developer mode, in a container
-python3 -m unittest discover -s image/tests                     # the scripts, no Docker
+./test image                                                    # image and A/B spike scripts, no Docker
 ```
+
+The [A/B hardware spike](spike/README.md) builds separate test cards from
+the released images and describes the physical fallback tests for both boards.
 
 `--base-url URL` and `--base-sha256 HEX` override the board profile's pinned base image (`image/boards/<board>.conf`).
 

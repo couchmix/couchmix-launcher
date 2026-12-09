@@ -29,6 +29,8 @@ records); the bench reads launcher_start, first_frame, painted and frames.
 """
 
 import argparse
+import json
+from pathlib import Path
 import os
 import signal
 import sys
@@ -91,6 +93,18 @@ def build(args, log, started=STARTED, power=True):
 
     load_fonts(log)
     backend = Backend(args, log, started=started, power=power)
+    ready = Path(args.socket).parent / "couchmix-launcher.ready"
+    ready.unlink(missing_ok=True)
+    def presented():
+        release = Path("/etc/couchmix-release")
+        if release.is_file():
+            metadata = dict(line.split("=", 1) for line in release.read_text().splitlines() if "=" in line)
+            if metadata.get("LAYOUT") == "ab":
+                tmp = ready.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"pid": os.getpid(), "frames_swapped": 1,
+                                           "revision": metadata["REVISION"], "version": metadata["VERSION"]}))
+                tmp.replace(ready)
+    backend.firstFrame.connect(presented, Qt.QueuedConnection)
     view = QQuickView()
     fmt = view.requestedFormat()
     fmt.setAlphaBufferSize(8)  # what's frozen behind a game is clear

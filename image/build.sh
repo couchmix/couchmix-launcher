@@ -111,6 +111,20 @@ if [ ! -f "$CACHE/$BASE_XZ" ] || [ "$(sha256 "$CACHE/$BASE_XZ")" != "$BASE_SHA25
 fi
 echo "== board $BOARD, base $BASE_XZ (sha256 $BASE_SHA256)"
 
+AB=${COUCHMIX_AB_UPDATES:-0}
+case $AB in 0|1) ;; *) echo "COUCHMIX_AB_UPDATES must be 0 or 1" >&2; exit 2 ;; esac
+ab_args=()
+if [ "$AB" = 1 ]; then
+  ab_version=${COUCHMIX_AB_VERSION:-$(python3 image/ab/version.py)}
+  ab_revision=${COUCHMIX_AB_REVISION:-$(git rev-parse HEAD)}
+  ab_args+=(-e "COUCHMIX_AB_VERSION=$ab_version" -e "COUCHMIX_AB_REVISION=$ab_revision")
+  if [ -n "${COUCHMIX_AB_SIGNERS:-}" ]; then
+    [ -f "$COUCHMIX_AB_SIGNERS" ] || { echo "missing COUCHMIX_AB_SIGNERS file" >&2; exit 2; }
+    signers=$(cd "$(dirname "$COUCHMIX_AB_SIGNERS")" && pwd)/$(basename "$COUCHMIX_AB_SIGNERS")
+    ab_args+=(-v "$signers:/tmp/ab-signers:ro" -e COUCHMIX_AB_SIGNERS=/tmp/ab-signers)
+  fi
+fi
+
 REV=$(git describe --tags --match 'v[0-9]*' --always --dirty --abbrev=12)
 case $REV in
   *-dirty) echo "WARNING: the checkout has changes that aren't committed: the image says $REV" ;;
@@ -131,7 +145,7 @@ trap 'docker volume rm -f "$VOL" > /dev/null 2>&1 || true' EXIT
 started=$(date +%s)
 git archive --format=tar "$TREE" "${SRC[@]}" | docker run -i --rm --privileged --platform linux/arm64 --name "$VOL" \
   -v "$CACHE":/cache:ro -v "$OUT":/out -v "$VOL":/work \
-  -e BOARD="$BOARD" -e BASE_XZ="$BASE_XZ" -e BASE_SHA256="$BASE_SHA256" -e BASE_URL="$BASE_URL" \
+  -e COUCHMIX_AB_UPDATES="$AB" "${ab_args[@]}" -e BOARD="$BOARD" -e BASE_XZ="$BASE_XZ" -e BASE_SHA256="$BASE_SHA256" -e BASE_URL="$BASE_URL" \
   -e OUT_NAME="$NAME" -e CM_REVISION="$REV" \
   couchmix-image-builder bash -c 'mkdir -p /work/repo && tar -xf - -C /work/repo && exec bash /work/repo/image/inside.sh' \
   2>&1 | tee "$OUT/$NAME.log"

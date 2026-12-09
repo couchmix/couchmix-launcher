@@ -23,16 +23,17 @@ pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
 # Check before replacing any code on the target. Use this checkout's board
 # detection so the first deployment also works on a stock OS.
 ssh -- "$HOST" 'bash -ec "source /dev/stdin; require_arm_console"' < pi/steps/lib.sh
-rsync -az --delete \
+remote_rsync='if [ -x /usr/local/libexec/couchmix-dev-override ]; then sudo -n /usr/local/libexec/couchmix-dev-override enable || exit 1; fi; exec rsync'
+rsync -az --rsync-path="$remote_rsync" --delete \
   --exclude results/ --exclude '__pycache__/' \
   --exclude tests/ --exclude sim/ --exclude /bench/ --exclude /carts/ \
   --exclude 'test_*.py' --exclude /bt/Dockerfile.test --exclude /bt/run-tests.sh \
   --exclude 'runner/couchmix-shim.so' --exclude 'runner/couchmix-wlproxy' --exclude 'runner/couchmix-audio-fader' --exclude 'runner/libVkLayer_couchmix_vram.so' \
   -- ./ "$HOST:couchmix-console/"
-rsync -az --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ -- ../launcher/ "$HOST:couchmix-launcher/"
-rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ -- ../system/ "$HOST:couchmix-system/"
+rsync -az --rsync-path="$remote_rsync" --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ -- ../launcher/ "$HOST:couchmix-launcher/"
+rsync -az --rsync-path="$remote_rsync" --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ -- ../system/ "$HOST:couchmix-system/"
 # The copies on the Pi have no .git: Settings > About reads these.
 rev=$(git describe --always --dirty --abbrev=12)
 rev_q="'"$(printf %s "$rev" | sed "s/'/'\\\\''/g")"'"
 ssh -- "$HOST" "for d in couchmix-console couchmix-launcher couchmix-system; do printf '%s\n' $rev_q > \"\$d/REVISION\"; done"
-ssh -t -- "$HOST" bash couchmix-console/pi/setup.sh
+ssh -t -- "$HOST" 'if test -x /usr/local/libexec/couchmix-dev-override; then exec /usr/local/libexec/couchmix-dev-override refresh console; fi; exec bash couchmix-console/pi/setup.sh'

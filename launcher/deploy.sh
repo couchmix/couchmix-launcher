@@ -27,10 +27,11 @@ esac
 shift
 cd "$(dirname "$0")"
 ../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
-rsync -az --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ -- ./ "$HOST:couchmix-launcher/"
+remote_rsync='if [ -x /usr/local/libexec/couchmix-dev-override ]; then sudo -n /usr/local/libexec/couchmix-dev-override enable || exit 1; fi; exec rsync'
+rsync -az --rsync-path="$remote_rsync" --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ -- ./ "$HOST:couchmix-launcher/"
 # The copy on the Pi has no .git: Settings > About reads this.
 git describe --always --dirty --abbrev=12 | ssh -- "$HOST" 'cat > couchmix-launcher/REVISION'
-cmd="bash couchmix-launcher/install-pi.sh"
+cmd="if test -x /usr/local/libexec/couchmix-dev-override; then exec /usr/local/libexec/couchmix-dev-override refresh launcher; fi; bash couchmix-launcher/install-pi.sh"
 for a in "$@"; do
   cmd="$cmd '$(printf %s "$a" | sed "s/'/'\\\\''/g")'"
 done

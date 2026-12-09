@@ -82,6 +82,7 @@ from . import devmode
 from . import netsetup
 from . import osk
 from . import profiles as prof
+from . import updates
 from . import timezone
 from .theme import room_theme
 
@@ -181,7 +182,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # Settings: these sections at the
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
-            ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
+            ("storage", "Storage"), ("timezone", "Time zone"), ("updates", "Updates"), ("about", "About"),
             ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
@@ -193,7 +194,7 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # A dialog's focus starts on its action, except where the action can't be
 # taken back: then on Cancel, and A takes a move left first (Restart and
 # Shut down too). Forget is one: the pad has to be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "clear_data", "forget", "delete_profile", "forget_net",
+DESTRUCTIVE = ("update_apply", "update_rollback", "remove", "clear_save", "clear_data", "forget", "delete_profile", "forget_net",
                "devmode_off")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
@@ -362,7 +363,8 @@ def read_place(path):
         return None
     background = string(p.get("background"))
     places = p.get("places") if isinstance(p.get("places"), dict) else {}
-    return {"focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
+    return {**({"update_notice": p["update_notice"]} if isinstance(p.get("update_notice"), str) else {}),
+            "focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
             "background": background if background in ROOM_BACKGROUNDS else "auto",
             "profile": string(p.get("profile")),
             "places": {k: {"focus": focus_of(v.get("focus")), "index": slot_of(v.get("index")) or 0}
@@ -381,7 +383,8 @@ def write_place(path, place):
               for k, v in (place.get("places") or {}).items()}
     try:
         with open(tmp, "w") as f:
-            json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
+            json.dump({**({"update_notice": place["update_notice"]} if place.get("update_notice") else {}),
+                       "focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
                        "background": place.get("background", "auto"),
                        "profile": place.get("profile"),
                        "places": places}, f)
@@ -445,7 +448,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens):
+class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -459,6 +462,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
+        self.system_update = {}
+        self.update_notified = self.rollback_notified = None
         self.game = None  # the library game in front, if any
         self.has_library = None  # None until the library first answers
         self.games = []  # records, recently played first
@@ -921,6 +926,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if cmd == "devmode_off":
             return self.devmode_off_answered()
         self.confirm = None
+        if cmd in ("update_apply", "update_rollback"):
+            if not self.sup.send(cmd=cmd):
+                self.say(NOT_ANSWERING)
+            return
         if cmd == "delete_profile":
             self.log("delete_profile_press", id=c["id"])
             if self.sup.send(cmd="delete_profile", id=c["id"]):
@@ -2833,7 +2842,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
-        if ev == "state":
+        if ev == "system_update" or isinstance(rt, str) and rt.startswith("update_"):
+            self.update_message(msg)
+        elif ev == "state":
             self.set_state(msg, True)
         elif ev == "pad_lost":
             # The supervisor suspends the game; the toast waits for home.
@@ -2864,6 +2875,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.on_saved(msg)
         elif rt == "status" and msg.get("ok"):
             self.set_state(msg, False)
+            if "update" in msg:
+                self.update_message(msg)
         elif rt == "library":
             self.on_library(msg)
         elif rt == "game":
@@ -3402,6 +3415,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.devpair_words()  # a computer asking to pair (devmode.py)
         if self.power_ask or self.trial_shown():
             return self.system_dialog()
+        if self.confirm and self.at_screens() and self.confirm["cmd"] in ("update_apply", "update_rollback"):
+            return self.update_dialog(self.confirm["cmd"])
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "switch":
             c = self.confirm
             return {"kind": "confirm", "title": safe(f"Close {c['paused']} and start {c['name']}?", 300),
@@ -3786,7 +3801,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("power_button_echo", via=via, first=last[1], after_ms=round((now - last[0]) * 1000, 1))
             return
         self.log("power_button", state=self.state, via=via)
-        if self.woken_by("power", None, False) or self.powering:
+        if self.woken_by("power", None, False) or self.powering or self.system_update.get("state") in updates.BUSY:
             return
         if self.state in GAME_FRONT:
             self.power_wait_until = self.clock() + POWER_PAUSE_S
@@ -3902,6 +3917,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "yes": "Keep", "no": "Go back"}
 
     def power_view(self):
+        state = self.system_update.get("state")
+        if state in updates.BUSY:
+            detail = f"{self.system_update.get('progress', 0):.0%} · Keep the console plugged in." if state == "installing" else ""
+            return {"going": True, "title": updates.BUSY[state], "detail": detail}
         if self.powering:
             quitting = (self.sys.get("power") or {}).get("state") == "quitting"
             return {"going": True, "title": POWER_WORDS[self.powering][1],
@@ -3936,7 +3955,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def section_shown(self):
         """A section came into view: ask again for what it shows."""
         what = self.section()
-        if what == "about":
+        if what == "updates":
+            self.sup.send(cmd="update_status")
+        elif what == "about":
             self.system.send(cmd="info")  # uptime and temperature, as they are now
         elif what == "controllers":
             self.bt.send(cmd="list")
@@ -4000,7 +4021,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def setting_do(self, act):
         what = act[0]
-        if what in ("modes", "screen_off", "background", "channel_default"):
+        if what in ("update_apply", "update_rollback"):
+            self.confirm = {"cmd": what, "id": what}
+        elif what in ("update_check", "update_cancel", "update_ack_rollback"):
+            if not self.sup.send(cmd=what):
+                self.say(NOT_ANSWERING)
+        elif what in ("modes", "screen_off", "background", "channel_default", "update_channel"):
             self.open_picker(what)
         elif what == "padmenu":
             self.open_picker("pad", address=act[1], key=act[2])
@@ -4043,6 +4069,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "update_channel":
+            return [("stable", "Stable", ""), ("beta", "Beta", "Include pre-release console updates.")]
         if kind == "channel_default":
             return [("stable", "Stable only", ""), ("prerelease", "Include pre-releases", lib.PRERELEASE_NOTE)]
         if kind == "channel":
@@ -4089,6 +4117,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The id ticked: the mode in use, or Screen off after's setting;
         a pad's list has none."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "update_channel":
+            return self.system_update.get("channel", "stable")
         if kind == "channel_default":
             return self.default_channel
         if kind == "channel":
@@ -4161,7 +4191,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"],
                      chosen="cancel" if chosen == PICKER_CANCEL else chosen)
-            if p["kind"] == "channel_default":
+            if p["kind"] == "update_channel":
+                self.sup.send(cmd="update_set_channel", channel=chosen)
+            elif p["kind"] == "channel_default":
                 if chosen != self.default_channel:
                     self.set_default_channel(chosen)
             elif p["kind"] == "channel":
@@ -4219,6 +4251,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return "Choose launch program"
         if p.get("kind") == "game_program":
             return "Launch program"
+        if p.get("kind") == "update_channel":
+            return "Console update channel"
         if p.get("kind") == "channel_default":
             return "Pre-releases"
         if p.get("kind") == "channel":
@@ -4298,7 +4332,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
                 "network": self.network_groups,
                 "storage": self.storage_groups, "timezone": self.tz_groups,
-                "about": self.about_groups, "power": self.power_groups}[self.section()]()
+                "updates": self.update_groups, "about": self.about_groups, "power": self.power_groups}[self.section()]()
 
     def setting_acts(self):
         return [r["act"] for g in self.setting_groups() for r in g["rows"] if r["act"]]
@@ -4453,6 +4487,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         throttled = self.throttle_text(i.get("throttled"))
         facts = [("Launcher", v.get("launcher")), ("System", v.get("system")), ("Runner", v.get("runner")),
                  ("Console", v.get("console"))]
+        if self.system_update.get("active_slot"):
+            facts.extend([("Version", "v" + self.system_update["current_version"]),
+                          ("System slot", "Slot " + self.system_update["active_slot"])])
         if model:
             facts.append(("Model", model))
         facts += [("OS", v.get("os")), ("Kernel", v.get("kernel")),
@@ -4502,6 +4539,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # Developer mode on says so beside About.
         detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
                   "about": "Developer mode on" if self.dev.get("on") else ""}
+        if self.system_update.get("state") == "ready":
+            detail["updates"] = "Ready to install"
         return {"focus": self.set_sel, "pane": pane, "groups": groups,
                 "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}
 
@@ -4537,6 +4576,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         p = read_place(self.place_path) if self.place_path else None
         if not p:
             return
+        self.update_notified = p.get("update_notice")
         self.background = p["background"]
         self.row_key, self.row_idx = p["focus"], p["index"]
         self.places = {k: dict(v) for k, v in p["places"].items() if k != p["profile"]}
@@ -4557,7 +4597,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def place(self):
         """Home's place for the profile playing (and which it is, once the
         supervisor has said), the other profiles' places, the room background."""
-        return {"focus": self.row_key, "index": self.row_idx,
+        return {**({"update_notice": self.update_notified} if self.update_notified else {}),
+                "focus": self.row_key, "index": self.row_idx,
                 "background": self.background,
                 "profile": self.profile if self.profile is not None else (self.place_saved or {}).get("profile"),
                 "places": {k: dict(v) for k, v in self.places.items()}}

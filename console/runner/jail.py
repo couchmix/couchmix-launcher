@@ -60,6 +60,7 @@ APP_ID = "couchmix-game"
 # Where the shim is looked for, first found wins.
 SHIM_PLACES = (
     os.path.join(HERE, "couchmix-shim.so"),
+    "/opt/couchmix/lib/couchmix-shim.so",
     os.path.expanduser("~/couchmix/lib/couchmix-shim.so"),
     "/usr/local/lib/couchmix/couchmix-shim.so",
 )

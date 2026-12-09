@@ -416,17 +416,38 @@ def _worker(path, identity, total, source):
         _transfer(source, drive, total)
 
 
+def _repair_worker(path, identity, spec, source):
+    from . import repair
+    _, board, version, *numbers = spec.split(":")
+    labels = repair.labels(board)
+    if len(numbers) != len(labels):
+        raise Fail("Missing repair image lengths")
+    sizes = dict(zip(labels, map(int, numbers)))
+    disk = get_disk(path)
+    if (disk.identity != identity or disk.sector != 512 or sum(sizes.values()) > disk.size or
+            any(size <= 0 or size % 512 or size > repair.MAX_SLOT for size in sizes.values())):
+        raise Fail("The selected disk changed or does not fit the repair images")
+    if sys.platform == "win32":
+        from .flash_host_windows import target
+    else:
+        target = _unix_target
+    with target(disk) as drive:
+        repair.repair_stream(drive, disk.size, board, sizes, version, source)
+
+
 def helper_main():
     # This entry point is intentionally independent of CLI setup, network
     # access, caches and key management. Input image bytes arrive on a pipe.
     path, identity, count, *pipe = sys.argv[1:]
+    repair = count.startswith("repair:")
+    worker, length = (_repair_worker, count) if repair else (_worker, int(count))
     if pipe:
         from kit.flash_host_windows import worker_pipe
         with worker_pipe(*map(int, pipe)) as source:
-            _worker(path, identity, int(count), source)
+            worker(path, identity, length, source)
     else:
         try:
-            _worker(path, identity, int(count), sys.stdin.buffer)
+            worker(path, identity, length, sys.stdin.buffer)
         except (OSError, Fail) as error:
             raise SystemExit(f"Disk writer: {clean_text(error, 400)}") from None
 
@@ -458,7 +479,25 @@ def write_disk(disk, chunks, total):
     _same_disk(disk)
     if not 0 < total <= disk.size or total % 512:
         raise Fail("The image doesn't fit the selected disk or isn't sector aligned")
-    argv = _helper_argv(disk, total)
+    _stream_worker(_helper_argv(disk, total), chunks, total)
+
+
+def repair_disk(disk, board, version, images):
+    from .repair import labels
+    _same_disk(disk)
+    paths = [images[name] for name in labels(board)]
+    sizes = [path.stat().st_size for path in paths]
+    if sum(sizes) > disk.size or disk.sector != 512:
+        raise Fail("The repair images do not fit the selected disk")
+    def chunks():
+        for path in paths:
+            with path.open("rb") as source:
+                yield from iter(lambda: source.read(BLOCK), b"")
+    spec = ":".join(("repair", board, version, *map(str, sizes)))
+    _stream_worker(_helper_argv(disk, spec), chunks(), sum(sizes))
+
+
+def _stream_worker(argv, chunks, total):
     if sys.platform == "win32":
         from kit.flash_host_windows import elevated_pipe
         with elevated_pipe(argv) as sink:

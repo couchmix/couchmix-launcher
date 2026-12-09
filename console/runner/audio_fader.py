@@ -8,7 +8,7 @@ import time
 
 class GameAudioFader:
     def __init__(self, helper=None):
-        paths = (Path(__file__).parent, Path.home() / "couchmix/lib", Path("/usr/local/lib/couchmix"))
+        paths = (Path(__file__).parent, Path("/opt/couchmix/lib"), Path.home() / "couchmix/lib", Path("/usr/local/lib/couchmix"))
         self.helper = helper or next((p / "couchmix-audio-fader" for p in paths
                                       if os.access(p / "couchmix-audio-fader", os.X_OK)), None)
         self.proc = None

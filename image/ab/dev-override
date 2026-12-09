@@ -1,0 +1,66 @@
+#!/bin/sh
+# The user's --system grant is recorded by the root-owned developer-mode helper.
+set -eu
+app=/opt/couchmix
+tree=/data/dev-override
+intent=/data/system/dev-override-enabled
+active=/run/couchmix-dev-override
+allowed() {
+    /usr/bin/python3 -I -c 'import json; s=json.load(open("/var/lib/couchmix-devmode/state.json")); exit(not (s.get("on") is True and s.get("system") is True and not s.get("turning_off")))'
+}
+case ${1:-} in
+enable|restore)
+    if [ "$1" = restore ] && [ ! -f "$intent" ]; then exit 0; fi
+    if ! allowed; then
+        if [ "$1" = restore ]; then rm -f "$intent"; exit 0; fi
+        echo 'Enable developer mode with system access on this console first.' >&2
+        exit 1
+    fi
+    if [ ! -d "$tree" ]; then
+        tmp=$(mktemp -d /data/.dev-override.XXXXXXXX)
+        trap 'rm -rf "$tmp"' EXIT
+        cp -a "$app/." "$tmp/"
+        chown -R couchmix:couchmix "$tmp"
+        mv -T "$tmp" "$tree"
+    fi
+    touch "$intent"
+    if ! mountpoint -q "$app"; then mount --bind "$tree" "$app"; fi
+    touch "$active"
+    ;;
+disable)
+    rm -f "$intent"
+    if mountpoint -q "$app"; then
+        umount -l "$app"
+        if systemctl -q is-active user@1000.service; then
+            systemctl --user --machine=couchmix@.host daemon-reload
+            systemctl --user --machine=couchmix@.host --no-block try-restart couchmix.target
+        fi
+    fi
+    rm -f "$active"
+    ;;
+refresh)
+    test "$(id -un)" = couchmix && mountpoint -q "$app"
+    case ${2:-} in
+    console)
+        # A production slot drops the headers and compiler after image build.
+        sudo -n apt-get install -y --no-install-recommends make gcc libc6-dev libpipewire-0.3-dev
+        bash -ec 'CONSOLE=/opt/couchmix/console; CM="$HOME/couchmix"; say() { echo "$*"; }; source "$CONSOLE/pi/steps/runner.sh"; step_runner'
+        ;;
+    system|launcher) ;;
+    *) exit 2 ;;
+    esac
+    for unit in "$app"/console/pi/systemd/couchmix* "$app"/launcher/systemd/couchmix* "$app"/system/systemd/couchmix*; do
+        name=$(basename "$unit")
+        sed -e 's@%h/couchmix-console@/opt/couchmix/console@g' \
+            -e 's@%h/couchmix-launcher@/opt/couchmix/launcher@g' \
+            -e 's@%h/couchmix-system@/opt/couchmix/system@g' "$unit" > "$app/units/$name.new"
+        mv "$app/units/$name.new" "$app/units/$name"
+    done
+    systemctl --user daemon-reload
+    case "$2" in
+    console) systemctl --user restart couchmix.target ;;
+    *) systemctl --user restart "couchmix-$2.service" ;;
+    esac
+    ;;
+*) echo 'usage: couchmix-dev-override enable|disable|restore' >&2; exit 2 ;;
+esac

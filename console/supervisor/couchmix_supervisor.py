@@ -26,6 +26,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library.registry import parts
+from updater.service import COMMANDS as UPDATE_COMMANDS, UpdateService
 from supervisor.library_service import LibraryService, LIBRARY_COMMANDS  # noqa: E402
 from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import (PRESSURE_SCAN_INTERVAL, SaveWatch, below_reserve, cache_over, cache_usage,  # noqa: E402
@@ -592,6 +593,7 @@ class Supervisor:
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
+        self.updates = UpdateService(self)
 
     def probe_hardware(self):
         cmd = [sys.executable, "-m", "runner.hardware", "--memory-max-mb", str(self.mem_max >> 20)]
@@ -2625,6 +2627,10 @@ class Supervisor:
         if not isinstance(cmd, str):
             return {"ok": False, "error": "expected a command name"}
         self.events.write("cmd", cmd=cmd, t_client=msg.get("t"))
+        if cmd in UPDATE_COMMANDS:
+            return self.updates.command(cmd, msg)
+        if cmd in ("launch", "download", "update", "select_program", "dev_register") and self.updates.blocked():
+            return {"ok": False, "error": "system_update_in_progress"}
         if cmd == "launch":
             return self.launch(msg.get("game") or msg.get("id"), conn=conn)
         if cmd == "pads_ready":
@@ -2650,7 +2656,7 @@ class Supervisor:
             sampler = getattr(self, "thread_sampler", None)
             source = sampler.identity.get("launcher_source_sha256") if sampler else None
             return {
-                "ok": True,
+                "ok": True, "update": self.updates.status(),
                 "state": self.state,
                 "failures": dict(self.failures),
                 "hardware": self.hardware_profile,
@@ -2920,6 +2926,7 @@ def main():
                     sup.mute_rumble(False)
                     sup.game.rumble_muted = False
         sup.audio_fader.close()
+        sup.updates.close()
         sup.library.close()
         sup.events.close()  # what it had queued is in events.jsonl
 

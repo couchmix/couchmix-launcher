@@ -12,7 +12,7 @@ Type=oneshot
 # reboot forever, so within 5 minutes of boot stay up instead.
 ExecStart=/bin/sh -c 'mkdir -p "$2/couchmix/results"; \
   up=$(cut -d. -f1 /proc/uptime); \
-  if [ "$up" -lt 300 ] && [ ! -e "$2/.config/couchmix/reboot-dry-run" ]; then \
+  if [ "$up" -lt 300 ] && [ ! -e /run/couchmix-update-trial ] && [ ! -e "$2/.config/couchmix/reboot-dry-run" ]; then \
     echo "$(date -Is) not rebooting: $1 failed repeatedly, but booted $up s ago, staying up to avoid a reboot loop" >> "$2/couchmix/results/reboot.log"; \
   elif [ -e "$2/.config/couchmix/reboot-dry-run" ]; then \
     echo "$(date -Is) would reboot: $1 failed repeatedly" >> "$2/couchmix/results/reboot.log"; \

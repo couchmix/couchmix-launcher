@@ -746,6 +746,8 @@ class Helper:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self.paths.sudoers)
             self.ssh_off()
+            if self.paths.root == "/" and os.path.exists("/usr/local/libexec/couchmix-dev-override"):
+                self.sh("/usr/local/libexec/couchmix-dev-override", "disable")
             try:
                 self.as_user(self.remove_keys_fn())
             except (Failed, OSError) as e:
@@ -1035,6 +1037,21 @@ class Helper:
 
     def _default_on(self):
         if os.path.lexists(self.paths.state):
+            if self.paths.root == "/" and os.path.exists("/usr/local/libexec/couchmix-dev-override"):
+                # The state lives on DATA. Reconcile the newly booted slot's SSH
+                # enablement, sudoers, journal group and signed-in keys.
+                state = self.state()
+                if state.get("on") and not state.get("turning_off"):
+                    system = state.get("system") is True
+                    if system:
+                        self.install_extras(state)
+                    return self._on(how="boot", block=False, system=system)
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(self.paths.sudoers)
+                self.ssh_off()
+                for group in EXTRA_GROUPS:
+                    if self.user in (self.group_members(group) or ()):
+                        self.sh("gpasswd", "-d", self.user, group)
             return "left as it is"
         if self.why_locked():
             return "locked"

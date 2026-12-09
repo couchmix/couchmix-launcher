@@ -1,0 +1,11 @@
+[Unit]
+Description=Install a signed Couchmix update to the inactive slot
+RequiresMountsFor=/data /boot/couchmix-card
+After=couchmix-update-confirm.service
+
+[Service]
+Type=oneshot
+PrivateMounts=yes
+PrivateTmp=yes
+ExecStart=/usr/local/libexec/couchmix-updater-root install
+TimeoutStartSec=45min

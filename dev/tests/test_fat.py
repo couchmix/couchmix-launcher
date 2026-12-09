@@ -65,7 +65,7 @@ class RealVolumes(unittest.TestCase):
             card.SYSTEM: b"",
         }
 
-    def make_disk(self, bits, marker=b"couchmix-boot 1\n", fill_root=False):
+    def make_disk(self, bits, marker=b"couchmix-boot 1\n", fill_root=False, ab_board=None):
         board = "pi5" if bits == 32 else "rock5c"
         size = (40 if bits == 32 else 32) * 1024 * 1024
         with self.vol.open("wb") as f:
@@ -89,13 +89,21 @@ class RealVolumes(unittest.TestCase):
                  f"2: start={start}, size={size // 512}, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=COUCHMIX\n"
                  if bits == 16 else f"label: dos\nstart={start},size={size // 512},type=c\n"
                                     f"start={start + size // 512},size=1024,type=83\n")
+        if ab_board:
+            start = 2048 if ab_board == "pi5" else 32768
+            labels = (["BOOT_A", "BOOT_B"] if ab_board == "pi5" else []) + ["ROOT_A", "ROOT_B", "DATA"]
+            basic = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+            table = f"label: gpt\nstart={start}, size={size // 512}, type={basic}, name=COUCHMIX\n"
+            for i, label in enumerate(labels):
+                kind = basic if label.startswith("BOOT_") else "L"
+                table += f"start={start + size // 512 + 64*i}, size=64, type={kind}, name={label}\n"
         with self.disk.open("wb") as f:
             f.truncate(start * 512 + size + 1024 * 1024)
         run("sfdisk", "--quiet", self.disk, data=table.encode("ascii"))
         with self.disk.open("r+b") as disk, self.vol.open("rb") as volume:
             disk.seek(start * 512)
             shutil.copyfileobj(volume, disk)
-        return fat.Partition(board, start, size // 512)
+        return fat.Partition(ab_board or board, start, size // 512, bool(ab_board))
 
     def check_contents(self):
         if tool("fsck.fat"):
@@ -117,6 +125,25 @@ class RealVolumes(unittest.TestCase):
             fat.patch(vol, part, self.files, slice_only=True)
         self.check_contents()
 
+    def test_ab_provisions_only_shared_fat(self):
+        for board in ("pi5", "rock5c"):
+            with self.subTest(board=board):
+                part = self.make_disk(16, ab_board=board)
+                with self.disk.open("r+b") as disk:
+                    self.assertEqual(fat.locate(disk), part)
+                    disk.seek(part.offset + part.size)
+                    other_slots = disk.read()
+                    fat.patch(disk, part, self.files)
+                    disk.seek(part.offset)
+                    self.vol.write_bytes(disk.read(part.size))
+                    self.assertEqual(disk.read(), other_slots)
+                self.check_contents()
+                # Damaging a slot name must not reclassify this as a legacy image.
+                run("sfdisk", "--part-label", self.disk, "2", "unknown")
+                with self.disk.open("rb") as disk, self.assertRaisesRegex(Fail, "A/B partition layout"):
+                    fat.locate(disk)
+                self.disk.unlink()
+
     def test_pi_mbr_fat32_patch_image_and_replace(self):
         expected = self.make_disk(32, fill_root=True)
         with self.disk.open("r+b") as disk:
@@ -134,6 +161,61 @@ class RealVolumes(unittest.TestCase):
         for name in (card.WIFI, card.SYSTEM):
             with self.assertRaises(subprocess.CalledProcessError):
                 run("mtype", "-i", self.vol, "::" + name)
+
+    def test_repair_preserves_data_bootstrap_gpt_and_card_files(self):
+        from kit import repair
+        for board in ("pi5", "rock5c"):
+            with self.subTest(board=board):
+                card_part = self.make_disk(16, ab_board=board)
+                size = self.disk.stat().st_size
+                with self.disk.open("r+b") as disk:
+                    parts = fat.repair_layout(disk, size, board)
+                    disk.seek(parts["DATA"].offset)
+                    disk.write(b"saves" * 2048)
+                    disk.seek(0)
+                    before = disk.read()
+                    targets = repair.labels(board)
+                    images = {name: name.encode().ljust(parts[name].size, b"!") for name in targets}
+                    contents = b"".join(images.values())
+                    sizes = {name: len(value) for name, value in images.items()}
+                    with self.assertRaisesRegex(Fail, "sizes"):
+                        repair.repair_stream(disk, size, board, {**sizes, "ROOT_A": 512}, "2.3.4", io.BytesIO(contents))
+                    disk.seek(0)
+                    self.assertEqual(disk.read(), before)
+                    repair.repair_stream(disk, size, board, sizes, "2.3.4", io.BytesIO(contents))
+                    disk.seek(0)
+                    after = disk.read()
+                    self.assertEqual(before[:card_part.offset], after[:card_part.offset])
+                    self.assertEqual(before[parts["DATA"].offset:], after[parts["DATA"].offset:])
+                    for name, expected in images.items():
+                        disk.seek(parts[name].offset)
+                        self.assertEqual(disk.read(len(expected)), expected)
+                    disk.seek(card_part.offset)
+                    self.vol.write_bytes(disk.read(card_part.size))
+                for name, data in (("couchmix-repaired", b"2.3.4\n"), ("config.txt", b"preserved\n"),
+                                   (card.MARKER, b"couchmix-boot 1\n")):
+                    self.assertEqual(run("mtype", "-i", self.vol, "::" + name), data)
+                if board == "rock5c":
+                    self.assertEqual(run("mtype", "-i", self.vol, "::try.env"), b"CMX-")
+                    self.assertEqual(run("mtype", "-i", self.vol, "::default.env"), b"CMXA")
+                else:
+                    self.assertIn(b"[all]\ntryboot_a_b=1\nboot_partition=2", run("mtype", "-i", self.vol, "::autoboot.txt"))
+                self.disk.unlink()
+
+    def test_repair_refuses_legacy_wrong_board_and_damaged_backup_before_writing(self):
+        self.make_disk(16)
+        size = self.disk.stat().st_size
+        with self.disk.open("rb") as disk, self.assertRaisesRegex(Fail, "full flash"):
+            fat.repair_layout(disk, size, "rock5c")
+        self.disk.unlink()
+        self.make_disk(16, ab_board="rock5c")
+        with self.disk.open("r+b") as disk:
+            with self.assertRaisesRegex(Fail, "board mismatch"):
+                fat.repair_layout(disk, self.disk.stat().st_size, "pi5")
+            disk.seek(-512, 2)
+            disk.write(b"BROKEN!!")
+            with self.assertRaisesRegex(Fail, "backup GPT"):
+                fat.repair_layout(disk, self.disk.stat().st_size, "rock5c")
 
     def test_marker_and_truncation_refusals(self):
         for marker in (None, b"couchmix-boot 10\n"):

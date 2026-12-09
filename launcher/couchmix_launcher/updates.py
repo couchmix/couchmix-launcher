@@ -1,0 +1,82 @@
+"""Controller-driven console update rows, notices and dialogs."""
+import datetime
+
+BUSY = {"installing": "Installing update", "rebooting": "Rebooting to update…",
+        "verifying": "Finishing update…"}
+
+
+class Updates:
+    def update_message(self, msg):
+        update = msg.get("update")
+        if not isinstance(update, dict):
+            if msg.get("ok") is False and msg.get("reply_to") != "update_status":
+                reason = msg.get("error")
+                self.say({"install_in_progress": "Wait for game downloads or deployments to finish.",
+                          "rate_limited": "Wait a moment before checking again."}.get(reason, "Console update is unavailable."))
+            return
+        self.system_update = update
+        version = (update.get("available") or {}).get("version")
+        if update.get("state") == "ready" and version and version != self.update_notified and not self.game:
+            self.update_notified = version
+            self.keep_place()
+            self.say(f"Couchmix v{version} is ready to install in Settings.")
+        rollback = update.get("rollback")
+        if rollback and not rollback.get("seen") and self.rollback_notified != rollback.get("failed_version"):
+            self.rollback_notified = rollback.get("failed_version")
+            self.say(self.rollback_text(rollback))
+
+    @staticmethod
+    def rollback_text(record):
+        return f"Update to v{record['failed_version']} failed and was rolled back to v{record['rolled_back_to']}."
+
+    def update_groups(self):
+        r, g = self.setting_row, self.setting_group
+        update = self.system_update
+        if not update.get("eligible"):
+            note = {"dev_console": "Updates are managed externally on this development console.",
+                    "dev_override": "Updates are off while this console runs deployed code. Turn off developer system access to resume updates.",
+                    "invalid_layout": "The console update partitions are unavailable."}.get(update.get("reason"),
+                                                                                          "Waiting for the console…")
+            return [g(note=note)]
+        version = update.get("current_version")
+        state = update["state"]
+        available = update.get("available") or {}
+        note = update.get("error") or ""
+        if state == "ready":
+            row = r("action", f"Update to v{available.get('version')} & Reboot", act=("update_apply",))
+            note = available.get("notes") or ""
+        elif state in ("downloading", "checking"):
+            row = r("bar" if state == "downloading" else "info",
+                    "Downloading update…" if state == "downloading" else "Checking for updates…",
+                    level=update.get("progress", 0))
+        else:
+            row = r("action", "Check for updates", f"Installed · v{version}", act=("update_check",))
+            if not note and update.get("last_checked"):
+                checked = datetime.datetime.fromtimestamp(float(update["last_checked"])).astimezone()
+                note = f"Last checked {checked:%b %d, %H:%M}."
+                if state == "up_to_date":
+                    note = "Up to date. " + note
+        rows = [row]
+        if state in ("downloading", "checking"):
+            rows.append(r("action", "Cancel", act=("update_cancel",)))
+        groups = [g(rows=rows, note=note), g(rows=[r("picker", "Update channel",
+                  "Beta" if update.get("channel") == "beta" else "Stable", act=("update_channel",))])]
+        previous = update.get("rollback_target")
+        if previous:
+            groups.append(g(rows=[r("action", f"Roll back to v{previous['version']}", act=("update_rollback",))]))
+        rollback = update.get("rollback")
+        if rollback and not rollback.get("seen"):
+            groups.append(g(rows=[r("action", "Dismiss notice", act=("update_ack_rollback",))],
+                            note=self.rollback_text(rollback), tone="bad"))
+        return groups
+
+    def update_dialog(self, cmd):
+        rollback = cmd == "update_rollback"
+        target = self.system_update.get("rollback_target" if rollback else "available") or {}
+        title = f"{'Roll back' if rollback else 'Update'} to v{target.get('version')}?"
+        body = "Your console will reboot."
+        if self.game:
+            body = f"{self.name_of(self.game)} will close and save before the console reboots."
+        return {"kind": "confirm", "title": title, "body": body,
+                "yes": "Roll back & Reboot" if rollback else "Close game & Update" if self.game else "Update & Reboot",
+                "no": "Cancel"}

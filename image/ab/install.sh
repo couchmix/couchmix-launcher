@@ -1,0 +1,49 @@
+#!/bin/bash
+# Runs at the end of customize.sh in the gated image's chroot.
+set -euo pipefail
+: "${CM_REPO:?}" "${BOARD:?}" "${COUCHMIX_AB_REVISION:?}"
+here=$CM_REPO/image/ab
+home=/home/couchmix
+app=/opt/couchmix
+install -d -m 755 "$app/units" /usr/lib/systemd/user /etc/xdg/labwc
+for name in console launcher system; do
+    mv "$home/couchmix-$name" "$app/$name"
+    ln -s "/opt/couchmix/$name" "$home/couchmix-$name"
+    printf '%s\n' "$COUCHMIX_AB_REVISION" > "$app/$name/REVISION"
+done
+mv "$home/couchmix/lib" "$app/lib"
+ln -s "$app/lib" "$home/couchmix/lib"
+chown -h couchmix:couchmix "$home"/couchmix-{console,system,launcher} "$home/couchmix/lib"
+mv "$home/.config/labwc/"* /etc/xdg/labwc/
+rmdir "$home/.config/labwc"
+for unit in "$home"/.config/systemd/user/couchmix*; do
+    dest=$app/units/$(basename "$unit")
+    sed -e 's@%h/couchmix-console@/opt/couchmix/console@g' \
+        -e 's@%h/couchmix-launcher@/opt/couchmix/launcher@g' \
+        -e 's@%h/couchmix-system@/opt/couchmix/system@g' "$unit" > "$dest"
+    ln -s "$dest" "/usr/lib/systemd/user/$(basename "$unit")"
+    rm "$unit"
+done
+chown -R root:root "$app" /etc/xdg/labwc
+cat > /etc/profile.d/couchmix-session.sh <<'EOF'
+# couchmix-labwc: start the console for the autologin tty.
+if [ "$(id -un)" = couchmix ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ]; then
+    exec labwc -C /etc/xdg/labwc > "$HOME/couchmix/results/labwc.log" 2>&1
+fi
+EOF
+sed -i '/^# couchmix-labwc:/,$d' "$home/.bash_profile"
+install -m 755 "$here/data.py" /usr/local/libexec/couchmix-data
+install -m 755 "$here/dev-override" /usr/local/libexec/couchmix-dev-override
+install -m 644 "$here"/couchmix-{data.service,profile.path,profile.service} /etc/systemd/system/
+systemctl enable couchmix-profile.path
+/usr/local/libexec/couchmix-data configure
+install -d /etc/systemd/system/couchmix-devmode-boot.service.d
+cat > /etc/systemd/system/couchmix-devmode-boot.service.d/persistent.conf <<'EOF'
+[Unit]
+ConditionPathExists=
+RequiresMountsFor=/var/lib/couchmix-devmode /home/couchmix /boot/couchmix-card
+Before=getty@tty1.service
+[Service]
+ExecStartPost=/usr/local/libexec/couchmix-dev-override restore
+EOF
+"$CM_REPO/system/updater/install.sh" "$BOARD"

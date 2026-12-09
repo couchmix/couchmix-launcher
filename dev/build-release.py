@@ -49,7 +49,7 @@ def build(tag, dist, repository=REPO):
                     "--repository", repository], check=True)
 
 
-def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None):
+def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None, ota=False):
     from distribution import _gh, _release, _verified_assets
     repository = repository_name(repository)
     if _gh("api", f"repos/{repository}", "--jq", ".visibility") != "public":
@@ -87,6 +87,27 @@ def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None):
             hashes[name] = image_digests[name].removeprefix("sha256:")
         image_lines = [f"{name}  {image_digests[name]}" for name in sorted(image_digests) if name.endswith(".img.xz")]
         notes += "\n\nBoard images (verified by rootfs and first-boot checks):\n" + "\n".join(image_lines)
+    if ota:
+        sys.path.insert(0, str(DEV.parent / "console"))
+        from updater.artifacts import BOARDS, manifest_name, verify_bundle, verify_manifest
+        if repository != REPO or images_dir is None:
+            raise ValueError("Signed OTA publication requires the official release repository and both images")
+        signers = DEV.parent / "image/update-keys/update-signers"
+        for board in BOARDS:
+            manifests = list(images_dir.rglob(manifest_name(board, tag)))
+            if len(manifests) != 1:
+                raise ValueError(f"Expected one signed {board} manifest")
+            path = manifests[0]
+            sig = Path(str(path) + ".sig")
+            doc = verify_manifest(path.read_bytes(), sig.read_bytes(), signers)
+            if (doc["board"], doc["tag"], doc["revision"]) != (board, tag, sha):
+                raise ValueError("OTA manifest does not identify this board, tag and commit")
+            bundle = path.parent / doc["asset"]
+            verify_bundle(bundle, doc)
+            for asset in (path, sig, bundle):
+                files[asset.name] = asset
+                hashes[asset.name] = doc["sha256"] if asset == bundle else sha256(asset)
+            notes += f"\n{board} OTA SHA-256: {doc['sha256']}"
     names = set(files)
     # The source repository already has the triggering git tag. A dedicated
     # artifacts repository gets its release tag on its own default branch.
@@ -142,6 +163,7 @@ def verify_downloads(repository, tag, hashes):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--ota", action="store_true", help="require signed OTA artifacts for both boards")
     parser.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument("--images-dir", type=Path, default=None, help="verified board image artifacts directory to include in the release")
@@ -150,7 +172,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if args.publish:
-            publish(args.tag, args.dist_dir, args.repository, images_dir=args.images_dir, sha=args.sha)
+            publish(args.tag, args.dist_dir, args.repository, images_dir=args.images_dir, sha=args.sha, ota=args.ota)
         else:
             build(args.tag, args.dist_dir, args.repository)
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
