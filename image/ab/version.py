@@ -21,7 +21,8 @@ def version():
     else:
         next_version, commits = "0.0.0", "HEAD"
     count = subprocess.check_output(["git", "rev-list", "--count", commits], text=True).strip()
-    return f"{next_version}-dev.{count}"
+    # A numeric prerelease identifier sorts before beta and rc in SemVer.
+    return f"{next_version}-0.dev.{count}"
 
 
 if __name__ == "__main__":

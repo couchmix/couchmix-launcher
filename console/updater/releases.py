@@ -6,11 +6,12 @@ import shutil
 import re
 from urllib.parse import quote
 
-from library.github import RELEASE_PAGE, ReleaseError, compact_releases
+from library.github import ReleaseError, compact_releases
 from .artifacts import MAX_MANIFEST, PUBLIC_TAG, manifest_name, semver_key, verify_manifest
 
 REPO = "couchmix/couchmix-launcher"
 RESERVE = 1 << 30
+RELEASE_PAGE = 100
 
 
 def candidate(client, board, installed, channel, signers, failed=None, refresh=False, before_page=None):
@@ -63,13 +64,31 @@ def candidate(client, board, installed, channel, signers, failed=None, refresh=F
 def download(client, url, directory, manifest, interrupted, progress):
     """A partial is specific to the signed digest. Every retry resolves the redirect afresh."""
     path = Path(directory) / (manifest["sha256"] + ".part")
-    total = manifest["size"]
+    for attempt in range(3):
+        try:
+            _transfer(client, url, path, manifest["size"], interrupted, progress)
+            break
+        except ReleaseError as error:
+            # Re-open the canonical URL to replace an expired redirect or
+            # resume an interrupted connection with a fresh Range request.
+            expired = getattr(error.__cause__, "code", None) == 410
+            if attempt == 2 or (error.kind not in ("offline", "forbidden") and not expired):
+                raise
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != manifest["sha256"]:
+        path.unlink()
+        raise ValueError("Console update bundle checksum mismatch")
+    return path
+
+
+def _transfer(client, url, path, total, interrupted, progress):
     done = path.stat().st_size if path.exists() else 0
     if done > total:
         path.unlink()
         done = 0
     def check_space():
-        if shutil.disk_usage(directory).free < RESERVE + 2 * total - done:
+        if shutil.disk_usage(path.parent).free < RESERVE + 2 * total - done:
             raise OSError("Not enough space to stage and verify the update with 1 GiB free")
         if interrupted():
             raise InterruptedError("Console update download paused")
@@ -89,7 +108,7 @@ def download(client, url, directory, manifest, interrupted, progress):
                     check_space()
                     chunk = response.read(min(total - done, 1 << 20))
                     if not chunk:
-                        raise OSError("Incomplete update download")
+                        raise ReleaseError("offline", "Incomplete update download")
                     out.write(chunk)
                     done += len(chunk)
                     progress(done / total)
@@ -97,9 +116,3 @@ def download(client, url, directory, manifest, interrupted, progress):
                     raise ValueError("Update download exceeded the signed size")
                 out.flush()
                 os.fsync(out.fileno())
-    with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if digest != manifest["sha256"]:
-        path.unlink()
-        raise ValueError("Console update bundle checksum mismatch")
-    return path

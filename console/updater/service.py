@@ -104,7 +104,7 @@ class UpdateService:
                 "current_version": self.release.get("VERSION"), "active_slot": self.release.get("SLOT"),
                 "channel": self.channel, "state": state, "available": self.available,
                 "progress": root.get("progress", 0) if root.get("state") == "installing" else self.progress,
-                "error": self.error or (root.get("reason") if root.get("state") == "error" else None),
+                "error": (self.error or root.get("reason")) if state == "error" else None,
                 "last_checked": self.last_checked, "rollback_target": target, "rollback": rollback}
 
     def publish(self):
@@ -239,6 +239,12 @@ class UpdateService:
             return False
         with (self.stage / ".stage.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if interrupted():
+                raise InterruptedError()
+            # Once a replacement is selected its previous staged archive no
+            # longer needs to occupy DATA alongside the partial download.
+            for name in ("manifest.json", "manifest.json.sig", "bundle.tar.zst"):
+                (self.stage / name).unlink(missing_ok=True)
             for old in self.stage.glob("*.part"):
                 if old.name != doc["sha256"] + ".part":
                     old.unlink(missing_ok=True)
@@ -280,6 +286,12 @@ class UpdateService:
             else:
                 subprocess.run(unit, check=True, timeout=1800)
             self.change("rebooting")
+        except subprocess.CalledProcessError:
+            with self.sup.lock:
+                self.read_root()
+                if self.root.get("state") == "error" and self.root.get("reason"):
+                    raise ValueError(self.root["reason"]) from None
+            raise
         finally:
             with self.sup.lock:
                 if self.install_lock:
@@ -309,7 +321,7 @@ class UpdateService:
             self.setting("update_channel", channel)
             self.channel = channel
             self.available = None
-            self.state = "idle"
+            self.state, self.error = "idle", None
             self.next_check = time.monotonic()
         elif cmd == "update_check":
             if time.monotonic() - self.manual_at < 30:

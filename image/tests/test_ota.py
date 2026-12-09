@@ -2,16 +2,18 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("ota", HERE / "ota.py")
 ota = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ota)
-from updater.artifacts import verify_bundle, verify_manifest
+from updater.artifacts import semver_key, verify_bundle, verify_manifest
 
 
 class OtaRelease(unittest.TestCase):
@@ -35,6 +37,13 @@ class OtaRelease(unittest.TestCase):
         path = self.root / name
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path], check=True)
         return "release@couchmix " + path.with_suffix(".pub").read_text()
+
+    def test_snapshot_can_advance_to_the_next_beta(self):
+        version = runpy.run_path(str(HERE / "ab/version.py"))["version"]
+        last_tag = subprocess.CompletedProcess([], 0, stdout="v1.2.2\n")
+        with patch.object(subprocess, "check_output", side_effect=["", "45\n"]), \
+                patch.object(subprocess, "run", return_value=last_tag):
+            self.assertLess(semver_key(version()), semver_key("1.2.3-beta.1"))
 
     @unittest.skipUnless(shutil.which("zstd"), "needs zstd")
     def test_pack_sign_and_verify_both_boards(self):

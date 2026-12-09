@@ -41,7 +41,7 @@ class Pi5SlotTests(unittest.TestCase):
         self.simulate_boot(2, 0)
         with patch.object(subprocess, "run") as reboot:
             pi5.run("trial")
-            reboot.assert_called_once_with(["/usr/sbin/reboot", "0 tryboot"], check=True)
+            reboot.assert_called_once_with(["/usr/bin/systemctl", "--no-block", "--reboot-argument=0 tryboot", "reboot"], check=True)
         self.assertEqual(pi5.read_default(self.card), "A")
         self.simulate_boot(3, 1)
         self.assertTrue(pi5.boot_status()["trial"])
@@ -59,6 +59,15 @@ class Pi5SlotTests(unittest.TestCase):
             state = pi5.boot_status()
             self.assertEqual(state["default"], default)
             self.assertFalse(state["trial"])
+
+    def test_reboot_job_distinguishes_shutdown_signal_and_refusal(self):
+        self.simulate_boot(2, 0)
+        with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(-15, "systemctl")):
+            pi5.run("trial")
+        with (patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "systemctl")),
+              self.assertRaises(subprocess.CalledProcessError)):
+            pi5.run("trial")
+        self.assertEqual(pi5.read_default(self.card), "A")
 
     def test_refuses_unexpected_boot_mount_or_selector(self):
         self.simulate_boot(2, 0)

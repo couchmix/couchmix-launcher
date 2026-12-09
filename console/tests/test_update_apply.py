@@ -256,6 +256,51 @@ class UpdateApply(unittest.TestCase):
             self.assertEqual(calls, ["trial", "confirm", "trial", "confirm"])
             self.assertEqual(checker.call_count, 2)
 
+    def test_failed_manual_rollback_can_retry_with_full_previous_slot_identity(self):
+        original = {"state": "idle", "attempt": "original-attempt", "rollback_target": "0.9.0",
+                    "target_version": "1.0.0", "target_slot": "A", "target_revision": "1234567",
+                    "previous_version": "0.9.0", "previous_slot": "B", "previous_revision": "1122334",
+                    "pre_boot_hw": {"bt_adapter": True}, "manual_rollback": False}
+        service.save(original.copy())
+        with (patch.object(service, "release", return_value=self.current),
+              patch.object(service, "policy"), patch.object(Path, "is_mount", return_value=True),
+              patch.object(service.board_slot, "boot_status", return_value={"running": "A", "trial": False}),
+              patch.object(service, "health", return_value="{}"),
+              patch.object(apply, "inactive_devices", return_value=[]),
+              patch.object(apply, "check_written") as validate,
+              patch.object(service.board_slot, "run") as reboot):
+            reboot.side_effect = subprocess.CalledProcessError(1, "systemctl")
+            with self.assertRaises(subprocess.CalledProcessError):
+                service.dispatch("rollback")
+            failed = service.load()
+            self.assertEqual(failed["state"], "error")
+            for key, value in original.items():
+                if key != "state":
+                    self.assertEqual(failed[key], value, key)
+            reboot.side_effect = subprocess.CalledProcessError(-15, "systemctl")
+            service.dispatch("rollback")
+            pending = service.load()
+            self.assertEqual((pending["state"], pending["manual_rollback"], pending["target_version"],
+                              pending["target_revision"], pending["target_slot"]),
+                             ("pending_boot", True, "0.9.0", "1122334", "B"))
+            self.assertNotEqual(pending["attempt"], original["attempt"])
+            self.assertEqual(validate.call_count, 2)
+
+    def test_interrupted_reboot_handoff_reconciles_the_actual_mounted_slot(self):
+        # Abrupt termination is not a firmware rejection. No Python exception
+        # handler runs on SIGTERM delivered to the installing process itself.
+        state = {"state": "installing", "attempt": "new-install"}
+        with (patch.object(service.board_slot, "run", side_effect=SystemExit(143)),
+              self.assertRaises(SystemExit)):
+            service.start_trial(state, self.current, "B", "1.1.0", "abcdef0", {}, rollback=False)
+        self.assertEqual(service.load()["state"], "pending_boot")
+        running = {**self.current, "SLOT": "B", "VERSION": "1.1.0", "REVISION": "abcdef0"}
+        with (patch.object(service, "health"), patch.object(service.board_slot, "run") as confirm,
+              patch.object(subprocess, "run")):
+            service.reconcile(service.load(), running, {"trial": True})
+        confirm.assert_called_once_with("confirm")
+        self.assertEqual(service.load()["rollback_target"], "1.0.0")
+
     def test_install_failure_after_invalidation_keeps_boot_default(self):
         current = self.current.copy()
         state = {"running": "A", "trial": False}

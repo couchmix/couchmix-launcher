@@ -319,6 +319,7 @@ class Paths:
         self.root = root
         self.conf = j("etc", "couchmix", "devmode.conf")
         self.marker = j("etc", "couchmix", "devmode-setup-sh")
+        self.override = j("usr", "local", "libexec", "couchmix-dev-override")
         self.state = j("var", "lib", "couchmix-devmode", "state.json")
         self.lock = j("run", "couchmix-devmode.lock")
         self.sudoers = j("etc", "sudoers.d", "couchmix-dev")
@@ -667,9 +668,10 @@ class Helper:
             return "locked"
         s = self.state()
         keep = bool(s.get("on") and s.get("system") and not s.get("turning_off"))
+        slot_boot = how == "boot" and os.path.isfile(self.paths.override)
         try:
             self.ssh_on(block)
-            if system:
+            if system or (slot_boot and keep):
                 self.sudo_on()
             elif not keep:
                 with contextlib.suppress(FileNotFoundError):
@@ -690,7 +692,7 @@ class Helper:
             s.update(system=False, system_how=None)
         s["turning_off"] = False
         s["error"] = None
-        if s["system"] and s["extras"].get("state") != "installed":
+        if s["system"] and (slot_boot or s["extras"].get("state") != "installed"):
             self.install_extras(s)
         self.save(s)
         self.say(f"on ({how}): SSH for {self.user}'s keys"
@@ -1041,7 +1043,7 @@ class Helper:
 
     def _default_on(self):
         if os.path.lexists(self.paths.state):
-            if self.paths.root == "/" and os.path.exists("/usr/local/libexec/couchmix-dev-override"):
+            if os.path.isfile(self.paths.override):
                 # The state lives on DATA. Reconcile the newly booted slot's SSH
                 # enablement, sudoers, journal group and signed-in keys.
                 state = self.state()
@@ -1050,8 +1052,6 @@ class Helper:
                     return "off"
                 if state.get("on"):
                     system = state.get("system") is True
-                    if system:
-                        self.install_extras(state)
                     return self._on(how="boot", block=False, system=system)
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(self.paths.sudoers)

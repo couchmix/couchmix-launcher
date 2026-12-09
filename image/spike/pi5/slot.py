@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import signal
 import struct
 import subprocess
 import sys
@@ -109,7 +110,12 @@ def run(action):
         if state["trial"]:
             raise ValueError("already running an unconfirmed trial")
         # Partition zero makes the EEPROM consult autoboot.txt on the shared FAT.
-        subprocess.run(["/usr/sbin/reboot", "0 tryboot"], check=True)
+        try:
+            subprocess.run(["/usr/bin/systemctl", "--no-block", "--reboot-argument=0 tryboot", "reboot"], check=True)
+        except subprocess.CalledProcessError as error:
+            # PID 1 can terminate the caller after accepting the reboot job.
+            if error.returncode != -signal.SIGTERM:
+                raise
     elif action == "confirm":
         if not state["trial"]:
             raise ValueError("only a running, unconfirmed trial can be confirmed")

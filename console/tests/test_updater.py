@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import io
 import json
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -69,6 +70,17 @@ class Updates(unittest.TestCase):
         s.root["attempt"] = "second"
         self.assertFalse(s.status()["rollback"]["seen"])
 
+    def test_supervisor_blocks_resume_and_mutating_commands_during_install(self):
+        from supervisor.couchmix_supervisor import Supervisor
+        self.sup.updates = self.service
+        self.service.change("installing")
+        for cmd in ("launch", "resume", "clear_save", "clear_data", "delete_profile", "remove", "download"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(Supervisor.handle(self.sup, None, {"cmd": cmd}),
+                                 {"ok": False, "error": "system_update_in_progress"})
+        self.sup.library.command.return_value = {"ok": True}
+        self.assertEqual(Supervisor.handle(self.sup, None, {"cmd": "library"}), {"ok": True})
+
     def test_verified_update_remains_installable_when_discovery_goes_offline(self):
         service = self.service
         service.state = "ready"
@@ -80,6 +92,18 @@ class Updates(unittest.TestCase):
             self.assertTrue(worker.wait(5))
         self.assertEqual(service.status()["state"], "ready")
         self.assertEqual(service.status()["available"], {"version": "1.2.0"})
+
+    def test_apply_reports_the_root_error_until_the_next_successful_check(self):
+        s = self.service
+        journal = self.root / "data/system/updater/state.json"
+        journal.parent.mkdir(parents=True)
+        journal.write_text(json.dumps({"state": "error", "reason": "Inactive partition is mounted"}))
+        with patch("updater.service.subprocess.run", side_effect=subprocess.CalledProcessError(1, "systemctl")):
+            with self.assertRaisesRegex(ValueError, "Inactive partition is mounted"):
+                s.apply("rollback")
+        self.assertEqual(s.status()["error"], "Inactive partition is mounted")
+        s.change("up_to_date")
+        self.assertIsNone(s.status()["error"])
 
     def test_replaced_local_stage_cannot_install_a_different_release_than_confirmed(self):
         service = self.service
@@ -115,6 +139,22 @@ class Updates(unittest.TestCase):
             self.assertEqual(choose("beta", failed="1.2.1-rc.2"), "1.2.0")
             self.assertIsNone(choose("stable", installed="2.0.0-beta.1"))
             self.assertEqual(choose("stable", installed="1.2.0-dev.2"), "1.2.0")
+            self.assertEqual(choose("beta", installed="1.2.1-0.dev.5", failed="1.3.0"), "1.2.1-rc.2")
+
+    def test_dropped_connection_resumes_from_the_canonical_url(self):
+        data = b"123456789"
+        doc = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        requests = []
+        @contextlib.contextmanager
+        def request(url, range_start, timeout):
+            requests.append((url, range_start))
+            response = io.BytesIO(data[4:] if range_start else data[:4])
+            response.status = 206 if range_start else 200
+            response.headers = {"Content-Range": "bytes 4-8/9"}
+            yield response
+        path = releases.download(Mock(request=request), "canonical", self.root, doc, lambda: False, lambda _: None)
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(requests, [("canonical", 0), ("canonical", 4)])
 
     def test_resume_partial_and_reject_bad_ranges_and_digests(self):
         data = b"updating a small test image"

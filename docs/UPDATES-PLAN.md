@@ -158,7 +158,7 @@ Every piece of per-console mutable state currently living under `/` must survive
   - `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` → `channel: "beta"`
 - **Strict guard against weekly `images-*` snapshots**: `images.yml` / `image/publish.py` publishes weekly `images-<run_id>-<attempt>` GitHub prereleases from `main` for `couchmix flash`. Those prereleases do **not** carry signed OTA manifests. The updater **requires** a verified signed OTA manifest matching the console's `BOARD` (`pi5` or `rock5c`) with `channel` in `{"stable"}` (when on Stable) or `{"stable", "beta"}` (when on Beta)—so `images-*` snapshots never leak into `Beta`.
 - **Switching `Beta → Stable`**: Stay on the installed beta (e.g., `0.2.0-beta.1`) until the next strictly newer SemVer stable (`0.2.0` or higher) ships—never auto-downgrade across persistent `/data`.
-- **Untagged `main` / snapshot images**: Give untagged image builds a SemVer prerelease derived from `git describe` (`<next-patch>-dev.<commits>`, or `0.0.0-dev.<commit-count>` before `v0.1.0`) stored in `/etc/couchmix-release` (`VERSION=`), so a console flashed from a snapshot upgrades cleanly forward to the next release rather than backwards.
+- **Untagged `main` / snapshot images**: Give untagged image builds a SemVer prerelease derived from `git describe` (`<next-patch>-0.dev.<commits>`, or `0.0.0-0.dev.<commit-count>` before `v0.1.0`) stored in `/etc/couchmix-release` (`VERSION=`), so a console flashed from a snapshot upgrades cleanly forward to the next release rather than backwards.
 
 ### 5.2 Per-Board OTA Manifest (`couchmix-ota-<board>-<tag>-manifest.json`)
 Published per board (`pi5`, `rock5c`) alongside its detached OpenSSH signature (`.sig`) and OTA bundle (`couchmix-ota-<board>-<tag>.tar.zst`):
@@ -317,7 +317,7 @@ Carry over the Settings UX from `Settings.qml`, `Dialog.qml`, `Picker.qml`, and 
   - Manual rollback via `update_rollback` (flips boot pointer to valid inactive slot and reboots).
 - **`dev/tests/` (`couchmix flash --repair`)**: writes only the system slots and resets the boot pointer; leaves `DATA` byte-identical; refuses a card without the A/B layout; rejects a bad signature and a wrong-board bundle; rewrites the per-slot root pointer; repairs to a named version and to the latest stable by default.
 - **`console/tests/test_updater.py`**:
-  - Newest-to-oldest release walk against signed manifest `version`, `Stable` vs `Beta`, strict rejection of weekly `images-*` prereleases without signed `stable`/`beta` manifests, `Beta → Stable` non-downgrade behavior, untagged `-dev.N` forward sorting, `min_from_version`, unknown `schema`, `failed_version` skip.
+  - Newest-to-oldest release walk against signed manifest `version`, `Stable` vs `Beta`, strict rejection of weekly `images-*` prereleases without signed `stable`/`beta` manifests, `Beta → Stable` non-downgrade behavior, untagged `-0.dev.N` forward sorting, `min_from_version`, unknown `schema`, `failed_version` skip.
   - Eligibility guards (`devmode-setup-sh`, non-A/B install, active `/data/dev-override/`) and busy guards (no background download/flash while game running or `library.installing` / `dev-locks` active; blocks game launch during `verifying`).
 - **`launcher/tests/test_updates_ui.py`**: Headless Qt tests for `Settings → Updates` across all states, `Stable`/`Beta` picker, `"Update & Reboot"` and `"Roll back to vX.Y.Z"` dialogs, `"Finishing update..."` overlay, rollback banner/toast, and `About` version + active slot.
 

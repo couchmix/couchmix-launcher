@@ -13,7 +13,7 @@ done
 install -m 0644 "$repo/image/spike/$board/slot.py" "$lib/board_slot.py"
 install -D -m 0755 "$here/couchmix-updater-root" /usr/local/libexec/couchmix-updater-root
 install -D -m 0644 "${COUCHMIX_AB_SIGNERS:-$repo/image/update-keys/update-signers}" /etc/couchmix/update-keys/update-signers
-install -D -m 0644 "$here/50-couchmix-updates.rules" /etc/polkit-1/rules.d/50-couchmix-updates.rules
+install -D -o root -g polkitd -m 0640 "$here/50-couchmix-updates.rules" /etc/polkit-1/rules.d/50-couchmix-updates.rules
 for unit in "$here"/*.service; do install -D -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"; done
 install -D -m 0644 "$here/couchmix-update-emergency.conf" /etc/systemd/system/emergency.service.d/50-couchmix.conf
 systemctl enable couchmix-update-confirm.service couchmix-update-deadline.service

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import signal
 import subprocess
 import tempfile
 import uuid
@@ -87,7 +88,13 @@ def start_trial(state, current, other, version, revision, baseline, *, rollback)
          reason=None, progress=1.0)
     # Both board backends check active/committed slot agreement before arming
     # the other slot and requesting reboot (Pi passes the firmware tryboot arg).
-    board_slot.run("trial")
+    try:
+        board_slot.run("trial")
+    except subprocess.CalledProcessError as error:
+        # Shutdown may already be in progress. The next boot reconciles this
+        # durable intent against the firmware and the actual mounted root.
+        if error.returncode != -signal.SIGTERM:
+            raise
 
 
 def install(state, current, other):
@@ -116,8 +123,12 @@ def manual_rollback(state, current, other):
     manifest = {"version": target, "revision": state["previous_revision"]}
     apply.check_written(apply.inactive_devices(current["BOARD"], other), current["BOARD"], other, manifest)
     baseline = json.loads(health("baseline", timeout=20))
-    state["attempt"] = str(uuid.uuid4())
-    start_trial(state, current, other, target, manifest["revision"], baseline, rollback=True)
+    # Keep the committed journal in memory until the firmware accepts the
+    # request. On refusal, dispatch can persist the failure and the complete
+    # prior rollback identity. A process lost in shutdown leaves pending_boot
+    # on disk and the next boot resolves which slot was actually selected.
+    attempt = dict(state, attempt=str(uuid.uuid4()))
+    start_trial(attempt, current, other, target, manifest["revision"], baseline, rollback=True)
 
 
 def finish(state):

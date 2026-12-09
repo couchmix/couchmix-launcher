@@ -27,7 +27,7 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library.registry import parts
 from updater.service import COMMANDS as UPDATE_COMMANDS, UpdateService
-from supervisor.library_service import LibraryService, LIBRARY_COMMANDS  # noqa: E402
+from supervisor.library_service import LibraryService, LIBRARY_COMMANDS, LIBRARY_MUTATIONS  # noqa: E402
 from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import (PRESSURE_SCAN_INTERVAL, SaveWatch, below_reserve, cache_over, cache_usage,  # noqa: E402
                           data_over, data_usage, growth_over_reserve)
@@ -2629,7 +2629,7 @@ class Supervisor:
         self.events.write("cmd", cmd=cmd, t_client=msg.get("t"))
         if cmd in UPDATE_COMMANDS:
             return self.updates.command(cmd, msg)
-        if cmd in ("launch", "download", "update", "select_program", "dev_register") and self.updates.blocked():
+        if (cmd in ("launch", "resume") or cmd in LIBRARY_MUTATIONS) and self.updates.blocked():
             return {"ok": False, "error": "system_update_in_progress"}
         if cmd == "launch":
             return self.launch(msg.get("game") or msg.get("id"), conn=conn)
