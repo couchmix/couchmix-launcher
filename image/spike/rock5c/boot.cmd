@@ -3,11 +3,13 @@
 setenv cmx_card ${devnum}:${distro_bootpart}
 
 # Four-byte records "CMXA", "CMXB", and "CMX-" in the vendor's scratch RAM
-# below ramdisk_addr_r. Bounded reads reject extra or truncated bytes.
-mw.l 0x09000008 41584d43 1
-mw.l 0x0900000c 42584d43 1
-mw.l 0x09000010 2d584d43 1
-setenv cmx_read 'setenv cmx_value invalid; if fatload ${devtype} ${cmx_card} 0x09000000 ${cmx_name} 5 && test "${filesize}" = "4"; then if cmp.b 0x09000000 0x09000008 4; then setenv cmx_value A; elif cmp.b 0x09000000 0x0900000c 4; then setenv cmx_value B; elif cmp.b 0x09000000 0x09000010 4; then setenv cmx_value clear; fi; fi'
+# below ramdisk_addr_r. FAT DMA may touch a sector or cache line beyond
+# a four-byte read; keep each reference on a separate 4 KiB boundary.
+# Bounded reads reject extra or truncated bytes.
+mw.l 0x09001000 41584d43 1
+mw.l 0x09002000 42584d43 1
+mw.l 0x09003000 2d584d43 1
+setenv cmx_read 'setenv cmx_value invalid; if fatload ${devtype} ${cmx_card} 0x09000000 ${cmx_name} 5 && test "${filesize}" = "4"; then if cmp.b 0x09000000 0x09001000 4; then setenv cmx_value A; elif cmp.b 0x09000000 0x09002000 4; then setenv cmx_value B; elif cmp.b 0x09000000 0x09003000 4; then setenv cmx_value clear; fi; fi'
 
 setenv cmx_name default.env
 run cmx_read
@@ -22,7 +24,7 @@ if test "${cmx_value}" = A || test "${cmx_value}" = B; then
     run cmx_read
     if test "${cmx_value}" = A || test "${cmx_value}" = B; then
         setenv cmx_wanted ${cmx_value}
-        if fatwrite ${devtype} ${cmx_card} 0x09000010 try.env 4; then
+        if fatwrite ${devtype} ${cmx_card} 0x09003000 try.env 4; then
             run cmx_read
             if test "${cmx_value}" = clear; then
                 setenv cmx_slot ${cmx_wanted}

@@ -219,6 +219,52 @@ class RealVolumes(unittest.TestCase):
             with self.assertRaisesRegex(Fail, "backup GPT"):
                 fat.repair_layout(disk, self.disk.stat().st_size, "rock5c")
 
+    def test_repair_reconciles_torn_selector_allocation_without_changing_other_files(self):
+        for board, selector in (("pi5", "autoboot.txt"), ("rock5c", "default.env")):
+            with self.subTest(board=board):
+                part = self.make_disk(16, ab_board=board)
+                source = self.base / "script"
+                source.write_bytes(bytes(range(256)) * 40)
+                run("mcopy", "-i", self.vol, source, "::boot.scr")
+                with self.vol.open("r+b") as vol:
+                    fat.patch(vol, part, self.files, slice_only=True)
+                    fat.reset_boot_selector(vol, part)
+                    volume = fat._Volume(vol, 0, part)
+                    entries = {e.name.lower(): e for e in volume.directory()}
+                    cluster = entries[selector].cluster
+                    # A selector rename reached the directory and FAT 1, but
+                    # FAT 2 still has the old allocation and lacks the new one.
+                    orphan = next(c for c in range(2, volume.last_cluster) if volume.link(c) == 0)
+                    mirror = volume.fat_offset + len(volume.fat)
+                    volume.write(mirror + cluster * volume.width, bytes(2))
+                    volume.write(mirror + orphan * volume.width, b"\xff\xff")
+                    with self.assertRaisesRegex(Fail, "FAT copies disagree"):
+                        fat.patch(vol, part, self.files, slice_only=True)
+                    fat.mark_repaired(vol, part, "2.3.4")
+                    fat.reset_boot_selector(vol, part)
+                    recovered = fat._Volume(vol, 0, part)
+                    self.assertIn(cluster, recovered.referenced_clusters())
+                    # The only new file the repair can give this freed cluster
+                    # to is its durable version marker.
+                    if recovered.link(orphan):
+                        marker = next(e for e in recovered.directory() if e.name == "couchmix-repaired")
+                        self.assertEqual(orphan, marker.cluster)
+                self.check_contents()
+                self.assertEqual(run("mtype", "-i", self.vol, "::boot.scr"), source.read_bytes())
+                with self.vol.open("r+b") as vol:
+                    script = entries["boot.scr"]
+                    first = recovered.link(script.cluster)
+                    # Two plausible but conflicting links to a multi-cluster
+                    # boot script cannot be reconstructed from its directory.
+                    vol.seek(mirror + script.cluster * 2)
+                    vol.write((first + 1).to_bytes(2, "little"))
+                    vol.flush()
+                    before = self.vol.read_bytes()
+                    with self.assertRaisesRegex(Fail, "cannot safely repair"):
+                        fat.mark_repaired(vol, part, "2.3.4")
+                    self.assertEqual(before, self.vol.read_bytes())
+                self.disk.unlink()
+
     def test_rock_usb_repair_uses_scoped_loader_reads_and_writes(self):
         from kit import flash, repair
         self.make_disk(16, ab_board="rock5c")

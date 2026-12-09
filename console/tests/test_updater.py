@@ -69,6 +69,28 @@ class Updates(unittest.TestCase):
         s.root["attempt"] = "second"
         self.assertFalse(s.status()["rollback"]["seen"])
 
+    def test_verified_update_remains_installable_when_discovery_goes_offline(self):
+        service = self.service
+        service.state = "ready"
+        service.available = {"version": "1.2.0"}
+        worker = threading.Event()
+        with patch.object(releases, "candidate", side_effect=OSError("offline")), \
+                patch.object(self.store, "close", side_effect=worker.set):
+            service.start(service.check, True)
+            self.assertTrue(worker.wait(5))
+        self.assertEqual(service.status()["state"], "ready")
+        self.assertEqual(service.status()["available"], {"version": "1.2.0"})
+
+    def test_replaced_local_stage_cannot_install_a_different_release_than_confirmed(self):
+        service = self.service
+        service.stage.mkdir(parents=True)
+        service.available = {"version": "1.2.0"}
+        with patch.object(service, "staged_manifest", return_value={"version": "1.3.0"}), \
+                patch("updater.service.subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "staged release changed"):
+                service.apply("install")
+            run.assert_not_called()
+
     def test_selection_compares_signed_versions_and_skips_incompatible_releases(self):
         docs = {}
         rows = [{"tag_name": "images-111", "assets": []}]

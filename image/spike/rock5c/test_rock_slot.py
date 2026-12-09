@@ -25,10 +25,10 @@ class RockSlotTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("dtc"), "dtc from device-tree-compiler is required")
     def test_slot_boot_parameters_preserve_vendor_configuration(self):
         path = self.card / "armbianEnv.txt"
-        path.write_text("extraargs=cma=256M panic=0\nuser_overlays=couchmix-no-hdmi-cec\nfdtfile=a\nrootdev=UUID=old\n")
+        path.write_text("extraargs=cma=256M panic=0 oops=continue\nuser_overlays=couchmix-no-hdmi-cec\nfdtfile=a\nrootdev=UUID=old\n")
         slot.configure_boot(self.card, "B")
         slot.configure_boot(self.card, "B")
-        self.assertEqual(path.read_text(), "extraargs=cma=256M panic=10 systemd.crash_action=reboot\nuser_overlays=couchmix-no-hdmi-cec couchmix-spike-watchdog\nfdtfile=a\nrootdev=PARTLABEL=ROOT_B\n")
+        self.assertEqual(path.read_text(), "extraargs=cma=256M panic=10 oops=panic systemd.crash_action=reboot\nuser_overlays=couchmix-no-hdmi-cec couchmix-spike-watchdog\nfdtfile=a\nrootdev=PARTLABEL=ROOT_B\n")
         self.assertTrue((self.card / "overlay-user/couchmix-spike-watchdog.dtbo").stat().st_size)
 
     def test_rejects_ambiguous_root(self):
@@ -69,6 +69,7 @@ class RockSlotTests(unittest.TestCase):
             self.assertEqual(slot.read_record(self.card, "record"), {b"CMX-": "clear", b"CMXB": "B"}.get(data))
 
     def test_trial_arms_other_slot_and_failed_reboot_clears_request(self):
+        (self.card / "default.env").write_bytes(b"CMXA")
         state = {"running": "A", "default": "A", "pending": "clear", "trial": False}
         def reboot(*_args, **_kwargs):
             self.assertEqual(slot.read_record(self.card, "try.env"), "B")
@@ -79,7 +80,51 @@ class RockSlotTests(unittest.TestCase):
                 slot.run("trial")
         self.assertEqual(slot.read_record(self.card, "try.env"), "clear")
 
+    def test_torn_default_is_healed_without_overwriting_the_only_good_copy(self):
+        state = {"running": "B", "default": "A", "pending": "clear", "trial": True}
+        (self.card / "default.env").write_bytes(b"CMX")
+        baseline = self.card / "backup.env"
+        baseline.write_bytes(b"CMXA")
+        publish = slot.write_record
+        changes = []
+        def log(card, name, value):
+            changes.append((name, value))
+            publish(card, name, value)
+        with patch.object(slot, "boot_status", return_value=state), patch.object(slot, "write_record", side_effect=log):
+            slot.run("confirm")
+        self.assertEqual(changes, [("default.env", "A"), ("default.env", "B")])
+        self.assertEqual(baseline.read_bytes(), b"CMXA")
+
+    def test_confirm_leaves_an_already_current_backup_in_place(self):
+        state = {"running": "B", "default": "A", "pending": "clear", "trial": True}
+        for name in ("default.env", "backup.env"):
+            slot.write_record(self.card, name, "A")
+        with (patch.object(slot, "boot_status", return_value=state),
+              patch.object(slot, "write_record", wraps=slot.write_record) as write):
+            slot.run("confirm")
+        write.assert_called_once_with(self.card, "default.env", "B")
+
+    def test_missing_or_torn_pending_can_be_rearmed_but_a_valid_trial_is_preserved(self):
+        slot.write_record(self.card, "default.env", "A")
+        for pending in (None, b"CMX", b"CMXAB", b"CMXB"):
+            path = self.card / "try.env"
+            path.unlink(missing_ok=True)
+            if pending:
+                path.write_bytes(pending)
+            state = {"running": "A", "default": "A", "pending": slot.read_record(self.card, "try.env"), "trial": False}
+            with (patch.object(slot, "boot_status", return_value=state),
+                  patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(-15, "systemctl")) as reboot):
+                if pending == b"CMXB":
+                    with self.assertRaisesRegex(ValueError, "already"):
+                        slot.run("trial")
+                    reboot.assert_not_called()
+                else:
+                    slot.run("trial")
+                    reboot.assert_called_once_with(["/usr/bin/systemctl", "--no-block", "reboot"], check=True)
+            self.assertEqual(path.read_bytes(), b"CMXB")
+
     def test_confirm_keeps_previous_default_and_refuses_pending_trials(self):
+        (self.card / "default.env").write_bytes(b"CMXA")
         state = {"running": "B", "default": "A", "pending": "A", "trial": True}
         with patch.object(slot, "boot_status", return_value=state):
             with self.assertRaises(ValueError):

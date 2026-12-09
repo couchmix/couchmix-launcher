@@ -89,26 +89,30 @@ def write_archive(archive, targets, slot, progress):
     # Do not extract paths from the tar onto a filesystem. Each verified
     # regular member has one permissible destination and a bounded size.
     expected = []
-    for name, (target, size) in zip(("rootfs", "boot"), targets, strict=False):
+    for name, (target, size) in zip(("rootfs", "boot"), targets):
         expected.extend([(name + ".img", target, size, False), (name + "-b.delta", target, size, True)])
     total = sum(size for _, size in targets)
     copied = 0
+    image_size = 0
     for name, output, capacity, delta in expected:
         member = archive.next()
         if not member or not member.isreg() or member.name != name:
             raise ValueError(f"expected regular slot member {name}")
-        if not delta and member.size != capacity:
-            raise ValueError(f"{name} does not match the fixed slot capacity")
-        if delta and member.size > 2 * capacity:
+        if not delta:
+            image_size = member.size
+            if not (0 < image_size <= capacity) or image_size % 512:
+                raise ValueError(f"{name} does not fit the fixed slot capacity")
+        if delta and member.size > 2 * image_size:
             raise ValueError(f"oversize {name}")
         with archive.extractfile(member) as data:
             if delta:
                 if slot == "B":
-                    patch_stream(output, data, capacity)
+                    patch_stream(output, data, image_size)
             else:
                 output.seek(0)
                 while chunk := data.read(MIB):
-                    output.write(chunk)
+                    if output.write(chunk) != len(chunk):
+                        raise OSError(f"short slot write while installing {name}")
                     copied += len(chunk)
                     progress(copied / total)
     if archive.next() is not None:

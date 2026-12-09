@@ -29,7 +29,7 @@ boot() {
     "$1" bash -ec '
       sed -i "/x-systemd.requires=couchmix-data.service/!d" /etc/fstab
       mkdir -p /run/systemd/system
-      for u in NetworkManager.service NetworkManager-wait-online.service bluetooth.service \
+      for u in NetworkManager.service NetworkManager-wait-online.service bluetooth.service couchmix-wifi-restore.service \
         systemd-zram-setup@.service dev-zram0.swap systemd-sysctl.service systemd-timesyncd.service \
         systemd-modules-load.service systemd-udev-trigger.service armbian-zram-config.service \
         armbian-hardware-optimize.service armbian-hardware-monitor.service rpi-setup-loop@.service \

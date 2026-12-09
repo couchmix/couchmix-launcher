@@ -97,7 +97,7 @@ class Pi5SlotTests(unittest.TestCase):
         for slot in ("A", "B"):
             pi5.configure_boot(boot, slot)
             self.assertEqual(cmdline.read_text().split(),
-                             ["console=serial0,115200", f"root=PARTLABEL=ROOT_{slot}", "rootwait", "panic=10", "systemd.crash_action=reboot"])
+                             ["console=serial0,115200", f"root=PARTLABEL=ROOT_{slot}", "rootwait", "panic=10", "oops=panic", "systemd.crash_action=reboot"])
         self.assertFalse(marker.exists())
         self.assertEqual(config.read_text(), "[pi5]\ndtoverlay=nospi10\n\n" + pi5.KERNEL_WATCHDOG)
 

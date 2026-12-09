@@ -1,0 +1,13 @@
+[Unit]
+Description=Restore the console's Wi-Fi country to the active slot and kernel
+Requires=couchmix-data.service
+After=local-fs.target couchmix-data.service systemd-modules-load.service
+Before=NetworkManager.service
+ConditionPathExists=/data/system/wifi-country
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-data restore-country
+
+[Install]
+WantedBy=multi-user.target

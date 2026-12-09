@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from .artifacts import _release_stream
 
 # The installed zipapp includes the same verifier and delta codec as the console.
 _source_console = Path(__file__).resolve().parents[2] / "console"
-if (_source_console / "updater/artifacts.py").is_file():
+if Path(__file__).is_file() and (_source_console / "updater/artifacts.py").is_file():
     sys.path.insert(0, str(_source_console))
 from updater import artifacts, slots
 
@@ -58,30 +59,54 @@ def _copy_limited(source, output, limit):
     return total
 
 
-def repair_assets(board, version, work):
-    repo = flash_image.repository()
-    tag = stable_tag(board, repo) if version is None else "v" + version.removeprefix("v")
+def local_identity(bundle):
+    match = re.fullmatch(r"couchmix-ota-(pi5|rock5c)-(v[^/]+)\.tar\.zst", Path(bundle).name)
+    if not match or not artifacts.PUBLIC_TAG.fullmatch(match[2]):
+        raise Fail("Supply a local couchmix-ota-BOARD-vVERSION.tar.zst bundle with its adjacent signed manifest")
+    return match.groups()
+
+
+def repair_assets(board, version, work, *, local=None, signers=None):
+    if signers and not local:
+        raise Fail("--repair-signers requires a local repair bundle supplied with --image")
+    tag = "v" + version.removeprefix("v") if version is not None else None
+    if local:
+        local = Path(local)
+        found_board, found_tag = local_identity(local)
+        if board != found_board or (tag is not None and tag != found_tag):
+            raise Fail("Local repair bundle does not match the requested board and release")
+        tag = found_tag
+        def fetch(name):
+            return (local.parent / name).open("rb")
+    else:
+        repo = flash_image.repository()
+        tag = tag or stable_tag(board, repo)
+        def fetch(name):
+            return _release_stream(f"https://github.com/{repo}/releases/download/{tag}/{name}")
     if not artifacts.PUBLIC_TAG.fullmatch(tag):
         raise Fail("Repair version must be a stable, beta, or rc release version")
-    base = f"https://github.com/{repo}/releases/download/{tag}/"
     name = artifacts.manifest_name(board, tag)
-    with _release_stream(base + name) as stream:
+    with fetch(name) as stream:
         raw = stream.read(artifacts.MAX_MANIFEST + 1)
-    with _release_stream(base + name + ".sig") as stream:
+    with fetch(name + ".sig") as stream:
         signature = stream.read(4097)
-    resource = importlib.resources.files("kit").joinpath("update-signers")
-    if not resource.is_file():
-        resource = Path(__file__).resolve().parents[2] / "image/update-keys/update-signers"
-    with importlib.resources.as_file(resource) as signers:
-        manifest = artifacts.verify_manifest(raw, signature, signers)
+    if signers:
+        resource = Path(signers).resolve(strict=True)
+    else:
+        resource = importlib.resources.files("kit").joinpath("update-signers")
+        if not resource.is_file() and Path(__file__).is_file():
+            resource = Path(__file__).resolve().parents[2] / "image/update-keys/update-signers"
+    with importlib.resources.as_file(resource) as trusted:
+        manifest = artifacts.verify_manifest(raw, signature, trusted)
     if manifest["tag"] != tag or manifest["board"] != board:
         raise Fail("Signed repair manifest does not match the requested board and release")
+    decoder = repair_decoder()
     bundle = work / manifest["asset"]
-    say(f"Downloading the signed {board} repair release {tag} …")
-    with _release_stream(base + manifest["asset"]) as stream, bundle.open("xb") as dest:
+    say(f"{'Reading' if local else 'Downloading'} the signed {board} repair release {tag} …")
+    with fetch(manifest["asset"]) as stream, bundle.open("xb") as dest:
         _copy_limited(stream, dest, manifest["size"])
     artifacts.verify_bundle(bundle, manifest)
-    return tag, unpack_slots(bundle, board, work)
+    return tag, unpack_slots(bundle, board, work, decoder)
 
 
 def _extract_tar(archive, names, work):
@@ -97,14 +122,36 @@ def _extract_tar(archive, names, work):
         raise Fail("The signed OTA bundle is missing a slot image or delta")
 
 
-def unpack_slots(bundle, board, work):
+def repair_decoder():
+    try:
+        from compression import zstd
+    except ImportError:
+        pass
+    else:
+        return "python", None
+    program = shutil.which("zstd")
+    if program:
+        return "zstd", program
+    tar = shutil.which("bsdtar") or shutil.which("tar")
+    if tar:
+        # One zstd frame containing an empty tar (two zero-filled records).
+        # Some OS tar binaries lack a zstd decoder. Probe before downloading.
+        probe = bytes.fromhex("28b52ffd04584d00001000000100fb2b8005cdac85f0")
+        result = subprocess.run([tar, "-tf", "-"], input=probe, capture_output=True, timeout=15)
+        if not result.returncode:
+            return "tar", tar
+    raise Fail("Repair requires zstd. Install the zstd command on PATH or run the kit with a zstd-enabled Python 3.14 or newer.")
+
+
+def unpack_slots(bundle, board, work, decoder):
     groups = ["rootfs"] + (["boot"] if board == "pi5" else [])
     names = [name for group in groups for name in (group + ".img", group + "-b.delta")]
-    if "zst" in tarfile.TarFile.OPEN_METH:
-        with tarfile.open(bundle, "r:zst") as archive:
+    method, program = decoder
+    if method == "python":
+        with tarfile.open(bundle, "r|zst") as archive:
             _extract_tar(archive, names, work)
-    elif shutil.which("zstd"):
-        with subprocess.Popen(["zstd", "-qdc", "--", str(bundle)], stdout=subprocess.PIPE) as proc:
+    elif method == "zstd":
+        with subprocess.Popen([program, "-qdc", "--", str(bundle)], stdout=subprocess.PIPE) as proc:
             with proc.stdout as source:
                 with tarfile.open(fileobj=source, mode="r|") as archive:
                     _extract_tar(archive, names, work)
@@ -113,16 +160,13 @@ def unpack_slots(bundle, board, work):
             if proc.wait():
                 raise Fail("Could not decompress the signed zstd bundle")
     else:
-        # Windows and macOS supply bsdtar/libarchive. Extract only to stdout
+        # Use the system's zstd-capable tar. Extract only to stdout
         # and create our own fixed paths, independent of archive path semantics.
-        tar = shutil.which("bsdtar") or shutil.which("tar")
-        if not tar:
-            raise Fail("Repair requires zstd, a zstd-capable tar, or Python with zstd support")
-        listing = subprocess.run([tar, "-tf", bundle], capture_output=True)
+        listing = subprocess.run([program, "-tf", bundle], capture_output=True)
         if listing.returncode or sorted(listing.stdout.decode().splitlines()) != sorted(names):
             raise Fail("Could not read the OTA bundle with system tar. Install zstd and retry")
         for name in names:
-            with subprocess.Popen([tar, "-xOf", bundle, name], stdout=subprocess.PIPE) as proc:
+            with subprocess.Popen([program, "-xOf", bundle, name], stdout=subprocess.PIPE) as proc:
                 with proc.stdout as source, (work / name).open("xb") as output:
                     _copy_limited(source, output, MAX_SLOT + 64 * CHUNK)
                 if proc.wait():
@@ -253,12 +297,19 @@ def repair_rock(tools, recovery, work, capacity, version, images):
 
 def run(args):
     from . import flash, flash_tools
-    if args.image or args.prerelease or args.no_prepare or args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin:
-        raise Fail("Repair takes --version, --board, --device and --yes, and preserves existing provisioning")
+    if args.prerelease or args.no_prepare or args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin:
+        raise Fail("Repair preserves existing provisioning. Use --version to choose a published release or --image for a local OTA bundle.")
+    signers = getattr(args, "repair_signers", None)
+    if signers and not args.image:
+        raise Fail("--repair-signers requires a local repair bundle supplied with --image")
+    if not shutil.which("ssh-keygen"):
+        raise Fail("Repair requires OpenSSH ssh-keygen with -Y support on PATH")
     if not args.yes and not sys.stdin.isatty():
         raise Fail("Use --yes to confirm a repair in a script")
     recovery, disk = flash.choose_target(args)
     board = args.board or (recovery.board if recovery else None)
+    if board is None and args.image:
+        board, _ = local_identity(args.image)
     if board is None:
         raise Fail("Select the board for this card with --board pi5 or --board rock5c")
     with tempfile.TemporaryDirectory(prefix="couchmix-repair-") as tmp:
@@ -266,7 +317,7 @@ def run(args):
         if os.name == "nt":
             flash.private_windows_stage(work)
         try:
-            tag, images = repair_assets(board, args.version, work)
+            tag, images = repair_assets(board, args.version, work, local=args.image, signers=signers)
         except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
             raise Fail(f"Could not prepare a verified repair bundle: {exc}") from exc
         rock = recovery and board == "rock5c"

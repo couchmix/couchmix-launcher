@@ -128,7 +128,12 @@ class HostTests(unittest.TestCase):
             with mock.patch.object(windows, "_same_disk", return_value=disk), \
                     mock.patch.object(windows, "_control") as ioctl, windows.target(disk) as drive:
                 host._transfer(io.BytesIO(b"x" * 65536), drive, 65536)
-            self.assertEqual(scratch.read_bytes(), b"x" * 65536)
+                drive.seek(32768)
+                self.assertEqual(drive.read(512), b"x" * 512)
+                drive.seek(32768)
+                self.assertEqual(drive.write(b"R" * 512), 512)
+                drive.flush()
+            self.assertEqual(scratch.read_bytes(), b"x" * 32768 + b"R" * 512 + b"x" * 32256)
             self.assertEqual(ioctl.call_args.args[1], 0x002d4808)
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows process handles")

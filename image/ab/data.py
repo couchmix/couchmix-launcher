@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -129,6 +130,15 @@ def initialize():
     restore_profile()
 
 
+def restore_country(system=SYSTEM, run=subprocess.run):
+    # Host repair deliberately leaves DATA alone. The first boot can therefore
+    # restore the live kernel policy and the rewritten slot's boot arguments.
+    country = (system / "wifi-country").read_text().strip()
+    if not re.fullmatch("[A-Z]{2}", country):
+        raise ValueError("invalid saved Wi-Fi country")
+    run(["/usr/local/libexec/couchmix-wifi-country", country], check=True)
+
+
 def configure():
     for rel, local in BIND.items():
         if local.endswith(".conf"):
@@ -142,11 +152,13 @@ def configure():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("configure", "init", "save"))
+    parser.add_argument("action", choices=("configure", "init", "save", "restore-country"))
     action = parser.parse_args().action
     if action == "configure":
         configure()
     elif action == "init":
         initialize()
+    elif action == "restore-country":
+        restore_country()
     elif os.path.ismount(DATA):
         save_profile()

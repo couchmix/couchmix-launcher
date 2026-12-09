@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import releases
-from .artifacts import semver_key, verify_manifest, verify_bundle
+from .artifacts import MAX_MANIFEST, semver_key, verify_manifest, verify_bundle
 
 COMMANDS = {"update_status", "update_check", "update_apply", "update_cancel",
             "update_set_channel", "update_ack_rollback", "update_rollback"}
@@ -132,16 +132,24 @@ class UpdateService:
 
     def start(self, fn, *args):
         self.cancel.clear()
+        ready = fn == self.check and self.state == "ready"
         def work():
             try:
                 fn(*args)
             except InterruptedError:
-                self.change("idle")
+                if ready and self.state == "checking":
+                    self.change("ready", progress=1)
+                else:
+                    self.change("idle")
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 if fn == self.check and (isinstance(exc, OSError) or getattr(exc, "kind", None) in
                                          ("offline", "rate_limited", "forbidden")):
                     self.next_check = min(self.next_check, time.monotonic() + 900)
-                self.change("error", error=str(exc))
+                if ready and self.state == "checking":
+                    # Discovery did not modify the already verified offline update.
+                    self.change("ready", progress=1)
+                else:
+                    self.change("error", error=str(exc))
             finally:
                 with self.sup.lock:
                     self.worker = None
@@ -149,18 +157,23 @@ class UpdateService:
         self.worker = threading.Thread(target=work, daemon=True, name="console-update-worker")
         self.worker.start()
 
+    def staged_manifest(self):
+        with (self.stage / "manifest.json").open("rb") as manifest, (self.stage / "manifest.json.sig").open("rb") as sig:
+            return verify_manifest(manifest.read(MAX_MANIFEST + 1), sig.read(4097), self.signers)
+
     def restore(self):
         # Local staging and a reboot during download both use the same directory.
         if not (self.stage / "manifest.json").is_file():
             return
-        doc = verify_manifest((self.stage / "manifest.json").read_bytes(),
-                              (self.stage / "manifest.json.sig").read_bytes(), self.signers)
-        if (doc["board"] != self.release["BOARD"] or semver_key(doc["version"]) <= semver_key(self.release["VERSION"])
-                or (doc.get("min_from_version") and semver_key(doc["min_from_version"]) > semver_key(self.release["VERSION"]))
-                or self.channel == "stable" and doc["channel"] == "beta"
-                or doc["version"] == self.root.get("failed_version")):
-            return
-        verify_bundle(self.stage / "bundle.tar.zst", doc)
+        with (self.stage / ".stage.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            doc = self.staged_manifest()
+            if (doc["board"] != self.release["BOARD"] or semver_key(doc["version"]) <= semver_key(self.release["VERSION"])
+                    or (doc.get("min_from_version") and semver_key(doc["min_from_version"]) > semver_key(self.release["VERSION"]))
+                    or self.channel == "stable" and doc["channel"] == "beta"
+                    or doc["version"] == self.root.get("failed_version")):
+                return
+            verify_bundle(self.stage / "bundle.tar.zst", doc)
         if self.cancel.is_set() or self.disabled():
             raise InterruptedError()
         with self.sup.lock:
@@ -255,8 +268,17 @@ class UpdateService:
                     raise ValueError("Game did not finish saving before the update")
             if self.disabled() or self.sup.library.installing or self.dev_busy():
                 raise ValueError("An installation or developer deployment is active")
-            subprocess.run(["systemctl", "--no-ask-password", "start", f"couchmix-update-{action}.service"],
-                           check=True, timeout=1800)
+            unit = ["systemctl", "--no-ask-password", "start", f"couchmix-update-{action}.service"]
+            if action == "install":
+                # A local SSH staging command uses the same lock. Keep the
+                # player's confirmed manifest in place until root consumes it.
+                with (self.stage / ".stage.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    if self.staged_manifest() != self.available:
+                        raise ValueError("The staged release changed. Check for updates again.")
+                    subprocess.run(unit, check=True, timeout=1800)
+            else:
+                subprocess.run(unit, check=True, timeout=1800)
             self.change("rebooting")
         finally:
             with self.sup.lock:

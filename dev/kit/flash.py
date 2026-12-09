@@ -318,6 +318,8 @@ def run(args, command, pair_key):
         return repair.run(args)
     if getattr(args, "version", None):
         raise Fail("--version requires --repair")
+    if getattr(args, "repair_signers", None):
+        raise Fail("--repair-signers requires --repair and a local --image")
     if args.no_prepare and (args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin):
         raise Fail("--no-prepare cannot be combined with Wi-Fi or system provisioning")
     prerelease = bool(getattr(args, "prerelease", False))

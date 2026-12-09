@@ -162,6 +162,7 @@ jobs:
           if [[ -n "${COUCHMIX_AB_SIGNERS:-}" ]]; then
             python3 image/ota.py sign "image/out/couchmix-ota-$BOARD-$tag-manifest.json" \
               "$RUNNER_TEMP/ota-test" --signers "$COUCHMIX_AB_SIGNERS"
+            cp "$COUCHMIX_AB_SIGNERS" image/out/candidate-update-signers
           fi
 
       - name: Write build and check summary

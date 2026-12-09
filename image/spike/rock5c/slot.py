@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -43,14 +44,14 @@ def configure_boot(boot, slot):
         raise ValueError("expected exactly one rootdev entry in armbianEnv.txt")
 
     def panic_args(match):
-        words = [w for w in match[1].split() if not w.startswith(("panic=", "systemd.crash_action=", "systemd.crash_reboot="))]
-        return "extraargs=" + " ".join([*words, "panic=10", "systemd.crash_action=reboot"])
+        words = [w for w in match[1].split() if not w.startswith(("panic=", "oops=", "systemd.crash_action=", "systemd.crash_reboot="))]
+        return "extraargs=" + " ".join([*words, "panic=10", "oops=panic", "systemd.crash_action=reboot"])
 
     updated, count = re.subn(r"^extraargs=(.*)$", panic_args, updated, flags=re.MULTILINE)
     if count > 1:
         raise ValueError("duplicate extraargs in armbianEnv.txt")
     if count == 0:
-        updated = updated.rstrip() + "\nextraargs=panic=10 systemd.crash_action=reboot\n"
+        updated = updated.rstrip() + "\nextraargs=panic=10 oops=panic systemd.crash_action=reboot\n"
     # The pinned vendor kernel has CONFIG_DW_WATCHDOG=y, but the board DTB
     # disables the hardware block. Armbian loads these overlays from /boot.
     overlay = "couchmix-spike-watchdog"
@@ -126,23 +127,45 @@ def boot_status():
             "pending": read_record(CARD, "try.env")}
 
 
+def heal_default(card, previous):
+    stored = read_record(card, "default.env")
+    if stored == previous:
+        return
+    if stored in ("A", "B") or read_record(card, "backup.env") != previous:
+        raise ValueError("no consistent committed slot record")
+    # Keep the only valid backup intact until a second durable copy exists.
+    write_record(card, "default.env", previous)
+
+
 def run(action):
     state = boot_status()
     if action == "status":
         print(json.dumps(state))
     elif action == "trial":
-        if state["trial"] or state["pending"] != "clear":
-            raise ValueError("a trial is active or the pending record is damaged")
+        if state["trial"] or state["pending"] in ("A", "B"):
+            raise ValueError("a trial is already armed or running")
+        # Recover a torn/missing pending record by publishing a new request
+        # only when the operator actually asks for another trial.
+        heal_default(CARD, state["default"])
         write_record(CARD, "try.env", "B" if state["default"] == "A" else "A")
         try:
-            subprocess.run(["/usr/bin/systemctl", "reboot"], check=True)
-        except (OSError, subprocess.CalledProcessError):
+            subprocess.run(["/usr/bin/systemctl", "--no-block", "reboot"], check=True)
+        except subprocess.CalledProcessError as error:
+            # Shutdown can signal this helper after systemd already accepted
+            # the job. Leave the durable, accepted request for U-Boot.
+            if error.returncode == -signal.SIGTERM:
+                return
+            write_record(CARD, "try.env", "clear")
+            raise
+        except OSError:
             write_record(CARD, "try.env", "clear")
             raise
     elif action == "confirm":
         if not state["trial"] or state["pending"] != "clear":
             raise ValueError("only a consumed, running trial can be confirmed")
-        write_record(CARD, "backup.env", state["default"])
+        heal_default(CARD, state["default"])
+        if read_record(CARD, "backup.env") != state["default"]:
+            write_record(CARD, "backup.env", state["default"])
         write_record(CARD, "default.env", state["running"])
 
 

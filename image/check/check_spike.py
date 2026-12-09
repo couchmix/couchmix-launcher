@@ -10,6 +10,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dev"))
@@ -27,7 +28,7 @@ def command(*args):
     result = subprocess.run(args, capture_output=True, env=env)
     # debugfs can exit successfully even if opening an image or reading a file failed.
     errors = [line for line in result.stderr.decode(errors="replace").splitlines()
-              if not (args[0] == "debugfs" and line.startswith("debugfs "))]
+              if not (args[0] in ("debugfs", "e2fsck") and line.startswith(args[0] + " "))]
     if result.returncode or errors:
         raise ValueError(f"{args[0]}: {' '.join(errors) or result.stdout.decode(errors='replace')}")
     return result.stdout
@@ -35,6 +36,43 @@ def command(*args):
 
 def ext(image, part, operation):
     return command("debugfs", "-R", operation, f"{image}?offset={part['start'] * 512}")
+
+
+def check_filesystem(image, part, kind):
+    if kind == "ext4":
+        command("e2fsck", "-fn", f"{image}?offset={part['start'] * 512}")
+        return
+    # fsck.fat cannot bound an offset into a whole-disk file. Isolate this
+    # partition in a scratch file and inspect it read-only, including both FATs.
+    with tempfile.TemporaryDirectory() as tmp:
+        volume = Path(tmp, "volume.fat")
+        command("dd", f"if={image}", f"of={volume}", "bs=1M", "iflag=skip_bytes,count_bytes",
+                f"skip={part['start'] * 512}", f"count={part['size'] * 512}", "status=none")
+        command("fsck.fat", "-n", volume)
+
+
+def crash_options(args):
+    for option in ("panic=10", "oops=panic", "systemd.crash_action=reboot"):
+        prefix = option.partition("=")[0] + "="
+        require([arg for arg in args if arg.startswith(prefix)] == [option],
+                f"expected exactly one {option} boot argument")
+    require(not any(arg.startswith("systemd.crash_reboot=") for arg in args),
+            "obsolete crash_reboot setting in boot arguments")
+
+
+def spike_root(image, root, board):
+    for executable in ("couchmix-spike-slot", "couchmix-firstboot"):
+        result = ext(image, root, f"stat /usr/local/libexec/{executable}").decode()
+        require(re.search(r"Type: regular\s+Mode:\s+0755\b", result)
+                and re.search(r"User:\s+0\s+Group:\s+0\b", result),
+                f"{root['name']}: {executable} missing or incorrect owner/mode")
+    for mount in ("/data", "/boot/couchmix-card"):
+        require(b"Type: directory" in ext(image, root, f"stat {mount}"),
+                f"{root['name']}: missing {mount} mount point")
+    resize = "rpi-resize" if board == "pi5" else "armbian-resize-filesystem"
+    info = ext(image, root, f"stat /etc/systemd/system/{resize}.service")
+    require(b"Type: symlink" in info and b'Fast link dest: "/dev/null"' in info,
+            f"{root['name']}: vendor root resize unit is unmasked")
 
 
 def fat_file(image, part, name):
@@ -100,6 +138,11 @@ def check(board, source, image):
     require(roots[0]["size"] == roots[1]["size"] and slot_bytes in (4 * 1024**3, 5 * 1024**3),
             "unexpected fixed root slot sizes")
     require(len({p["uuid"] for p in parts.values()}) == len(parts), "duplicate GPT partition UUID")
+    for name, part in parts.items():
+        check_filesystem(image, part, "fat" if name.startswith("BOOT_") or name == "COUCHMIX" else "ext4")
+    if board == "rock5c":
+        selectors = [p["name"] for p in parts.values() if "LegacyBIOSBootable" in p.get("attrs", "")]
+        require(selectors == ["COUCHMIX"], "vendor U-Boot must scan only the shared selector partition")
     data = parts["DATA"]
     end = data["start"] + data["size"]
     require(all(p["start"] < data["start"] for p in parts.values() if p is not data)
@@ -136,10 +179,12 @@ def check(board, source, image):
         metadata = pairs(ext(image, root, "cat /etc/couchmix-release"), "=")
         require(metadata == {**release, "LAYOUT": "ab-spike", "SLOT": slot},
                 f"ROOT_{slot}: release metadata differs from source or expected slot")
+        spike_root(image, root, board)
         check_fstab(ext(image, root, "cat /etc/fstab"), board, slot)
         if board == "pi5":
             boot = parts[f"BOOT_{slot}"]
             args = fat_file(image, boot, "cmdline.txt").decode().split()
+            crash_options(args)
             require([arg for arg in args if arg.startswith("root=")] == [f"root=PARTLABEL=ROOT_{slot}"]
                     and "resize" not in args and "panic=10" in args, f"BOOT_{slot}: invalid cmdline.txt")
             names = command("mdir", "-b", "-i", f"{image}@@{boot['start'] * 512}", "::/").lower().splitlines()
@@ -149,6 +194,7 @@ def check(board, source, image):
                     f"BOOT_{slot}: missing kernel watchdog handoff")
         else:
             env = pairs(ext(image, root, "cat /boot/armbianEnv.txt"), "=")
+            crash_options(env.get("extraargs", "").split())
             require(env.get("rootdev") == f"PARTLABEL=ROOT_{slot}", f"ROOT_{slot}: incorrect Armbian rootdev")
             require("couchmix-spike-watchdog" in env.get("user_overlays", "").split() and
                     ext(image, root, "cat /boot/overlay-user/couchmix-spike-watchdog.dtbo").startswith(b"\xd0\x0d\xfe\xed"),

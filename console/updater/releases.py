@@ -6,6 +6,7 @@ import shutil
 import re
 from urllib.parse import quote
 
+from library.github import RELEASE_PAGE, ReleaseError, compact_releases
 from .artifacts import MAX_MANIFEST, PUBLIC_TAG, manifest_name, semver_key, verify_manifest
 
 REPO = "couchmix/couchmix-launcher"
@@ -22,7 +23,8 @@ def candidate(client, board, installed, channel, signers, failed=None, refresh=F
     for page in range(1, 101):
         if before_page:
             before_page()
-        rows = client.api(f"/repos/{REPO}/releases?per_page=100&page={page}", refresh=refresh)
+        rows = client.api(f"/repos/{REPO}/releases?per_page={RELEASE_PAGE}&page={page}", refresh=refresh,
+                          limit=8 << 20, transform=compact_releases)
         if not isinstance(rows, list):
             raise ValueError("Invalid GitHub release list")
         for row in rows:
@@ -35,15 +37,19 @@ def candidate(client, board, installed, channel, signers, failed=None, refresh=F
             name = manifest_name(board, tag)
             if name in assets and name + ".sig" in assets:
                 tags[tag] = assets
-        if len(rows) < 100:
+        if len(rows) < RELEASE_PAGE:
             break
     for tag in sorted(tags, key=semver_key, reverse=True):
         base = f"https://github.com/{REPO}/releases/download/{quote(tag)}/"
         name = manifest_name(board, tag)
-        raw = client.fetch(base + name, limit=MAX_MANIFEST, refresh=refresh)
-        sig = client.fetch(base + name + ".sig", limit=4096, refresh=refresh)
         try:
+            raw = client.fetch(base + name, limit=MAX_MANIFEST, refresh=refresh, optional=True)
+            sig = client.fetch(base + name + ".sig", limit=4096, refresh=refresh, optional=True)
+            if not raw or not sig:
+                continue
             doc = verify_manifest(raw, sig, signers)
+        except ReleaseError:
+            raise  # Preserve the shared client's network and rate-limit backoff.
         except ValueError:
             continue
         minimum = doc.get("min_from_version")

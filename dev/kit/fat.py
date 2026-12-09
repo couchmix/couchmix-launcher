@@ -216,7 +216,7 @@ class _Entry:
 
 
 class _Volume:
-    def __init__(self, stream, offset, part):
+    def __init__(self, stream, offset, part, *, repair=False):
         self.stream = stream
         self.offset = offset
         self.size = part.size
@@ -257,17 +257,78 @@ class _Volume:
                 if 0 < backup < reserved and info + backup < reserved:
                     self.info_offsets.append((info + backup) * self.bps)
         self.fat = bytearray(self.read(self.fat_offset, fat_size))
-        _require(self.fat == self.read(self.fat_offset + fat_size, fat_size), "FAT copies disagree")
+        mirror = self.read(self.fat_offset + fat_size, fat_size)
+        disputed = set()
+        self.reconciled = self.fat != mirror
+        if self.reconciled:
+            _require(repair, "FAT copies disagree")
+            disputed = self.reconcile_single_clusters(mirror)
         if fat16:
             self.root = bytearray(self.read(self.root_offset, entries * 32))
         else:
             self.root_clusters = self.chain(_u32(boot, 44), MAX_ROOT_BYTES // self.cluster_size)
             _require(self.root_clusters, "missing FAT32 root directory")
             self.root = bytearray().join(self.read(self.cluster_offset(c), self.cluster_size) for c in self.root_clusters)
+        if repair:
+            # Renaming a one-cluster selector can leave an allocation in only
+            # one FAT. The directory decides whether the cluster is still live.
+            used = self.referenced_clusters()
+            for cluster in disputed - used:
+                self.set_link(cluster, 0)
         self.scan_from = 2
         self.freed = set()
         self.allocated = set()
         self.contents = {}
+
+    def reconcile_single_clusters(self, mirror):
+        """Permit one-cluster allocations/releases torn between the two tables.
+
+        Conflicting links could change which bytes belong to another file. No
+        root directory entry can resolve that ambiguity, so fail before writing.
+        """
+        width = self.width
+        disputed = set()
+        for pos in range(0, len(mirror), width):
+            old, other = self.fat[pos:pos + width], mirror[pos:pos + width]
+            if old == other:
+                continue
+            index = pos // width
+            a, b = int.from_bytes(old, "little"), int.from_bytes(other, "little")
+            clean_flags = 3 << (14 if width == 2 else 26)
+            if index == 1 and (a ^ b) & ~clean_flags == 0:
+                self.set_link(1, (a & b) & self.mask)
+                continue
+            _require(2 <= index <= self.last_cluster and a & ~self.mask == b & ~self.mask
+                     and all(v == 0 or v >= self.mask - 7 for v in (a & self.mask, b & self.mask)),
+                     "FAT copies disagree on a cluster chain; cannot safely repair this card")
+            self.set_link(index, self.mask)
+            disputed.add(index)
+        return disputed
+
+    def referenced_clusters(self):
+        """Account for every live chain before allocating or replacing a file."""
+        used = set(self.root_clusters)
+        directories = [self.root]
+        while directories:
+            directory = directories.pop()
+            for pos in range(0, len(directory), 32):
+                entry = directory[pos:pos + 32]
+                if entry[0] == 0:
+                    break
+                if entry[0] == 0xe5 or entry[11] & 0x08 or entry[:11] in (b".          ", b"..         "):
+                    continue
+                first = _u16(entry, 26)
+                if self.width == 4:
+                    first |= _u16(entry, 20) << 16
+                is_directory = entry[11] & 0x10
+                count = (_u32(entry, 28) + self.cluster_size - 1) // self.cluster_size
+                chain = self.chain(first, MAX_ROOT_BYTES // self.cluster_size if is_directory else count)
+                _require((bool(chain) if is_directory else len(chain) == count) and used.isdisjoint(chain),
+                         "cross-linked or incomplete file on the card partition")
+                used.update(chain)
+                if is_directory:
+                    directories.append(b"".join(self.read(self.cluster_offset(c), self.cluster_size) for c in chain))
+        return used
 
     def read(self, pos, length):
         _require(0 <= pos and pos + length <= self.size, "read exceeds FAT partition")
@@ -428,7 +489,9 @@ class _Volume:
                 info = bytearray(self.read(pos, self.bps))
                 if info[:4] == b"RRaA" and info[484:488] == b"rrAa" and info[508:512] == b"\0\0\x55\xaa":
                     free = _u32(info, 488)
-                    if free != 0xffffffff:
+                    if self.reconciled:
+                        struct.pack_into("<I", info, 488, 0xffffffff)
+                    elif free != 0xffffffff:
                         free += len(self.freed) - len(self.allocated)
                         struct.pack_into("<I", info, 488, free if 0 <= free < self.last_cluster else 0xffffffff)
                     struct.pack_into("<I", info, 492, 0xffffffff)  # unknown next-free hint
@@ -470,11 +533,11 @@ def reset_boot_selector(stream, partition):
 
 
 def mark_repaired(stream, partition, version):
-    _replace_controls(stream, partition, {"couchmix-repaired": (version + "\n").encode("ascii")})
+    _replace_controls(stream, partition, {"couchmix-repaired": (version + "\n").encode("ascii")}, repair=True)
 
 
-def _replace_controls(stream, partition, values):
-    volume = _Volume(stream, 0, partition)
+def _replace_controls(stream, partition, values, *, repair=False):
+    volume = _Volume(stream, 0, partition, repair=repair)
     volume.check_marker()
     entries = list(volume.directory())
     for name, value in values.items():

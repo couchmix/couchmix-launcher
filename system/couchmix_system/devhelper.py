@@ -736,29 +736,33 @@ class Helper:
         if why:
             raise Refused(f"developer mode stays on here ({why}): this console is for development. "
                           f"Take {self.paths.marker} away by hand first to turn it off.")
-        key_err = None
         with self.locked():
             if self.why_locked():  # marked meanwhile
                 raise Refused("developer mode stays on here")
-            s = self.state()
-            s["turning_off"] = True
-            self.save(s)
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(self.paths.sudoers)
-            self.ssh_off()
-            if self.paths.root == "/" and os.path.exists("/usr/local/libexec/couchmix-dev-override"):
-                self.sh("/usr/local/libexec/couchmix-dev-override", "disable")
-            try:
-                self.as_user(self.remove_keys_fn())
-            except (Failed, OSError) as e:
-                key_err = self.remove_keys_fallback(e)
-            self.remove_secret()
-            self.extras_off(s)
-            s.update(on=False, how=None, since=None, error=key_err, turning_off=False, system=False,
-                     system_how=None)
-            self.save(s)
+            self._finish_off_locked(self.state())
         self.say("off: no SSH, no keys, no card secret, no sudo, no extras")
         return "off"
+
+    def _finish_off_locked(self, s):
+        """Keep a power loss during disable from restoring the old keys on a new slot."""
+        key_err = None
+        s["turning_off"] = True
+        self.save(s)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.paths.sudoers)
+        self.ssh_off()
+        if self.paths.root == "/" and os.path.exists("/usr/local/libexec/couchmix-dev-override"):
+            self.sh("/usr/local/libexec/couchmix-dev-override", "disable")
+        try:
+            self.as_user(self.remove_keys_fn())
+        except (Failed, OSError) as e:
+            key_err = self.remove_keys_fallback(e)
+        self.remove_secret()
+        self.extras_off(s)
+        s.update(on=False, how=None, since=None, error=key_err, turning_off=False, system=False,
+                 system_how=None)
+        self.save(s)
+        return key_err
 
     def remove_keys_fn(self):
         path = self.keys_path()
@@ -1041,7 +1045,10 @@ class Helper:
                 # The state lives on DATA. Reconcile the newly booted slot's SSH
                 # enablement, sudoers, journal group and signed-in keys.
                 state = self.state()
-                if state.get("on") and not state.get("turning_off"):
+                if state.get("turning_off"):
+                    self._finish_off_locked(state)
+                    return "off"
+                if state.get("on"):
                     system = state.get("system") is True
                     if system:
                         self.install_extras(state)

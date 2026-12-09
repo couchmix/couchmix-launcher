@@ -5,7 +5,7 @@
 The updater is opt-in. The owner deferred physical testing on both boards. The first A/B install on an existing single-root card is a fresh flash. The published v0.1.0 files remain available.
 
 - Build an experimental factory image with `COUCHMIX_AB_UPDATES=1 image/build.sh --board pi5` or `--board rock5c`. The build writes a flashable image and its slot payloads. `image/ota.py pack` produces the per-board archive and manifest. A single slot image plus a signed archive’s block differences reproduce the B-specific filesystem and boot configuration on any supported repair host.
-- Use the **Couchmix SD card images** workflow’s `ab_candidate` input to build both boards with an ephemeral key. PR image jobs use the same mode. Candidate artifacts are available from the workflow run. The weekly image publisher omits OTA artifacts.
+- Use the **Couchmix SD card images** workflow’s `ab_candidate` input to build both boards with ephemeral keys. PR image jobs use the same mode. Each board’s candidate artifact includes its factory image, signed OTA and public `candidate-update-signers` file for offline repair. The weekly image publisher omits OTA artifacts.
 - To enable signed A/B tag releases, install the release and offline-recovery public keys in `image/update-keys/update-signers`, configure protected version tags and the protected `release` environment with its signing secret, then set the repository variable `COUCHMIX_AB_UPDATES` to `1`. The signing job checks the repository, protected tag, keyring, bundle hash, board, version and source revision. Leave the variable unset until the owner is ready to distribute A/B.
 - The physical trial, watchdog, mid-confirm power-cut and both-slots-broken repair checks remain pending on both boards. Follow the [hardware procedure](../image/spike/README.md) on spare media. The ROCK inspected during development was booting an older single-root Armbian image from SD; that inspection does not establish fallback on the new build.
 
@@ -258,7 +258,7 @@ Keep all update discovery, background download/staging, state reporting, and reb
 - **Eligibility**: Enabled on A/B image consoles (`/etc/couchmix-release` has `BOARD=` and `LAYOUT=ab`, `/etc/couchmix/devmode-setup-sh` is absent, and root updater reports valid A/B slots). Disabled cleanly on `setup.sh` dev consoles (`reason: "dev_console"`) and while `/data/dev-override/` is active (`reason: "dev_override"`, §4.1).
 - **Idle background download & verification (flash ONLY on user confirm)**:
   - Check ~90s after boot, then every 24h (sharing poller spacing/backoff), plus manual `update_check` (rate-limited to once per 30s).
-  - When a compatible update is found and the console is **idle** (no game running/launching, no game install or dev push active, and `/data` has `>= bundle_size + 1 GiB` free):
+  - Stage a compatible update when the console is **idle** (no game running/launching, game install or dev push). Reserve space on `/data` for the staged archive, the root verifier’s private copy, and an additional 1 GiB.
     1. Stream bundle to `/data/updater/staging/` with HTTP Range resume (cancelling cleanly if a game launches or `/data` free space drops low).
     2. Verify bundle signature + SHA-256 on disk without touching the inactive slot (**preserving the previous release in the inactive slot so `"Roll back to vX.Y.Z"` stays intact until the user explicitly chooses to install the new update**).
     3. Transition to `state="ready"` and notify RoomGlass.

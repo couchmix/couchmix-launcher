@@ -163,6 +163,10 @@ class UpdateApply(unittest.TestCase):
                 apply.write_devices(f, targets, slot, lambda _n: None)
             for path, _ in targets:
                 self.assertEqual(path.read_bytes(), b"a" * 512 + (b"a" if slot == "A" else b"b") * 512)
+        with compressed.open("rb") as f:
+            apply.write_devices(f, [(path, 2048) for path, _ in targets], "B", lambda _n: None)
+        with compressed.open("rb") as f, self.assertRaisesRegex(ValueError, "does not fit"):
+            apply.write_devices(f, [(path, 512) for path, _ in targets], "B", lambda _n: None)
         with pack(["../DATA", *names]).open("rb") as f, self.assertRaisesRegex(ValueError, "expected regular"):
             apply.write_devices(f, targets, "B", lambda _n: None)
         self.assertFalse((self.work / "DATA").exists())

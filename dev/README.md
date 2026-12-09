@@ -48,7 +48,14 @@ couchmix flash --repair --board pi5
 
 Repair installs the latest signed stable release into both system slots, restores slot A as the boot default, and preserves the DATA partition containing games, saves and console settings. Supply `--version vX.Y.Z` to select a specific published release. Choose a version compatible with your saved data. The kit verifies the release before opening the disk writer and checks both GPT copies against the expected A/B layout. Single-root v0.1.0 media require a backup and full flash.
 
-The computer needs OpenSSH with `ssh-keygen -Y`, enough temporary space for two expanded slot images plus the compressed download and delta, and a zstd reader. Python with zstd support, a `zstd` executable, and a zstd-capable system `tar` are supported.
+To repair offline, keep the bundle, its matching `-manifest.json` and `-manifest.json.sig` in one directory and pass the bundle to `--image`. For a local test build signed with a development key, explicitly name the trusted OpenSSH allowed_signers file from the candidate build. Public releases use the kit's embedded signing keys.
+
+```sh
+couchmix flash --repair --board pi5 --image ./couchmix-ota-pi5-v0.2.0.tar.zst
+couchmix flash --repair --board pi5 --image ./couchmix-ota-pi5-v0.2.0-beta.1.tar.zst --repair-signers ./update-signers
+```
+
+The computer needs OpenSSH with `ssh-keygen -Y` and space in its temporary directory for both expanded slots, the compressed bundle and its delta. Allow at least 12 GiB for the current layout. Repair can decompress with Python 3.14's standard zstd module, a `zstd` command on PATH, or a zstd-capable system `tar`. The kit's bundled Python 3.13 needs an external decoder. If the system tar lacks zstd support, use `brew install zstd` on macOS or add the official `zstd.exe` to PATH on Windows. A Windows machine also needs the OpenSSH Client optional feature. [Zstandard releases](https://github.com/facebook/zstd/releases)
 
 ## Start a game
 
