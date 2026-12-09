@@ -5,7 +5,8 @@ The build produces a separate image for each supported board.
 | Board profile | Hardware | Base OS |
 | --- | --- | --- |
 | `pi5` (default) | Raspberry Pi 5, Pi 500 and CM5 | Raspberry Pi OS Lite, Debian trixie arm64 |
-| `rock5c` | Radxa ROCK 5C with Mali-G610 GPU | Armbian Minimal, Debian trixie arm64 with its vendor kernel and Mesa |
+| `rock5c` | Radxa ROCK 5C with Mali-G610 GPU | Debian trixie arm64, shared Debian Mesa and pinned Armbian kernel |
+| `opi5b` | Orange Pi 5B with integrated eMMC and AP6275P radio | Same Debian base, with Orange Pi firmware and U-Boot |
 | `x86_64` | UEFI mini PCs, including wo-we H7 and MINISFORUM UM780L Slim | Debian trixie amd64, built with `mmdebstrap` |
 
 The ARM images boot into the launcher's first-time setup. The PC boots a live USB that offers installation and repair. Developer mode turns on
@@ -26,26 +27,26 @@ image/test-firstboot.sh OUT/<image>.img.xz                      # the first boot
 The [A/B hardware spike](spike/README.md) builds separate test cards from
 the released images and describes the physical fallback tests for both boards.
 
-`--base-url URL` and `--base-sha256 HEX` override the board profile's pinned base image (`image/boards/<board>.conf`).
+`--base-url URL` and `--base-sha256 HEX` override the legacy Pi profile's pinned base image (`image/boards/<board>.conf`).
 
 The build host needs Bash, Git, curl, a SHA-256 utility and a Docker-compatible
 engine capable of running privileged Linux ARM64 containers with loop devices.
 The builder image supplies the filesystem tools. Keep room for the compressed
 base and output, plus a scratch volume holding the expanded root filesystem.
 
-To build and verify `pi5` and `rock5c` images on native arm64 runners (`ubuntu-24.04-arm`) without a local Linux/Mac arm64 host, `.github/workflows/images.yml` runs automatically and on demand:
+To build and verify the four profiles on native ARM64 and AMD64 runners, `.github/workflows/images.yml` runs automatically and on demand:
 
-- **Version tags (`v*`)**: called by `.github/workflows/release.yml` so every tagged release ships verified `pi5` and `rock5c` images alongside the development kit.
+- **Version tags (`v*`)**: called by `.github/workflows/release.yml` so every tagged release ships verified board images alongside the development kit.
 - **Pushes to `main`**: path-filtered build, rootfs check, and first-boot verification (no publish) when image or console code changes.
 - **Weekly schedule**: rebuilds and publishes a fresh `images-*` prerelease from `main` to pick up Debian trixie security updates, pruning older `images-*` prereleases down to the latest 3.
 - **Manual `workflow_dispatch`**:
-  - `board`: `all` (default), `pi5`, or `rock5c`
+  - `board`: `all` (default), `pi5`, `rock5c`, `opi5b`, or `x86_64`
   - `publish`: publish images and their SHA-256 files for `couchmix flash` (requires `main` and first-boot verification)
   - `run_firstboot`: `true` (default) to run `image/test-firstboot.sh` after `image/check-rootfs.sh`
 
-The workflow caches `image/cache` per board config, writes `.info` and `.check.txt` to the job summary, and uploads `image/out/` as `couchmix-image-<board>` artifacts (retained for 14 days).
+The workflow shares the PR base cache across boards of the same architecture and keys vendor inputs by the board lock, writes `.info` and `.check.txt` to the job summary, and uploads `image/out/` as `couchmix-image-<board>` artifacts (retained for 14 days).
 
-Use the dev kit to flash the Pi 5 over USB-C or a ROCK 5C eMMC over its upper USB-A OTG port. The CLI verifies the image, confirms the target, and provisions SSH pairing and optional Wi-Fi before the first boot.
+Use the dev kit to flash the Pi 5 over USB-C or a ROCK 5C eMMC over its upper USB-A OTG port. The CLI verifies the image, confirms the target, and provisions SSH pairing and optional Wi-Fi before the first boot. Both RK boards enumerate as `2207:350b` in MaskROM. Supply the board explicitly with `--board rock5c` or `--board opi5b`.
 
 ```sh
 couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz --wifi "Home Wi-Fi"
@@ -76,23 +77,22 @@ advance the graphics baseline, update its pin and version check in `base.sh`
 together, build both architectures, and verify display and game rendering on
 the supported hardware.
 
-For the ARM images, `build.sh` loads `image/boards/<board>.conf`, downloads the pinned base image
-(`downloads.raspberrypi.com` for `rpi`; `dl.armbian.com/<board>/` for
-`armbian-rk3588`)
-checked by sha256, and runs `inside.sh` in a privileged arm64 container
-(`builder/Dockerfile`). That grows the root filesystem, chroots into it
-and runs `customize.sh`, then shrinks it back, zeroes its free space and
-compresses it. On `armbian-rk3588` GPT images, `inside.sh` preserves Rockchip U-Boot in
-raw sectors 64 (`idbloader.img`) and 16384 (`u-boot.itb`) before partition 1
-(`>= 32768`) and relocates the secondary GPT header with `sgdisk -e` on both
-grow and shrink. There, first of all, `card-part.sh` gives the card a
-partition a computer can write: it moves the root partition `CARD_MIB`
-(32 MiB) further in, data and all (`sfdisk --move-data`), keeping its
-number, GUID, name and attributes (still partition 1, where U-Boot finds
-`boot.scr`, and still the last, which the first boot grows), and makes the
-gap partition 2, `COUCHMIX`: Microsoft basic data, FAT16, which macOS,
-Windows and Linux mount by themselves. A card flashed with an older ROCK 5C
-image has no such partition: flash it again for the card's files. The output directory gets the `.img.xz`, its `.sha256`, an
+Orange Pi 5B factory images and signed OTA candidates can be built and
+verified locally. Public release and workflow artifact uploads exclude this
+board while the redistribution terms for its calibration files remain
+unconfirmed. See `image/boards/opi5b/provenance`.
+
+The two RK3588 boards use the same Debian ARM64 base. Each board's
+`image/boards/<board>/bsp.lock` pins the kernel, DTB, bootloader and radio
+inputs by version and SHA-256. The builder checks the upstream archive or
+release mirror before installing any component. Its `bsp.tsv` records the
+source and digest of each input. Raw sectors 64 and 16384 hold the two stages
+of that board's U-Boot. A shared FAT selector starts at sector 32768 and
+boots either root by its GPT partition UUID. Only DATA grows at first boot.
+
+The legacy Pi image still uses the SHA-256-pinned Raspberry Pi OS Lite
+download in `image/boards/pi5.conf` and `inside.sh` for customization.
+The output directory gets the `.img.xz`, its `.sha256`, an
 `.info` (time, sizes), the log and `NAME.records/` (every package and
 version, what was installed for the build only, the Couchmix source files used by the build). Only git's files go in: `build.sh` sends `git archive` of the
 checkout (with `git stash create` for changes not committed, which the
@@ -163,17 +163,11 @@ service isn't present.
 
 ## Board profiles
 
-A board is a profile, `image/boards/<board>.conf`: its name (`BOARD`), its
-family (`BOARD_FAMILY`, which picks the base OS's branch in `customize.sh`,
-the setup steps and the checks), the pinned base image (`BASE_URL`,
-`BASE_SHA256`, and `ALLOWED_URL_PREFIX` for `--base-url`), where the boot
-files are (`BOOT_MNT`), where the card's files go (`CARD_MNT`: the boot
-partition, or with `CARD_MIB` the image's own FAT partition of that size,
-`card-part.sh`), and the first sector a partition may start at
-(`MIN_FIRST_SECTOR`, past the bootloader's raw sectors). The ROCK 5C checks
-include its AIC8800D80 Wi-Fi and Bluetooth modules. If Armbian removes the
-pinned release from `dl.armbian.com`, update the ROCK 5C profile with the
-replacement image's URL and SHA-256 digest.
+The PC and RK targets each have `image/boards/<board>/board.conf`,
+`bsp.sh` and a runtime `device.json` profile. RK builds share a kernel
+and DTB package. The ROCK 5C builds its three Radxa USB radio modules against
+the matching kernel headers. The Orange Pi 5B uses its own device tree,
+PCIe Wi-Fi firmware, and UART9 Bluetooth attach service.
 
 A development console set up by `console/pi/setup.sh` finds its board from
 the device tree (`board` in `console/pi/steps/lib.sh`).

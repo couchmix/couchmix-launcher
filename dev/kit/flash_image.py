@@ -13,7 +13,8 @@ from cli_common import Fail, say
 from .artifacts import _release_stream, cache_root
 
 CHUNK = 1 << 20
-BOARDS = ("pi5", "rock5c", "x86_64")
+RK_BOARDS = ("rock5c", "opi5b")
+BOARDS = ("pi5", *RK_BOARDS, "x86_64")
 RELEASES_PER_PAGE = 100
 MAX_RELEASE_PAGES = 10
 PROGRESS_BYTES = 64 * CHUNK

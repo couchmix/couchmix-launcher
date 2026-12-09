@@ -1,0 +1,12 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "rockchip,rk3588s";
+    fragment@0 {
+        target-path = "/watchdog@feaf0000";
+        __overlay__ {
+            status = "okay";
+        };
+    };
+};

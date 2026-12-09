@@ -55,6 +55,17 @@ chmod 1777 "$root/tmp"
 mkdir "$root/tmp/couchmix-repo"
 mount --bind "$repo" "$root/tmp/couchmix-repo"
 mount -o remount,bind,ro "$root/tmp/couchmix-repo"
+if [[ -n ${BSP_LOCK:-} ]]; then
+    board_dir=$repo/image/boards/$BOARD
+    bsp=/work/bsp
+    python3 "$repo/image/bsp.py" "$board_dir/$BSP_LOCK" /cache/bsp "$bsp" "$record/bsp.tsv" "${BSP_MIRROR:?}"
+    if [[ -n ${BSP_PREPARE:-} ]]; then
+        "$board_dir/$BSP_PREPARE" "$bsp"
+    fi
+    mkdir "$root/tmp/couchmix-bsp"
+    mount --bind "$bsp" "$root/tmp/couchmix-bsp"
+    mount -o remount,bind,ro "$root/tmp/couchmix-bsp"
+fi
 cp /work/couchmix-lsto "$root/tmp/"
 cp --remove-destination /etc/resolv.conf "$root/etc/resolv.conf"
 printf '#!/bin/sh\nexit 101\n' >"$root/usr/sbin/policy-rc.d"
@@ -69,7 +80,16 @@ chroot "$root" "$CM_REPO/image/boards/$BOARD/bsp.sh"
 chroot "$root" apt-cache policy libegl-mesa0 libgbm1 libgl1-mesa-dri mesa-vulkan-drivers labwc pipewire bluez network-manager libc6 > "$record/apt-policy.txt"
 chroot "$root" dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n' \
     | awk -F'\t' '$1 ~ /^[hi]i/ {print $2 "\t" $3 "\t" $4}' >"$record/packages.tsv"
-cat "$root/etc/apt/sources.list" >"$record/apt-sources.list"
+shopt -s nullglob
+cat "$root"/etc/apt/sources.list "$root"/etc/apt/sources.list.d/*.{list,sources} >"$record/apt-sources.list"
+if [[ -n ${BSP_LOCK:-} ]]; then
+    cat "$root"/etc/apt/preferences.d/* >"$record/apt-preferences.txt"
+    if [[ -f "$root/usr/share/doc/couchmix-bsp/sources" ]]; then
+        cp "$root/usr/share/doc/couchmix-bsp/sources" "$record/bsp-sources.txt"
+    fi
+    mapfile -t vendor_pkgs < <(awk -F '\t' 'NR > 1 && $3 != "source" {print $1}' "$record/bsp.tsv")
+    chroot "$root" apt-cache policy "${vendor_pkgs[@]}" >>"$record/apt-policy.txt"
+fi
 find "$app" -type f -printf '%P\n' | sort >"$record/couchmix-files.txt"
 : >"$record/build-only-packages.txt"
 : >"$record/removed-from-base.txt"

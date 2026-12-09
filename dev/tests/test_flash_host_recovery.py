@@ -74,7 +74,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(host._linux_recovery(), [])
 
     def test_incomplete_recovery_identification_retries_the_whole_snapshot(self):
-        dev = host.Recovery("rock5c", "usb2", True)
+        dev = host.Recovery("rk3588", "usb2", True)
         with (mock.patch.object(host, "_recovery_snapshot", side_effect=[host.DiscoveryPending("..."), [dev]]) as snap,
               mock.patch.object(host.time, "sleep")):
             self.assertEqual(host.recovery_devices(), [dev])

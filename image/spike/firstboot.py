@@ -1,5 +1,7 @@
 #!/usr/bin/python3 -I
-"""First boot of a disposable A/B spike image; only DATA grows to fill the card."""
+"""Grow removable A/B media before DATA mounts, then finish first-boot setup."""
+import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,17 +15,117 @@ def mounted_partition(path):
     return part.parent, int((part / "partition").read_text())
 
 
+def partition_table(disk, labels):
+    table = json.loads(subprocess.check_output(["sfdisk", "--json", disk]))["partitiontable"]
+    parts = table["partitions"]
+    basic = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+    linux = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+    if (table["label"] != "gpt" or table["unit"] != "sectors" or [p.get("name") for p in parts] != labels
+            or any(p["type"].lower() != (basic if label == "COUCHMIX" or label.startswith("BOOT_") else linux)
+                   for label, p in zip(labels, parts))
+            or any(p["size"] <= 0 for p in parts)
+            or any(a["start"] + a["size"] > b["start"] for a, b in zip(parts, parts[1:]))):
+        raise ValueError("unexpected A/B partition layout; refusing to grow DATA")
+    return table
+
+
 def grow_table(disk, labels):
     """Limit the sfdisk writes to the existing, last DATA partition and GPT headers."""
-    result = subprocess.check_output(["sfdisk", "--json", disk])
-    table = json.loads(result)["partitiontable"]
-    parts = table["partitions"]
-    if (table["label"] != "gpt" or [p["name"] for p in parts] != labels
-            or parts != sorted(parts, key=lambda p: p["start"])):
-        raise ValueError("unexpected A/B partition layout; refusing to grow DATA")
+    parts = partition_table(disk, labels)["partitions"]
     args = ["sfdisk", "--no-reread", "--no-tell-kernel", "--quiet"]
     subprocess.run([*args, "--relocate", "gpt-bak-std", disk], check=True)
     subprocess.run([*args, "-N", str(len(parts)), disk], input=b", +\n", check=True)
+
+
+def layout(release):
+    if not {"LAYOUT=ab-spike", "LAYOUT=ab"}.intersection(release):
+        raise ValueError("requires a Couchmix A/B image")
+    if "BOARD=pi5" in release:
+        return ["COUCHMIX", "BOOT_A", "BOOT_B", "ROOT_A", "ROOT_B", "DATA"]
+    if {"BOARD=rock5c", "BOARD=opi5b", "BOARD=x86_64"}.intersection(release):
+        return ["COUCHMIX", "ROOT_A", "ROOT_B", "DATA"]
+    raise ValueError("unrecognized A/B board")
+
+
+def resize_kernel_partition(disk, number, start, length):
+    """BLKPG_RESIZE_PARTITION changes the existing device in place, with byte units.
+
+    partx --update can remove and recreate an unmounted partition. That changes
+    its device number and stops systemd mount jobs waiting for the original.
+    """
+    class Partition(ctypes.Structure):
+        _fields_ = [("start", ctypes.c_longlong), ("length", ctypes.c_longlong), ("number", ctypes.c_int),
+                    ("devname", ctypes.c_char * 64), ("volname", ctypes.c_char * 64)]
+
+    class BlockPartitionRequest(ctypes.Structure):
+        _fields_ = [("op", ctypes.c_int), ("flags", ctypes.c_int), ("size", ctypes.c_int),
+                    ("data", ctypes.c_void_p)]
+
+    part = Partition(start=start, length=length, number=number)
+    request = BlockPartitionRequest(op=3, size=ctypes.sizeof(part), data=ctypes.addressof(part))
+    with disk.open("rb") as dev:
+        fcntl.ioctl(dev, 0x1269, bytes(request))  # linux/blkpg.h, BLKPG
+
+
+def grow_data():
+    release = Path("/etc/couchmix-release").read_text().splitlines()
+    labels = layout(release)
+    if "BOARD=x86_64" in release:
+        raise ValueError("an installed PC disk already uses its full capacity")
+    disk, number = mounted_partition(Path("/"))
+    if number not in (len(labels) - 2, len(labels) - 1) or "SLOT=" + labels[number - 1][-1] not in release:
+        raise ValueError("the running root is not the expected A/B partition")
+    disk_device = Path("/dev/block") / (disk / "dev").read_text().strip()
+    table = partition_table(disk_device, labels)
+    data = Path("/dev/disk/by-partlabel/DATA")
+    dev = data.stat().st_rdev
+    devnum = f"{os.major(dev)}:{os.minor(dev)}"
+    sysfs = (Path("/sys/dev/block") / devnum).resolve(strict=True)
+    if sysfs.parent != disk or int((sysfs / "partition").read_text()) != len(labels):
+        raise ValueError("DATA is not the last partition of the running console disk")
+    if any(line.split()[2] == devnum for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+        raise ValueError("DATA is already mounted; refusing to change its partition table")
+    data_dev = Path("/dev") / sysfs.name
+    probe = subprocess.check_output(["blkid", "-p", "-o", "export", data_dev], text=True)
+    if not {"TYPE=ext4", "LABEL=DATA"}.issubset(probe.splitlines()):
+        raise ValueError("DATA must contain the existing Couchmix ext4 filesystem")
+    last = table["partitions"][-1]
+    sector = table["sectorsize"]
+    # sysfs size is always in 512-byte units, even for 4K physical sectors.
+    disk_bytes = int((disk / "size").read_text()) * 512
+    if disk_bytes - (last["start"] + last["size"]) * sector > 1024 * 1024:
+        grow_table(disk_device, labels)
+
+    # The kernel may still expose the old size after an interrupted resize.
+    # Never mount until the kernel, current on-disk GPT and filesystem agree.
+    last = partition_table(disk_device, labels)["partitions"][-1]
+    target = last["size"] * sector
+    if int((sysfs / "size").read_text()) * 512 != target:
+        resize_kernel_partition(disk_device, len(labels), last["start"] * sector, target)
+    if int((sysfs / "size").read_text()) * 512 != target:
+        raise ValueError("kernel did not accept the new DATA partition size")
+    grow_filesystem(data_dev, target)
+
+
+def grow_filesystem(data_dev, target):
+    check = subprocess.run(["e2fsck", "-p", data_dev]).returncode
+    if check not in (0, 1):
+        raise ValueError(f"DATA requires offline repair (e2fsck exit {check})")
+    output = subprocess.check_output(["dumpe2fs", "-h", data_dev], text=True,
+                                     env={**os.environ, "LC_ALL": "C"})
+    stats = dict(line.split(":", 1) for line in output.splitlines() if ":" in line)
+    block = int(stats["Block size"])
+    used_size = int(stats["Block count"]) * block
+    if used_size > target:
+        raise ValueError("the existing DATA filesystem exceeds its partition")
+    # ext4 can leave a few blocks at the end for alignment.
+    if target - used_size >= 1024 * 1024:
+        # A cleanly unmounted clone can still have a mount time newer than
+        # its last full check. Offline resize2fs requires the full check.
+        check = subprocess.run(["e2fsck", "-f", "-p", data_dev]).returncode
+        if check not in (0, 1):
+            raise ValueError(f"DATA requires offline repair before resize (e2fsck exit {check})")
+        subprocess.run(["resize2fs", data_dev], check=True)
 
 
 def main(user):
@@ -32,14 +134,7 @@ def main(user):
         # A live stick has no separate DATA partition to expand.
         finish(user)
         return
-    if not {"LAYOUT=ab-spike", "LAYOUT=ab"}.intersection(release_lines):
-        sys.exit("couchmix-firstboot requires an A/B spike image")
-    labels = ["COUCHMIX"]
-    if "BOARD=pi5" in release_lines:
-        labels += ["BOOT_A", "BOOT_B"]
-    elif not {"BOARD=rock5c", "BOARD=x86_64"}.intersection(release_lines):
-        sys.exit("unrecognized A/B board")
-    labels += ["ROOT_A", "ROOT_B", "DATA"]
+    labels = layout(release_lines)
     if subprocess.run(["systemd-detect-virt", "--container", "--quiet"]).returncode == 0:
         # The image first-boot harness imports a rootfs tar without disks.
         finish(user)
@@ -51,16 +146,6 @@ def main(user):
             data_number != len(labels) or root_number not in (len(labels) - 2, len(labels) - 1)):
         sys.exit("root, DATA and COUCHMIX must be the expected partitions of the same disk")
 
-    # The PC installer partitions the destination disk at its real capacity.
-    # Re-reading that live partition table can tear down DATA's bind mounts.
-    if "BOARD=x86_64" not in release_lines and not Path("/data/.couchmix-grown").exists():
-        device = Path("/dev") / disk.name
-        grow_table(device, labels)
-        subprocess.run(["partx", "--update", "--nr", str(data_number), device], check=True)
-        major = os.major(Path("/data").stat().st_dev)
-        minor = os.minor(Path("/data").stat().st_dev)
-        subprocess.run(["resize2fs", f"/dev/block/{major}:{minor}"], check=True)
-        Path("/data/.couchmix-grown").touch()
     finish(user)
 
 
@@ -72,4 +157,7 @@ def finish(user):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if sys.argv[1:] == ["--grow-data"]:
+        grow_data()
+    else:
+        main(sys.argv[1])

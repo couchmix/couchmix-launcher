@@ -60,6 +60,27 @@ elif [ -n "$cpart" ]; then
     boot_dir=/mnt/boot
   fi
   card_dir=/mnt/card
+  if grep -qx BOARD_FAMILY=armbian-rk3588 /mnt/root/etc/couchmix-release; then
+    board=$(sed -n 's/^BOARD=//p' /mnt/root/etc/couchmix-release)
+    case $board in rock5c) vendor=rock-5c ;; opi5b) vendor=orangepi5b ;; *) exit 1 ;; esac
+    blobs=/mnt/root/usr/lib/linux-u-boot-vendor-$vendor
+    read -r first _ < <(part 1)
+    [[ $first -ge 32768 && $cpart = 1 && $root_part = 2 && $(named_part ROOT_B) = 3 && $(named_part DATA) = 4 ]]
+    for spec in '64 idbloader.img' '16384 u-boot.itb'; do
+      read -r sector name <<<"$spec"
+      test -s "$blobs/$name"
+      cmp -n "$(stat -c %s "$blobs/$name")" -i "0:$((sector * 512))" "$blobs/$name" "$IMG"
+    done
+    a=$(sfdisk --part-uuid "$IMG" 2)
+    b=$(sfdisk --part-uuid "$IMG" 3)
+    sed "s/@ROOT_A@/${a,,}/g;s/@ROOT_B@/${b,,}/g" /repo/image/boards/rk3588/boot.cmd > /work/expected.cmd
+    dumpimage -T script -p 0 -o /work/card.cmd /mnt/card/boot.scr
+    # dumpimage retains the 8-byte script length table.
+    cmp -i 8:0 /work/card.cmd /work/expected.cmd
+    dumpimage -T script -p 0 -o /work/slot.cmd /mnt/root/boot/boot.scr
+    grep -aFq 'setenv rootdev "PARTUUID=${cmx_target}"' /work/slot.cmd
+    echo "Verified both raw Rockchip bootloader stages against the installed $board package"
+  fi
   df -h /mnt/root /mnt/card
 else
   read -r s n < <(part 2)

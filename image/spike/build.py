@@ -130,7 +130,7 @@ def fstab(original, board, slot):
     if root_count != 1 or (board == "pi5" and boot_count != 1):
         raise ValueError("unexpected source fstab")
     lines.extend(["PARTLABEL=COUCHMIX /boot/couchmix-card vfat defaults,noatime,umask=0077 0 2",
-                  "PARTLABEL=DATA /data ext4 defaults,noatime 0 2"])
+                  "PARTLABEL=DATA /data ext4 defaults,noatime,x-systemd.requires=couchmix-grow-data.service 0 0"])
     return "\n".join(lines) + "\n"
 
 
@@ -188,6 +188,8 @@ def root_slot(board, slot, work, root, slot_size, version=None):
     if not version:
         install(root, "/usr/local/libexec/couchmix-spike-slot", HERE / board / "slot.py", work, 0o100755)
     install(root, "/usr/local/libexec/couchmix-firstboot", HERE / "firstboot.py", work, 0o100755)
+    install(root, "/etc/systemd/system/couchmix-grow-data.service",
+            HERE.parent / "ab/couchmix-grow-data.service", work, 0o100644)
     # Keep EEPROM firmware constant while testing bootloader fallback.
     masks = ["armbian-resize-filesystem.service"]
     if board == "pi5":
@@ -289,7 +291,7 @@ def build(board, source, output, work, version=None, slots=None):
             image.unlink()
     data = work / "data.img"
     sized_file(data, parts["DATA"]["size"] * SECTOR)
-    run("mkfs.ext4", "-q", "-L", "DATA", data)
+    run("mkfs.ext4", "-q", "-b", "4096", "-T", "default", "-m", "1", "-L", "DATA", data)
     put("DATA", data)
     run("sfdisk", "--verify", result)
     # link, unlike rename/replace, fails if another build has won the race.

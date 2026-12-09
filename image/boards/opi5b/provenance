@@ -1,0 +1,36 @@
+Orange Pi 5B AP6275P firmware
+
+Build input: armbian-firmware 26.11.6 from the board's authenticated BSP lock.
+Source: https://github.com/armbian/firmware/tree/5c2a0a4b2f438a2dcb60720face971d263286d8b/ap6275p
+Couchmix copies the following input files byte-for-byte.
+
+fw_bcm43752a2_pcie_ag.bin (Wi-Fi 18.35.387.23.146) and
+clm_bcm43752a2_pcie_ag.blob (regulatory data) match the AP6275_PCIE
+files in the Rockchip firmware recipe at commit 5e4845c5.
+https://github.com/JeffyCN/meta-rockchip/blob/5e4845c5f9b3290fa9c004be8ad2dfe0526c9f32/recipes-kernel/rkwifibt-firmware/rkwifibt-firmware.bb
+https://github.com/JeffyCN/mirrors/tree/f4b13f7af66eaa023f942150fb3b1c6e79ddb90e/firmware/broadcom/AP6275_PCIE/wifi
+
+BCM4362A2.hcd matches the Bluetooth firmware shipped under the earlier
+AP6275_PCIE recipe at commit 302e28ce. The later recipe uses a different HCD.
+https://github.com/JeffyCN/meta-rockchip/blob/302e28ce187193a353b2dced7baebe4b6d0810c6/recipes-kernel/rkwifibt-firmware/rkwifibt-firmware.bb
+https://github.com/JeffyCN/mirrors/blob/54d05e00e73a91c14c86005e86fff45fa094203e/firmware/broadcom/AP6275_PCIE/bt/BCM4362A2.hcd
+
+Both recipes identify the Rockchip unmodified binary redistribution license
+for these firmware binaries. The complete notice is in the adjacent copyright
+file.
+https://github.com/JeffyCN/meta-rockchip/blob/5e4845c5f9b3290fa9c004be8ad2dfe0526c9f32/licenses/LICENSE.rockchip
+
+nvram_AP6275P.txt is Orange Pi's AP6275P calibration, including Bluetooth
+coexistence parameters. Orange Pi lowered three transmit power settings
+relative to the Rockchip NVRAM. No specific redistribution grant for these
+changed bytes has been verified. Keep the original board values and case
+aliases during local hardware testing.
+https://github.com/orangepi-xunlong/firmware/commit/dd08acd3f3d6443dd53a9e1272c8279900ca62c1
+
+config.txt is Orange Pi's bcmdhd configuration. Its contents match a generic
+file in Rockchip's AP6203BM tree. The AP6275P recipe omits that configuration
+from its named files. The project owner must establish terms covering this
+file and Orange Pi's modified NVRAM before publishing an OPi 5B image or
+mirroring the corresponding firmware package.
+https://github.com/orangepi-xunlong/firmware/blob/dd08acd3f3d6443dd53a9e1272c8279900ca62c1/ap6275p/config.txt
+https://github.com/JeffyCN/mirrors/blob/f4b13f7af66eaa023f942150fb3b1c6e79ddb90e/firmware/broadcom/AP6203BM/wifi/config.txt

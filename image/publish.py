@@ -11,12 +11,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dev"))
 from distribution import _gh, _sha, _verified_assets
 from kit.flash_image import BOARDS
 
+# Orange Pi board calibration/config redistribution terms are recorded in
+# image/boards/opi5b/provenance. Local builds and signed candidate tests cover it.
+PUBLIC_BOARDS = tuple(board for board in BOARDS if board != "opi5b")
 KEEP_PRERELEASES = 3
 PRERELEASE_TAG = re.compile(r"images-([0-9]+)-([0-9]+)")
 
 
 def candidates(root, boards, sha):
     """Each selected board supplies precisely one verified image/checksum pair."""
+    if set(boards) - set(PUBLIC_BOARDS):
+        raise ValueError("board firmware has not been cleared for public distribution")
     expected = {f"couchmix-image-{board}" for board in boards}
     if {p.name for p in root.iterdir()} != expected:
         raise ValueError("unexpected or missing board artifacts")
@@ -150,14 +155,14 @@ def publish(root, boards, repo, sha, tag, *, keep=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", type=Path)
-    parser.add_argument("--board", choices=(*BOARDS, "all"), required=True)
+    parser.add_argument("--board", choices=(*PUBLIC_BOARDS, "all"), required=True)
     parser.add_argument("--keep", type=int, default=KEEP_PRERELEASES,
                         help="number of recent images-* prereleases to retain (0 disables pruning)")
     args = parser.parse_args()
     try:
         if args.keep < 0:
             raise ValueError("--keep must be non-negative")
-        publish(args.artifacts, BOARDS if args.board == "all" else [args.board], os.environ["GITHUB_REPOSITORY"],
+        publish(args.artifacts, PUBLIC_BOARDS if args.board == "all" else [args.board], os.environ["GITHUB_REPOSITORY"],
                 os.environ["GITHUB_SHA"], f"images-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",
                 keep=args.keep or None)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

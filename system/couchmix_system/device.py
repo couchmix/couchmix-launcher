@@ -86,6 +86,11 @@ def load_profile(*, root=Path("/")) -> dict:
                           (b"brcm,bcm2712", "pi5")):
         if vendor in compatible:
             return profile_for(board)
+    if b"rockchip,rk3588s-orangepi-5" in compatible:
+        model = root / "proc/device-tree/model"
+        if model.is_file() and model.read_bytes().rstrip(b"\0") == b"Orange Pi 5B":
+            return profile_for("opi5b")
+        raise ValueError("unsupported Orange Pi model")
     # Simulators run without a device tree. The arm64 game baseline is the Pi.
     machine = platform.machine().lower()
     if machine in ("aarch64", "arm64"):

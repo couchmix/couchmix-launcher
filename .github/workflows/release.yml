@@ -163,7 +163,7 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$RELEASE_KEY" > "$key"
           unset RELEASE_KEY
-          boards=$(PYTHONPATH=console python3 -c 'from updater.artifacts import BOARDS; print(" ".join(BOARDS))')
+          boards=$(PYTHONPATH=image python3 -c 'from publish import PUBLIC_BOARDS; print(" ".join(PUBLIC_BOARDS))')
           for board in $boards; do
             manifest="images/couchmix-image-$board/couchmix-ota-$board-$COUCHMIX_TAG-manifest.json"
             python3 image/ota.py sign "$manifest" "$key"

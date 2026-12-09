@@ -49,7 +49,9 @@ trap 'docker rm -f "$C" > /dev/null 2>&1; docker rmi -f "$TAG" > /dev/null 2>&1;
   docker volume rm -f "$VOL" "$KEYS" "$AB_DATA" "$RC_DATA" > /dev/null 2>&1; docker network rm "$NET" > /dev/null 2>&1; true' EXIT
 
 echo "== the root filesystem into Docker as $TAG"
-docker run --rm --privileged --platform "$IMAGE_PLATFORM" -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
+# The tar stream goes to docker import. Logging it as JSON can consume
+# several times the size of the whole root on the CI runner.
+docker run --rm --log-driver=none --privileged --platform "$IMAGE_PLATFORM" -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
   "$BUILDER" bash /repo/image/check/rootfs-tar.sh "$NAME" \
   | docker import --platform "$IMAGE_PLATFORM" - "$TAG" > /dev/null
 

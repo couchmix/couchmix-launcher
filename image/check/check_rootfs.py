@@ -11,6 +11,7 @@ Each check reports its result. A failed check exits with status 1.
 """
 
 import argparse
+import csv
 import glob
 import json
 import os
@@ -20,6 +21,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 USER = "couchmix"
 UID = 1000
@@ -471,7 +473,7 @@ def check_code(img):
 
 def check_system(img, repo, family):
     for r in UDEV_RULES:
-        if r == "64-couchmix-aic8800-usb.rules" and family == "debian-amd64":
+        if r == "64-couchmix-aic8800-usb.rules" and image_board(img) not in ("pi5", "rock5c"):
             continue
         check(f"udev {r}", img.exists(f"/etc/udev/rules.d/{r}"))
     for rule in ("63-couchmix-switch-hidraw.rules", "71-couchmix-pads.rules", "72-couchmix-hidraw.rules"):
@@ -578,10 +580,13 @@ def check_system(img, repo, family):
             check("armbianEnv.txt: panthor-gpu overlay enabled",
                   "panthor-gpu" in overlays and kv.get("overlay_prefix") == "rockchip-rk3588",
                   f"overlay_prefix={kv.get('overlay_prefix')} overlays={kv.get('overlays')}")
-            check("armbianEnv.txt: couchmix-no-hdmi-cec user overlay enabled",
-                  "couchmix-no-hdmi-cec" in user_overlays
-                  and os.path.isfile(os.path.join(img.boot, "overlay-user", "couchmix-no-hdmi-cec.dtbo")),
-                  f"user_overlays={kv.get('user_overlays')}")
+            board = image_board(img)
+            dtb = {"rock5c": "rk3588s-rock-5c", "opi5b": "rk3588s-orangepi-5b"}[board]
+            check("board device tree selected and installed", kv.get("fdtfile") == f"rockchip/{dtb}.dtb"
+                  and img.run("test", "-s", f"/boot/dtb/rockchip/{dtb}.dtb").returncode == 0)
+            for overlay in ("couchmix-watchdog", "couchmix-no-hdmi-cec"):
+                check(f"{overlay} overlay enabled and installed", overlay in user_overlays
+                      and Path(img.boot, "overlay-user", overlay + ".dtbo").is_file())
             check("armbianEnv.txt: quiet serial console", kv.get("verbosity") == "1" and kv.get("console") == "serial",
                   f"verbosity={kv.get('verbosity')} console={kv.get('console')}")
             check("armbianEnv.txt: no Wi-Fi country",
@@ -673,8 +678,28 @@ def check_packages(img, repo, records, family, unified=False):
                         or glob.glob(img.p("/usr/lib/modules/*/updates/dkms/aic8800_fdrv_usb.ko")))
         aic_bt = bool(glob.glob(img.p("/lib/modules/*/updates/dkms/aic_btusb_usb.ko"))
                       or glob.glob(img.p("/usr/lib/modules/*/updates/dkms/aic_btusb_usb.ko")))
-        check("AIC8800D80 Wi-Fi and Bluetooth kernel modules installed", aic_wifi and aic_bt,
-              f"wifi={aic_wifi} bt={aic_bt}")
+        if "BOARD=opi5b" in img.read("/etc/couchmix-release", "").splitlines():
+            check("no ROCK 5C USB radio modules on Orange Pi", not aic_wifi and not aic_bt)
+            for file in ("fw_bcm43752a2_pcie_ag.bin", "clm_bcm43752a2_pcie_ag.blob",
+                         "nvram_ap6275p.txt", "config.txt", "BCM4362A2.hcd"):
+                check(f"AP6275P {file}", img.run("test", "-s", "/usr/lib/firmware/ap6275p/" + file).returncode == 0)
+            check("BlueZ firmware alias", img.link("/usr/lib/firmware/brcm/BCM4362A2.hcd")
+                  == "../ap6275p/BCM4362A2.hcd")
+            check("Bluetooth attaches on UART9", bool(img.wanted("couchmix-ap6275p-bluetooth.service"))
+                  and "/dev/ttyS9 bcm43xx" in img.read("/usr/lib/systemd/system/couchmix-ap6275p-bluetooth.service", ""))
+            check("AP6275P kernel drivers loaded", set(img.read("/etc/modules-load.d/couchmix-ap6275p.conf", "").split())
+                  == {"bcmdhd", "hci_uart"})
+            for module in ("bcmdhd", "hci_uart"):
+                abis = list(Path(img.p("/usr/lib/modules")).iterdir())
+                check(f"{module} resolves for installed kernel", len(abis) == 1
+                      and img.run("modprobe", "--set-version", abis[0].name, "--show-depends", module).returncode == 0)
+        else:
+            check("AIC8800D80 Wi-Fi and Bluetooth kernel modules installed", aic_wifi and aic_bt,
+                  f"wifi={aic_wifi} bt={aic_bt}")
+            if unified:
+                check("AIC8800 USB firmware and loader",
+                      any(Path(img.p("/usr/lib/firmware/aic8800_fw/USB")).rglob("*.bin"))
+                      and bool(glob.glob(img.p("/usr/lib/modules/*/updates/dkms/aic_load_fw_usb.ko"))))
         libmali = [p for p in have if p.startswith("libmali")]
         check("no proprietary Rockchip libmali blob (upstream Mesa panfrost/panvk used)", not libmali,
               ", ".join(libmali))
@@ -703,6 +728,40 @@ def debian_candidate(policy, package, version, mesa):
                                  and re.fullmatch(suite + "/main", row[2]) and row[4] == "Packages" for row in sources)
 
 
+def check_vendor_inputs(img, repo, board, records, vendor, hostname, packages):
+    meta = load_boards(repo)[board]
+    with Path(repo, "image/boards", board, meta["BSP_LOCK"]).open() as stream:
+        locked = list(csv.DictReader(stream, delimiter="\t"))
+    versions = {row["package"]: row["version"] for row in locked}
+    have = dpkg_status(img)
+    check(f"{vendor} package versions", all(pkg in versions and have.get(pkg) == versions[pkg] for pkg in packages))
+    key = f"/usr/share/keyrings/couchmix-{vendor}.gpg"
+    check_root_files(img, repo, [(key, f"image/keys/{vendor}.gpg", 0o644)])
+    source = img.read(f"/etc/apt/sources.list.d/{vendor}.list", "")
+    check(f"{vendor} repository authenticated", f"[signed-by={key}] https://{hostname}" in source)
+    prefs = img.read(f"/etc/apt/preferences.d/60-couchmix-{vendor}", "")
+    expected = {f"Package: {pkg}\nPin: version {versions[pkg]}\nPin-Priority: 990"
+                for pkg in packages if pkg in versions}
+    expected.add(f"Package: *\nPin: origin {hostname}\nPin-Priority: -1")
+    check(f"{vendor} repository default-deny and exact exceptions", set(prefs.strip().split("\n\n")) == expected)
+    if records:
+        record = Path(records, "bsp.tsv")
+        rows = []
+        if record.is_file():
+            with record.open() as stream:
+                rows = list(csv.DictReader(stream, delimiter="\t"))
+        check("BSP input hashes and provenance", len(rows) == len(locked) and all(
+            all(row.get(k) == v for k, v in lock.items())
+            and row.get("mirror") == meta["BSP_MIRROR"].rstrip("/") + "/" + quote(lock["filename"])
+            and row.get("obtained_from") in ("cache", lock["upstream"], row["mirror"])
+            for row, lock in zip(rows, locked)))
+        pref_file = Path(records, "apt-preferences.txt")
+        sources = Path(records, "apt-sources.list")
+        check("vendor APT configuration recorded", bool(source and prefs)
+              and pref_file.is_file() and prefs in pref_file.read_text()
+              and sources.is_file() and source in sources.read_text())
+
+
 def check_unified(img, repo, board, records):
     have = dpkg_status(img)
     missing = [p for p in have if not Path(img.p(f"/usr/share/doc/{p}/copyright")).is_file()]
@@ -725,6 +784,14 @@ def check_unified(img, repo, board, records):
         mesa = ("libegl-mesa0", "libgbm1", "libgl1-mesa-dri", "mesa-vulkan-drivers")
         for pkg in (*mesa, "labwc", "pipewire", "bluez", "network-manager", "libc6"):
             check(f"{pkg} candidate from Debian", debian_candidate(policy, pkg, have.get(pkg), pkg in mesa))
+    if board in ("rock5c", "opi5b"):
+        uboot = "linux-u-boot-" + {"rock5c": "rock-5c", "opi5b": "orangepi5b"}[board] + "-vendor"
+        check_vendor_inputs(img, repo, board, records, "armbian", "apt.armbian.com",
+                            ("linux-image-vendor-rk35xx", "linux-dtb-vendor-rk35xx", uboot))
+        check("no vendor build toolchain", "dkms" not in have and not any(p.startswith("linux-headers-") for p in have))
+        marker = Path(img.card, "couchmix-boot.txt")
+        check("recovery media identifies the board", marker.is_file()
+              and marker.read_text().splitlines()[:2] == ["couchmix-boot 1", f"board={board}"])
     if board == "x86_64":
         check_root_files(img, repo, [
             ("/usr/local/libexec/couchmix-install-disk", "system/couchmix_system/installer.py", 0o755),
@@ -776,6 +843,13 @@ def check_ab(img, repo, board):
         (systemd + "/emergency.service.d/50-couchmix.conf", "system/updater/couchmix-update-emergency.conf", 0o644),
         ("/etc/couchmix/update-keys/update-signers", None, 0o644),
     ]
+    if board != "x86_64":
+        files.append((systemd + "/couchmix-grow-data.service", "image/ab/couchmix-grow-data.service", 0o644))
+        data = [row.split() for row in img.read("/etc/fstab", "").splitlines()
+                if row.startswith("PARTLABEL=DATA ")]
+        check("DATA grows before dependent mounts", len(data) == 1 and len(data[0]) == 6
+              and "x-systemd.requires=couchmix-grow-data.service" in data[0][3].split(",")
+              and data[0][5] == "0")
     for source, names in (("system/updater", ["apply", "earlyboot", "service"]),
                           ("console/updater", ["artifacts", "slots", "healthcheck"])):
         files.extend((f"{lib}/{name}.py", f"{source}/{name}.py", 0o644) for name in names)

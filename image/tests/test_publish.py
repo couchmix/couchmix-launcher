@@ -19,7 +19,7 @@ class PublishTests(unittest.TestCase):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(tmp)
         self.expected = {}
-        for board in publish.BOARDS:
+        for board in publish.PUBLIC_BOARDS:
             folder = self.root / ("couchmix-image-" + board)
             folder.mkdir()
             image = folder / f"couchmix-launcher-{board}-20261208-v0.2.0-100-g{self.sha[:12]}.img.xz"
@@ -66,7 +66,7 @@ class PublishTests(unittest.TestCase):
             self.tag_sha = self.sha
 
     def publish(self):
-        publish.publish(self.root, publish.BOARDS, "owner/repo", self.sha, self.tag)
+        publish.publish(self.root, publish.PUBLIC_BOARDS, "owner/repo", self.sha, self.tag)
 
     def test_upload_verify_then_publish_and_retry(self):
         self.publish()
@@ -85,6 +85,12 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different build"):
             self.publish()
         self.assertEqual(self.mutations, ["create", "upload"])
+
+    def test_restricted_firmware_stays_out_of_public_images(self):
+        self.assertIn("opi5b", publish.BOARDS)
+        with self.assertRaisesRegex(ValueError, "distribution"):
+            publish.publish(self.root, ("opi5b",), "owner/repo", self.sha, self.tag)
+        self.gh.assert_not_called()
 
     def test_missing_board_refused(self):
         with self.assertRaisesRegex(ValueError, "board artifacts"):
@@ -110,7 +116,7 @@ class PublishTests(unittest.TestCase):
 
 class PruneTests(unittest.TestCase):
     @staticmethod
-    def _release(tag, published_at, *, prerelease=True, draft=False, boards=publish.BOARDS):
+    def _release(tag, published_at, *, prerelease=True, draft=False, boards=publish.PUBLIC_BOARDS):
         assets = []
         for board in boards:
             name = f"couchmix-launcher-{board}-20261208-abc123.img.xz"
@@ -170,7 +176,7 @@ class PruneTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sha = "ab" * 20
-            for board in publish.BOARDS:
+            for board in publish.PUBLIC_BOARDS:
                 folder = root / ("couchmix-image-" + board)
                 folder.mkdir()
                 image = folder / f"couchmix-launcher-{board}-20261208-{sha[:12]}.img.xz"
@@ -211,6 +217,6 @@ class PruneTests(unittest.TestCase):
 
             with mock.patch.object(publish.subprocess, "check_output", return_value=sha + "\n"), \
                  mock.patch.object(publish, "_gh", side_effect=fake_gh):
-                publish.publish(root, publish.BOARDS, "owner/repo", sha, "images-999-1", keep=1)
+                publish.publish(root, publish.PUBLIC_BOARDS, "owner/repo", sha, "images-999-1", keep=1)
             self.assertLess(events.index("edit"), events.index("prune-list"))
             self.assertEqual(events[-1], "delete")

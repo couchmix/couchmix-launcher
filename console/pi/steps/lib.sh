@@ -60,10 +60,15 @@ board() {
           raspberrypi,5-model-b|raspberrypi,500|raspberrypi,500-plus|raspberrypi,5-compute-module*)
             echo pi5; return ;;
           radxa,rock-5c) echo rock5c; return ;;
+          xunlong,orangepi-5b) echo opi5b; return ;;
+          rockchip,rk3588s-orangepi-5)
+            if [ -r "${dt%/*}/model" ] && [ "$(tr -d '\0' < "${dt%/*}/model")" = "Orange Pi 5B" ]; then
+              echo opi5b; return
+            fi ;;
         esac
       done < "$dt"
     fi
-    echo "Cannot identify a supported board (Raspberry Pi 5 family or Radxa ROCK 5C)." >&2
+    echo "Cannot identify a supported board (Raspberry Pi 5 family, Radxa ROCK 5C or Orange Pi 5B)." >&2
     return 1
   fi
 }
@@ -73,7 +78,7 @@ board_family() {
   target=$(board) || return 1
   case $target in
     pi5) echo rpi ;;
-    rock5c) echo armbian-rk3588 ;;
+    rock5c|opi5b) echo armbian-rk3588 ;;
     *) echo "Unsupported Couchmix board: $target" >&2; return 1 ;;
   esac
 }

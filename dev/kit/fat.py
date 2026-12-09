@@ -9,10 +9,11 @@ import struct
 import re
 import uuid
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from cli_common import Fail
 from kit import card
+from .flash_image import RK_BOARDS
 
 SECTOR = 512
 ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
@@ -122,7 +123,7 @@ def _gpt(image, sectors, *, for_repair=False):
         expected = {i: (name, BASIC_DATA if name in {"COUCHMIX", "BOOT_A", "BOOT_B"} else LINUX_FS)
                     for i, name in enumerate(labels, 1)}
         _require(layout == expected, "unexpected A/B partition layout")
-        board, ab = ("pi5" if pi else "rock5c"), True
+        board, ab = ("pi5" if pi else "rk3588"), True
     return ranges, [Partition(board, start, length, ab) for start, length in matches], partitions
 
 
@@ -149,7 +150,20 @@ def locate(image, image_size=None):
     _require(all(left[1] < right[0] for left, right in zip(ranges, ranges[1:])), "overlapping partitions")
     _require(len(matches) == 1, "expected exactly one Couchmix card partition")
     part = matches[0]
-    _Volume(image, part.offset, part).check_marker()
+    return marked_partition(image, part)
+
+
+def marked_partition(image, part, *, repair=False):
+    lines = _Volume(image, part.offset, part, repair=repair).check_marker()
+    board_ids = [line[6:] for line in lines if line.startswith(b"board=")]
+    if part.board == "rk3588":
+        # The first A/B release predated Orange Pi support and had no board field.
+        if not board_ids:
+            return replace(part, board="rock5c")
+        _require(len(board_ids) == 1 and board_ids[0] in [b.encode() for b in RK_BOARDS],
+                 "invalid RK3588 board marker")
+        return replace(part, board=board_ids[0].decode("ascii"))
+    _require(not board_ids or board_ids == [part.board.encode()], "board marker disagrees with partition layout")
     return part
 
 
@@ -160,12 +174,12 @@ def repair_layout(image, capacity, board):
     _require(mbr[510:] == b"\x55\xaa" and kinds == [0xee], "expected a protective MBR (a full flash is required for single-root media)")
     ranges, cards, parts = _gpt(image, capacity // SECTOR, for_repair=True)
     _require(len(cards) == 1 and cards[0].ab_layout, "a full flash is required for single-root media")
-    _require(cards[0].board == board, "repair board mismatch")
     extents = sorted(ranges)
     _require(all(a[1] < b[0] for a, b in zip(extents, extents[1:]))
              and extents[0][0] == parts["COUCHMIX"][0] and extents[-1][0] == parts["DATA"][0]
-             and extents[0][0] >= (32768 if board == "rock5c" else 2048)
+             and extents[0][0] >= (32768 if board in RK_BOARDS else 2048)
              and cards[0].size <= 128 * 1024**2, "invalid or overlapping repair extents")
+    _require(marked_partition(image, cards[0], repair=True).board == board, "repair board mismatch")
     return {label: Partition(board, start, length, True) for label, (start, length) in parts.items()}
 
 
@@ -408,8 +422,9 @@ class _Volume:
 
     def check_marker(self):
         markers = [entry for entry in self.directory() if entry.name.casefold() == card.MARKER]
-        _require(len(markers) == 1 and self.read_file(markers[0]).split(b"\n", 1)[0].rstrip(b"\r") == card.MARKER_LINE,
-                 f"missing or incorrect {card.MARKER}")
+        lines = self.read_file(markers[0]).splitlines() if len(markers) == 1 else []
+        _require(lines[:1] == [card.MARKER_LINE], f"missing or incorrect {card.MARKER}")
+        return lines
 
     def allocate(self):
         while self.scan_from <= self.last_cluster:

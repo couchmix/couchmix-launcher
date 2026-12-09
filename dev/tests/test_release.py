@@ -166,7 +166,7 @@ class Release(unittest.TestCase):
         images_dir = self.root / "images"
         images_dir.mkdir()
         expected_images = []
-        for board in release._load_image_publish().BOARDS:
+        for board in release._load_image_publish().PUBLIC_BOARDS:
             folder = images_dir / f"couchmix-image-{board}"
             folder.mkdir()
             img = folder / f"couchmix-launcher-{board}-20261208-{TAG}.img.xz"
@@ -204,7 +204,7 @@ class Release(unittest.TestCase):
         (self.root / "new.pyz").replace(cli)
         for name in release.INSTALLERS:
             (self.dist / name).write_bytes(release.installer_bytes(name, TAG, release.sha256(cli), self.repo))
-        for board in release._load_image_publish().BOARDS:
+        for board in release._load_image_publish().PUBLIC_BOARDS:
             folder = images_dir / ("couchmix-image-" + board)
             stem = f"couchmix-ota-{board}-{TAG}"
             bundle = folder / (stem + ".tar.zst")
@@ -266,7 +266,7 @@ class Release(unittest.TestCase):
             images_dir = self.root / f"images-{marker}"
             images_dir.mkdir()
             self.asset_files.clear()
-            for board in release._load_image_publish().BOARDS:
+            for board in release._load_image_publish().PUBLIC_BOARDS:
                 folder = images_dir / f"couchmix-image-{board}"
                 folder.mkdir()
                 img = folder / f"couchmix-launcher-{board}-20261208-{TAG}.img.xz"

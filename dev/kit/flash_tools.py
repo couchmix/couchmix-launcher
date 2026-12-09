@@ -81,7 +81,7 @@ def _override_file(directory, name, *, executable=False):
 
 
 def resolve(board):
-    tool = {"pi5": "rpiboot", "rock5c": "rkdeveloptool"}[board]
+    tool = {"pi5": "rpiboot", "rock5c": "rkdeveloptool", "opi5b": "rkdeveloptool"}[board]
     suffix = ".exe" if sys.platform == "win32" else ""
     override = os.environ.get("COUCHMIX_FLASH_TOOLS_DIR")
     if override:

@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'image/**'
+      - 'console/pi/**'
+      - 'launcher/packages.txt'
       - 'console/updater/**'
       - 'system/updater/**'
       - '.github/workflows/images.yml'
@@ -51,6 +53,7 @@ on:
           - all
           - pi5
           - rock5c
+          - opi5b
           - x86_64
         default: all
         required: true
@@ -80,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board: ${{ (inputs.board == '' || inputs.board == 'all') && fromJSON('["pi5", "rock5c", "x86_64"]') || fromJSON(format('["{0}"]', inputs.board)) }}
+        board: ${{ (inputs.board == '' || inputs.board == 'all') && fromJSON('["pi5", "rock5c", "opi5b", "x86_64"]') || fromJSON(format('["{0}"]', inputs.board)) }}
     env:
       BOARD: ${{ matrix.board }}
       COUCHMIX_AB_UPDATES: ${{ ((github.repository == 'couchmix/couchmix-launcher' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && vars.COUCHMIX_AB_UPDATES == '1') || inputs.ab_candidate || github.event_name == 'pull_request') && '1' || '0' }}
@@ -110,11 +113,35 @@ jobs:
           sudo losetup --find
           ./test image
 
+      - name: Check board firmware distribution status
+        env:
+          REQUESTED_BOARD: ${{ inputs.board }}
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
+        run: |
+          public=$(PYTHONPATH=image python3 -c 'import os; from publish import PUBLIC_BOARDS; print(int(os.environ["BOARD"] in PUBLIC_BOARDS))')
+          echo "PUBLIC_IMAGE=$public" >> "$GITHUB_ENV"
+          if [[ "$public" == 0 && $REQUESTED_BOARD == "$BOARD" && $PUBLISH_REQUESTED == true ]]; then
+            echo "::error::See image/boards/$BOARD/provenance before distributing this board image"
+            exit 1
+          fi
+
       - uses: actions/cache@v4
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.board != 'pi5'
         with:
-          path: image/cache
-          key: image-base-${{ runner.arch }}-${{ matrix.board }}-${{ hashFiles('image/base.sh', 'image/mmdebstrap.sh', 'console/pi/steps/packages.sh', 'launcher/packages.txt', 'image/builder/Dockerfile', format('image/boards/{0}.conf', matrix.board), format('image/boards/{0}/board.conf', matrix.board), format('image/boards/{0}/bsp.sh', matrix.board)) }}
+          path: image/cache/base-*
+          key: image-base-${{ runner.arch }}-${{ hashFiles('image/base.sh', 'console/pi/steps/packages.sh', 'launcher/packages.txt', 'image/builder/Dockerfile') }}
+
+      - uses: actions/cache@v4
+        if: github.event_name == 'pull_request' && env.PUBLIC_IMAGE == '1' && (matrix.board == 'rock5c' || matrix.board == 'opi5b')
+        with:
+          path: image/cache/bsp
+          key: image-bsp-${{ hashFiles(format('image/boards/{0}/bsp.lock', matrix.board)) }}
+
+      - uses: actions/cache@v4
+        if: github.event_name == 'pull_request' && matrix.board == 'pi5'
+        with:
+          path: image/cache/*.img.xz
+          key: image-vendor-${{ hashFiles('image/boards/pi5.conf') }}
 
       - name: Prepare A/B release metadata and trust
         if: env.COUCHMIX_AB_UPDATES == '1'
@@ -171,6 +198,14 @@ jobs:
             cp "$COUCHMIX_AB_SIGNERS" image/out/candidate-update-signers
           fi
 
+      - name: Verify RK3588 trial boot and fallback in U-Boot
+        if: matrix.board == 'rock5c' || matrix.board == 'opi5b'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -e BOARD debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends qemu-system-x86 u-boot-qemu u-boot-tools fdisk dosfstools mtools e2fsprogs device-tree-compiler python3
+            /repo/image/boards/rk3588/test-selector.sh "$BOARD"'
+
       - name: Verify PC installation and repair under UEFI Secure Boot
         if: matrix.board == 'x86_64'
         run: |
@@ -215,7 +250,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.PUBLIC_IMAGE == '1' }}
         with:
           name: couchmix-image-${{ matrix.board }}
           path: |

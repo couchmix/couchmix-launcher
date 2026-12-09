@@ -89,6 +89,21 @@ class Build(unittest.TestCase):
 
 
 class DataGrowth(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("debugfs") or Path("/usr/sbin/debugfs").exists(), "requires e2fsprogs")
+    def test_grow_cleanly_unmounted_clone(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+                "PATH": os.environ["PATH"] + os.pathsep + "/usr/sbin"}):
+            disk = Path(tmp, "DATA")
+            build.sized_file(disk, 32 * build.MIB)
+            subprocess.run(["mkfs.ext4", "-q", disk], check=True)
+            subprocess.run(["debugfs", "-w", "-R", "set_super_value lastcheck 20100101000000", disk], check=True)
+            subprocess.run(["debugfs", "-w", "-R", "set_super_value mtime 20200101000000", disk], check=True)
+            target = 64 * build.MIB
+            with disk.open("rb+") as f:
+                f.truncate(target)
+            firstboot.grow_filesystem(disk, target)
+            self.assertEqual(build.ext4_bytes(disk), target)
+
     @unittest.skipUnless(shutil.which("sfdisk") or Path("/usr/sbin/sfdisk").exists(), "requires sfdisk")
     def test_grows_only_data_on_larger_disk_and_preserves_bytes_and_guids(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {

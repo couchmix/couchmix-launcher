@@ -38,6 +38,12 @@ class DeviceProfiles(unittest.TestCase):
                                   (b"brcm,bcm2712", "pi5")):
                 dt.write_bytes(compat + b"\0")
                 self.assertEqual(device.load_profile(root=root)["board"], board)
+            dt.write_bytes(b"rockchip,rk3588s-orangepi-5\0rockchip,rk3588\0")
+            dt.with_name("model").write_bytes(b"Orange Pi 5B\0")
+            self.assertEqual(device.load_profile(root=root)["board"], "opi5b")
+            dt.with_name("model").write_bytes(b"Orange Pi 5\0")
+            with self.assertRaises(ValueError):
+                device.load_profile(root=root)
             dt.unlink()
             with patch.object(device.platform, "machine", return_value="x86_64"):
                 self.assertEqual(device.load_profile(root=root)["board"], "x86_64")

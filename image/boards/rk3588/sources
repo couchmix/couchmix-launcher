@@ -1,0 +1,15 @@
+Armbian trixie/main ARM64 package index and archive signing key
+https://apt.armbian.com/dists/trixie/InRelease
+https://apt.armbian.com/armbian.key
+OpenPGP fingerprint 8CFA83D13EB2181EEF5843E41EB30FAF236099FE
+
+Rockchip vendor kernel and device trees (linux-image-vendor-rk35xx 26.11.6, Sa0e0)
+https://github.com/armbian/linux-rockchip/tree/a0e08036e6c71576b1039325033245bbd90b370b
+
+Radxa U-Boot (S39cd; both board packages include exact target metadata and config)
+https://github.com/radxa/u-boot/tree/39cd993e5d6296635438e84f4576b3a9bf76f86e
+Rockchip DDR/BL31 binary license
+https://github.com/rockchip-linux/rkbin/blob/cfa41e402e7f5dcd41d06f0394de50d4357ad16a/LICENSE
+
+Armbian build framework, board definitions, U-Boot and kernel patches, and boot script
+https://github.com/armbian/build/tree/bb94f01e694b27aab9685a8db4f5bb06e637a11e

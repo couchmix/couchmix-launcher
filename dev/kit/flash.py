@@ -18,8 +18,9 @@ CHUNK = 1024 * 1024
 PROGRESS_PREFLIGHT = 256 * CHUNK
 CONNECT = ("Pi 5: remove power, hold Power, and plug a USB-C data cable into the computer.\n"
            "ROCK 5C: install the eMMC, remove microSD, short the MaskROM pins, connect the top blue "
-           "USB-A OTG port to the computer and apply USB-C power. Release the short after detection.")
-EMMC = "Could not verify ROCK 5C eMMC. Install its eMMC module or use --device with a microSD reader."
+           "USB-A OTG port to the computer and apply USB-C power. Release the short after detection.\n"
+           "Orange Pi 5B: follow its MaskROM procedure and select --board opi5b.")
+EMMC = "Could not verify RK3588 eMMC. Check the onboard storage or use --device with a microSD reader."
 
 
 def private_windows_stage(path):
@@ -121,9 +122,12 @@ def choose_target(args, timeout=120):
     if len(devices) != 1:
         raise Fail("connect one recovery board at a time")
     recovery, = devices
-    require_board(args.board, recovery.board)
-    if recovery.board == "rock5c" and args.yes and not args.board:
-        raise Fail("Rockchip USB IDs are shared. Verify the board is a ROCK 5C and add --board rock5c with --yes")
+    if recovery.board == "rk3588":
+        if args.board not in flash_image.RK_BOARDS:
+            raise Fail("ROCK 5C and Orange Pi 5B share the same recovery USB ID. "
+                       "Check the board and pass --board rock5c or --board opi5b.")
+    else:
+        require_board(args.board, recovery.board)
     return recovery, None
 
 
@@ -156,7 +160,7 @@ def rock_device(tool, recovery, work, *, ready=True):
     entries = [line for line in listing.splitlines() if "DevNo=" in line]
     if (len(entries) != 1 or not re.search(r"Vid=0x2207,Pid=0x350b,LocationID=[0-9a-f]+\s+(Maskrom|Loader)\b",
                                            entries[0], re.IGNORECASE)):
-        raise Fail("expected a single ROCK 5C recovery device")
+        raise Fail("expected a single RK3588 recovery device")
     # rkdeveloptool derives the mode label from bcdUSB. The RK3588 USB plug
     # can still identify as Maskrom after downloading the loader into RAM.
     if ready:
@@ -178,7 +182,7 @@ def rock_storage(tools, recovery, work):
             devices = poll_recovery()
             if devices:
                 if len(devices) != 1 or (devices[0].board, devices[0].location) != (recovery.board, recovery.location):
-                    raise Fail("USB target changed while the ROCK 5C loader was starting")
+                    raise Fail("USB target changed while the RK3588 loader was starting")
                 if devices[0].needs_driver:
                     flash_tools.ensure_windows_driver(recovery)
                 try:
@@ -188,7 +192,7 @@ def rock_storage(tools, recovery, work):
                     pass  # Enumeration can complete before the storage protocol is ready.
             time.sleep(0.4)
         else:
-            raise Fail("the ROCK 5C loader did not respond on its original USB port; check power and retry")
+            raise Fail("the RK3588 loader did not respond on its original USB port; check power and retry")
     try:
         native(exe, ["cs", "1"], current, work)
         info = native(exe, ["rfi"], current, work)
@@ -246,7 +250,7 @@ def verify_rock_slice(tools, recovery, work, part, expected, readback):
     native(tools.executable, ["rl", str(part.start_lba), str(part.size_lba), readback],
            current, work, capture=False, timeout=300)
     if flash_image.file_digest(expected) != flash_image.file_digest(readback):
-        raise Fail("ROCK 5C card partition read-back differs; retry the flash before booting")
+        raise Fail("RK3588 card partition read-back differs; retry the flash before booting")
 
 
 @contextmanager
@@ -344,7 +348,7 @@ def run(args, command, pair_key):
             raise Fail("specify --board for an external drive, or supply --image PATH")
     if path is None:
         path = flash_image.resolve(None, board, prerelease=prerelease)
-    rock = recovery is not None and recovery.board == "rock5c"
+    rock = recovery is not None and recovery.board == "rk3588"
     say(f"Checking {clean_text(path.name, 255)} …")
     with tempfile.TemporaryDirectory(prefix="couchmix-flash-") as tmp, ExitStack() as stack:
         work = Path(tmp)
@@ -355,8 +359,9 @@ def run(args, command, pair_key):
         except (EOFError, lzma.LZMAError) as error:
             raise Fail(f"could not decompress image: {error}") from error
         require_board(board, part.board)
+        require_board(image_board, part.board)
         if recovery:
-            tools = flash_tools.resolve(recovery.board)
+            tools = flash_tools.resolve(board)
             current = still_connected(recovery)
             if sys.platform.startswith("linux") and not current.writable:
                 vid, pid = ("0a5c", "2712") if recovery.board == "pi5" else ("2207", "350b")
@@ -365,7 +370,7 @@ def run(args, command, pair_key):
             flash_tools.ensure_windows_driver(recovery)
             if rock:
                 capacity = rock_storage(tools, recovery, work)
-                label = f"ROCK 5C eMMC ({capacity:,} bytes, USB {clean_text(recovery.location)})"
+                label = f"{board} eMMC ({capacity:,} bytes, USB {clean_text(recovery.location)})"
             else:
                 before = flash_host.list_disks()
                 native(tools.executable, ["-d", tools.payload], still_connected(recovery), work, capture=False)
@@ -400,7 +405,7 @@ def run(args, command, pair_key):
             try:
                 native(tools.executable, ["rd"], rock_device(tools.executable, recovery, work), work, timeout=10)
             except (Fail, OSError) as exc:
-                say(f"The image was written. Disconnect USB and power-cycle the ROCK 5C. "
+                say(f"The image was written. Disconnect USB and power-cycle the {board}. "
                     f"Automatic reboot could not be confirmed ({exc}).", stream=sys.stderr)
     if rock:
         say("Flash complete. Disconnect the USB data cable and connect the console to the TV.")

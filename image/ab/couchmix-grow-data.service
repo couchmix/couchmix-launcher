@@ -1,0 +1,13 @@
+[Unit]
+Description=Grow the console's DATA partition before mounting it
+DefaultDependencies=no
+Requires=dev-disk-by\x2dpartlabel-DATA.device
+After=dev-disk-by\x2dpartlabel-DATA.device
+Before=data.mount shutdown.target
+Conflicts=shutdown.target
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-firstboot --grow-data
+RemainAfterExit=yes

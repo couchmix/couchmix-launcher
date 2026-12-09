@@ -107,7 +107,7 @@ def install(state, current, other):
         baseline = json.loads(health("baseline", timeout=20))
         profile = load_profile()
         devices = apply.inactive_devices(profile, other)
-        if profile["boot"]["backend"] == "uefi-grub":
+        if profile["boot"]["backend"] in ("uefi-grub", "rk-uboot"):
             board_slot.prepare_update()
         save(state, state="installing", attempt=str(uuid.uuid4()), target_version=manifest["version"],
              target_slot=other, rollback_target=None, failed_version=None, reason=None, progress=0.0)
@@ -216,7 +216,7 @@ def dispatch(action):
             raise ValueError("no unconfirmed trial to confirm")
         if action in ("boot", "confirm"):
             try:
-                if action == "boot" and not info["trial"] and load_profile()["boot"]["backend"] == "uefi-grub":
+                if action == "boot" and not info["trial"] and load_profile()["boot"]["backend"] in ("uefi-grub", "rk-uboot"):
                     # A previous confirm can lose power between the primary and
                     # backup writes, even though the firmware already committed.
                     board_slot.heal_committed(info["default"])

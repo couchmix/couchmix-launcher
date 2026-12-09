@@ -20,7 +20,7 @@ clean() {
 }
 trap clean EXIT
 docker volume create "$data" >/dev/null
-docker run --rm --privileged --platform "$IMAGE_PLATFORM" -v "$adir":/img:ro -v "$repo":/repo:ro \
+docker run --rm --log-driver=none --privileged --platform "$IMAGE_PLATFORM" -v "$adir":/img:ro -v "$repo":/repo:ro \
   "$BUILDER" bash /repo/image/check/rootfs-tar.sh "$name" slot-b |
     docker import --platform "$IMAGE_PLATFORM" - "$tag_b" >/dev/null
 

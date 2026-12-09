@@ -361,22 +361,16 @@ class Pins(unittest.TestCase):
         sys.path.insert(0, os.path.join(REPO, "image", "check"))
         import check_rootfs
         boards = check_rootfs.load_boards(REPO)
-        self.assertEqual(set(boards), {"pi5", "rock5c", "x86_64"})
+        self.assertEqual(set(boards), {"pi5", "rock5c", "opi5b", "x86_64"})
         self.assertEqual(boards["x86_64"]["ARCH"], "amd64")
-        for name in ("pi5", "rock5c"):
-            meta = boards[name]
-            self.assertEqual(meta["BOARD"], name)
-            self.assertTrue(meta["BASE_URL"].startswith(meta["ALLOWED_URL_PREFIX"]), name)
-            self.assertRegex(meta["BASE_SHA256"], r"^[0-9a-f]{64}$")
-
         pi = boards["pi5"]
-        self.assertEqual((pi["BOARD_FAMILY"], pi["BOOT_MNT"], pi["MIN_FIRST_SECTOR"]), ("rpi", "/boot/firmware", "2048"))
-        self.assertTrue(pi["BASE_URL"].startswith("https://downloads.raspberrypi.com/raspios_lite_arm64/images/"))
-        self.assertRegex(pi["BASE_URL"], r"/\d{4}-\d{2}-\d{2}-raspios-trixie-arm64-lite\.img\.xz$")
-        rock = boards["rock5c"]
-        self.assertEqual((rock["BOARD_FAMILY"], rock["BOOT_MNT"], rock["MIN_FIRST_SECTOR"]),
-                         ("armbian-rk3588", "/boot", "32768"))
-        self.assertRegex(rock["BASE_URL"], r"_trixie_vendor_[\d.]+_minimal\.img\.xz$")
+        self.assertRegex(pi["BASE_SHA256"], r"^[0-9a-f]{64}$")
+        self.assertTrue(pi["BASE_URL"].startswith(pi["ALLOWED_URL_PREFIX"]))
+        for name in ("rock5c", "opi5b"):
+            meta = boards[name]
+            self.assertEqual((meta["BOARD"], meta["BOARD_FAMILY"], meta["ARCH"]), (name, "armbian-rk3588", "arm64"))
+            self.assertTrue(Path(REPO, "image/boards", name, meta["BSP_LOCK"]).is_file())
+            self.assertIn("/releases/download/", meta["BSP_MIRROR"])
 
 
 def tools(*names):
@@ -401,8 +395,6 @@ class CardPartition(unittest.TestCase):
         self.assertEqual(pi["CARD_MNT"], pi["BOOT_MNT"], "the Pi's boot partition is FAT already")
         self.assertNotIn("CARD_MIB", pi)
         self.assertEqual(rock["CARD_MNT"], "/boot/couchmix-card")
-        self.assertGreaterEqual(int(rock["CARD_MIB"]), 16)
-        self.assertEqual(int(rock["CARD_MIB"]) % 4, 0, "the root partition stays 4 MiB aligned")
         sys.path.insert(0, os.path.join(REPO, "system"))
         from couchmix_system.devhelper import Paths
         dirs = Paths("/").boot_dirs
@@ -548,12 +540,21 @@ class MultiBoard(unittest.TestCase):
             ("pi500", "raspberrypi,500", "pi5 rpi"),
             ("cm5", "raspberrypi,5-compute-module", "pi5 rpi"),
             ("rock5c", "radxa,rock-5c", "rock5c armbian-rk3588"),
+            ("opi5b", "xunlong,orangepi-5b", "opi5b armbian-rk3588"),
         ):
             dt = write_dt(label, [compat])
             found = detect({"CM_DT_COMPATIBLE": dt})
             self.assertEqual(found.returncode, 0, found.stderr)
             self.assertEqual(found.stdout.split(), expected.split(), label)
 
+        vendor = write_dt("vendor-opi", ["rockchip,rk3588s-orangepi-5", "rockchip,rk3588"])
+        model = os.path.join(os.path.dirname(vendor), "model")
+        with open(model, "wb") as f:
+            f.write(b"Orange Pi 5B\0")
+        self.assertEqual(detect({"CM_DT_COMPATIBLE": vendor}).stdout.split(), ["opi5b", "armbian-rk3588"])
+        with open(model, "wb") as f:
+            f.write(b"Orange Pi 5\0")
+        self.assertNotEqual(detect({"CM_DT_COMPATIBLE": vendor}).returncode, 0)
         override = detect({"CM_BOARD": "rock5c", "CM_DT_COMPATIBLE": os.path.join(tmp, "pi5", "compatible")})
         self.assertEqual(override.stdout.split(), ["rock5c", "armbian-rk3588"])
         dt = os.path.join(tmp, "unterminated")

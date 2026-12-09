@@ -1,0 +1,15 @@
+[Unit]
+Description=Attach the Orange Pi 5B Bluetooth controller on UART9
+BindsTo=dev-ttyS9.device
+After=dev-ttyS9.device systemd-modules-load.service systemd-rfkill.service
+Before=bluetooth.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/rfkill unblock bluetooth
+ExecStart=/usr/bin/hciattach -n -s 115200 /dev/ttyS9 bcm43xx 1500000
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=dev-ttyS9.device

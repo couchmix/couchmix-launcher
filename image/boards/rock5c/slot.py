@@ -1,1 +1,1 @@
-../../spike/rock5c/slot.py
+../rk3588/slot.py

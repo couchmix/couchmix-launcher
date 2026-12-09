@@ -40,6 +40,9 @@ sed -i '/^# couchmix-labwc:/,$d' "$home/.bash_profile"
 install -m 755 "$here/data.py" /usr/local/libexec/couchmix-data
 install -m 755 "$here/dev-override" /usr/local/libexec/couchmix-dev-override
 install -m 644 "$here"/couchmix-{data.service,profile.path,profile.service,wifi-restore.service} /etc/systemd/system/
+if [[ $BOARD != x86_64 ]]; then
+    install -m 644 "$here/couchmix-grow-data.service" /etc/systemd/system/
+fi
 systemctl enable couchmix-profile.path couchmix-wifi-restore.service
 /usr/local/libexec/couchmix-data configure
 install -d /etc/systemd/system/couchmix-devmode-boot.service.d

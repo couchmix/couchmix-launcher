@@ -105,7 +105,7 @@ def repair_assets(board, version, sizes, *, local=None, signers=None):
     decoder = repair_decoder()
     # The compressed file is removed before ROCK USB needs a temporary FAT
     # readback. Reserve whichever of those two files is larger.
-    required = sum(sizes.values()) + max(manifest["size"], 128 * CHUNK if board == "rock5c" else 0) + 16 * CHUNK
+    required = sum(sizes.values()) + max(manifest["size"], 128 * CHUNK if board in flash_image.RK_BOARDS else 0) + 16 * CHUNK
     with repair_workspace(required) as work:
         bundle = work / manifest["asset"]
         say(f"{'Reading' if local else 'Downloading'} the signed {board} repair release {tag} …")
@@ -385,7 +385,7 @@ def rock_reader(tools, recovery, work, capacity):
 
             def read(self, length):
                 if self.pos < 0 or length < 0 or self.pos + length > capacity:
-                    raise Fail("Out-of-range ROCK 5C storage read")
+                    raise Fail("Out-of-range RK3588 storage read")
                 if not (self.cached <= self.pos and self.pos + length <= self.cached + len(self.data)):
                     # Standard GPT puts its header and primary array in the
                     # first 34 sectors. Read the backup and p1 exactly.
@@ -397,7 +397,7 @@ def rock_reader(tools, recovery, work, capacity):
                     flash.native(tools.executable, ["rl", str(self.cached // 512), str(count), out], current, work)
                     self.data = out.read_bytes()
                     if len(self.data) != count * 512:
-                        raise Fail("Short read from ROCK 5C storage")
+                        raise Fail("Short read from RK3588 storage")
                 index = self.pos - self.cached
                 self.pos += length
                 return self.data[index:index + length]
@@ -405,12 +405,12 @@ def rock_reader(tools, recovery, work, capacity):
         yield Reader()
 
 
-def repair_rock(tools, recovery, work, capacity, version, images):
+def repair_rock(tools, recovery, work, capacity, board, version, images):
     from . import flash
     sizes = {name: p.stat().st_size for name, p in images.items()}
     with rock_reader(tools, recovery, work, capacity) as reader:
-        parts, stages = repair_plan(reader, capacity, "rock5c", sizes, version)
-    for name in labels("rock5c"):
+        parts, stages = repair_plan(reader, capacity, board, sizes, version)
+    for name in labels(board):
         flash.rock_write(tools, recovery, work, parts[name].start_lba, images[name])
     with flash.private_file(work, "selector-sector.img") as path:
         for changes in stages:
@@ -426,7 +426,10 @@ def run(args):
     signers = getattr(args, "repair_signers", None)
     if signers and not args.image:
         raise Fail("--repair-signers requires a local repair bundle supplied with --image")
-    requested = args.board or (local_identity(args.image)[0] if args.image else None)
+    local_board = local_identity(args.image)[0] if args.image else None
+    if local_board:
+        flash.require_board(args.board, local_board)
+    requested = args.board or local_board
     if requested == "x86_64":
         raise Fail("Boot the Couchmix live USB on the PC and select Repair Couchmix to keep games, saves and settings.")
     if not shutil.which("ssh-keygen"):
@@ -438,11 +441,11 @@ def run(args):
     if board is None and args.image:
         board, _ = local_identity(args.image)
     if board is None:
-        raise Fail("Select the board for this card with --board pi5 or --board rock5c")
+        raise Fail("Select the board for this card with --board pi5, --board rock5c or --board opi5b")
     # The transport workspace holds only loader readback, separate from
     # multi-gigabyte signed release staging.
-    with repair_workspace(144 * CHUNK if recovery and board == "rock5c" else CHUNK) as work:
-        rock = recovery and board == "rock5c"
+    with repair_workspace(144 * CHUNK if recovery and board in flash_image.RK_BOARDS else CHUNK) as work:
+        rock = recovery and recovery.board == "rk3588"
         if recovery:
             tools = flash_tools.resolve(board)
             flash_tools.ensure_windows_driver(recovery)
@@ -451,7 +454,7 @@ def run(args):
                 with rock_reader(tools, recovery, work, capacity) as reader:
                     parts = fat.repair_layout(reader, capacity, board)
                 sizes = checked_sizes(board, {label: parts[label].size for label in labels(board)}, capacity)
-                target_name = f"ROCK 5C eMMC over USB {recovery.location}"
+                target_name = f"{board} eMMC over USB {recovery.location}"
             else:
                 before = flash_host.list_disks()
                 flash.native(tools.executable, ["-d", tools.payload], flash.still_connected(recovery), work, capture=False)
@@ -465,7 +468,7 @@ def run(args):
                 if not args.yes and input("Repair this device? [y/N] ").strip().lower() not in ("y", "yes"):
                     raise Fail("Cancelled before writing")
                 if rock:
-                    repair_rock(tools, recovery, work, capacity, tag[1:], images)
+                    repair_rock(tools, recovery, work, capacity, board, tag[1:], images)
                 else:
                     flash_host.repair_disk(disk, board, tag[1:], images)
         except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:

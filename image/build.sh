@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 REPO=$(pwd)
 boards=()
 for f in "$REPO"/image/boards/*.conf; do
-  boards+=("$(basename "$f" .conf)")
+  board=$(basename "$f" .conf)
+  [[ -f "$REPO/image/boards/$board/board.conf" ]] || boards+=("$board")
 done
 for f in "$REPO"/image/boards/*/board.conf; do
   boards+=("$(basename "$(dirname "$f")")")
