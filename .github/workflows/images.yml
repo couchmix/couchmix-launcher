@@ -68,7 +68,7 @@ permissions:
 
 concurrency:
   group: images-${{ github.event_name }}-${{ github.ref }}-${{ inputs.board || 'all' }}-${{ inputs.publish || false }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   build-and-verify:

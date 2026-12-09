@@ -88,7 +88,8 @@ docker exec "$con" bash -ec '
     pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$pid" \
       --detail unit "$1" --detail verb "$2"
   }
-  denied() { local rc=0; authorize "$@" || rc=$?; test "$rc" = 1; }
+  # pkcheck exits 1 for denial, 2 when extra authentication is required.
+  denied() { local rc=0; authorize "$@" || rc=$?; test "$rc" = 1 || test "$rc" = 2; }
   authorize couchmix-update-install.service start
   authorize couchmix-update-rollback.service start
   denied couchmix-update-install.service stop
