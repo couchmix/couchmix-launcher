@@ -16,7 +16,9 @@ whenever something in them changes:
                "error": null | why there's no list of outputs,
                "screen": {"off_s": 900, "power": "on" | "off"}},
    "sound": {"volume": 80, "muted": false, "step": 5, "output": sink description | null,
-             "error": null | "No HDMI sound output." | "PipeWire isn't answering."},
+             "error": null | "No TV audio output." | "PipeWire isn't answering."},
+   "device": {board, family, arch, form_factor, model, install_method, power, audio, display,
+              input, diagnostics, gpus, hardware_warnings},
    "power": null | {"action": "reboot|poweroff",
                     "state": "quitting|going|failed|dry_run", "detail": ...},
    "network": {"available": bool, "error": str | null,
@@ -111,7 +113,7 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                            setup, time_zone, devmode)
   {"cmd": "info"}                       -> versions {runner, launcher, console, system,
                                            model, os, kernel, labwc}, uptime_s,
-                                           temperature_c, throttled {raw, now, since_boot}
+                                           temperature_c, throttled {raw, now, since_boot}, device
   {"cmd": "set_mode", "mode": id | "auto", "output": name}
                                         output defaults to the first; a mode is a
                                         trial, back by itself in 15 s, unless kept
@@ -205,7 +207,8 @@ import threading
 import time
 import traceback
 
-from . import announce, devhelper, devmode, display, edid, info, network, timezone, wificountry
+from . import announce, devhelper, devmode, display, edid, hardware, info, network, timezone, wificountry
+from .device import load_profile
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -398,7 +401,9 @@ class Service:
                                invented=lambda name: edid.invented(name, cmdline, args.drm),
                                scanout=display.Scanout(root=args.drm))
         self.audio = audio or Wpctl(run)
-        self.sound = Sound(self.audio, self.settings, self.log)
+        self.profile = load_profile()
+        self.sound = Sound(self.audio, self.settings, self.log, policy=self.profile["audio"]["policy"])
+        self.device = {}
         self.wlopm = Wlopm(args.wlopm, run)
         self.screen_power = "on"  # until wlopm says otherwise at start
         self.sel = selectors.DefaultSelector()
@@ -510,11 +515,16 @@ class Service:
                 "addresses": list(self.network.wire().get("addresses") or [])}
 
     # ── what goes out ──
+    def device_state(self):
+        return {**self.device,
+                "audio": {**self.profile["audio"], "output": self.sound.wire()["output"]},
+                "display": {**self.profile["display"], "outputs": [o.name for o in self.display.outputs if o.enabled]}}
+
     def state(self):
         p = self.power
         d = self.settings.data["display"]
         screen = {"off_s": d["screen_off_s"], "power": self.screen_power}
-        return {"display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
+        return {"device": self.device_state(), "display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
                 "network": self.network.wire(), "wifi_country": self.country.wire(),
                 "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
@@ -538,6 +548,9 @@ class Service:
 
     # ── the display ──
     def refresh_display(self, why):
+        if why == "hotplug":
+            self.device = hardware.snapshot(self.profile, self.versions["model"],
+                                            self.device["diagnostics"]["has_throttle_sensor"])
         first = self.display.first()
         if self.display.refresh(why):
             self.log("display", why=why, **self.display.wire())
@@ -913,7 +926,7 @@ class Service:
         if cmd == "status":
             return {"ok": True, **self.state()}
         if cmd == "info":
-            return {"ok": True, "versions": self.versions, **info.facts(self.run)}
+            return {"ok": True, "versions": self.versions, "device": self.device_state(), **info.facts(self.run)}
         if cmd == "set_mode":
             mode = msg.get("mode")
             err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None)
@@ -1078,6 +1091,7 @@ class Service:
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.versions = info.versions({"launcher": self.args.launcher_dir, "console": self.args.console_dir,
                                        "system": here}, self.args.runner_stamp, self.run)
+        self.device = hardware.snapshot(self.profile, self.versions["model"], info.throttled(self.run) is not None)
         self.log("system_start", pid=os.getpid(), versions=self.versions, settings=self.settings.data,
                  dry_run=self.args.power_dry_run)
         # The mode first: the launcher's unit waits for READY (Before=), so

@@ -3,6 +3,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -33,7 +34,8 @@ class RepairCountry(unittest.TestCase):
         from unittest.mock import patch
 
         data = runpy.run_path(str(ROOT / "image/ab/data.py"))
-        wifi = runpy.run_path(str(ROOT / "system/root/couchmix-wifi-country"))
+        with patch.object(sys, "path", [str(ROOT / "system/couchmix_system"), *sys.path]):
+            wifi = runpy.run_path(str(ROOT / "system/root/couchmix-wifi-country"))
         restore = data["restore_country"]
         write_cmdline = wifi["write_cmdline"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -47,7 +49,8 @@ class RepairCountry(unittest.TestCase):
                     self.assertTrue(check)
                     self.assertEqual(command, ["/usr/local/libexec/couchmix-wifi-country", "CA"])
                     write_cmdline(command[1])
-                with patch.dict(write_cmdline.__globals__, {"CMDLINE": str(config) if pi else tmp + "/absent",
+                with patch.dict(write_cmdline.__globals__, {"PROFILE": tmp + "/absent-profile",
+                                                          "CMDLINE": str(config) if pi else tmp + "/absent",
                                                           "ARMBIAN_ENV": str(config), "failed": [], "did": []}):
                     restore(shared, run)
                     self.assertIn("cfg80211.ieee80211_regdom=CA", config.read_text())

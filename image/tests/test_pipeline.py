@@ -897,6 +897,44 @@ class RootfsChecksTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="cm-rootfs-checks-")
         self.addCleanup(shutil.rmtree, self.tmp)
 
+    def test_platform_contract_installed_for_the_selected_board(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        img = self.cr.Image(self.tmp, self.tmp)
+        files = self.cr.platform_files("pi5")
+        for dest, src, mode in files:
+            path = Path(img.p(dest))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(Path(REPO, src).read_bytes())
+            path.chmod(mode)
+        profile = Path(img.p("/etc/couchmix/device.json"))
+        real_lstat = Path.lstat
+
+        def root_stat(path):
+            st = real_lstat(path)
+            return SimpleNamespace(st_mode=st.st_mode, st_uid=0, st_gid=0, st_size=st.st_size)
+
+        with patch.object(Path, "lstat", root_stat), patch.object(self.cr, "check") as check:
+            self.cr.check_root_files(img, REPO, files)
+            self.assertEqual(check.call_count, len(files))
+            self.assertTrue(all(call.args[1] for call in check.call_args_list))
+
+            def assert_rejected():
+                check.reset_mock()
+                self.cr.check_root_files(img, REPO, files)
+                failed = [call.args[0] for call in check.call_args_list if not call.args[1]]
+                self.assertEqual(len(failed), 1)
+                self.assertIn("/etc/couchmix/device.json", failed[0])
+
+            profile.write_bytes(Path(REPO, "image/boards/rock5c/device.json").read_bytes())
+            assert_rejected()
+            profile.unlink()
+            profile.symlink_to(Path(REPO, "image/boards/pi5/device.json"))
+            assert_rejected()
+            profile.unlink()
+            assert_rejected()
+
     def _run_check_packages(self, extra_pkgs=(), build_only=None, family="rpi"):
         import contextlib
         import io

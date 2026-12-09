@@ -218,6 +218,18 @@ class SettingsScreen(SystemBase):
         self.assertEqual(Console.throttle_text({"now": ["under-voltage"], "since_boot": []}), "Yes: under-voltage")
         self.assertEqual(Console.throttle_text({"now": [], "since_boot": []}), "No")
 
+    def test_about_uses_live_device_capabilities(self):
+        c = self.settings()
+        c.on_system({**system_state(), "device": {"model": "MINISFORUM UM780L Slim",
+                     "diagnostics": {"has_throttle_sensor": False},
+                     "hardware_warnings": [{"summary": "NVIDIA graphics are unsupported."}],
+                     "power": {"power_button_names": ["Power Button"]}}})
+        self.to("about")
+        self.assertEqual(self.rows(1)["Model"], "MINISFORUM UM780L Slim")
+        self.assertNotIn("Throttled", self.rows(1))
+        self.assertEqual(self.rows(1)["Hardware"], "NVIDIA graphics are unsupported.")
+        self.assertEqual(c.sys["device"]["power_button_names"], ["Power Button"])
+
     def test_about_model_and_non_pi_throttled(self):
         c = self.settings()
         # ROCK 5C: model present, throttled is None (no vcgencmd).

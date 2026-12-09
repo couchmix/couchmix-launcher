@@ -109,6 +109,19 @@ class Picking(unittest.TestCase):
     def test_hdmi_over_usb_and_bluetooth(self):
         self.assertEqual(pick_sink([USB, BT, HDMI1], "HDMI-A-1", default=BT.name), HDMI1)
 
+    def test_displayport_over_hdmi_even_if_hdmi_is_default(self):
+        dp1 = Sink(21, "alsa_output.pci-gpu.DP-1", "USB-C Dock")
+        dp2 = Sink(22, "alsa_output.pci-gpu.DP-2", "USB-C Dock")
+        self.assertEqual(pick_sink([HDMI0, dp1, dp2], "DP-2", default=HDMI0.name), dp2)
+        self.assertEqual(pick_sink([HDMI0, dp1, dp2], "HDMI-A-1", default=dp1.name), HDMI0)
+        self.assertEqual(pick_sink([dp1, dp2], None, default=dp2.name), dp2)
+
+    def test_usb_c_display_without_known_port_and_bluetooth_a2dp(self):
+        dock = Sink(15, "alsa_output.usb-dock", "USB-C DisplayPort Audio")
+        bt = Sink(1, "bluez_output.a2dp-sink", "Headphones")
+        self.assertEqual(pick_sink([HDMI1, dock, bt], "DP-1", default=HDMI1.name), dock)
+        self.assertIsNone(pick_sink([USB, bt], "DP-1", default=bt.name))
+
     def test_no_hdmi_no_change(self):
         self.assertIsNone(pick_sink([USB, BT], "HDMI-A-1", default=USB.name))
         self.assertIsNone(pick_sink([], "HDMI-A-1"))
@@ -204,7 +217,7 @@ class Keeping(unittest.TestCase):
         audio = FakeAudio([USB], default=USB.name)
         s = Sound(audio, self.settings, lambda *a, **k: None)
         s.sync("HDMI-A-1")
-        self.assertEqual((s.wire()["output"], s.wire()["error"]), (None, "No HDMI sound output."))
+        self.assertEqual((s.wire()["output"], s.wire()["error"]), (None, "No TV audio output."))
         self.assertEqual(audio.calls, [])
 
 
@@ -341,6 +354,14 @@ class RealWpctl(unittest.TestCase):
         sinks, default = Wpctl(run).state()
         self.assertEqual(sinks, [HDMI0, HDMI1])
         self.assertEqual(default, HDMI1.name)
+
+    def test_displayport_only_identified_by_device_profile(self):
+        props = {"media.class": "Audio/Sink", "node.name": "alsa_output.pci-0000_04_00.1.pro-output-3",
+                 "device.profile.name": "HiFi", "device.profile.description": "USB-C DP-2"}
+        obj = {"type": "PipeWire:Interface:Node", "id": 100, "info": {"props": props}}
+        run, _ = self.runner({("pw-dump",): (0, json.dumps([obj]), "")})
+        sinks, _ = Wpctl(run).state()
+        self.assertEqual(pick_sink([*sinks, HDMI1], "DP-2", HDMI1.name).id, 100)
 
     def test_volume(self):
         run, _ = self.runner({("wpctl", "get-volume", "57"): (0, "Volume: 0.40\n", ""),

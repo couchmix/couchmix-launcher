@@ -54,10 +54,12 @@ import threading
 import time
 import unicodedata
 
+from . import bootargs
+from .device import load_profile
+
 ISO3166 = "/usr/share/zoneinfo/iso3166.tab"  # tzdata's: what raspi-config checks a country against
 REGDB = "/lib/firmware/regulatory.db"  # wireless-regdb's: the countries the kernel knows
 BOOT_CMDLINE = "/boot/firmware/cmdline.txt"
-ARMBIAN_ENV = "/boot/armbianEnv.txt"
 PROC_CMDLINE = "/proc/cmdline"
 # By its path: /usr/sbin isn't on a user's PATH on Debian, and this runs as
 # the console's user.
@@ -77,7 +79,6 @@ FAILED_AGAIN_S = 300.0  # after the helper failed, an announced country is tried
 FIND_AGAIN_S = 30.0  # the world helper again, after it failed for a passing reason
 FOR_GOOD = ("no_helper", "denied", "no_systemctl")  # failures trying again won't mend
 CODE = re.compile(r"[A-Z]{2}")
-REGDOM_ARG = re.compile(r"(?:^|\s)cfg80211\.ieee80211_regdom=(\S*)")
 
 
 def read_text(path):
@@ -143,37 +144,14 @@ def picker_order(known):
     return ([(FIRST, known[FIRST])] if FIRST in known else []) + rest
 
 
-def cmdline_regdom(text):
-    """cfg80211.ieee80211_regdom= on a kernel command line, or None."""
-    m = None
-    for m in REGDOM_ARG.finditer(text or ""):
-        pass  # the last one counts, as the kernel takes it
-    val = m.group(1) if m else None
-    return val if val and val != WORLD else None
-
-
-def armbian_regdom(text):
-    """cfg80211.ieee80211_regdom= on extraargs= in /boot/armbianEnv.txt, or None."""
-    code = None
-    for m in re.finditer(r"(?m)^\s*extraargs=(.*)$", text or ""):
-        code = cmdline_regdom(m.group(1))
-    return code
-
-
-def boot_regdom(boot_cmdline=BOOT_CMDLINE, armbian_env=None, proc_cmdline=None):
-    """The regdom persisted in the active boot config (cmdline.txt or armbianEnv.txt), falling back to /proc/cmdline only when no boot config
-    file exists."""
-    for path in (boot_cmdline, armbian_env):
-        if not path:
-            continue
-        text = read_text(path)
-        if text is None:
-            continue
-        base = os.path.basename(path)
-        if base == "armbianEnv.txt":
-            return armbian_regdom(text)
-        return cmdline_regdom(text)
-    return cmdline_regdom(read_text(proc_cmdline)) if proc_cmdline else None
+def boot_regdom(backend, path, proc_cmdline=None):
+    """Read the active slot's persisted setting, or the running kargs on older installs."""
+    text = read_text(path)
+    if text is not None:
+        return bootargs.country(backend, text)
+    if proc_cmdline:
+        return bootargs.country("pi-cmdline", read_text(proc_cmdline) or "")
+    return None
 
 
 def reg_get_country(text):
@@ -301,7 +279,9 @@ class WifiCountry:
         self.nm, self.net_state, self.scanned = nm, net_state, scanned
         self.iw, self.systemctl, self.boot_cmdline = iw, systemctl, boot_cmdline
         default_boot = boot_cmdline == BOOT_CMDLINE
-        self.armbian_env = ARMBIAN_ENV if default_boot else None
+        self.karg_backend = load_profile()["boot"]["karg_backend"] if default_boot else "pi-cmdline"
+        if default_boot:
+            self.boot_cmdline = bootargs.config_path(self.karg_backend)
         self.proc_cmdline = PROC_CMDLINE if default_boot else None
         self.iso_path, self.regdb_path = iso_path, regdb_path
         self.scan_wait = scan_wait
@@ -419,7 +399,7 @@ class WifiCountry:
         domain, a known country either way (00, the world, isn't one)."""
         if self.known is None:
             self.known = countries(self.iso_path, self.regdb_path)
-        boot = boot_regdom(self.boot_cmdline, self.armbian_env, self.proc_cmdline)
+        boot = boot_regdom(self.karg_backend, self.boot_cmdline, self.proc_cmdline)
         rc, out, _ = self.call([self.iw, "reg", "get"])
         now = reg_get_country(out) if rc == 0 else None
         rc_dev, dev_out, _ = self.call([self.iw, "dev"])

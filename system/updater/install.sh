@@ -1,16 +1,20 @@
 #!/bin/sh
 # Install the root-owned updater from the image build checkout.
 set -eu
-case "${1-}" in pi5|rock5c) board=$1 ;; *) echo "usage: install.sh pi5|rock5c" >&2; exit 2 ;; esac
+[ "$#" -eq 1 ] || { echo "usage: install.sh BOARD" >&2; exit 2; }
+case "${1-}" in ''|*[!a-z0-9_]*) echo "usage: install.sh BOARD" >&2; exit 2 ;; esac
+board=$1
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(dirname "$(dirname "$here")")
+[ -f "$repo/image/boards/$board/slot.py" ] || { echo "missing slot backend for $board" >&2; exit 2; }
+sh "$repo/system/root/install-platform.sh" "$board"
 lib=/usr/local/lib/couchmix-updater
 install -d -o root -g root -m 0755 "$lib"
 for file in "$here/apply.py" "$here/earlyboot.py" "$here/service.py" "$repo/console/updater/artifacts.py" \
             "$repo/console/updater/slots.py" "$repo/console/updater/healthcheck.py"; do
     install -o root -g root -m 0644 "$file" "$lib/"
 done
-install -m 0644 "$repo/image/spike/$board/slot.py" "$lib/board_slot.py"
+install -o root -g root -m 0644 "$repo/image/boards/$board/slot.py" "$lib/board_slot.py"
 install -D -m 0755 "$here/couchmix-updater-root" /usr/local/libexec/couchmix-updater-root
 install -D -m 0644 "${COUCHMIX_AB_SIGNERS:-$repo/image/update-keys/update-signers}" /etc/couchmix/update-keys/update-signers
 install -D -o root -g polkitd -m 0640 "$here/50-couchmix-updates.rules" /etc/polkit-1/rules.d/50-couchmix-updates.rules

@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
   test_library_supervisor.TasksMaxJail test_boot
 NAME="${COUCHMIX_TEST_CONTAINER:-cmx-scope-tests}-$$"
 docker run -d --name "$NAME" --privileged --cgroupns=private --memory=2g \
-  -v "$PWD":/console:ro "${COUCHMIX_SD_IMAGE:-couchmix-sim-systemd}" > /dev/null
+  -v "$PWD":/console:ro -v "$PWD/../system":/system:ro "${COUCHMIX_SD_IMAGE:-couchmix-sim-systemd}" > /dev/null
 trap 'docker rm -f "$NAME" > /dev/null' EXIT
 UID_=$(docker exec "$NAME" id -u couch)
 for _ in $(seq 1 100); do

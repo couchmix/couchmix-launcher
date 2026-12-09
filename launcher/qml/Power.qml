@@ -1,4 +1,4 @@
-// The power menu: the Pi's power button, over home or over the game it
+// The console power button opens this menu over home or over the game it
 // paused. Restart, Shut down or Cancel (where focus starts), with a
 // confirm (Dialog.qml) after the first two. Drawn as the Options menu is
 // (OptionsMenu.qml): the screen under the ground's scrim, a raised panel,

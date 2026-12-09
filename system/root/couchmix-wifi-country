@@ -47,18 +47,26 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+# Only this root-owned directory is on the helper's additional import path.
+sys.path.insert(0, "/usr/local/lib/couchmix-platform")
+import bootargs
+from device import load_profile
 
 ISO3166 = "/usr/share/zoneinfo/iso3166.tab"
 REGDB = "/lib/firmware/regulatory.db"
-CMDLINE = "/boot/firmware/cmdline.txt"
-ARMBIAN_ENV = "/boot/armbianEnv.txt"
+CMDLINE = str(bootargs.config_path("pi-cmdline"))
+ARMBIAN_ENV = str(bootargs.config_path("armbian-env"))
+GRUB = str(bootargs.config_path("grub"))
+SYSTEMD_BOOT = str(bootargs.config_path("systemd-boot"))
+PROFILE = "/etc/couchmix/device.json"
 RFKILL_STATE = "/var/lib/systemd/rfkill"
 NM_STATE = "/var/lib/NetworkManager/NetworkManager.state"
 IW = "/usr/sbin/iw"
 RFKILL = "/usr/sbin/rfkill"
 NMCLI = "/usr/bin/nmcli"
 SYSTEMCTL = "/usr/bin/systemctl"
-REGDOM = re.compile(r"\s*cfg80211\.ieee80211_regdom=\S*")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 
 did, failed = [], []
@@ -103,30 +111,27 @@ def known(code):
     return False
 
 
-def last_regdom(text):
-    m = re.findall(r"(?:^|\s)cfg80211\.ieee80211_regdom=(\S*)", text)
-    return m[-1] if m and m[-1] and m[-1] != "00" else None
+def boot_config():
+    # Standalone helpers on pre-profile consoles and in the Wi-Fi simulator
+    # still recognize the existing boot file when no image profile is present.
+    if not os.path.lexists(PROFILE):
+        if os.path.isfile(CMDLINE):
+            return "pi-cmdline", CMDLINE
+        if os.path.isfile(ARMBIAN_ENV):
+            return "armbian-env", ARMBIAN_ENV
+    backend = load_profile()["boot"]["karg_backend"]
+    paths = {"pi-cmdline": CMDLINE, "armbian-env": ARMBIAN_ENV, "grub": GRUB,
+             "systemd-boot": SYSTEMD_BOOT}
+    return backend, paths[backend]
 
 
 def boot_country():
-    """(where, code) from the active boot config, or (None, None)."""
-    if os.path.exists(CMDLINE):
-        try:
-            with open(CMDLINE, encoding="utf-8") as f:
-                return "cmdline.txt", last_regdom(f.read())
-        except OSError:
-            return "cmdline.txt", None
-    if os.path.exists(ARMBIAN_ENV):
-        try:
-            with open(ARMBIAN_ENV, encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            return "armbianEnv.txt", None
-        code = None
-        for m in re.finditer(r"(?m)^\s*extraargs=(.*)$", text):
-            code = last_regdom(m.group(1))
-        return "armbianEnv.txt", code
-    return None, None
+    backend, path = boot_config()
+    try:
+        text = Path(path).read_text()
+    except FileNotFoundError:
+        return None, None
+    return os.path.basename(path), bootargs.country(backend, text)
 
 
 def kernel_country():
@@ -167,57 +172,19 @@ def write_atomic(path, label, text):
             pass
 
 
-def update_armbian_env(text, code):
-    lines = text.split("\n")
-    found = False
-    for i, line in enumerate(lines):
-        m = re.match(r"^(\s*extraargs=)(.*)$", line)
-        if m:
-            found = True
-            cleaned = REGDOM.sub("", m.group(2)).strip()
-            arg = f"{cleaned} cfg80211.ieee80211_regdom={code}" if cleaned else f"cfg80211.ieee80211_regdom={code}"
-            lines[i] = m.group(1) + arg
-    if found:
-        return "\n".join(lines)
-    entry = f"extraargs=cfg80211.ieee80211_regdom={code}"
-    if not text:
-        return entry + "\n"
-    if text.endswith("\n"):
-        return text + entry + "\n"
-    return text + "\n" + entry
-
-
 def write_cmdline(code):
-    """Persist cfg80211.ieee80211_regdom=XX in /boot/firmware/cmdline.txt (Pi
-    OS) or /boot/armbianEnv.txt (Armbian / ROCK 5C),
-    written beside the file and renamed over it."""
-    if not os.path.exists(CMDLINE) and os.path.exists(ARMBIAN_ENV):
-        try:
-            with open(ARMBIAN_ENV, encoding="utf-8") as f:
-                text = f.read()
-        except OSError as e:
-            failed.append(f"armbianEnv.txt: {e}")
-            return
-        new = update_armbian_env(text, code)
-        if new == text:
-            did.append("armbianEnv.txt: as it was")
-            return
-        write_atomic(ARMBIAN_ENV, "armbianEnv.txt", new)
-        return
+    backend, path = boot_config()
+    label = "cmdline" if backend == "pi-cmdline" else os.path.basename(path)
     try:
-        with open(CMDLINE, encoding="utf-8") as f:
-            text = f.read()
-    except OSError as e:
-        failed.append(f"cmdline: {e}")
+        text = Path(path).read_text()
+        updated = bootargs.set_country(backend, text, code)
+    except (OSError, ValueError) as error:
+        failed.append(f"{label}: {error}")
         return
-    lines = text.split("\n")
-    cleaned = REGDOM.sub("", lines[0]).rstrip()
-    lines[0] = f"{cleaned} cfg80211.ieee80211_regdom={code}" if cleaned else f"cfg80211.ieee80211_regdom={code}"
-    new = "\n".join(lines)
-    if new == text:
-        did.append("cmdline: as it was")
+    if updated == text:
+        did.append(f"{label}: as it was")
         return
-    write_atomic(CMDLINE, "cmdline", new)
+    write_atomic(path, label, updated)
 
 
 def unblock():

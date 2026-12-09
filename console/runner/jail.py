@@ -26,7 +26,7 @@ import stat
 import threading
 import time
 
-from runner import hardware, network as game_network, wayland
+from runner import device_profile, hardware, network as game_network, wayland
 
 try:
     import seccomp
@@ -71,10 +71,10 @@ ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/a
 
 # What Mesa needs to find the GPU from its render node (libdrm reads the
 # device's sysfs entry). Read-only.
-SYSFS = ("/sys/dev/char", "/sys/devices", "/sys/class/drm", "/sys/bus/platform")
+SYSFS = ("/sys/dev/char", "/sys/devices", "/sys/class/drm", "/sys/bus/platform", "/sys/bus/pci")
 
 # Passed on from the runner's own environment.
-PASS_PREFIXES = ("SDL_", "MESA_", "LIBGL_", "GALLIUM_", "EGL_", "LC_", "V3D_", "PAN_", "PANFROST_")
+PASS_PREFIXES = ("SDL_", "MESA_", "LIBGL_", "GALLIUM_", "EGL_", "LC_")
 PASS_KEYS = ("LANG", "LANGUAGE", "TZ", "COUCHMIX_VRAM_BUDGET")
 
 # The seccomp filter: allow by default, deny these (Flatpak's list, plus
@@ -227,7 +227,7 @@ class Jail:
     def __init__(self, root, save_dir, man, *, fullscreen=False,
                  environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
                  die_with_parent=True, cache_dir=None, allow_software_gpu=None,
-                 network=None, data_dir=None):
+                 network=None, data_dir=None, gpu_prefixes=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
@@ -241,6 +241,9 @@ class Jail:
         self.block_read = self.block_write = None
         self.net_files = {}
         self.net_inode = None
+        if gpu_prefixes is None:
+            gpu_prefixes = device_profile.load_profile()["gpu"]["env_prefixes"]
+        self.pass_prefixes = PASS_PREFIXES + tuple(gpu_prefixes)
         self.man = man
         self.fullscreen = fullscreen
         self.environ = dict(os.environ if environ is None else environ)
@@ -280,7 +283,7 @@ class Jail:
         uid = self.uid
         e = {}
         for k, v in self.environ.items():
-            if k.startswith(PASS_PREFIXES) or k in PASS_KEYS:
+            if k.startswith(self.pass_prefixes) or k in PASS_KEYS:
                 e[k] = v
         e.update({
             "HOME": "/save" if self.save_dir else "/tmp",

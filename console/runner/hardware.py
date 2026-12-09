@@ -3,9 +3,9 @@
 import argparse
 import json
 import os
-import platform
 import re
 
+from runner.device_profile import load_profile
 from runner.manifest import HARDWARE_TIERS
 
 GRAPHICS_APIS = {"gles": "OpenGL ES", "gl": "OpenGL", "vulkan": "Vulkan"}
@@ -100,7 +100,7 @@ def cpu_parts(cpuinfo="/proc/cpuinfo"):
         return set()
 
 
-def performance_tier(graphics, memory_max_mb, parts, cores, hardware_vk):
+def performance_tier(graphics, memory_max_mb, parts, cores, hardware_vk, arch="arm64"):
     if (version_key(graphics.get("gles", "0.0")) < version_key("3.0") or memory_max_mb < 1024
             or (parts and parts <= {0xd03, 0xd04, 0xd05})):  # A53, A35, A55
         return "light"
@@ -108,6 +108,10 @@ def performance_tier(graphics, memory_max_mb, parts, cores, hardware_vk):
     big_cpu = cores >= 6 and bool(parts & {0xd0b, 0xd0d, 0xd41, 0xd44, 0xd48, 0xd4e, 0xd82})
     fast_gpu = any(name in hardware_vk.lower() for name in
                    ("mali-g610", "adreno", "rdna", "radeon", "intel", "nvidia"))
+    if arch == "amd64":
+        big_cpu = False
+        fast_gpu = cores >= 4 and any(name in hardware_vk.lower() for name in
+                                      ("radeon", "radv", "vega", "rdna", "intel", "anv", "iris", "xe"))
     if (hardware_vk and version_key(graphics.get("vulkan", "0.0")) >= version_key("1.2")
             and memory_max_mb >= 2048 and (big_cpu or fast_gpu)):
         return "high"
@@ -125,13 +129,15 @@ def probe(allow_software=False, memory_max_mb=None):
     gl = devices.get("gles") or devices.get("gl")
     vk = devices.get("vulkan")
     hardware_vk = vk.name if vk and not vk.software else ""
+    arch = load_profile()["arch"]
+    parts = cpu_parts() if arch == "arm64" else set()
     return {
-        "arch": platform.machine(),
+        "arch": arch,
         "memory_total_mb": total >> 20 if total is not None else None,
         "memory_max_mb": memory_max_mb,
         "graphics": graphics,
         "preferred_graphics": "vulkan" if hardware_vk and "v3d" not in hardware_vk.lower() else "gles",
-        "tier": performance_tier(graphics, memory_max_mb, cpu_parts(), os.cpu_count() or 1, hardware_vk),
+        "tier": performance_tier(graphics, memory_max_mb, parts, os.cpu_count() or 1, hardware_vk, arch),
         "software_gpu": any(device.software for device in devices.values()),
         "details": {"gl_renderer": gl.name if gl else None, "max_texture_size": gl.max_texture if gl else None,
                     "vulkan_device": vk.name if vk else None},

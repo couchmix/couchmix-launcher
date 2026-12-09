@@ -2,7 +2,7 @@
 
 The device services for Couchmix Launcher:
 a user service like couchmix-input that keeps the display in a good mode and
-the sound on HDMI at the player's volume, restarts and shuts the console
+the sound on HDMI or DisplayPort at the player's volume, restarts and shuts the console
 down, and knows its versions and health. The launcher's Settings screen and
 power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 
@@ -12,7 +12,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/display.py` | wlr-randr's output read (`--json`), the mode rules, the player's choice with a 15 s trial; turning the outputs off and on with `wlopm`. |
 | `couchmix_system/scanout.py` | Read-only atomic KMS plane queries through libdrm (`vc4` on Pi 5, `rockchip` VOP2 on ROCK 5C), without root or DRM master. |
 | `couchmix_system/edid.py` | The mode the kernel command line's `video=` makes up for a TV that doesn't list it, told apart by the TV's EDID, so it's never picked. |
-| `couchmix_system/sound.py` | Which sink is the HDMI one (`vc4-hdmi-0`/`1` on Pi 5, `rockchiphdmi0`/`rockchip-hdmi0`/`hdmi0-sound` on ROCK 5C), and volume and mute through `wpctl`, behind an interface tests fake. Each volume step plays `tick.wav` on the HDMI sink with `pw-play`, at most one every 0.12 s. |
+| `couchmix_system/sound.py` | Selects the TV's HDMI or DisplayPort sink, including USB-C docks. Applies volume and mute through `wpctl` and plays `tick.wav` on each volume step, at most once every 0.12 s. |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, board `model` (`/proc/device-tree/model`), uptime, temperature, throttling (`vcgencmd` on Pi 5; `None` when absent on ROCK 5C), and the console's id (`console_id`: 12 hex characters hashed from `/etc/machine-id`, which itself never leaves the console). |
 | `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli`: the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. And the console's `addresses` (`ip -o addr`: IPv4 first, then global and unique local IPv6; no loopback, link-local or temporary ones), read with the rest. |
@@ -75,7 +75,7 @@ patching labwc itself.
   which turns the output off through wlroots' output power management, so
   the TV loses signal and can sleep. A game coming to the front turns it
   back on. Without wlopm the screen just stays on.
-- **Sound:** 80%, not muted, on the HDMI sink of the port the TV is on.
+- **Sound:** 80%, unmuted, on the TV's HDMI or DisplayPort sink.
   Steps of 5%. A volume change unmutes.
 - **Power:** a game in front is quit the way Quit does (it saves), with up to
   10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`).
@@ -313,8 +313,8 @@ docker build -t couchmix-nm-test system/sim/nm
 docker run --rm -v "$PWD/system":/system:ro -w /system couchmix-nm-test python3 -m unittest tests.test_network
 ```
 
-Sound against real PipeWire and WirePlumber (trixie's, in Docker, with null
-sinks named like the Pi's HDMI ones), from the repo root:
+Sound against real PipeWire and WirePlumber (trixie's, in Docker, with
+simulated Pi HDMI outputs and a USB-C DisplayPort dock), from the repo root:
 
 ```sh
 docker build -t couchmix-pipewire-test system/sim/pipewire

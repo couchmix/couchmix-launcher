@@ -690,6 +690,31 @@ def check_game_network(img):
         check(f"game networking modules in {kernel.name}", not missing, ", ".join(sorted(missing)))
 
 
+def platform_files(board):
+    lib = "/usr/local/lib/couchmix-platform"
+    profile = f"image/boards/{board}/device.json"
+    return [
+        ("/etc/couchmix/device.json", profile, 0o644),
+        ("/usr/local/bin/couchmix-hw-check", "console/pi/couchmix-hw-check", 0o755),
+        (lib + "/bootargs.py", "system/couchmix_system/bootargs.py", 0o644),
+        (lib + "/device.py", "system/couchmix_system/device.py", 0o644),
+        (f"{lib}/profiles/{board}.json", profile, 0o644),
+    ]
+
+
+def check_root_files(img, repo, files):
+    for dest, src, mode in files:
+        path = Path(img.p(dest))
+        try:
+            st = path.lstat()
+            ok = stat.S_ISREG(st.st_mode) and st.st_uid == st.st_gid == 0 and stat.S_IMODE(st.st_mode) == mode
+            if ok:
+                ok = path.read_bytes() == Path(repo, src).read_bytes() if src else st.st_size > 0
+            check(f"{dest} root-owned, mode {mode:o}, expected content", ok)
+        except OSError as exc:
+            check(dest, False, str(exc))
+
+
 def check_ab(img, repo, board):
     systemd = "/etc/systemd/system"
     lib = "/usr/local/lib/couchmix-updater"
@@ -698,7 +723,8 @@ def check_ab(img, repo, board):
         ("/usr/local/libexec/couchmix-data", "image/ab/data.py", 0o755),
         ("/usr/local/libexec/couchmix-dev-override", "image/ab/dev-override", 0o755),
         ("/usr/local/libexec/couchmix-firstboot", "image/spike/firstboot.py", 0o755),
-        (lib + "/board_slot.py", f"image/spike/{board}/slot.py", 0o644),
+        (lib + "/board_slot.py", f"image/boards/{board}/slot.py", 0o644),
+        *platform_files(board),
         (systemd + "/emergency.service.d/50-couchmix.conf", "system/updater/couchmix-update-emergency.conf", 0o644),
         ("/etc/couchmix/update-keys/update-signers", None, 0o644),
     ]
@@ -711,16 +737,7 @@ def check_ab(img, repo, board):
         check(f"{name} enablement", bool(img.wanted(name)) == (unit in ("confirm", "deadline")))
     for name in ("couchmix-data.service", "couchmix-profile.service", "couchmix-profile.path", "couchmix-wifi-restore.service"):
         files.append((f"{systemd}/{name}", f"image/ab/{name}", 0o644))
-    for dest, src, mode in files:
-        path = Path(img.p(dest))
-        try:
-            st = path.lstat()
-            matches = path.read_bytes() == Path(repo, src).read_bytes() if src else path.stat().st_size > 0
-            check(f"{dest} root-owned, mode {mode:o}, expected content",
-                  stat.S_ISREG(st.st_mode) and st.st_uid == st.st_gid == 0
-                  and stat.S_IMODE(st.st_mode) == mode and matches)
-        except OSError as exc:
-            check(dest, False, str(exc))
+    check_root_files(img, repo, files)
     # The files alone do not protect the installation if a service or trust
     # directory is replaceable by the console user.
     protected = {Path(img.p(str(parent))) for path, _, _ in files for parent in Path(path).parents}
@@ -826,6 +843,8 @@ def main():
     if img.ab:
         print("-- A/B updater")
         check_ab(img, a.repo, board)
+    else:
+        check_root_files(img, a.repo, platform_files(board))
     check_game_network(img)
     fails = results.count("FAIL")
     print(f"\n{len(results)} checks: {results.count('PASS')} passed, {fails} failed")

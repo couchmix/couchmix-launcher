@@ -3688,7 +3688,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "system":
             power = msg.get("power")
-            self.sys = {"display": self.clean_display(msg.get("display")),
+            self.sys = {"device": self.clean_device(msg.get("device")),
+                        "display": self.clean_display(msg.get("display")),
                         "sound": self.clean_sound(msg.get("sound")),
                         "power": power if isinstance(power, dict) else None}
             now_displays = {(o["name"], o["display"]) for o in self.sys["display"]["outputs"]}
@@ -3731,6 +3732,22 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.say(f"The console couldn't {verb} right now.")
             else:
                 self.say(safe(msg.get("error") or "That didn't work.", 200))
+
+    @staticmethod
+    def clean_device(value):
+        if not isinstance(value, dict):
+            return {}
+        power = value.get("power")
+        diagnostics = value.get("diagnostics")
+        names = power.get("power_button_names") if isinstance(power, dict) else None
+        device = {"model": string(value.get("model")),
+                  "warnings": [safe(w["summary"], 200) for w in dicts(value.get("hardware_warnings"))
+                               if string(w.get("summary"))]}
+        if isinstance(names, list) and all(string(n) for n in names):
+            device["power_button_names"] = names
+        if isinstance(diagnostics, dict) and isinstance(diagnostics.get("has_throttle_sensor"), bool):
+            device["has_throttle_sensor"] = diagnostics["has_throttle_sensor"]
+        return device
 
     @staticmethod
     def clean_display(d):
@@ -4492,7 +4509,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         i = self.sys_info or {}
         v = i.get("versions") if isinstance(i.get("versions"), dict) else {}
         temp = number(i.get("temperature_c"))
-        model = v.get("model").strip() if isinstance(v.get("model"), str) else ""
+        device = self.sys.get("device", {})
+        model = device.get("model") or string(v.get("model"))
         throttled = self.throttle_text(i.get("throttled"))
         facts = [("Launcher", v.get("launcher")), ("System", v.get("system")), ("Runner", v.get("runner")),
                  ("Console", v.get("console"))]
@@ -4504,8 +4522,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         facts += [("OS", v.get("os")), ("Kernel", v.get("kernel")),
                   ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
                   ("Temperature", None if temp is None else f"{temp:.0f} °C")]
-        if throttled is not None or not self.sys_info:
+        if device.get("has_throttle_sensor", throttled is not None or not self.sys_info):
             facts.append(("Throttled", throttled))
+        facts.extend(("Hardware", warning) for warning in device.get("warnings", []))
         # Developer mode: its screen, from the row above
         # the facts, which take no focus. The facts start with how a
         # computer finds the console (couchmix find): its name, address

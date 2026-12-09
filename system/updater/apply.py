@@ -3,12 +3,12 @@ import contextlib
 import hashlib
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 import tarfile
 import tempfile
 
+import bootargs
 from artifacts import semver_key, verify_manifest
 from slots import patch_stream
 
@@ -66,10 +66,10 @@ def verified_bundle(installed):
         os.close(directory)
 
 
-def inactive_devices(board, slot):
+def inactive_devices(profile, slot):
     root_id = Path("/").stat().st_dev
     disk = (Path("/sys/dev/block") / f"{os.major(root_id)}:{os.minor(root_id)}").resolve(strict=True).parent
-    labels = ["ROOT_" + slot] + (["BOOT_" + slot] if board == "pi5" else [])
+    labels = [component + "_" + slot for component in profile["boot"]["slots"]]
     devices = []
     for label in labels:
         path = Path("/dev/disk/by-partlabel") / label
@@ -155,49 +155,35 @@ def mount(path, folder, kind):
         subprocess.run(["umount", folder], check=True)
 
 
-def validate_slot(root, boot, board, slot, manifest, country):
+def validate_slot(root, boot, profile, slot, manifest, country):
     release = release_fields(root / "etc/couchmix-release")
-    expected = {"BOARD": board, "SLOT": slot, "LAYOUT": "ab",
+    expected = {"BOARD": profile["board"], "SLOT": slot, "LAYOUT": "ab",
                 "VERSION": manifest["version"], "REVISION": manifest["revision"]}
     if any(release.get(k) != v for k, v in expected.items()):
         raise ValueError("written slot identity differs from the signed release")
     mounts = [line.split() for line in (root / "etc/fstab").read_text().splitlines()
               if line.strip() and not line.lstrip().startswith("#")]
-    for point, label in ([("/", "ROOT_" + slot), ("/data", "DATA"), ("/boot/couchmix-card", "COUCHMIX")]
-                         + ([("/boot/firmware", "BOOT_" + slot)] if board == "pi5" else [])):
+    for point, label in ([("/", "ROOT_" + slot), ("/data", "DATA"), (profile["boot"]["card_mount"], "COUCHMIX")]
+                         + ([("/boot/firmware", "BOOT_" + slot)] if "BOOT" in profile["boot"]["slots"] else [])):
         if [fields[0] for fields in mounts if len(fields) >= 2 and fields[1] == point] != ["PARTLABEL=" + label]:
             raise ValueError(f"written slot has the wrong {point} mount")
-    config = boot / ("cmdline.txt" if board == "pi5" else "armbianEnv.txt")
+    backend = profile["boot"]["karg_backend"]
+    config = boot / bootargs.CONFIG_FILES[backend]
     text = config.read_text()
-    key = "root" if board == "pi5" else "rootdev"
-    if re.findall(rf"(?:^|\s){key}=([^\s]+)", text) != ["PARTLABEL=ROOT_" + slot]:
+    if bootargs.root_targets(backend, text) != ["PARTLABEL=ROOT_" + slot]:
         raise ValueError("written slot boots the wrong root")
     if country:
-        if not re.fullmatch("[A-Z]{2}", country):
-            raise ValueError("invalid persisted Wi-Fi country")
-        setting = f"cfg80211.ieee80211_regdom={country}"
-        if board == "pi5":
-            text = " ".join([word for word in text.split() if not word.startswith("cfg80211.ieee80211_regdom=")] + [setting]) + "\n"
-        else:
-            lines = text.splitlines()
-            args = [line for line in lines if line.startswith("extraargs=")]
-            if len(args) > 1:
-                raise ValueError("ambiguous Armbian boot arguments")
-            words = args[0].removeprefix("extraargs=").split() if args else []
-            new = "extraargs=" + " ".join([word for word in words if not word.startswith("cfg80211.ieee80211_regdom=")] + [setting])
-            lines = [new if line.startswith("extraargs=") else line for line in lines]
-            text = "\n".join(lines if args else lines + [new]) + "\n"
-        config.write_text(text)
+        config.write_text(bootargs.set_country(backend, text, country))
 
 
-def check_written(devices, board, slot, manifest):
+def check_written(devices, profile, slot, manifest):
     country_path = Path("/data/system/wifi-country")
     country = country_path.read_text().strip() if country_path.exists() else None
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as mounts:
         root = mounts.enter_context(mount(devices[0][0], tmp, "ext4"))
-        if board == "pi5":
+        if "BOOT" in profile["boot"]["slots"]:
             bootdir = mounts.enter_context(tempfile.TemporaryDirectory())
             boot = mounts.enter_context(mount(devices[1][0], bootdir, "vfat"))
         else:
             boot = root / "boot"
-        validate_slot(root, boot, board, slot, manifest, country)
+        validate_slot(root, boot, profile, slot, manifest, country)

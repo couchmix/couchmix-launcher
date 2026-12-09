@@ -13,7 +13,9 @@ step_wifi_country_helper() {
   # cmdline.txt), so there it only waits. Undo: see system/root/install.sh.
   local install="$CM_HOME/couchmix-system/root/install.sh"
   if [ -f "$install" ]; then
-    sudo sh "$install" "$CM_USER"
+    local target
+    target=$(board) || return 1
+    sudo sh "$install" "$CM_USER" "$target"
   elif live; then
     echo "WARNING: no ~/couchmix-system/root: a console without a Wi-Fi country can't set one"
   else
@@ -52,4 +54,8 @@ step_devmode() {
     echo "no $install in the image" >&2
     return 1
   fi
+}
+
+step_hardware_check() {
+  sudo install -Dm755 "$CONSOLE/pi/couchmix-hw-check" /usr/local/bin/couchmix-hw-check
 }

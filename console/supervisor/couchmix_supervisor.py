@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library.registry import parts
 from updater.service import COMMANDS as UPDATE_COMMANDS, UpdateService
 from supervisor.library_service import LibraryService, LIBRARY_COMMANDS, LIBRARY_MUTATIONS  # noqa: E402
-from runner import hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
+from runner import device_profile, hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import (PRESSURE_SCAN_INTERVAL, SaveWatch, below_reserve, cache_over, cache_usage,  # noqa: E402
                           data_over, data_usage, growth_over_reserve)
 from runner.audio_fader import GameAudioFader
@@ -566,8 +566,9 @@ class Supervisor:
         self.mem_max = resolve_memory_max(args.memory_max)
         total = hardware.memtotal_bytes()
         self.allow_software_gpu = args.allow_software_gpu or hardware.software_gpu_allowed()
+        self.device = device_profile.load_profile()
         self.hardware_profile = {
-            "arch": os.uname().machine, "graphics": None, "tier": "standard",
+            "arch": self.device["arch"], "graphics": None, "tier": "standard",
             "memory_total_mb": total >> 20 if total is not None else None,
             "memory_max_mb": self.mem_max >> 20, "preferred_graphics": "gles",
             "software_gpu": False, "details": {},
@@ -1020,6 +1021,7 @@ class Supervisor:
         extra_env.setdefault("COUCHMIX_PREFERRED_GRAPHICS", self.hardware_profile["preferred_graphics"])
         extra_env.setdefault("COUCHMIX_MEMORY_MAX", str(self.mem_max))
         jail_kwargs = {
+            "gpu_prefixes": self.device["gpu"]["env_prefixes"],
             "allow_software_gpu": self.allow_software_gpu,
             "fullscreen": self.args.fullscreen,
             "environ": env,
@@ -2399,7 +2401,8 @@ class Supervisor:
         t = time.monotonic() if now is None else now
         if g and g.proc is not None and not g.exited.is_set():
             self.check_log(g, t)
-        if g and g.unit and g.game_pid and t >= g.gpu_check_at:
+        if (g and g.unit and g.game_pid and t >= g.gpu_check_at
+                and self.device["gpu"]["memory_accounting"] == "panthor-fdinfo"):
             g.gpu_check_at = t + 1.0
             kernel_gpu = panthor_kernel_bytes(g.game_pid, self.proc_root)
         with self.lock:

@@ -4,6 +4,7 @@ About facts. Standard library only."""
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -157,8 +158,14 @@ class About(unittest.TestCase):
         self.assertEqual(info.model_name(p), "Raspberry Pi 5 Model B Rev 1.0")
         with open(p, "wb") as f:
             f.write(b"\x00  \x00")
-        self.assertIsNone(info.model_name(p))
-        self.assertIsNone(info.model_name(os.path.join(d, "missing")))
+        self.assertIsNone(info.model_name(p, dmi=d))
+        Path(d, "sys_vendor").write_text("MINISFORUM")
+        Path(d, "product_name").write_text("UM780L Slim")
+        self.assertEqual(info.model_name(p, dmi=d), "MINISFORUM UM780L Slim")
+        Path(d, "sys_vendor").write_text("Default string")
+        self.assertEqual(info.model_name(p, dmi=d), "UM780L Slim")
+        Path(p).write_text("Radxa ROCK 5C")
+        self.assertEqual(info.model_name(p, dmi=d), "Radxa ROCK 5C")
 
     def test_os_release(self):
         d = tempfile.mkdtemp(prefix="couchmix-os-")
@@ -187,8 +194,16 @@ class About(unittest.TestCase):
             f.write("8123.45 31000.00\n")
         with open(temp, "w") as f:
             f.write("57350\n")
-        self.assertEqual((info.uptime_s(up), info.temperature_c(temp)), (8123.45, 57.4))
-        self.assertEqual((info.uptime_s(temp + "x"), info.temperature_c(up)), (None, None))
+        self.assertEqual((info.uptime_s(up), info.temperature_c(temp, d)), (8123.45, 57.4))
+        self.assertEqual((info.uptime_s(temp + "x"), info.temperature_c(up, d)), (None, None))
+        for number, driver, value in ((0, "amdgpu", "53000"), (1, "k10temp", "42000")):
+            chip = Path(d, f"hwmon{number}")
+            chip.mkdir()
+            (chip / "name").write_text(driver)
+            (chip / "temp1_input").write_text(value)
+        self.assertEqual(info.temperature_c(temp, d), 42.0)
+        Path(d, "hwmon1/temp1_input").write_text("unavailable")
+        self.assertEqual(info.temperature_c(temp, d), 53.0)
 
 
 if __name__ == "__main__":

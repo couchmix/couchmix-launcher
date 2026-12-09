@@ -343,6 +343,9 @@ class Basics(Base):
         self.assertEqual((out["name"], out["mode"]["id"], out["rule"]), ("HDMI-A-1", "1920x1080@60000", "1080p60"))
         self.assertEqual(first["sound"], {"volume": 80, "muted": False, "step": 5,
                                           "output": "Built-in Audio Digital Stereo (HDMI)", "error": None})
+        self.assertEqual(first["device"], c.call("info")["device"])
+        self.assertIn(first["device"]["arch"], ("amd64", "arm64"))
+        self.assertIn("power_button_names", first["device"]["power"])
         self.assertIsNone(first["power"])
         self.assertEqual(self.audio.default, HDMI0.name, "the HDMI port the TV is on")
         self.assertEqual(c.call("status")["display"], first["display"])
@@ -379,7 +382,7 @@ class Basics(Base):
         r = c.call("info")
         self.assertTrue(r["ok"])
         self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "model", "os", "kernel", "labwc"})
-        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
+        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"device", "uptime_s", "temperature_c", "throttled"})
 
     def test_send_from_the_command_line(self):
         import contextlib

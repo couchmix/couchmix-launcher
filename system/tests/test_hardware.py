@@ -1,0 +1,87 @@
+"""DRM inventory for integrated PC graphics and split display/render SoCs."""
+from pathlib import Path
+import sys
+import json
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from couchmix_system import hardware, hw_check
+from couchmix_system.device import profile_for
+
+
+class Graphics(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "firmware/efi").mkdir(parents=True)
+        (self.root / "dri").mkdir()
+
+    def gpu(self, driver, card, *, pci=None, render=True, connected=True):
+        if pci:
+            device = self.root / "bus/pci/devices/0000:06:00.0"
+            device.mkdir(parents=True)
+            for key, value in (("class", "0x030000"), ("vendor", pci[0]), ("device", pci[1])):
+                (device / key).write_text(value)
+        else:
+            device = self.root / "devices/platform" / driver
+            device.mkdir(parents=True)
+        (device / "driver").symlink_to(f"/drivers/{driver}")
+        drm = self.root / "class/drm"
+        node = drm / f"card{card}"
+        node.mkdir(parents=True)
+        (node / "device").symlink_to(device)
+        if render:
+            node = drm / f"renderD{128+card}"
+            node.mkdir()
+            (node / "device").symlink_to(device)
+            (self.root / "dri" / node.name).touch()
+        port = drm / f"card{card}-DP-1"
+        port.mkdir()
+        (port / "status").write_text("connected" if connected else "disconnected")
+
+    def inventory(self, board):
+        return hardware.classify(profile_for(board), sys_root=self.root, dev_root=self.root)
+
+    def test_vega_and_780m(self):
+        self.gpu("amdgpu", 0, pci=("0x1002", "0x15d8"))
+        pci = self.root / "bus/pci/devices/0000:06:00.0"
+        for device_id in ("0x15d8", "0x15bf"):
+            (pci / "device").write_text(device_id)
+            result = self.inventory("x86_64")
+            self.assertEqual(result["warnings"], [])
+            self.assertEqual(result["gpus"][0]["device"], device_id)
+
+    def test_v3d_separate_from_vc4(self):
+        self.gpu("vc4-drm", 0, render=False)
+        self.gpu("v3d", 1, connected=False)
+        self.assertEqual(self.inventory("pi5")["warnings"], [])
+
+    def test_panthor_separate_from_vop(self):
+        self.gpu("rockchip-drm", 0, render=False)
+        self.gpu("panthor", 1, connected=False)
+        self.assertEqual(self.inventory("rock5c")["warnings"], [])
+
+    def test_nvidia_port(self):
+        self.gpu("nouveau", 0, pci=("0x10de", "0x1234"))
+        self.assertEqual(self.inventory("x86_64")["warnings"][0]["code"], "nvidia_unsupported")
+
+
+    def test_diagnostics_reports_display_audio_and_unavailable_driver(self):
+        sink = {"id": 12, "type": "PipeWire:Interface:Node",
+                "info": {"props": {"media.class": "Audio/Sink", "node.name": "DP-1",
+                                   "node.description": "DisplayPort monitor"}}}
+        def run(args):
+            if args == ["pw-dump"]:
+                return True, json.dumps([sink])
+            if args[0] == "journalctl":
+                return True, "Direct firmware load for amdgpu/foo.bin failed"
+            return True, "active"
+        report = hw_check.collect(sys_root=self.root, dev_root=self.root,
+                                  console_dir=self.root / "missing", run=run)
+        checks = {row["check"]: row for row in report["checks"]}
+        self.assertEqual(checks["TV audio sink"]["detail"], "DisplayPort monitor")
+        self.assertEqual(checks["TV audio sink"]["level"], "PASS")
+        self.assertEqual(checks["Runner graphics probe unavailable"]["level"], "WARN")
+        self.assertIn("firmware-amd-graphics", checks["Missing firmware"]["detail"])

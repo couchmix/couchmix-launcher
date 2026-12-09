@@ -12,6 +12,7 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "console"))
+from runner.device_profile import profile_for
 from updater.artifacts import BOARDS, NAMESPACE, PUBLIC_TAG, check_manifest, manifest_name, production_keys, verify_manifest
 from updater.slots import encode_delta
 
@@ -30,7 +31,8 @@ def pack(board, tag, revision, slots, out, notes):
                 stdin=subprocess.PIPE, stdout=dest) as compressor:
             try:
                 with tarfile.open(fileobj=compressor.stdin, mode="w|", format=tarfile.USTAR_FORMAT) as tar:
-                    for component in (["rootfs", "boot"] if board == "pi5" else ["rootfs"]):
+                    for label in profile_for(board)["boot"]["slots"]:
+                        component = {"ROOT": "rootfs", "BOOT": "boot"}[label]
                         base = slots / (component + ".img")
                         delta = scratch / (component + "-b.delta")
                         encode_delta(base, slots / (component + "-b.img"), delta)

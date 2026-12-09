@@ -151,6 +151,15 @@ class GraphicsProbe(unittest.TestCase):
         self.assertEqual(tier(apis, 3000, {0xd0b}, 8, "other Vulkan GPU"), "high")
         self.assertEqual(tier(apis, 3000, set(), 4, "Mali-G610"), "high")
 
+    def test_x86_tiers_use_cpu_count_gpu_and_available_memory(self):
+        apis = {"gles": "3.2", "vulkan": "1.3"}
+        for gpu_name, cores in (("AMD Radeon Vega 8 (RADV RAVEN)", 4), ("AMD Radeon 780M", 16),
+                                ("Intel Iris Xe Graphics", 8)):
+            with self.subTest(gpu=gpu_name):
+                self.assertEqual(hardware.performance_tier(apis, 3000, set(), cores, gpu_name, "amd64"), "high")
+                self.assertEqual(hardware.performance_tier(apis, 1500, set(), cores, gpu_name, "amd64"), "standard")
+                self.assertEqual(hardware.performance_tier(apis, 3000, set(), 2, gpu_name, "amd64"), "standard")
+
     def test_software_overrides_and_icd_mask(self):
         for env in ({"WLR_RENDERER": "pixman"}, {"WLR_BACKENDS": "headless"}, {"LIBGL_ALWAYS_SOFTWARE": "1"},
                     {"COUCHMIX_ALLOW_SOFTWARE_GPU": "1"}):

@@ -17,6 +17,7 @@ expose, never leaves the console.
 
 import hashlib
 import os
+from pathlib import Path
 import platform
 import re
 import subprocess
@@ -29,7 +30,7 @@ MACHINE_ID = "/etc/machine-id"
 
 def first_line(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.readline().strip() or None
     except OSError:
         return None
@@ -84,16 +85,23 @@ def labwc_version(run=subprocess.run):
     return m[1] if m else None
 
 
-def model_name(path=DEVICE_MODEL):
-    """The board's device-tree model string (NUL-padded in /proc/device-tree/model),
-    or None off an SBC / in a container."""
+def model_name(path=DEVICE_MODEL, dmi="/sys/class/dmi/id"):
+    """Prefer the board's DT model. PC firmware supplies the vendor and product in DMI."""
     try:
         with open(path, "rb") as f:
-            raw = f.read(256)
+            model = f.read(256).decode("utf-8", "replace").strip("\x00 \n")
     except OSError:
-        return None
-    text = raw.decode("utf-8", "replace").replace("\x00", "").strip()
-    return text or None
+        model = ""
+    if model:
+        return model
+    placeholders = {"to be filled by o.e.m.", "default string", "system product name",
+                    "system manufacturer", "not specified", "unknown", "none"}
+    parts = []
+    for field in ("sys_vendor", "product_name"):
+        part = first_line(Path(dmi) / field)
+        if part and part.casefold() not in placeholders and part not in parts:
+            parts.append(part)
+    return " ".join(parts) or None
 
 
 def versions(dirs, runner_stamp, run=subprocess.run, model_path=DEVICE_MODEL):
@@ -127,12 +135,23 @@ def uptime_s(path="/proc/uptime"):
         return None
 
 
-def temperature_c(path="/sys/class/thermal/thermal_zone0/temp"):
-    line = first_line(path)
-    try:
-        return round(int(line) / 1000, 1) if line else None
-    except ValueError:
-        return None
+def temperature_c(path="/sys/class/thermal/thermal_zone0/temp", hwmon="/sys/class/hwmon"):
+    # A CPU package/die temperature describes the console better than its GPU edge
+    # temperature. Directory numbers can change between boots.
+    ranks = {"k10temp": 0, "coretemp": 0, "zenpower": 0, "amdgpu": 1}
+    sensors = []
+    for chip in Path(hwmon).glob("hwmon*"):
+        rank = ranks.get(first_line(chip / "name"))
+        if rank is not None:
+            for sensor in chip.glob("temp*_input"):
+                label = first_line(sensor.with_name(sensor.name.replace("_input", "_label")))
+                sensors.append((rank, label not in {"Tdie", "Package id 0", "edge"}, sensor))
+    for candidate in [*(sensor for _, _, sensor in sorted(sensors)), path]:
+        try:
+            return round(int(first_line(candidate)) / 1000, 1)
+        except (ValueError, TypeError):
+            continue
+    return None
 
 
 def facts(run=subprocess.run):

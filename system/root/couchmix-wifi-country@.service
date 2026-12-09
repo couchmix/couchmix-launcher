@@ -18,7 +18,7 @@ TimeoutStartSec=45
 # read-only, and the one capability it keeps is CAP_NET_ADMIN, for iw reg
 # set (rfkill writes /dev/rfkill, and nmcli asks NetworkManager).
 ProtectSystem=strict
-ReadWritePaths=-/boot/firmware -/boot -/var/lib/systemd/rfkill -/var/lib/NetworkManager
+ReadWritePaths=-/data/system -/boot/firmware -/boot -/var/lib/systemd/rfkill -/var/lib/NetworkManager
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

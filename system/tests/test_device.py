@@ -1,0 +1,59 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from couchmix_system import device
+
+
+class DeviceProfiles(unittest.TestCase):
+    def test_every_image_has_a_valid_profile(self):
+        boards = {"pi5": ("arm64", "pi-tryboot", "V3D_"),
+                  "rock5c": ("arm64", "rk-uboot", "PAN_"),
+                  "opi5b": ("arm64", "rk-uboot", "PAN_"),
+                  "x86_64": ("amd64", "uefi-grub", "RADV_")}
+        for board, (arch, backend, gpu) in boards.items():
+            path = Path(__file__).resolve().parents[2] / "image/boards" / board / "device.json"
+            with self.subTest(board=board), patch.object(device, "trusted_text", return_value=path.read_text()):
+                p = device.load_profile()
+                self.assertEqual((p["board"], p["arch"], p["boot"]["backend"]), (board, arch, backend))
+                self.assertIn(gpu, p["gpu"]["env_prefixes"])
+                self.assertEqual(p, device.profile_for(board))
+
+    def test_invalid_profile_is_never_guessed(self):
+        profile = device.profile_for("pi5")
+        for bad in ({}, dict(profile, boot={}), dict(profile, input=dict(power_button_names=["", None])),
+                    dict(profile, schema=True), dict(profile, schema=999), dict(profile, arch="amd64")):
+            with self.subTest(value=bad), patch.object(device, "trusted_text", return_value=json.dumps(bad)):
+                with self.assertRaises(ValueError):
+                    device.load_profile()
+
+    def test_legacy_release_dt_and_simulator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dt = root / "proc/device-tree/compatible"
+            dt.parent.mkdir(parents=True)
+            for compat, board in ((b"xunlong,orangepi-5b", "opi5b"), (b"radxa,rock-5c", "rock5c"),
+                                  (b"brcm,bcm2712", "pi5")):
+                dt.write_bytes(compat + b"\0")
+                self.assertEqual(device.load_profile(root=root)["board"], board)
+            dt.unlink()
+            with patch.object(device.platform, "machine", return_value="x86_64"):
+                self.assertEqual(device.load_profile(root=root)["board"], "x86_64")
+            with patch.object(device, "trusted_text", side_effect=[FileNotFoundError(), "BOARD=rock5c\n"]):
+                self.assertEqual(device.load_profile(root=root)["board"], "rock5c")
+
+    def test_writable_or_linked_profile_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "etc/couchmix/device.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(device.profile_for("x86_64")))
+            path.chmod(0o666)
+            with self.assertRaises(ValueError):
+                device.load_profile(root=root)
+            path.unlink()
+            path.symlink_to("/etc/passwd")
+            with self.assertRaises(OSError):
+                device.load_profile(root=root)

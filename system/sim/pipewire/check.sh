@@ -1,6 +1,6 @@
 #!/bin/sh
-# Starts PipeWire and WirePlumber with two null sinks named like the Pi 5's
-# HDMI sinks (vc4-hdmi-0 and -1, the second the default), runs check.py
+# Starts PipeWire and WirePlumber with a USB-C DisplayPort sink and two null
+# sinks named like the Pi 5's HDMI sinks (vc4-hdmi-0 and -1), runs check.py
 # against them, starts PipeWire again, and runs its second half. When the
 # repo's 50-couchmix-no-record.conf is mounted at /repo (or provided via
 # COUCHMIX_PIPEWIRE_CONF), also starts pipewire-pulse and verifies playback
@@ -28,6 +28,11 @@ start() {
     sleep 0.3
     pw-play --target "$name" /tmp/tone.wav
   done
+  pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=usb-c-dock
+    node.description="USB-C Dock" media.class=Audio/Sink device.profile.description="DP-1"
+    object.linger=true audio.position=[FL FR] }' > /dev/null
+  sleep 0.3
+  pw-play --target usb-c-dock /tmp/tone.wav
   wpctl set-default "$(python3 "$HERE/check.py" id vc4-hdmi-1)"
 }
 

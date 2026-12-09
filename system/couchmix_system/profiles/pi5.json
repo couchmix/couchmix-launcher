@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "board": "pi5",
+  "family": "rpi",
+  "arch": "arm64",
+  "elf": {
+    "machine": 183,
+    "interp": "/lib/ld-linux-aarch64.so.1",
+    "page_size_min": 16384
+  },
+  "form_factor": "tv",
+  "boot": {
+    "backend": "pi-tryboot",
+    "slots": [
+      "ROOT",
+      "BOOT"
+    ],
+    "card_mount": "/boot/couchmix-card",
+    "karg_backend": "pi-cmdline"
+  },
+  "install": {
+    "method": "rpiboot"
+  },
+  "audio": {
+    "policy": "display_first"
+  },
+  "display": {
+    "internal_panel": false,
+    "dockable": false
+  },
+  "power": {
+    "has_battery": false,
+    "can_suspend": false
+  },
+  "input": {
+    "builtin_pad": false,
+    "power_button_names": [
+      "pwr_button"
+    ]
+  },
+  "gpu": {
+    "memory_accounting": "cgroup",
+    "env_prefixes": [
+      "V3D_"
+    ]
+  }
+}

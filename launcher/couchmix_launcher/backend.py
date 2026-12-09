@@ -25,7 +25,7 @@ from PySide6.QtGui import QGuiApplication
 from . import osk
 from .navigation import LauncherMenus
 from .console import GAME_FRONT, SCREENS
-from .power import PowerButton
+from .power import POWER_BUTTONS, PowerButton
 from .sockets import LineSocket, SUPERVISOR_LINE_MAX
 
 LAUNCH_FALLBACK_MS = 150  # send launch even if the clearing frame never comes
@@ -262,7 +262,7 @@ class Backend(QObject):
                              self.wrap(lambda: self.console.on_bt_down()), parent=self)
         # couchmix-system: Settings and the power menu.
         self.system = LineSocket(args.system_socket,
-                                 self.wrap(lambda m: self.console.on_system(m)),
+                                 self.wrap(self.on_system),
                                  self.wrap(lambda: self.console.on_system_up()),
                                  self.wrap(lambda: self.console.on_system_down()), parent=self)
         self.console = LauncherMenus(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
@@ -564,7 +564,13 @@ class Backend(QObject):
     def watch_power(self):
         if self.closed:
             return
-        self.power = PowerButton(self.wrap(lambda: self.console.power_pressed("button")), self)
+        self.power = PowerButton(self.wrap(lambda: self.console.power_pressed("button")), self,
+                                 names=self.console.sys.get("device", {}).get("power_button_names", POWER_BUTTONS))
+
+    def on_system(self, msg):
+        self.console.on_system(msg)
+        if self.power and msg.get("event") == "system":
+            self.power.set_names(self.console.sys["device"].get("power_button_names", POWER_BUTTONS))
 
     def refocus(self):
         """Started (or restarted) with a game in front: labwc gives a new

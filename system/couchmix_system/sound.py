@@ -1,14 +1,13 @@
-"""Sound: the HDMI sink as PipeWire's default output, with the console's
+"""Sound: the display's audio sink as PipeWire's default output, with the console's
 volume and mute on it.
 
 Everything goes through an Audio object, so the rules can be tested
 without PipeWire: Wpctl is the real one (pw-dump to list sinks, WirePlumber's
 wpctl to change them), and tests pass a fake with the same methods.
 
-Which sink: an HDMI one (by its node name, description or ALSA card); of
-those, the one on the port the display is on (the Pi 5's vc4-hdmi-0 is
-HDMI-A-1), then the current default, then the lowest id. With no HDMI sink,
-nothing is changed.
+With the display_first policy, choose an HDMI or DisplayPort sink. Prefer
+the connected DRM port when its identity is known (the Pi 5's vc4-hdmi-0
+is HDMI-A-1), then the current default and finally the lowest id.
 
 Volume is whole percent in steps of 5, as wpctl shows it (its cubic scale,
 like a desktop's volume slider). The settings are the truth: whenever the
@@ -49,10 +48,38 @@ class Sink:
     name: str  # node.name
     description: str = ""
     card: str = None  # the ALSA card's name, e.g. vc4-hdmi-0
+    profile: str = ""  # WirePlumber's device.profile.name and description
+
+    @property
+    def labels(self):
+        return f"{self.name} {self.description} {self.card or ''} {self.profile}".lower()
 
     @property
     def hdmi(self):
-        return "hdmi" in f"{self.name} {self.description} {self.card or ''}".lower()
+        return "hdmi" in self.labels
+
+    @property
+    def displayport(self):
+        # A token boundary excludes Bluetooth A2DP and analog headphones.
+        return bool(re.search(r"(?<![a-z0-9])(?:display[ -]?port|dp)(?![a-z])", self.labels))
+
+    @property
+    def display_audio(self):
+        return self.hdmi or self.displayport
+
+    def connector_rank(self, connector):
+        """Exact DRM connector, then matching connector type, then any display sink."""
+        if not connector:
+            return 2
+        # Explicit DRM names can identify dock outputs, including MST (DP-1-2).
+        if re.search(r"(?<![a-z0-9])" + re.escape(connector.lower()) + r"(?![a-z0-9]|-\d)", self.labels):
+            return 0
+        port = hdmi_port(connector)
+        if port is not None and self.port == port:
+            return 0
+        if (connector.startswith("DP-") and self.displayport) or (port is not None and self.hdmi):
+            return 1
+        return 2
 
     @property
     def port(self):
@@ -69,12 +96,9 @@ def hdmi_port(connector):
 
 
 def pick_sink(sinks, connector=None, default=None):
-    """The sink to use, or None when there's no HDMI sink."""
-    hdmi = [s for s in sinks if s.hdmi]
-    if not hdmi:
-        return None
-    port = hdmi_port(connector)
-    return min(hdmi, key=lambda s: (port is not None and s.port != port, s.name != default, s.id))
+    """The display sink to use, or None if the TV has no audio output."""
+    return min((s for s in sinks if s.display_audio),
+               key=lambda s: (s.connector_rank(connector), s.name != default, s.id), default=None)
 
 
 def clamp(volume):
@@ -101,8 +125,12 @@ class Wpctl:
 
     def state(self):
         """(every audio sink, the default sink's node name or None)."""
+        return self.parse_state(self.call(["pw-dump"]))
+
+    @staticmethod
+    def parse_state(dump):
         try:
-            objs = json.loads(self.call(["pw-dump"]))
+            objs = json.loads(dump)
         except ValueError as e:
             raise AudioError(f"pw-dump: {e}") from None
         sinks, default = [], None
@@ -113,7 +141,9 @@ class Wpctl:
                 name = str(props.get("node.name") or "")
                 sinks.append(Sink(int(o["id"]), name,
                                   str(props.get("node.description") or props.get("node.nick") or name),
-                                  props.get("alsa.card_name") or props.get("api.alsa.card.name")))
+                                  props.get("alsa.card_name") or props.get("api.alsa.card.name"),
+                                  " ".join(str(props[k]) for k in ("device.profile.name", "device.profile.description")
+                                           if props.get(k))))
             elif o.get("type") == "PipeWire:Interface:Metadata" and props.get("metadata.name") == "default":
                 for e in o.get("metadata") or []:
                     if e.get("key") == "default.audio.sink":
@@ -172,8 +202,9 @@ class Wpctl:
 
 
 class Sound:
-    def __init__(self, audio, settings, log, clock=time.monotonic):
+    def __init__(self, audio, settings, log, clock=time.monotonic, *, policy="display_first"):
         self.audio, self.settings, self.log = audio, settings, log
+        self.policy = policy
         self.clock = clock
         self.sink = None
         self.error = None
@@ -192,11 +223,14 @@ class Sound:
         launcher shows changed."""
         before = self.wire()
         self.connector = connector
+        if self.policy != "display_first":
+            self.sink, self.error = None, "Unsupported audio policy."
+            return self.wire() != before
         try:
             sinks, default = self.audio.state()
             sink = pick_sink(sinks, connector, default)
             if sink is None:
-                self.sink, self.error = None, "No HDMI sound output."
+                self.sink, self.error = None, "No TV audio output."
                 return self.wire() != before
             if sink.name != default:
                 self.audio.set_default(sink.id)

@@ -896,10 +896,14 @@ class Headless(Driver, unittest.TestCase):
         made = []
 
         class Button:
-            def __init__(self, on_press, parent=None):
+            def __init__(self, on_press, parent=None, names=()):
+                self.names = names
                 made.append(time.monotonic())
                 self.on_press = on_press
                 self.closed = False
+
+            def set_names(self, names):
+                self.names = names
 
             def close(self):
                 self.closed = True

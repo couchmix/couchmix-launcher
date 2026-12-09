@@ -186,7 +186,9 @@ Fader {
         property bool first
         readonly property string kind: row.kind || ""
         readonly property bool fact: kind === "info"
-        readonly property real factH: (group.rows.length > 12 ? 50 : group.rows.length > 10 ? 58 : 64) * set.u
+        // The About list includes this console's sensors, slot and hardware warnings.
+        readonly property real factH: Math.min(64 * set.u, (panel.availableContentHeight - group.y
+            - list.parent.y - (group.rows.length - 1) * list.spacing) / Math.max(1, group.rows.length))
         readonly property real pad: 32 * set.u
         readonly property bool net: kind === "net"
         readonly property bool iconed: (row.icon || "") !== "" || net

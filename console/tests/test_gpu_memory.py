@@ -235,14 +235,19 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(sup_mod.panthor_kernel_bytes(7203, self.proc_root), 0)
 
         sup = self.make_supervisor()
+        sup.device = sup_mod.device_profile.profile_for("rock5c")
         sup.kill_game = lambda reason, detail: setattr(sup, "killed", (reason, detail))
         g = types.SimpleNamespace(unit="couchmix-game-1.scope", game_pid=7202, gpu_check_at=0.0, cgroup=self.cgroup_dir,
                                   preparing=False, proc=object(), exited=threading.Event(), network_starting=False,
-                                  kill_by=None, kill_reason=None, front_since=None, oom_kills=0, oom_base=0)
+                                  kill_by=None, kill_reason=None, front_since=None, tasks_refused=0, pending=False, oom_kills=0, oom_base=0)
         sup.game = g
         sup.read_oom_kills = sup.read_mem_peak = sup.read_tasks = lambda game: None
         with open(os.path.join(self.cgroup_dir, "memory.current"), "w") as f:
             f.write(f"{900 << 20}\n")  # 900 + 140 MiB is over 1024
+        with mock.patch.object(sup, "device", sup_mod.device_profile.profile_for("x86_64")), \
+             mock.patch.object(sup_mod, "panthor_kernel_bytes") as read_fdinfo:
+            sup.watchdog_tick(now=9.0)
+            read_fdinfo.assert_not_called()
         sup.watchdog_tick(now=10.0)
         self.assertEqual(sup.killed, ("oom", "1040 MiB with 140 MiB of GPU driver memory outside the scope, "
                                              "over MemoryMax=1024 MiB"))
