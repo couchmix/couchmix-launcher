@@ -55,7 +55,9 @@ couchmix flash --repair --board pi5 --image ./couchmix-ota-pi5-v0.2.0.tar.zst
 couchmix flash --repair --board pi5 --image ./couchmix-ota-pi5-v0.2.0-beta.1.tar.zst --repair-signers ./update-signers
 ```
 
-The computer needs OpenSSH with `ssh-keygen -Y` and space in its temporary directory for both expanded slots, the compressed bundle and its delta. Allow at least 12 GiB for the current layout. Repair can decompress with Python 3.14's standard zstd module, a `zstd` command on PATH, or a zstd-capable system `tar`. The kit's bundled Python 3.13 needs an external decoder. If the system tar lacks zstd support, use `brew install zstd` on macOS or add the official `zstd.exe` to PATH on Windows. A Windows machine also needs the OpenSSH Client optional feature. [Zstandard releases](https://github.com/facebook/zstd/releases)
+Repair stages the system images in the Couchmix user cache. To use a different drive, set `TMPDIR` to a directory on it. Repair checks free space before transferring the bundle and falls back to the user cache if `TMPDIR` is too small. For the current layout, allow 8.5 GiB on Pi 5 or 8 GiB on ROCK 5C, plus the compressed download and 16 MiB. ROCK reserves at least 128 MiB for USB card-partition readback in place of the download. The temporary files are removed when repair exits.
+
+The computer needs OpenSSH with `ssh-keygen -Y`. Repair can decompress with Python 3.14's standard zstd module, a `zstd` command on PATH, or a zstd-capable `bsdtar` (including a system `tar` based on libarchive). The kit's bundled Python 3.13 needs an external decoder. If the system tar lacks zstd support, use `brew install zstd` on macOS or add the official `zstd.exe` to PATH on Windows. A Windows machine also needs the OpenSSH Client optional feature. [Zstandard releases](https://github.com/facebook/zstd/releases)
 
 ## Start a game
 

@@ -279,9 +279,11 @@ class RealVolumes(unittest.TestCase):
                 images[name] = self.base / name
                 images[name].write_bytes(name.encode().ljust(parts[name].size, b"!"))
             ops = []
+            reads = []
             def native(_tool, args, _device, _work, **_opts):
                 ops.append(args[0])
                 if args[0] == "rl":
+                    reads.append((int(args[1]) * 512, int(args[2]) * 512))
                     disk.seek(int(args[1]) * 512)
                     Path(args[3]).write_bytes(disk.read(int(args[2]) * 512))
                 elif args[0] == "wl":
@@ -299,6 +301,9 @@ class RealVolumes(unittest.TestCase):
                                    size, "1.2.3", images)
             for op in ("rl", "wl"):
                 self.assertIn(op, ops)
+            self.assertEqual(ops.count("cs"), 1 + ops.count("wl"))
+            self.assertEqual(len(reads), 4)
+            self.assertEqual(reads[-1], (parts["COUCHMIX"].offset, parts["COUCHMIX"].size))
             for name, path in images.items():
                 disk.seek(parts[name].offset)
                 self.assertEqual(disk.read(parts[name].size), path.read_bytes())

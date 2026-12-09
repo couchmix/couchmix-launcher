@@ -1,4 +1,5 @@
 """Repair system slots from a verified OTA release while retaining the mounted card's DATA."""
+from contextlib import contextmanager
 import importlib.resources
 import io
 import json
@@ -13,7 +14,7 @@ import tempfile
 
 from cli_common import Fail, say
 from . import fat, flash_host, flash_image
-from .artifacts import _release_stream
+from .artifacts import _release_stream, cache_root
 
 # The installed zipapp includes the same verifier and delta codec as the console.
 _source_console = Path(__file__).resolve().parents[2] / "console"
@@ -66,7 +67,8 @@ def local_identity(bundle):
     return match.groups()
 
 
-def repair_assets(board, version, work, *, local=None, signers=None):
+@contextmanager
+def repair_assets(board, version, sizes, *, local=None, signers=None):
     if signers and not local:
         raise Fail("--repair-signers requires a local repair bundle supplied with --image")
     tag = "v" + version.removeprefix("v") if version is not None else None
@@ -101,25 +103,76 @@ def repair_assets(board, version, work, *, local=None, signers=None):
     if manifest["tag"] != tag or manifest["board"] != board:
         raise Fail("Signed repair manifest does not match the requested board and release")
     decoder = repair_decoder()
-    bundle = work / manifest["asset"]
-    say(f"{'Reading' if local else 'Downloading'} the signed {board} repair release {tag} …")
-    with fetch(manifest["asset"]) as stream, bundle.open("xb") as dest:
-        _copy_limited(stream, dest, manifest["size"])
-    artifacts.verify_bundle(bundle, manifest)
-    return tag, unpack_slots(bundle, board, work, decoder)
+    # The compressed file is removed before ROCK USB needs a temporary FAT
+    # readback. Reserve whichever of those two files is larger.
+    required = sum(sizes.values()) + max(manifest["size"], 128 * CHUNK if board == "rock5c" else 0) + 16 * CHUNK
+    with repair_workspace(required) as work:
+        bundle = work / manifest["asset"]
+        say(f"{'Reading' if local else 'Downloading'} the signed {board} repair release {tag} …")
+        with fetch(manifest["asset"]) as stream, bundle.open("xb") as dest:
+            _copy_limited(stream, dest, manifest["size"])
+        artifacts.verify_bundle(bundle, manifest)
+        images = unpack_slots(bundle, board, sizes, work, decoder)
+        bundle.unlink()
+        yield tag, images
 
 
-def _extract_tar(archive, names, work):
-    seen = set()
-    for entry in archive:
-        if entry.name not in names or entry.name in seen or not entry.isreg() or not 0 < entry.size <= MAX_SLOT + 64 * CHUNK:
-            raise Fail("Unexpected or oversized file in the signed OTA bundle")
-        seen.add(entry.name)
-        with archive.extractfile(entry) as source, (work / entry.name).open("xb") as dest:
-            if _copy_limited(source, dest, entry.size) != entry.size:
-                raise Fail("Truncated OTA archive member")
-    if seen != set(names):
-        raise Fail("The signed OTA bundle is missing a slot image or delta")
+@contextmanager
+def repair_workspace(required):
+    from . import flash
+    candidates = [Path(os.environ["TMPDIR"])] if os.environ.get("TMPDIR") else []
+    candidates.append(cache_root() / "repair")
+    details = []
+    for directory in candidates:
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            free = shutil.disk_usage(directory).free
+            if free >= required:
+                stage = tempfile.TemporaryDirectory(prefix="couchmix-repair-", dir=directory)
+                break
+            details.append(f"{directory} has {free / 1024**3:.2f} GiB")
+        except OSError as exc:
+            details.append(f"{directory}: {exc}")
+    else:
+        raise Fail(f"Repair needs {required / 1024**3:.2f} GiB of free staging space. "
+                   f"Set TMPDIR to a drive with enough space. Checked {', '.join(details)}")
+    with stage as name:
+        path = Path(name)
+        if os.name == "nt":
+            flash.private_windows_stage(path)
+        yield path
+
+
+def _extract_tar(archive, board, sizes, work):
+    entries = iter(archive)
+    images = {}
+    for group in (["rootfs", "boot"] if board == "pi5" else ["rootfs"]):
+        label = "ROOT" if group == "rootfs" else "BOOT"
+        size = sizes[label + "_A"]
+        base, other = work / (group + ".img"), work / (group + "-b.img")
+        entry = next(entries, None)
+        if (entry is None or entry.name != base.name or not entry.isreg() or entry.size != size or
+                not 0 < size <= MAX_SLOT or size % 512 or sizes[label + "_B"] != size):
+            raise Fail(f"Signed {label} image does not match the selected A/B layout")
+        with archive.extractfile(entry) as source, base.open("xb") as first, other.open("xb") as second:
+            remaining = size
+            while remaining:
+                block = source.read(min(CHUNK, remaining))
+                if not block:
+                    raise Fail("Truncated signed OTA image")
+                first.write(block)
+                second.write(block)
+                remaining -= len(block)
+        entry = next(entries, None)
+        if (entry is None or entry.name != group + "-b.delta" or not entry.isreg() or
+                not 0 < entry.size <= size + 64 * CHUNK):
+            raise Fail("Missing or invalid B slot delta in signed OTA archive")
+        with archive.extractfile(entry) as delta, other.open("r+b") as target:
+            slots.patch_stream(target, delta, size)
+        images[label + "_A"], images[label + "_B"] = base, other
+    if next(entries, None) is not None:
+        raise Fail("Unexpected trailing file in signed OTA archive")
+    return images
 
 
 def repair_decoder():
@@ -137,53 +190,29 @@ def repair_decoder():
         # One zstd frame containing an empty tar (two zero-filled records).
         # Some OS tar binaries lack a zstd decoder. Probe before downloading.
         probe = bytes.fromhex("28b52ffd04584d00001000000100fb2b8005cdac85f0")
-        result = subprocess.run([tar, "-tf", "-"], input=probe, capture_output=True, timeout=15)
-        if not result.returncode:
+        result = subprocess.run([tar, "-cf", "-", "@-"], input=probe, capture_output=True, timeout=15)
+        if not result.returncode and result.stdout.startswith(bytes(1024)):
             return "tar", tar
     raise Fail("Repair requires zstd. Install the zstd command on PATH or run the kit with a zstd-enabled Python 3.14 or newer.")
 
 
-def unpack_slots(bundle, board, work, decoder):
-    groups = ["rootfs"] + (["boot"] if board == "pi5" else [])
-    names = [name for group in groups for name in (group + ".img", group + "-b.delta")]
+def unpack_slots(bundle, board, sizes, work, decoder):
     method, program = decoder
     if method == "python":
         with tarfile.open(bundle, "r|zst") as archive:
-            _extract_tar(archive, names, work)
-    elif method == "zstd":
-        with subprocess.Popen([program, "-qdc", "--", str(bundle)], stdout=subprocess.PIPE) as proc:
-            with proc.stdout as source:
-                with tarfile.open(fileobj=source, mode="r|") as archive:
-                    _extract_tar(archive, names, work)
-                while source.read(CHUNK):
-                    pass
-            if proc.wait():
-                raise Fail("Could not decompress the signed zstd bundle")
-    else:
-        # Use the system's zstd-capable tar. Extract only to stdout
-        # and create our own fixed paths, independent of archive path semantics.
-        listing = subprocess.run([program, "-tf", bundle], capture_output=True)
-        if listing.returncode or sorted(listing.stdout.decode().splitlines()) != sorted(names):
-            raise Fail("Could not read the OTA bundle with system tar. Install zstd and retry")
-        for name in names:
-            with subprocess.Popen([program, "-xOf", bundle, name], stdout=subprocess.PIPE) as proc:
-                with proc.stdout as source, (work / name).open("xb") as output:
-                    _copy_limited(source, output, MAX_SLOT + 64 * CHUNK)
-                if proc.wait():
-                    raise Fail(f"Could not extract {name} from the signed OTA bundle")
-    images = {}
-    for group in groups:
-        label = "ROOT" if group == "rootfs" else "BOOT"
-        base = work / (group + ".img")
-        size = base.stat().st_size
-        if not 0 < size <= MAX_SLOT or size % 512:
-            raise Fail(f"Invalid {label} slot size")
-        delta = work / (group + "-b.delta")
-        other = work / (group + "-b.img")
-        slots.apply_delta(base, delta, other)
-        delta.unlink()
-        images[label + "_A"] = base
-        images[label + "_B"] = other
+            return _extract_tar(archive, board, sizes, work)
+    # bsdtar's @archive copies its entries to stdout as one uncompressed tar
+    # stream. The same member and size checks apply on all platforms.
+    command = ([program, "-qdc", "--", str(bundle)] if method == "zstd"
+               else [program, "-cf", "-", "@" + str(bundle)])
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
+        with proc.stdout as source:
+            with tarfile.open(fileobj=source, mode="r|") as archive:
+                images = _extract_tar(archive, board, sizes, work)
+            while source.read(CHUNK):
+                pass
+        if proc.wait():
+            raise Fail("Could not decompress signed zstd bundle")
     return images
 
 
@@ -193,10 +222,87 @@ def labels(board):
     return ["ROOT_B", "ROOT_A"] + (["BOOT_B", "BOOT_A"] if board == "pi5" else [])
 
 
+def checked_sizes(board, sizes, capacity):
+    if (set(sizes) != set(labels(board)) or sum(sizes.values()) >= capacity or
+            any(size <= 0 or size > MAX_SLOT or size % 512 or sizes[label[:-1] + "A"] != size
+                for label, size in sizes.items())):
+        raise Fail("Selected disk does not have matching A/B slot sizes")
+    return sizes
+
+
+def partition_inventory(disk):
+    """Query the OS' read-only view when raw GPT access requires elevation."""
+    if sys.platform.startswith("linux"):
+        row, = json.loads(flash_host.command("lsblk", "--json", "--bytes", "--tree", "--output",
+                                             "NAME,TYPE,PTTYPE,PARTLABEL,SIZE", "--", disk.path))["blockdevices"]
+        return row.get("pttype"), [(p.get("partlabel"), int(p["size"])) for p in row.get("children", [])]
+    if sys.platform == "darwin":
+        info = flash_host._mac_plist("diskutil", "list", "-plist", disk.path)
+        row, = info["AllDisksAndPartitions"]
+        scheme = {"GUID_partition_scheme": "gpt", "FDisk_partition_scheme": "dos"}.get(row.get("Content"))
+        return scheme, [(None, int(p["Size"])) for p in row.get("Partitions", [])]
+    from . import flash_host_windows
+    number = re.fullmatch(r"\\\\\.\\PhysicalDrive([0-9]+)", disk.path, re.IGNORECASE)
+    if not number:
+        raise Fail("Invalid Windows disk identifier")
+    # Get-Disk can deny a standard account. WMI can still report partition
+    # sizes before UAC; an unavailable inventory leaves the full check to UAC.
+    records = flash_host_windows._powershell(f"$number={int(number[1])}; " + """
+        $drive = Get-Disk -Number $number -ErrorAction SilentlyContinue
+        if ($drive) {
+            $sizes = @(Get-Partition -DiskNumber $number -ErrorAction SilentlyContinue |
+                       Sort-Object PartitionNumber | ForEach-Object { [uint64]$_.Size })
+            if ($sizes.Count -eq $drive.NumberOfPartitions) {
+                [pscustomobject]@{scheme=[string]$drive.PartitionStyle; sizes=$sizes}
+                return
+            }
+        }
+        $hardware = Get-CimInstance Win32_DiskDrive -Filter "Index=$number"
+        $parts = @(Get-CimAssociatedInstance -InputObject $hardware -Association Win32_DiskDriveToDiskPartition |
+                   Sort-Object StartingOffset)
+        if ($parts.Count -eq $hardware.Partitions) {
+            [pscustomobject]@{scheme=''; sizes=@($parts | ForEach-Object { [uint64]$_.Size })}
+        }""")
+    if not records:
+        return None, None
+    row, = records
+    return row["scheme"].lower(), [(None, int(n)) for n in row["sizes"]]
+
+
+def preflight_disk(disk, board):
+    flash_host._same_disk(disk)
+    if disk.sector != 512:
+        raise Fail("Couchmix repair requires 512-byte logical sectors")
+    if sys.platform != "win32":
+        # Windows unbuffered DASD handles need an aligned allocation; its OS
+        # partition inventory works before UAC without opening a writable disk.
+        try:
+            source = open(disk.path, "rb", buffering=0)
+        except PermissionError:
+            pass
+        else:
+            with source:
+                parts = fat.repair_layout(source, disk.size, board)
+            return checked_sizes(board, {label: parts[label].size for label in labels(board)}, disk.size)
+    scheme, rows = partition_inventory(disk)
+    expected = ["COUCHMIX"] + (["BOOT_A", "BOOT_B"] if board == "pi5" else []) + ["ROOT_A", "ROOT_B", "DATA"]
+    if scheme and scheme != "gpt":
+        raise Fail("A full flash is required for non-GPT media")
+    if rows is None:
+        # Fixed factory geometry for the current format. The isolated writer
+        # re-reads and verifies both GPT copies and labels on every platform.
+        sizes = {label: (256 * CHUNK if label.startswith("BOOT") else 4096 * CHUNK) for label in labels(board)}
+    else:
+        if len(rows) != len(expected) or any(name and name != label for (name, _), label in zip(rows, expected)):
+            raise Fail("Expected A/B partitions for the selected board; a full flash is required for legacy media")
+        sizes = {label: size for label, (_, size) in zip(expected, rows) if label in labels(board)}
+    return checked_sizes(board, sizes, disk.size)
+
+
 def read_exact(stream, count):
     result = bytearray()
     while len(result) < count:
-        data = stream.read(min(count - len(result), CHUNK))
+        data = stream.read(count - len(result))
         if not data:
             raise Fail("Unexpected end of repair data")
         result.extend(data)
@@ -206,11 +312,16 @@ def read_exact(stream, count):
 def sector_changes(offset, old, new):
     changes = []
     for start in range(0, len(old), CHUNK):
-        if old[start:start + CHUNK] != new[start:start + CHUNK]:
-            for pos in range(start, min(start + CHUNK, len(old)), fat.SECTOR):
-                block = new[pos:pos + fat.SECTOR]
-                if old[pos:pos + fat.SECTOR] != block:
-                    changes.append((offset + pos, bytes(block)))
+        if old[start:start + CHUNK] == new[start:start + CHUNK]:
+            continue
+        for pos in range(start, min(start + CHUNK, len(old)), fat.SECTOR):
+            block = new[pos:pos + fat.SECTOR]
+            if old[pos:pos + fat.SECTOR] != block:
+                absolute = offset + pos
+                if changes and changes[-1][0] + len(changes[-1][1]) == absolute:
+                    changes[-1][1].extend(block)
+                else:
+                    changes.append((absolute, bytearray(block)))
     return changes
 
 
@@ -257,34 +368,47 @@ def repair_stream(drive, capacity, board, sizes, version, source):
         flush(drive)
 
 
+@contextmanager
+def rock_reader(tools, recovery, work, capacity):
+    from . import flash
+    # Each read-only phase selects its medium once. Before each write the
+    # existing rock_write independently re-identifies the device and medium.
+    current = flash.rock_device(tools.executable, recovery, work)
+    flash.native(tools.executable, ["cs", "1"], current, work)
+    with flash.private_file(work, "repair-read.img") as out:
+        class Reader:
+            data = b""
+            cached = 0
+
+            def seek(self, offset):
+                self.pos = offset
+
+            def read(self, length):
+                if self.pos < 0 or length < 0 or self.pos + length > capacity:
+                    raise Fail("Out-of-range ROCK 5C storage read")
+                if not (self.cached <= self.pos and self.pos + length <= self.cached + len(self.data)):
+                    # Standard GPT puts its header and primary array in the
+                    # first 34 sectors. Read the backup and p1 exactly.
+                    self.cached = self.pos // 512 * 512
+                    end = (self.pos + length + 511) // 512 * 512
+                    if self.pos == 0:
+                        end = min(capacity, max(end, 34 * 512))
+                    count = (end - self.cached) // 512
+                    flash.native(tools.executable, ["rl", str(self.cached // 512), str(count), out], current, work)
+                    self.data = out.read_bytes()
+                    if len(self.data) != count * 512:
+                        raise Fail("Short read from ROCK 5C storage")
+                index = self.pos - self.cached
+                self.pos += length
+                return self.data[index:index + length]
+
+        yield Reader()
+
+
 def repair_rock(tools, recovery, work, capacity, version, images):
     from . import flash
-
-    class Reader:
-        def seek(self, offset):
-            self.pos = offset
-
-        def read(self, length):
-            start, skip = divmod(self.pos, 512)
-            sectors = (skip + length + 511) // 512
-            if not hasattr(self, "cached") or not (self.cached <= self.pos and
-                    self.pos + length <= self.cached + len(self.data)):
-                sectors = min(capacity // 512 - start, max(2048, sectors))
-                current = flash.rock_device(tools.executable, recovery, work)
-                flash.native(tools.executable, ["cs", "1"], current, work)
-                out = work / "repair-read.img"
-                flash.native(tools.executable, ["rl", str(start), str(sectors), out], current, work)
-                self.data = out.read_bytes()
-                self.cached = start * 512
-                if len(self.data) != sectors * 512:
-                    raise Fail("Short read from ROCK 5C storage")
-            index = self.pos - self.cached
-            self.pos += length
-            return self.data[index:index + length]
-
-    reader = Reader()
     sizes = {name: p.stat().st_size for name, p in images.items()}
-    with flash.private_file(work, "repair-read.img"):
+    with rock_reader(tools, recovery, work, capacity) as reader:
         parts, stages = repair_plan(reader, capacity, "rock5c", sizes, version)
     for name in labels("rock5c"):
         flash.rock_write(tools, recovery, work, parts[name].start_lba, images[name])
@@ -312,35 +436,36 @@ def run(args):
         board, _ = local_identity(args.image)
     if board is None:
         raise Fail("Select the board for this card with --board pi5 or --board rock5c")
-    with tempfile.TemporaryDirectory(prefix="couchmix-repair-") as tmp:
-        work = Path(tmp)
-        if os.name == "nt":
-            flash.private_windows_stage(work)
-        try:
-            tag, images = repair_assets(board, args.version, work, local=args.image, signers=signers)
-        except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
-            raise Fail(f"Could not prepare a verified repair bundle: {exc}") from exc
+    # The transport workspace holds only loader readback, separate from
+    # multi-gigabyte signed release staging.
+    with repair_workspace(144 * CHUNK if recovery and board == "rock5c" else CHUNK) as work:
         rock = recovery and board == "rock5c"
         if recovery:
             tools = flash_tools.resolve(board)
             flash_tools.ensure_windows_driver(recovery)
             if rock:
                 capacity = flash.rock_storage(tools, recovery, work)
+                with rock_reader(tools, recovery, work, capacity) as reader:
+                    parts = fat.repair_layout(reader, capacity, board)
+                sizes = checked_sizes(board, {label: parts[label].size for label in labels(board)}, capacity)
                 target_name = f"ROCK 5C eMMC over USB {recovery.location}"
             else:
                 before = flash_host.list_disks()
                 flash.native(tools.executable, ["-d", tools.payload], flash.still_connected(recovery), work, capture=False)
                 disk = flash_host.wait_pi_disk(before, location=recovery.location)
         if disk:
-            if disk.sector != 512:
-                raise Fail("Couchmix repair requires 512-byte logical sectors")
+            sizes = preflight_disk(disk, board)
             target_name = flash.disk_label(disk)
-        say(f"Repair both {board} system slots on {target_name} to {tag}. Games, saves and settings on DATA will be preserved.")
-        if not args.yes and (not sys.stdin.isatty() or input("Repair this device? [y/N] ").strip().lower() not in ("y", "yes")):
-            raise Fail("Cancelled before writing")
-        if rock:
-            repair_rock(tools, recovery, work, capacity, tag[1:], images)
-        else:
-            flash_host.repair_disk(disk, board, tag[1:], images)
+        try:
+            with repair_assets(board, args.version, sizes, local=args.image, signers=signers) as (tag, images):
+                say(f"Repair both {board} system slots on {target_name} to {tag}. Games, saves and settings on DATA will be preserved.")
+                if not args.yes and input("Repair this device? [y/N] ").strip().lower() not in ("y", "yes"):
+                    raise Fail("Cancelled before writing")
+                if rock:
+                    repair_rock(tools, recovery, work, capacity, tag[1:], images)
+                else:
+                    flash_host.repair_disk(disk, board, tag[1:], images)
+        except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
+            raise Fail(f"Repair failed: {exc}") from exc
     say("Repair complete. Disconnect the USB cable or safely remove the card and power on the console.")
     return 0

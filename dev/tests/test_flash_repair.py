@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,9 @@ class SignedRepairTests(unittest.TestCase):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
         (self.root / "update-signers").write_text(f"{artifacts.SIGNER} {key.with_suffix('.pub').read_text()}")
         patch = mock.patch.object(repair.importlib.resources, "files", return_value=self.root)
+        cache = mock.patch.object(repair, "cache_root", return_value=self.root / "cache")
+        cache.start()
+        self.addCleanup(cache.stop)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -78,13 +82,15 @@ class SignedRepairTests(unittest.TestCase):
                 return io.BytesIO(json.dumps([{"tag_name": "images-snapshot", "prerelease": True, "assets": assets},
                                               {"tag_name": tag, "prerelease": False, "assets": assets}]).encode())
             return io.BytesIO(files[url.rsplit("/", 1)[-1]])
-        with tempfile.TemporaryDirectory(dir=self.root) as work, mock.patch.object(repair, "_release_stream", fetch):
-            resolved, images = repair.repair_assets(board, None if latest else tag, Path(work))
+        sizes = {label: 4096 for label in repair.labels(board)}
+        with mock.patch.object(repair, "_release_stream", fetch), \
+                repair.repair_assets(board, None if latest else tag, sizes) as (resolved, images):
             self.assertEqual(resolved, tag)
             self.assertEqual(set(images), set(repair.labels(board)))
             for label, path in images.items():
                 slot = label[-1]
                 self.assertIn(f"points at ROOT_{slot}".encode(), path.read_bytes())
+                self.assertEqual(set(path.parent.iterdir()), set(images.values()))
 
     def test_named_and_latest_stable(self):
         tag = "v1.2.3"
@@ -101,16 +107,16 @@ class SignedRepairTests(unittest.TestCase):
             (assets / name).write_bytes(contents)
         bundle = assets / f"couchmix-ota-rock5c-{tag}.tar.zst"
         trusted = self.root / "update-signers"
-        with mock.patch.object(repair, "_release_stream", side_effect=AssertionError("unexpected network access")), \
-                tempfile.TemporaryDirectory(dir=self.root) as tmp:
-            work = Path(tmp)
-            resolved, images = repair.repair_assets("rock5c", None, work, local=bundle, signers=trusted)
-            self.assertEqual(resolved, tag)
-            self.assertIn(b"points at ROOT_B", images["ROOT_B"].read_bytes())
-            with self.assertRaisesRegex(Fail, "requested board and release"):
-                repair.repair_assets("rock5c", "v2.0.0", work, local=bundle, signers=trusted)
-            with self.assertRaisesRegex(Fail, "requires a local"):
-                repair.repair_assets("rock5c", tag, work, signers=trusted)
+        sizes = {"ROOT_A": 4096, "ROOT_B": 4096}
+        with mock.patch.object(repair, "_release_stream", side_effect=AssertionError("unexpected network access")):
+            with repair.repair_assets("rock5c", None, sizes, local=bundle, signers=trusted) as (resolved, images):
+                self.assertEqual(resolved, tag)
+                self.assertIn(b"points at ROOT_B", images["ROOT_B"].read_bytes())
+            with self.assertRaisesRegex(Fail, "requested board and release"), \
+                    repair.repair_assets("rock5c", "v2.0.0", sizes, local=bundle, signers=trusted):
+                self.fail("invalid release accepted")
+            with self.assertRaisesRegex(Fail, "requires a local"), repair.repair_assets("rock5c", tag, sizes, signers=trusted):
+                self.fail("remote trust override accepted")
 
     def test_rejects_wrong_board_signature_and_bundle_tampering(self):
         tag = "v1.2.3"
@@ -126,8 +132,53 @@ class SignedRepairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum"):
             self.resolve({**files, bundle: damaged}, "rock5c", tag)
 
+    def test_space_is_checked_before_transferring_the_signed_bundle(self):
+        tag = "v1.2.3"
+        files = self.release("pi5", tag)
+        def metadata_only(url):
+            name = url.rsplit("/", 1)[-1]
+            self.assertFalse(name.endswith(".zst"), "fetched large asset before staging space was checked")
+            return io.BytesIO(files[name])
+        with mock.patch.object(repair, "_release_stream", side_effect=metadata_only), \
+                mock.patch.object(shutil, "disk_usage", return_value=mock.Mock(free=1)), \
+                self.assertRaisesRegex(Fail, "free staging space.*TMPDIR"), \
+                repair.repair_assets("pi5", tag, {label: 4096 for label in repair.labels("pi5")}):
+            self.fail("insufficient space accepted")
+
+    def test_small_tmpdir_falls_back_to_user_cache(self):
+        tiny = self.root / "tiny"
+        def disk_usage(path):
+            return mock.Mock(free=0 if path == tiny else 8192)
+        with mock.patch.dict(os.environ, {"TMPDIR": str(tiny)}), mock.patch.object(shutil, "disk_usage", disk_usage), \
+                repair.repair_workspace(4096) as directory:
+            self.assertEqual(directory.parent, self.root / "cache/repair")
+        self.assertFalse(directory.exists())
+
 
 class HostRepairProtocol(unittest.TestCase):
+    def test_native_read_only_inventories_preflight_before_elevation(self):
+        from kit import flash_host_windows
+        sizes = [32 * 1024**2, 4096, 4096, 4096, 4096, 1024]
+        names = ["COUCHMIX", "BOOT_A", "BOOT_B", "ROOT_A", "ROOT_B", "DATA"]
+        disk = flash_host.Disk(r"\\.\PhysicalDrive2", 64 * 1024**2, "reader", "id")
+        with mock.patch.object(flash_host, "_same_disk"), mock.patch("builtins.open", side_effect=PermissionError):
+            linux = {"pttype": "gpt", "children": [{"partlabel": n, "size": s} for n, s in zip(names, sizes)]}
+            with mock.patch.object(sys, "platform", "linux"), \
+                    mock.patch.object(flash_host, "command", return_value=json.dumps({"blockdevices": [linux]})):
+                self.assertEqual(repair.preflight_disk(disk, "pi5"), {n: 4096 for n in names[1:-1]})
+                with self.assertRaisesRegex(Fail, "A/B partitions"):
+                    repair.preflight_disk(disk, "rock5c")
+            mac = {"AllDisksAndPartitions": [{"Content": "GUID_partition_scheme",
+                                              "Partitions": [{"Size": s} for s in sizes]}]}
+            with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(flash_host, "_mac_plist", return_value=mac):
+                self.assertEqual(repair.preflight_disk(disk, "pi5")["ROOT_B"], 4096)
+            with mock.patch.object(sys, "platform", "win32"), \
+                    mock.patch.object(flash_host_windows, "_powershell", return_value=[{"scheme": "GPT", "sizes": sizes}]) as query:
+                self.assertEqual(repair.preflight_disk(disk, "pi5")["ROOT_A"], 4096)
+                query.return_value = [{"scheme": "MBR", "sizes": sizes}]
+                with self.assertRaisesRegex(Fail, "full flash"):
+                    repair.preflight_disk(disk, "pi5")
+
     def test_checked_elevated_worker_streams_only_verified_images_in_label_order(self):
         disk = flash_host.Disk("/drive", 65536, "test", "identity", sector=512)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(flash_host, "_same_disk"), \
