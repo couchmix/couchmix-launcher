@@ -38,6 +38,11 @@ if [ $IMAGE = 1 ]; then
   SUDO=
 fi
 
+if [ "$IMAGE" = 0 ] && [ -x /usr/local/libexec/couchmix-dev-override ]; then
+  $SUDO -n /usr/local/libexec/couchmix-dev-override enable
+  exec /usr/local/libexec/couchmix-dev-override refresh launcher
+fi
+
 say() { printf '\n== %s\n' "$*"; }
 
 if [ $PACKAGES = 1 ]; then

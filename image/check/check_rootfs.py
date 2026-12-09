@@ -434,7 +434,7 @@ def check_code(img):
           r.returncode == 0 and "--home" in r.stdout, r.stderr.strip())
     for helper in ("couchmix-shim.so", "couchmix-wlproxy", "couchmix-audio-fader", "libVkLayer_couchmix_vram.so"):
         path = img.native(helper)
-        check(f"{helper} installed", os.path.isfile(img.p(path)) and os.stat(img.p(path)).st_uid == UID)
+        check(f"{helper} installed", os.path.isfile(img.p(path)) and os.stat(img.p(path)).st_uid == (0 if img.ab else UID))
         r = img.run("ldd", path)
         check(f"{helper} has its libraries", r.returncode == 0 and "not found" not in r.stdout, r.stderr.strip())
     layer_path = img.native("VkLayer_couchmix_vram.json")

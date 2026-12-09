@@ -1,5 +1,14 @@
 # Implementation Brief: Unified A/B OS Software Updates (OTA)
 
+## Implementation and release status
+
+The updater is opt-in. The owner deferred physical testing on both boards. The first A/B install on an existing single-root card is a fresh flash. The published v0.1.0 files remain available.
+
+- Build an experimental factory image with `COUCHMIX_AB_UPDATES=1 image/build.sh --board pi5` or `--board rock5c`. The build writes a flashable image and its slot payloads. `image/ota.py pack` produces the per-board archive and manifest. A single slot image plus a signed archive’s block differences reproduce the B-specific filesystem and boot configuration on any supported repair host.
+- Use the **Couchmix SD card images** workflow’s `ab_candidate` input to build both boards with an ephemeral key. PR image jobs use the same mode. Candidate artifacts are available from the workflow run. The weekly image publisher omits OTA artifacts.
+- To enable signed A/B tag releases, install the release and offline-recovery public keys in `image/update-keys/update-signers`, configure protected version tags and the protected `release` environment with its signing secret, then set the repository variable `COUCHMIX_AB_UPDATES` to `1`. The signing job checks the repository, protected tag, keyring, bundle hash, board, version and source revision. Leave the variable unset until the owner is ready to distribute A/B.
+- The physical trial, watchdog, mid-confirm power-cut and both-slots-broken repair checks remain pending on both boards. Follow the [hardware procedure](../image/spike/README.md) on spare media. The ROCK inspected during development was booting an older single-root Armbian image from SD; that inspection does not establish fallback on the new build.
+
 ## 1. Objective & Scope
 
 Implement a single unified, signed **A/B OS image update** mechanism for both `pi5` and `rock5c` consoles, starting with a bootloader and persistent `/data` partition spike on both boards. See the [spike build and hardware procedure](../image/spike/README.md).

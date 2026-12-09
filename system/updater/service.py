@@ -6,17 +6,15 @@ from pathlib import Path
 import pwd
 import subprocess
 import tempfile
-import time
 import uuid
 
 import apply
 import board_slot
+import earlyboot
 from artifacts import semver_key
 
 STATE = apply.CONTROL / "state.json"
 RELEASE = Path("/etc/couchmix-release")
-TRIAL_FLAG = Path("/run/couchmix-update-trial")
-CONFIRMED = Path("/run/couchmix-update-confirmed")
 REPAIRED = Path("/boot/couchmix-card/couchmix-repaired")
 HEALTH = "/usr/local/lib/couchmix-updater/healthcheck.py"
 IN_FLIGHT = ("installing", "pending_boot", "verifying")
@@ -122,51 +120,14 @@ def manual_rollback(state, current, other):
     start_trial(state, current, other, target, manifest["revision"], baseline, rollback=True)
 
 
-def early_trial():
-    # Does not use /data, shared FAT, mount units or the user manager.
-    flag = Path("/proc/device-tree/chosen/bootloader/tryboot")
-    try:
-        return flag.read_bytes() == b"\0\0\0\1"
-    except FileNotFoundError:
-        return "couchmix.spike_trial=1" in Path("/proc/cmdline").read_text().split()
-
-
-def keep_journal():
-    # Fixed root-owned destination; /data/updater is root-owned, only staging
-    # within it is writable by couchmix. The deadline must survive I/O failure.
-    if Path("/data").is_mount():
-        try:
-            directory = Path("/data/updater")
-            with tempfile.NamedTemporaryFile(dir=directory, delete=False) as f:
-                temp = Path(f.name)
-                try:
-                    subprocess.run(["journalctl", "-b", "-n", "3000", "-o", "short-monotonic", "--no-pager"],
-                                   stdout=f, stderr=subprocess.DEVNULL, check=True, timeout=3)
-                except BaseException:
-                    temp.unlink(missing_ok=True)
-                    raise
-            os.replace(temp, directory / "failed-boot.journal")
-        except (OSError, subprocess.SubprocessError):
-            pass
-
-
-def deadline():
-    if early_trial() and not CONFIRMED.exists():
-        TRIAL_FLAG.touch()
-        uptime = float(Path("/proc/uptime").read_text().split()[0])
-        time.sleep(max(0, 180 - uptime))
-        if TRIAL_FLAG.exists() and not CONFIRMED.exists():
-            keep_journal()
-            subprocess.run(["systemctl", "reboot", "--force"], check=True)
-
-
 def finish(state):
     previous = state["previous_version"]
     rollback_target = previous if semver_key(previous) < semver_key(state["target_version"]) else None
     save(state, state="idle", rollback_target=rollback_target, failed_version=None, reason=None,
          progress=None, commit_intent=False)
-    CONFIRMED.touch()
-    TRIAL_FLAG.unlink(missing_ok=True)
+    earlyboot.CONFIRMED.touch()
+    earlyboot.TRIAL_FLAG.unlink(missing_ok=True)
+    subprocess.run(["systemctl", "--no-block", "stop", "couchmix-update-deadline.service"], check=False)
 
 
 def reconcile(state, current, info):
@@ -207,7 +168,7 @@ def reconcile(state, current, info):
     elif info["trial"]:
         raise ValueError("trial without a matching install request")
     elif not STATE.exists():
-        save(state)
+        save(state, installed_version=current["VERSION"])
 
 
 def dispatch(action):
@@ -222,7 +183,16 @@ def dispatch(action):
         if current["SLOT"] != info["running"]:
             raise ValueError("mounted root does not match bootloader selection")
         other = "B" if current["SLOT"] == "A" else "A"
-        if action == "boot":
+        if action in ("mark-bad", "fallback"):
+            if not info["trial"]:
+                raise ValueError("no unconfirmed trial to mark bad")
+            save(state, reason="Trial marked bad")
+            earlyboot.keep_journal()
+            subprocess.run(["systemctl", "reboot"], check=True)
+            return
+        if action == "confirm" and not info["trial"]:
+            raise ValueError("no unconfirmed trial to confirm")
+        if action in ("boot", "confirm"):
             try:
                 reconcile(state, current, info)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
@@ -230,7 +200,7 @@ def dispatch(action):
                     raise
                 # A crash after the FAT commit is recovered by reconcile.
                 save(state, reason=str(error)[:400])
-                keep_journal()
+                earlyboot.keep_journal()
                 subprocess.run(["systemctl", "reboot"], check=True)
             return
         policy(state, info)
@@ -245,16 +215,9 @@ def dispatch(action):
 
 
 def main(action):
-    if action == "deadline":
-        deadline()
-    elif action == "emergency":
-        if early_trial():
-            keep_journal()
-            os.execv("/usr/bin/systemctl", ["systemctl", "reboot", "--force"])
-        os.execv("/usr/lib/systemd/systemd-sulogin-shell", ["systemd-sulogin-shell", "emergency"])
-    elif action == "status":
+    if action == "status":
         print(json.dumps({**load(), **board_slot.boot_status()}))
-    elif action in ("install", "rollback", "boot"):
+    elif action in ("install", "rollback", "boot", "confirm", "mark-bad", "fallback"):
         dispatch(action)
     else:
         raise ValueError("unknown update operation")

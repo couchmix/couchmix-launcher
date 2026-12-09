@@ -2,7 +2,6 @@ import hashlib
 import io
 import json
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile

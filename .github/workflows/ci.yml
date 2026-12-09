@@ -34,7 +34,7 @@ jobs:
           RUN apt-get update && apt-get install -y --no-install-recommends \
               gcc make libc6-dev binutils python3 python3-seccomp python3-evdev \
               labwc wlrctl wlr-randr libwayland-client0 libpipewire-0.3-dev libvulkan1 mesa-vulkan-drivers \
-              fdisk gdisk dosfstools mtools git openssh-client \
+              fdisk gdisk dosfstools mtools git openssh-client zstd e2fsprogs u-boot-tools device-tree-compiler \
               dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap passt libnftables1 \
             && rm -rf /var/lib/apt/lists/*
           RUN (getent group "$CI_GID" >/dev/null || groupadd -g "$CI_GID" ci) \

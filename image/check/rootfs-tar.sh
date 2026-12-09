@@ -8,6 +8,15 @@ set -euo pipefail
 NAME=${1:?usage: rootfs-tar.sh NAME [boot]}
 IMG=/work/$NAME.img
 . /repo/image/loop.sh
+if [ "${2:-}" = slot-b ]; then
+  IMG=/img/$NAME.slots/rootfs-b.img
+  trap detach_all EXIT
+  loop root 0 "$(( $(stat -c %s "$IMG") / 512 ))" -r
+  mkdir -p /mnt/root
+  mnt -o ro,noload "$root" /mnt/root
+  tar --numeric-owner --xattrs -C /mnt/root -cf - .
+  exit
+fi
 trap 'detach_all; rm -f "$IMG"' EXIT
 xz -dc -T0 "/img/$NAME.img.xz" > "$IMG"
 root_part=2

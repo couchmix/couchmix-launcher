@@ -59,6 +59,13 @@ def sized_file(path, size):
         stream.truncate(size)
 
 
+def slot_mib(used_bytes, production):
+    if production:
+        # Installed cards have fixed geometry; a new requirement is a new layout.
+        return 4096
+    return 5120 if used_bytes * 10 > 28 * 1024 * MIB else 4096
+
+
 def gpt(image, board, root_mib):
     layout = [("COUCHMIX", 32 if board == "pi5" else 64, BASIC_DATA)]
     if board == "pi5":
@@ -167,8 +174,11 @@ def root_slot(board, slot, work, root, slot_size, version=None):
         install(root, "/usr/local/libexec/couchmix-spike-slot", HERE / board / "slot.py", work, 0o100755)
     install(root, "/usr/local/libexec/couchmix-firstboot", HERE / "firstboot.py", work, 0o100755)
     # Keep EEPROM firmware constant while testing bootloader fallback.
-    masks = ("rpi-resize.service", "rpi-eeprom-update.service", "regenerate_ssh_host_keys.service") if version and board == "pi5" else ("rpi-resize.service", "rpi-eeprom-update.service") if board == "pi5" else (
-        "armbian-resize-filesystem.service",)
+    masks = ["armbian-resize-filesystem.service"]
+    if board == "pi5":
+        masks = ["rpi-resize.service", "rpi-eeprom-update.service"]
+        if version:
+            masks.append("regenerate_ssh_host_keys.service")
     for unit in masks:
         path = f"/etc/systemd/system/{unit}"
         if debug(root, f"stat {path}", work, missing_ok=True) is not None:
@@ -201,7 +211,11 @@ def build(board, source, output, work, version=None, slots=None):
     base = work / "source-root.img"
     sized_file(base, root["size"] * SECTOR)
     region(source, base, root["start"] * SECTOR, root["size"] * SECTOR)
-    ext4_check(base)
+    # Resize2fs requires a recorded (writable) check on some ext4 sources.
+    # Only the scratch copy is changed; -p repairs safe issues without prompts.
+    rc = subprocess.run(["e2fsck", "-fp", base], stdout=subprocess.DEVNULL).returncode
+    if rc not in (0, 1):
+        raise ValueError(f"source root needs offline repair (e2fsck exit {rc})")
     release = debug(base, "cat /etc/couchmix-release", work).decode().splitlines()
     if f"BOARD={board}" not in release or any(line.startswith("LAYOUT=") for line in release):
         raise ValueError(f"expected a single-root Couchmix {board} release")
@@ -209,7 +223,7 @@ def build(board, source, output, work, version=None, slots=None):
     stats = run("dumpe2fs", "-h", base, stdout=subprocess.PIPE, text=True).stdout
     header = dict(line.split(":", 1) for line in stats.splitlines() if ":" in line)
     used = (int(header["Block count"]) - int(header["Free blocks"])) * int(header["Block size"])
-    root_mib = 5120 if used * 10 > 28 * 1024 * MIB else 4096
+    root_mib = slot_mib(used, version is not None)
     print(f"{board}: root uses {used} bytes. Each root slot is {root_mib} MiB.", flush=True)
 
     result = work / "ab.img"

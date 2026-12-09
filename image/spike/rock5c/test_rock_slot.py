@@ -28,7 +28,7 @@ class RockSlotTests(unittest.TestCase):
         path.write_text("extraargs=cma=256M panic=0\nuser_overlays=couchmix-no-hdmi-cec\nfdtfile=a\nrootdev=UUID=old\n")
         slot.configure_boot(self.card, "B")
         slot.configure_boot(self.card, "B")
-        self.assertEqual(path.read_text(), "extraargs=cma=256M panic=10\nuser_overlays=couchmix-no-hdmi-cec couchmix-spike-watchdog\nfdtfile=a\nrootdev=PARTLABEL=ROOT_B\n")
+        self.assertEqual(path.read_text(), "extraargs=cma=256M panic=10 systemd.crash_action=reboot\nuser_overlays=couchmix-no-hdmi-cec couchmix-spike-watchdog\nfdtfile=a\nrootdev=PARTLABEL=ROOT_B\n")
         self.assertTrue((self.card / "overlay-user/couchmix-spike-watchdog.dtbo").stat().st_size)
 
     def test_rejects_ambiguous_root(self):

@@ -105,6 +105,9 @@ def main():
     runtime = Path(f"/run/user/{os.getuid()}")
     try:
         if args.action == "baseline":
+            supervisor = request(runtime, "couchmix.sock", "status")
+            if supervisor.get("game") or supervisor.get("cart"):
+                raise ValueError("finish saving and close the running game before updating")
             print(json.dumps(hardware(runtime)))
         else:
             soak(runtime, args.version, args.revision, json.loads(args.baseline))

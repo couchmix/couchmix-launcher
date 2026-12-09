@@ -645,6 +645,8 @@ class Backend(QObject):
         where a pad's would: a held Enter would choose again on the next
         screen, e.g. Remove in the confirm its first press opened."""
         c = self.console
+        if c.update_blocking():
+            return True
         k, mods = ev.key(), ev.modifiers()
         if k in (Qt.Key_PowerOff, Qt.Key_PowerDown):
             # A keyboard's power key: the power menu, as the Pi's button

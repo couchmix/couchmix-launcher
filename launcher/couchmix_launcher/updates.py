@@ -6,6 +6,18 @@ BUSY = {"installing": "Installing update", "rebooting": "Rebooting to update…"
 
 
 class Updates:
+    def update_blocking(self):
+        return self.system_update.get("state") in BUSY
+
+    def update_target(self, action):
+        update = self.system_update
+        if not update.get("eligible") or self.update_blocking():
+            return None
+        if action == "update_apply" and update.get("state") != "ready":
+            return None
+        target = update.get("available" if action == "update_apply" else "rollback_target") or {}
+        return target.get("version")
+
     def update_message(self, msg):
         update = msg.get("update")
         if not isinstance(update, dict):
@@ -15,14 +27,26 @@ class Updates:
                           "rate_limited": "Wait a moment before checking again."}.get(reason, "Console update is unavailable."))
             return
         self.system_update = update
+        if self.confirm and self.confirm["cmd"] in ("update_apply", "update_rollback"):
+            if self.confirm["id"] != self.update_target(self.confirm["cmd"]):
+                self.confirm = None
+        if self.update_blocking():
+            self.check_sleep()
+        self.update_notices()
+
+    def update_notices(self):
+        if not self.state_known or not self.at_screens():
+            return
+        update = self.system_update
         version = (update.get("available") or {}).get("version")
-        if update.get("state") == "ready" and version and version != self.update_notified and not self.game:
+        if update.get("state") == "ready" and version and version != self.update_notified:
             self.update_notified = version
             self.keep_place()
             self.say(f"Couchmix v{version} is ready to install in Settings.")
         rollback = update.get("rollback")
         if rollback and not rollback.get("seen") and self.rollback_notified != rollback.get("failed_version"):
             self.rollback_notified = rollback.get("failed_version")
+            self.keep_place()
             self.say(self.rollback_text(rollback))
 
     @staticmethod

@@ -43,14 +43,14 @@ def configure_boot(boot, slot):
         raise ValueError("expected exactly one rootdev entry in armbianEnv.txt")
 
     def panic_args(match):
-        words = [w for w in match[1].split() if not w.startswith("panic=")]
-        return "extraargs=" + " ".join([*words, "panic=10"])
+        words = [w for w in match[1].split() if not w.startswith(("panic=", "systemd.crash_action=", "systemd.crash_reboot="))]
+        return "extraargs=" + " ".join([*words, "panic=10", "systemd.crash_action=reboot"])
 
     updated, count = re.subn(r"^extraargs=(.*)$", panic_args, updated, flags=re.MULTILINE)
     if count > 1:
         raise ValueError("duplicate extraargs in armbianEnv.txt")
     if count == 0:
-        updated = updated.rstrip() + "\nextraargs=panic=10\n"
+        updated = updated.rstrip() + "\nextraargs=panic=10 systemd.crash_action=reboot\n"
     # The pinned vendor kernel has CONFIG_DW_WATCHDOG=y, but the board DTB
     # disables the hardware block. Armbian loads these overlays from /boot.
     overlay = "couchmix-spike-watchdog"

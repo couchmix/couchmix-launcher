@@ -255,6 +255,8 @@ def run(args):
     from . import flash, flash_tools
     if args.image or args.prerelease or args.no_prepare or args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin:
         raise Fail("Repair takes --version, --board, --device and --yes, and preserves existing provisioning")
+    if not args.yes and not sys.stdin.isatty():
+        raise Fail("Use --yes to confirm a repair in a script")
     recovery, disk = flash.choose_target(args)
     board = args.board or (recovery.board if recovery else None)
     if board is None:

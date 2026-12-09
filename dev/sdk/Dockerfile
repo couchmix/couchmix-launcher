@@ -27,6 +27,8 @@ RUN apt-get -o APT::Sandbox::User=root update \
 WORKDIR /src
 COPY dev/ dev/
 COPY console/runner/__init__.py console/runner/manifest.py console/runner/
+COPY console/updater/__init__.py console/updater/artifacts.py console/updater/slots.py console/updater/
+COPY image/update-keys/update-signers image/update-keys/
 RUN python3 dev/build-zipapp.py --version "$COUCHMIX_VERSION" -o /couchmix
 
 FROM ${DEBIAN}

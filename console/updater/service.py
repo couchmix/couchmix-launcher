@@ -82,6 +82,8 @@ class UpdateService:
             return "verifying" if self.root.get("target_slot") == self.release.get("SLOT") else "rebooting"
         if state in BLOCKING:
             return state
+        if state == "error" and self.state == "idle":
+            return "error"
         return self.state
 
     def blocked(self):
@@ -136,6 +138,9 @@ class UpdateService:
             except InterruptedError:
                 self.change("idle")
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                if fn == self.check and (isinstance(exc, OSError) or getattr(exc, "kind", None) in
+                                         ("offline", "rate_limited", "forbidden")):
+                    self.next_check = min(self.next_check, time.monotonic() + 900)
                 self.change("error", error=str(exc))
             finally:
                 with self.sup.lock:
@@ -180,12 +185,23 @@ class UpdateService:
         finally:
             self.store.close()
 
+    def background_page(self):
+        while not self.cancel.is_set() and not self.stop.is_set():
+            if self.disabled() or self.busy():
+                self.next_check = time.monotonic() + 30
+                break
+            delay = self.store.claim_console_poll(self.sup.library.poll_spacing)
+            if not delay:
+                return
+            self.cancel.wait(min(delay, 5))
+        raise InterruptedError("Console update check paused")
+
     def check(self, manual):
         before = self.state
         self.change("checking")
         found = releases.candidate(self.store.client, self.release["BOARD"], self.release["VERSION"],
                                    self.channel, self.signers, None if manual else self.root.get("failed_version"),
-                                   refresh=manual)
+                                   refresh=manual, before_page=None if manual else self.background_page)
         self.last_checked = int(time.time())
         self.setting("update_last_checked", self.last_checked)
         if self.cancel.is_set() or self.disabled():
@@ -292,6 +308,10 @@ class UpdateService:
             except BlockingIOError:
                 handle.close()
                 return {"ok": False, "error": "install_in_progress"}
+            expected = (self.available or {}).get("version") if cmd == "update_apply" else self.root.get("rollback_target")
+            if "version" in msg and expected != msg["version"]:
+                handle.close()
+                return {"ok": False, "error": "update_target_changed"}
             self.install_lock = handle
             self.change("installing")
             self.start(self.apply, "install" if cmd == "update_apply" else "rollback")

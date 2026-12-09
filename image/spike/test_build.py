@@ -12,6 +12,11 @@ import firstboot
 
 
 class Build(unittest.TestCase):
+    def test_v1_geometry_stays_at_four_gib_on_both_sides_of_spike_threshold(self):
+        self.assertEqual(build.slot_mib(3 * 1024**3, False), 5120)
+        for used in (2 * 1024**3, 3 * 1024**3, 5 * 1024**3):
+            self.assertEqual(build.slot_mib(used, True), 4096)
+
     def test_fstab_uses_slot_and_preserves_source_mount_options(self):
         source = ("# custom options\nPARTUUID=old / ext4 defaults,errors=remount-ro 0 1\n"
                   "PARTUUID=old-boot /boot/firmware vfat defaults 0 2\n"

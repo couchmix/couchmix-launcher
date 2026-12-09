@@ -363,7 +363,7 @@ def read_place(path):
         return None
     background = string(p.get("background"))
     places = p.get("places") if isinstance(p.get("places"), dict) else {}
-    return {**({"update_notice": p["update_notice"]} if isinstance(p.get("update_notice"), str) else {}),
+    return {**{key: p[key] for key in ("update_notice", "rollback_notice") if isinstance(p.get(key), str)},
             "focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
             "background": background if background in ROOM_BACKGROUNDS else "auto",
             "profile": string(p.get("profile")),
@@ -383,7 +383,7 @@ def write_place(path, place):
               for k, v in (place.get("places") or {}).items()}
     try:
         with open(tmp, "w") as f:
-            json.dump({**({"update_notice": place["update_notice"]} if place.get("update_notice") else {}),
+            json.dump({**{key: place[key] for key in ("update_notice", "rollback_notice") if place.get(key)},
                        "focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
                        "background": place.get("background", "auto"),
                        "profile": place.get("profile"),
@@ -777,7 +777,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         key) or the keyboard."""
         self.press_key = key
         self.power_last = None  # a power press after this is a press of its own, not an echo
-        if self.powering:
+        if self.powering or self.update_blocking():
             return  # restarting or shutting down: nothing to choose now
         if action == "back" and self.look() == "launching":
             return self.cancel_launch(source)
@@ -927,7 +927,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.devmode_off_answered()
         self.confirm = None
         if cmd in ("update_apply", "update_rollback"):
-            if not self.sup.send(cmd=cmd):
+            if c["id"] == self.update_target(cmd) and not self.sup.send(cmd=cmd, version=c["id"]):
                 self.say(NOT_ANSWERING)
             return
         if cmd == "delete_profile":
@@ -955,6 +955,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.on_pad_state(msg)
         elif ev == "press":
             action, slot = msg.get("action"), msg.get("slot")
+            if self.update_blocking():
+                return
             if self.screen == "wifipass" and self.wifi:
                 # Not logged: the presses in order spell the password. Only
                 # counted, for wifipass_close.
@@ -2809,6 +2811,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.cancelling = False
         if state != old:
             self.pad_pause_sent = False
+            self.update_notices()
         if state == "idle":
             self.game_pad_lost = False
         elif not event and self.slots_named(msg.get("slots")):
@@ -3517,6 +3520,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         """The screens are up (a suspended game counts) with nothing
         starting or going: the only time the screen dims."""
         return (self.state_known and self.at_screens() and self.look() in SCREENS and not self.powering
+                and not self.update_blocking()
                 and not self.cancelling)
 
     def check_sleep(self):
@@ -3801,7 +3805,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.log("power_button_echo", via=via, first=last[1], after_ms=round((now - last[0]) * 1000, 1))
             return
         self.log("power_button", state=self.state, via=via)
-        if self.woken_by("power", None, False) or self.powering or self.system_update.get("state") in updates.BUSY:
+        if self.woken_by("power", None, False) or self.powering or self.update_blocking():
             return
         if self.state in GAME_FRONT:
             self.power_wait_until = self.clock() + POWER_PAUSE_S
@@ -3919,8 +3923,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def power_view(self):
         state = self.system_update.get("state")
         if state in updates.BUSY:
-            detail = f"{self.system_update.get('progress', 0):.0%} · Keep the console plugged in." if state == "installing" else ""
-            return {"going": True, "title": updates.BUSY[state], "detail": detail}
+            view = {"going": True, "title": updates.BUSY[state], "detail": ""}
+            if state == "installing":
+                progress = self.system_update.get("progress", 0)
+                view.update(progress=progress, detail=f"{progress:.0%} · Keep the console plugged in.")
+            return view
         if self.powering:
             quitting = (self.sys.get("power") or {}).get("state") == "quitting"
             return {"going": True, "title": POWER_WORDS[self.powering][1],
@@ -3946,8 +3953,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.system.send(cmd="info")
         if self.has_library:
             self.sup.send(cmd="storage")  # what's free is on Storage's row
-        if section == "controllers":
-            self.bt.send(cmd="list")
+        if section in ("controllers", "updates"):
+            self.section_shown()
 
     def section(self):
         return SECTIONS[self.set_sel][0]
@@ -4022,7 +4029,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def setting_do(self, act):
         what = act[0]
         if what in ("update_apply", "update_rollback"):
-            self.confirm = {"cmd": what, "id": what}
+            target = self.update_target(what)
+            if target:
+                self.confirm = {"cmd": what, "id": target}
         elif what in ("update_check", "update_cancel", "update_ack_rollback"):
             if not self.sup.send(cmd=what):
                 self.say(NOT_ANSWERING)
@@ -4577,6 +4586,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if not p:
             return
         self.update_notified = p.get("update_notice")
+        self.rollback_notified = p.get("rollback_notice")
         self.background = p["background"]
         self.row_key, self.row_idx = p["focus"], p["index"]
         self.places = {k: dict(v) for k, v in p["places"].items() if k != p["profile"]}
@@ -4598,6 +4608,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         """Home's place for the profile playing (and which it is, once the
         supervisor has said), the other profiles' places, the room background."""
         return {**({"update_notice": self.update_notified} if self.update_notified else {}),
+                **({"rollback_notice": self.rollback_notified} if self.rollback_notified else {}),
                 "focus": self.row_key, "index": self.row_idx,
                 "background": self.background,
                 "profile": self.profile if self.profile is not None else (self.place_saved or {}).get("profile"),

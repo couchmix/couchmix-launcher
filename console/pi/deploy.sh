@@ -36,4 +36,4 @@ rsync -az --rsync-path="$remote_rsync" --delete --exclude '__pycache__/' --exclu
 rev=$(git describe --always --dirty --abbrev=12)
 rev_q="'"$(printf %s "$rev" | sed "s/'/'\\\\''/g")"'"
 ssh -- "$HOST" "for d in couchmix-console couchmix-launcher couchmix-system; do printf '%s\n' $rev_q > \"\$d/REVISION\"; done"
-ssh -t -- "$HOST" 'if test -x /usr/local/libexec/couchmix-dev-override; then exec /usr/local/libexec/couchmix-dev-override refresh console; fi; exec bash couchmix-console/pi/setup.sh'
+ssh -t -- "$HOST" bash couchmix-console/pi/setup.sh

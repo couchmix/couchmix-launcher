@@ -4,11 +4,18 @@ import sys
 
 # This directory is installed root:root and is outside the developer override.
 sys.path.insert(0, "/usr/local/lib/couchmix-updater")
-import service
-
 if len(sys.argv) != 2:
     sys.exit("usage: couchmix-updater-root ACTION")
 try:
-    service.main(sys.argv[1])
+    action = sys.argv[1]
+    if action in ("deadline", "emergency"):
+        import earlyboot
+        if action == "deadline":
+            earlyboot.deadline()
+        else:
+            earlyboot.emergency()
+    else:
+        import service
+        service.main(action)
 except Exception as error:
     sys.exit(f"couchmix-updater-root: {error}")

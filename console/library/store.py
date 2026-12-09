@@ -578,6 +578,16 @@ class Store:
         last = self._last_poll_at(now)
         return max(0.0, spacing - (now - last)) if last is not None else 0.0
 
+    def claim_console_poll(self, spacing, now=None):
+        """Coordinate a background OS API request with the existing game poller."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            now = time.time() if now is None else now
+            wait = self.poll_wait(now, spacing=spacing)
+            if not wait:
+                self.db.execute("INSERT OR REPLACE INTO library_settings VALUES ('last_poll_attempt',?)", (str(now),))
+            return wait
+
     def next_due(self, now=None, *, interval=8 * 3600, spacing=600, claim=None):
         """Find the next due game. With claim, reserve a request only if that game is still next."""
         with self.db:

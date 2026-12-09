@@ -36,8 +36,8 @@ def configure_boot(boot, slot):
     remove = {"resize", "init=/usr/lib/raspi-config/init_resize.sh",
               "init=/usr/lib/raspberrypi-sys-mods/firstboot"}
     args = [f"root=PARTLABEL=ROOT_{slot}" if word.startswith("root=") else word
-            for word in words if word not in remove and not word.startswith("panic=")]
-    args.append("panic=10")
+            for word in words if word not in remove and not word.startswith(("panic=", "systemd.crash_action=", "systemd.crash_reboot="))]
+    args.extend(["panic=10", "systemd.crash_action=reboot"])
     config = boot / "config.txt"
     contents = config.read_text()
     if not contents.endswith(KERNEL_WATCHDOG):

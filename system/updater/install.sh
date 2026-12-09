@@ -6,7 +6,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(dirname "$(dirname "$here")")
 lib=/usr/local/lib/couchmix-updater
 install -d -o root -g root -m 0755 "$lib"
-for file in "$here/apply.py" "$here/service.py" "$repo/console/updater/artifacts.py" \
+for file in "$here/apply.py" "$here/earlyboot.py" "$here/service.py" "$repo/console/updater/artifacts.py" \
             "$repo/console/updater/slots.py" "$repo/console/updater/healthcheck.py"; do
     install -o root -g root -m 0644 "$file" "$lib/"
 done

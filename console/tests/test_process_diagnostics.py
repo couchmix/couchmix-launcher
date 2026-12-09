@@ -406,6 +406,7 @@ class KillDeadlineTests(unittest.TestCase):
         self.sup.write_pidfile = mock.Mock()
         self.sup.state, self.sup.slots, self.sup.later_slots = "running", {}, None
         self.sup.library = types.SimpleNamespace(store=types.SimpleNamespace(active="default"))
+        self.sup.updates = mock.Mock(status=lambda: {"eligible": False})
         self.sup.failures = {}
         self.sup.hardware_profile = {"tier": "standard", "graphics": {"gles": "3.1"}}
         with mock.patch.object(self.module, "process_stat", return_value=stat()):

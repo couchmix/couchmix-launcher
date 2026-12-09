@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cli_common import Fail
@@ -216,6 +218,41 @@ class RealVolumes(unittest.TestCase):
             disk.write(b"BROKEN!!")
             with self.assertRaisesRegex(Fail, "backup GPT"):
                 fat.repair_layout(disk, self.disk.stat().st_size, "rock5c")
+
+    def test_rock_usb_repair_uses_scoped_loader_reads_and_writes(self):
+        from kit import flash, repair
+        self.make_disk(16, ab_board="rock5c")
+        size = self.disk.stat().st_size
+        with self.disk.open("r+b") as disk:
+            parts = fat.repair_layout(disk, size, "rock5c")
+            images = {}
+            for name in repair.labels("rock5c"):
+                images[name] = self.base / name
+                images[name].write_bytes(name.encode().ljust(parts[name].size, b"!"))
+            ops = []
+            def native(_tool, args, _device, _work, **_opts):
+                ops.append(args[0])
+                if args[0] == "rl":
+                    disk.seek(int(args[1]) * 512)
+                    Path(args[3]).write_bytes(disk.read(int(args[2]) * 512))
+                elif args[0] == "wl":
+                    start = int(args[1]) * 512
+                    disk.seek(start)
+                    blob = Path(args[2]).read_bytes()
+                    self.assertTrue(any(parts[label].offset <= start and
+                                        start + len(blob) <= parts[label].offset + parts[label].size
+                                        for label in ("COUCHMIX", "ROOT_A", "ROOT_B")))
+                    disk.write(blob)
+                else:
+                    self.assertEqual(args, ["cs", "1"])
+            with mock.patch.object(flash, "rock_device"), mock.patch.object(flash, "native", native):
+                repair.repair_rock(SimpleNamespace(executable="rkdeveloptool"), object(), self.base,
+                                   size, "1.2.3", images)
+            for op in ("rl", "wl"):
+                self.assertIn(op, ops)
+            for name, path in images.items():
+                disk.seek(parts[name].offset)
+                self.assertEqual(disk.read(parts[name].size), path.read_bytes())
 
     def test_marker_and_truncation_refusals(self):
         for marker in (None, b"couchmix-boot 10\n"):

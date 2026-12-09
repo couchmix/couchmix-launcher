@@ -85,11 +85,15 @@ def _gpt(image, sectors, *, for_repair=False):
                  and last < mirror_table and mirror_table + (length + SECTOR - 1) // SECTOR <= backup
                  and _read(image, mirror_table * SECTOR, length) == table,
                  "backup GPT does not match the primary")
-    ranges, matches, layout, partitions = [], [], {}, {}
+    ranges, matches, layout, partitions, identifiers = [], [], {}, {}, set()
     for pos in range(0, length, stride):
         kind = table[pos:pos + 16]
         if kind == bytes(16):
             continue
+        if for_repair:
+            identifier = table[pos + 16:pos + 32]
+            _require(identifier != bytes(16) and identifier not in identifiers, "duplicate or missing partition UUID")
+            identifiers.add(identifier)
         start, end = struct.unpack_from("<QQ", table, pos + 32)
         _require(first <= start <= end <= last, "GPT partition outside usable space")
         ranges.append((start, end))

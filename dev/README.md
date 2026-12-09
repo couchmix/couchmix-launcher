@@ -38,6 +38,18 @@ For an offline tool installation, point `COUCHMIX_FLASH_TOOLS_DIR` at a trusted 
 
 For board-specific photos and recovery instructions, see the [Raspberry Pi USB boot guide](https://github.com/raspberrypi/usbboot#raspberry-pi-5-pi-500-and-pi-500) and [Radxa’s ROCK 5C MaskROM guide](https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux#enter-to-maskrom).
 
+## Repair an A/B console
+
+Connect the board over USB as above or insert its card into a reader. Select the matching board when starting repair.
+
+```sh
+couchmix flash --repair --board pi5
+```
+
+Repair installs the latest signed stable release into both system slots, restores slot A as the boot default, and preserves the DATA partition containing games, saves and console settings. Supply `--version vX.Y.Z` to select a specific published release. Choose a version compatible with your saved data. The kit verifies the release before opening the disk writer and checks both GPT copies against the expected A/B layout. Single-root v0.1.0 media require a backup and full flash.
+
+The computer needs OpenSSH with `ssh-keygen -Y`, enough temporary space for two expanded slot images plus the compressed download and delta, and a zstd reader. Python with zstd support, a `zstd` executable, and a zstd-capable system `tar` are supported.
+
 ## Start a game
 
 ```sh

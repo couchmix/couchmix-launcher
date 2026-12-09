@@ -27,7 +27,8 @@ artifacts = module("artifacts", "console/updater/artifacts.py")
 slots = module("slots", "console/updater/slots.py")
 with patch.dict(sys.modules, artifacts=artifacts, slots=slots):
     apply = module("apply", "system/updater/apply.py")
-    with patch.dict(sys.modules, apply=apply, board_slot=Mock()):
+    early = module("earlyboot", "system/updater/earlyboot.py")
+    with patch.dict(sys.modules, apply=apply, board_slot=Mock(), earlyboot=early):
         service = module("service", "system/updater/service.py")
     stage = module("stage", "console/updater/stage.py")
 health = module("healthcheck", "console/updater/healthcheck.py")
@@ -44,8 +45,8 @@ class UpdateApply(unittest.TestCase):
         self.keys = self.work / "signers"
         for obj, name, value in ((apply, "STAGE", self.staging), (apply, "CONTROL", self.work),
                                  (apply, "KEYS", self.keys), (service, "STATE", self.work / "state.json"),
-                                 (service, "TRIAL_FLAG", self.work / "trial"),
-                                 (service, "CONFIRMED", self.work / "confirmed"),
+                                 (early, "TRIAL_FLAG", self.work / "trial"),
+                                 (early, "CONFIRMED", self.work / "confirmed"),
                                  (service, "REPAIRED", self.work / "repaired")):
             self.stack.enter_context(patch.object(obj, name, value))
         self.current = {"LAYOUT": "ab", "BOARD": "rock5c", "VERSION": "1.0.0", "SLOT": "A", "REVISION": "1234567"}
@@ -198,14 +199,81 @@ class UpdateApply(unittest.TestCase):
         with patch.object(service, "health", side_effect=ValueError("lost wifi")), self.assertRaisesRegex(ValueError, "lost wifi"):
             service.reconcile(pending, running, {"trial": True})
         self.assertEqual(service.load()["state"], "verifying")
-        with patch.object(service, "health"):
+        with patch.object(service, "health"), patch.object(subprocess, "run"):
             service.reconcile(pending, running, {"trial": True})
         service.board_slot.run.assert_called_with("confirm")
         self.assertEqual((service.load()["state"], service.load()["rollback_target"]), ("idle", "1.0.0"))
         # Interrupted after FAT commit but before journal completion.
         pending.update(state="verifying", commit_intent=True)
-        service.reconcile(pending, running, {"trial": False})
+        with patch.object(subprocess, "run"):
+            service.reconcile(pending, running, {"trial": False})
         self.assertEqual(service.load()["state"], "idle")
+
+    def test_install_confirm_then_optional_manual_rollback(self):
+        current = self.current.copy()
+        state = {"running": "A", "trial": False}
+        calls = []
+        def board_action(action):
+            calls.append(action)
+            if action == "trial":
+                state["running"] = "B" if state["running"] == "A" else "A"
+                state["trial"] = True
+            elif action == "confirm":
+                state["trial"] = False
+        @contextlib.contextmanager
+        def verified(_current):
+            yield self.manifest, io.BytesIO(b"signed artifact")
+        baseline = json.dumps({"bt_adapter": True, "wifi_iface": True,
+                               "drm_connected": True, "hdmi_audio_sink": False})
+        with (patch.object(service, "release", return_value=current),
+              patch.object(service, "policy"),
+              patch.object(Path, "is_mount", return_value=True),
+              patch.object(service.board_slot, "boot_status", return_value=state),
+              patch.object(service.board_slot, "run", side_effect=board_action),
+              patch.object(service, "health", return_value=baseline),
+              patch.object(apply, "verified_bundle", verified),
+              patch.object(apply, "inactive_devices", return_value=[]),
+              patch.object(apply, "write_devices") as writer,
+              patch.object(apply, "check_written") as checker,
+              patch.object(subprocess, "run")):
+            service.dispatch("install")
+            writer.assert_called_once()
+            self.assertEqual(service.load()["state"], "pending_boot")
+            self.assertIsNone(service.load()["rollback_target"])
+            current.update(SLOT="B", VERSION="1.1.0", REVISION="abcdef0")
+            service.dispatch("boot")
+            self.assertEqual(service.load()["rollback_target"], "1.0.0")
+            service.dispatch("rollback")
+            self.assertEqual(service.load()["target_slot"], "A")
+            current.update(self.current)
+            service.dispatch("boot")
+            self.assertEqual(service.load()["state"], "idle")
+            self.assertIsNone(service.load()["rollback_target"])
+            self.assertEqual(calls, ["trial", "confirm", "trial", "confirm"])
+            self.assertEqual(checker.call_count, 2)
+
+    def test_install_failure_after_invalidation_keeps_boot_default(self):
+        current = self.current.copy()
+        state = {"running": "A", "trial": False}
+        service.save({"state": "idle", "rollback_target": "0.9.0"})
+        @contextlib.contextmanager
+        def verified(_current):
+            yield self.manifest, io.BytesIO(b"correctly signed, malformed filesystem")
+        with (patch.object(service, "release", return_value=current),
+              patch.object(service, "policy"),
+              patch.object(Path, "is_mount", return_value=True),
+              patch.object(service.board_slot, "boot_status", return_value=state),
+              patch.object(service.board_slot, "run") as select,
+              patch.object(service, "health", return_value="{}"),
+              patch.object(apply, "verified_bundle", verified),
+              patch.object(apply, "inactive_devices", return_value=[]),
+              patch.object(apply, "write_devices"),
+              patch.object(apply, "check_written", side_effect=ValueError("wrong root")),
+              self.assertRaisesRegex(ValueError, "wrong root")):
+            service.dispatch("install")
+        select.assert_not_called()
+        self.assertEqual(service.load()["state"], "error")
+        self.assertIsNone(service.load()["rollback_target"])
 
     def test_failed_trial_and_manual_repair_reconciliation(self):
         pending = {"state": "pending_boot", "target_slot": "B", "target_version": "1.1.0"}
@@ -218,9 +286,9 @@ class UpdateApply(unittest.TestCase):
         self.assertFalse(service.REPAIRED.exists())
 
     def test_deadline_uses_early_boot_flags_and_forces_fallback(self):
-        with (patch.object(service, "early_trial", return_value=True), patch.object(service.time, "sleep"),
-              patch.object(service, "keep_journal") as journal, patch.object(subprocess, "run") as reboot):
-            service.deadline()
+        with (patch.object(early, "early_trial", return_value=True), patch.object(early.time, "sleep"),
+              patch.object(early, "keep_journal") as journal, patch.object(subprocess, "run") as reboot):
+            early.deadline()
         journal.assert_called_once()
         reboot.assert_called_once_with(["systemctl", "reboot", "--force"], check=True)
 

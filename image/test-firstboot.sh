@@ -74,6 +74,11 @@ boot() {
 # Every unit enablement (symlink) under /etc/systemd.
 links() { "$@" find /etc/systemd -type l -printf '%p -> %l\n' | sort; }
 
+if docker run --rm --platform linux/arm64 "$TAG" grep -Fxq LAYOUT=ab /etc/couchmix-release; then
+  bash image/ab/test-persistence.sh "$DIR" "$NAME" "$TAG"
+  exit
+fi
+
 before=$(links docker run --rm --platform linux/arm64 "$TAG")
 BOARD=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD=//p" /etc/couchmix-release' | head -n 1)
 BOARD_FAMILY=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD_FAMILY=//p" /etc/couchmix-release' | head -n 1)

@@ -12,7 +12,7 @@ REPO = "couchmix/couchmix-launcher"
 RESERVE = 1 << 30
 
 
-def candidate(client, board, installed, channel, signers, failed=None, refresh=False):
+def candidate(client, board, installed, channel, signers, failed=None, refresh=False, before_page=None):
     current = semver_key(installed)
     if current is None:
         raise ValueError("Unknown installed console version")
@@ -20,6 +20,8 @@ def candidate(client, board, installed, channel, signers, failed=None, refresh=F
     # and sort public version tags before downloading any small signed manifests.
     tags = {}
     for page in range(1, 101):
+        if before_page:
+            before_page()
         rows = client.api(f"/repos/{REPO}/releases?per_page=100&page={page}", refresh=refresh)
         if not isinstance(rows, list):
             raise ValueError("Invalid GitHub release list")
@@ -61,8 +63,8 @@ def download(client, url, directory, manifest, interrupted, progress):
         path.unlink()
         done = 0
     def check_space():
-        if shutil.disk_usage(directory).free < RESERVE + total - done:
-            raise OSError("Not enough space for the update and 1 GiB of free storage")
+        if shutil.disk_usage(directory).free < RESERVE + 2 * total - done:
+            raise OSError("Not enough space to stage and verify the update with 1 GiB free")
         if interrupted():
             raise InterruptedError("Console update download paused")
     check_space()
