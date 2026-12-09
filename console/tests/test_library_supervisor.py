@@ -2608,21 +2608,30 @@ class Playtime(Base):
     killed."""
     extra = ("--playtime-step", "1")
 
-    def front_time(self, gid):
-        """Seconds the state was running for gid, from events.jsonl, and
-        when the last stretch began if it's running still."""
+    def running_state_seconds(self, gid):
+        """Upper bound on playtime. Running is announced before accounting
+        starts, and idle is announced after the last save sync and cleanup."""
         total, since = 0.0, None
         for e in self.sup.events():
             if e["kind"] != "state":
                 continue
             if since is not None:
-                total, since = total + e["t"] - since, None
+                total += e["t"] - since
+                since = None
             if e["state"] == "running" and e.get("game") == gid:
                 since = e["t"]
-        return total, since
+        return total
 
     def playtime(self, gid):
         return self.game(gid)["playtime_s"]
+
+    def observe_running(self, seconds):
+        # The status reply is under the supervisor lock, after it has
+        # finished the transition that announced the running state.
+        self.assertEqual(self.c.call("status")["state"], "running")
+        start = time.monotonic()
+        time.sleep(seconds)
+        return time.monotonic() - start
 
     def test_running_only(self):
         gid = self.install()
@@ -2630,22 +2639,22 @@ class Playtime(Base):
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(1.3)
+        before_home = self.observe_running(1.3)
         self.assertTrue(self.c.call("home")["ok"])  # Home's reply is after the write
-        p = self.playtime(gid)
-        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.1)
-        self.assertGreater(p, 1.2)
+        first = self.playtime(gid)
+        self.assertLessEqual(first, self.running_state_seconds(gid))
+        self.assertGreaterEqual(first, before_home)
         time.sleep(1.0)  # paused: not counted
-        self.assertEqual(self.playtime(gid), p)
+        self.assertEqual(self.playtime(gid), first)
         m = self.c.mark()
         self.assertTrue(self.c.call("resume")["ok"])
-        time.sleep(1.2)
+        after_resume = self.observe_running(1.2)
         self.c.call("quit")
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         p = self.playtime(gid)
-        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
-        self.assertLess(p, 3.0, "the second paused isn't in it")
+        self.assertGreaterEqual(p - first, after_resume)
+        self.assertLessEqual(p, self.running_state_seconds(gid))
         self.assertTrue(self.c.call("sync")["ok"])
         self.assertEqual([g["playtime_s"] for g in self.c.call("library")["games"]], [p])
 
@@ -2654,13 +2663,13 @@ class Playtime(Base):
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(1.2)
+        before_crash = self.observe_running(1.2)
         os.kill(self.sup.pidfile()["game"], signal.SIGKILL)
         self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"), self.sup.output())
         self.assertEqual(self.c.events("terminated", m)[0]["detail"], "signal SIGKILL")
         p = self.playtime(gid)
-        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
-        self.assertGreater(p, 1.1)
+        self.assertLessEqual(p, self.running_state_seconds(gid))
+        self.assertGreaterEqual(p, before_crash)
 
 
 class LaterSlots(Base):

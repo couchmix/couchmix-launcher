@@ -95,7 +95,16 @@ class Console:
         return json.loads(r.stdout)
 
     def devmode(self):
-        return self.ask({"cmd": "devmode"})["devmode"]
+        # Disabling an active developer override restarts couchmix.target.
+        # Its system socket disappears between the old and new user services.
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                return self.ask({"cmd": "devmode"})["devmode"]
+            except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)
 
     def wait_dev(self, pred, timeout, what):
         deadline, d = time.monotonic() + timeout, None
