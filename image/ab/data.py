@@ -98,6 +98,31 @@ def restore_profile():
         subprocess.run(["chpasswd", "-e"], input=f"couchmix:{values['password']}\n", text=True, check=True)
 
 
+def host_keys(ssh, etc_ssh):
+    ssh.mkdir(mode=0o700, exist_ok=True)
+    ssh.chmod(0o700)
+    for kind in ("ed25519", "ecdsa", "rsa"):
+        key = ssh / f"ssh_host_{kind}_key"
+        if not key.exists():
+            with tempfile.TemporaryDirectory(dir=ssh) as tmp:
+                private = Path(tmp, key.name)
+                subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", kind, "-f", private], check=True)
+                os.replace(private, key)
+        key.chmod(0o600)
+        link = etc_ssh / key.name
+        if not link.is_symlink() or link.readlink() != key:
+            link.unlink(missing_ok=True)
+            link.symlink_to(key)
+        # Pairing runs without root. Derive a public copy in each OS slot,
+        # also healing a missing or stale .pub without changing the SSH pin.
+        public = subprocess.check_output(["ssh-keygen", "-y", "-f", str(key)])
+        for dest in (ssh / (key.name + ".pub"), etc_ssh / (key.name + ".pub")):
+            if dest.is_symlink() or not dest.exists() or dest.read_bytes() != public:
+                atomic(dest, public, 0o644)
+            else:
+                dest.chmod(0o644)
+
+
 def initialize():
     if not os.path.ismount(DATA):
         raise ValueError("/data is not mounted")
@@ -107,21 +132,7 @@ def initialize():
     seed_file = SYSTEM / "console-id"
     if not seed_file.exists():
         atomic(seed_file, (uuid.uuid4().hex + "\n").encode(), 0o644)
-    ssh = SYSTEM / "ssh"
-    ssh.mkdir(mode=0o700, exist_ok=True)
-    for kind in ("ed25519", "ecdsa", "rsa"):
-        key = ssh / f"ssh_host_{kind}_key"
-        if not key.exists():
-            with tempfile.TemporaryDirectory(dir=ssh) as tmp:
-                private = Path(tmp, key.name)
-                subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", kind, "-f", private], check=True)
-                os.replace(str(private) + ".pub", str(key) + ".pub")
-                os.replace(private, key)
-        for suffix in ("", ".pub"):
-            link = Path("/etc/ssh", key.name + suffix)
-            if not link.is_symlink() or os.readlink(link) != str(key) + suffix:
-                link.unlink(missing_ok=True)
-                link.symlink_to(str(key) + suffix)
+    host_keys(SYSTEM / "ssh", Path("/etc/ssh"))
     for directory in (SYSTEM / "updater", DATA / "updater"):
         directory.mkdir(mode=0o755, exist_ok=True)
     staging = DATA / "updater/staging"

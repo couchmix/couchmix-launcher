@@ -363,8 +363,13 @@ def run(con):
     check("still off: SSH not running, nothing on port 22", con.out("systemctl is-active ssh") != "active"
           and not con.out("ss -Hltn 'sport = :22'"))
     check("still off: no sudo", not con.can_sudo())
-    check("couchmix-devmode-boot didn't run (no key file)",
-          con.out("systemctl show -P ConditionResult couchmix-devmode-boot.service") == "no")
+    if con.x("grep -Fxq LAYOUT=ab /etc/couchmix-release").returncode == 0:
+        check("developer mode remains off after slot state restoration",
+              con.out("systemctl show -P Result couchmix-devmode-boot.service") == "success"
+              and json.loads(con.out("/usr/local/libexec/couchmix-devmode status"))["on"] is False)
+    else:
+        check("couchmix-devmode-boot didn't run (no key file)",
+              con.out("systemctl show -P ConditionResult couchmix-devmode-boot.service") == "no")
 
 
 def main():

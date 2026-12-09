@@ -12,6 +12,28 @@ import firstboot
 
 
 class Build(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("mkfs.ext4") or Path("/usr/sbin/mkfs.ext4").exists(), "requires e2fsprogs")
+    def test_fs_shrinks_to_slot_capacity_despite_extra_bytes_in_container(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+                "PATH": os.environ["PATH"] + os.pathsep + "/usr/sbin", "LC_ALL": "C"}):
+            root = Path(tmp, "padded.img")
+            build.sized_file(root, 48 * build.MIB)
+            subprocess.run(["mkfs.ext4", "-q", root], check=True)
+            # Keep the backing file long after resize like it would be on
+            # an oversized source partition. Only filesystem blocks count.
+            original_run = build.run
+            def retain_padding(*args, **kwargs):
+                result = original_run(*args, **kwargs)
+                if args[:2] == ("resize2fs", "-M"):
+                    with root.open("r+b") as image:
+                        image.truncate(64 * build.MIB)
+                return result
+            with mock.patch.object(build, "run", side_effect=retain_padding):
+                build.size_root(root, 32 * build.MIB)
+            self.assertEqual(root.stat().st_size, 32 * build.MIB)
+            self.assertLessEqual(build.ext4_bytes(root), root.stat().st_size)
+            build.ext4_check(root)
+
     def test_v1_geometry_stays_at_four_gib_on_both_sides_of_spike_threshold(self):
         self.assertEqual(build.slot_mib(3 * 1024**3, False), 5120)
         for used in (2 * 1024**3, 3 * 1024**3, 5 * 1024**3):

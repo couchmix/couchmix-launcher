@@ -147,15 +147,30 @@ def ext4_check(image):
     run("e2fsck", "-fn", image, stdout=subprocess.DEVNULL)
 
 
-def root_slot(board, slot, work, root, slot_size, version=None):
-    label = f"ROOT_{slot}"
+def ext4_bytes(image, used_only=False):
+    stats = run("dumpe2fs", "-h", image, stdout=subprocess.PIPE, text=True).stdout
+    header = dict(line.split(":", 1) for line in stats.splitlines() if ":" in line)
+    blocks = int(header["Block count"])
+    if used_only:
+        blocks -= int(header["Free blocks"])
+    return blocks * int(header["Block size"])
+
+
+def size_root(root, slot_size):
     if root.stat().st_size > slot_size:
-        # Source partitions may include more padding than the chosen slot.
-        run("resize2fs", "-M", root, stdout=subprocess.DEVNULL)
-        if root.stat().st_size > slot_size:
-            raise ValueError(f"source root filesystem does not fit {label}")
+        # resize2fs sizes the filesystem. The backing file may still have
+        # padding after the last block, as it does on a larger partition.
+        if ext4_bytes(root) > slot_size:
+            run("resize2fs", "-M", root, stdout=subprocess.DEVNULL)
+            if ext4_bytes(root) > slot_size:
+                raise ValueError("source root filesystem does not fit the slot")
     with root.open("rb+") as dest:
         dest.truncate(slot_size)
+
+
+def root_slot(board, slot, work, root, slot_size, version=None):
+    label = f"ROOT_{slot}"
+    size_root(root, slot_size)
     run("tune2fs", "-U", "random", "-L", label, root, stdout=subprocess.DEVNULL)
     run("resize2fs", root, stdout=subprocess.DEVNULL)
 
@@ -220,9 +235,7 @@ def build(board, source, output, work, version=None, slots=None):
     if f"BOARD={board}" not in release or any(line.startswith("LAYOUT=") for line in release):
         raise ValueError(f"expected a single-root Couchmix {board} release")
 
-    stats = run("dumpe2fs", "-h", base, stdout=subprocess.PIPE, text=True).stdout
-    header = dict(line.split(":", 1) for line in stats.splitlines() if ":" in line)
-    used = (int(header["Block count"]) - int(header["Free blocks"])) * int(header["Block size"])
+    used = ext4_bytes(base, used_only=True)
     root_mib = slot_mib(used, version is not None)
     print(f"{board}: root uses {used} bytes. Each root slot is {root_mib} MiB.", flush=True)
 

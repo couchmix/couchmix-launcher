@@ -25,6 +25,7 @@ for unit in "$home"/.config/systemd/user/couchmix*; do
     rm "$unit"
 done
 chown -R root:root "$app" /etc/xdg/labwc
+chmod -R go-w "$app" /etc/xdg/labwc
 cat > /etc/profile.d/couchmix-session.sh <<'EOF'
 # couchmix-labwc: start the console for the autologin tty.
 if [ "$(id -un)" = couchmix ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ]; then

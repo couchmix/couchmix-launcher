@@ -63,10 +63,37 @@ inventory() {
     /var/lib/bluetooth/test-controller/info /etc/NetworkManager/system-connections/* \
     /var/lib/couchmix-devmode/state.json | sort;
     runuser -u couchmix -- python3 /check-library.py verify;
-    readlink /etc/localtime; test -f /etc/sudoers.d/couchmix-dev && id -nG couchmix'
+    readlink /etc/localtime; test -f /etc/sudoers.d/couchmix-dev;
+    id -nG couchmix | tr " " "\n" | sort;
+    id -nG couchmix | tr " " "\n" | grep -Fxq systemd-journal;
+    runuser -u couchmix -- ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key.pub;
+    for private in /etc/ssh/ssh_host_*_key; do
+      if runuser -u couchmix -- test -r "$private"; then exit 1; fi
+    done'
 }
 
 boot "$tag_a" A
+# Evaluate the actual policy with the unattended user manager's privileges,
+# before the card grants system access. No unit or block write is started.
+docker exec "$con" bash -ec '
+  runuser -u couchmix -- sleep 120 &
+  runner=$!
+  trap "kill $runner 2>/dev/null || true" EXIT
+  for i in $(seq 1 40); do
+    pid=$(pgrep -u couchmix -P "$runner" -x sleep) && break
+    sleep 0.2
+  done
+  test -n "$pid"
+  authorize() {
+    pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$pid" \
+      --detail unit "$1" --detail verb "$2"
+  }
+  denied() { local rc=0; authorize "$@" || rc=$?; test "$rc" = 1; }
+  authorize couchmix-update-install.service start
+  authorize couchmix-update-rollback.service start
+  denied couchmix-update-install.service stop
+  denied couchmix-update-confirm.service start
+  denied ssh.service start'
 docker diff "$con" | sort > "$tmp/before"
 docker exec "$con" bash -ec '
   mkdir -p /run/ab-test /var/lib/bluetooth/test-controller
@@ -93,6 +120,11 @@ if comm -13 "$tmp/before" "$tmp/after" | cut -c3- | grep -Ev \
   echo "unexpected slot writes during per-console state audit" >&2
   exit 1
 fi
+docker exec "$con" bash -eu -c '
+  /usr/local/libexec/couchmix-dev-override enable
+  runuser -u couchmix -- touch /opt/couchmix/slot-a-only
+  /usr/local/libexec/couchmix-dev-override disable
+  test ! -e /opt/couchmix/slot-a-only'
 stop
 for next in B A; do
   tag=$tag_a
@@ -101,6 +133,14 @@ for next in B A; do
   inventory > "$tmp/current"
   diff -u "$tmp/expected" "$tmp/current"
   docker exec "$con" test ! -e /home/couchmix/couchmix/first-setup
+  if [ "$next" = B ]; then
+    docker exec "$con" bash -eu -c '
+      /usr/local/libexec/couchmix-dev-override enable
+      mountpoint -q /opt/couchmix
+      test ! -e /opt/couchmix/slot-a-only
+      cmp /data/system/dev-override-base /etc/couchmix-release
+      /usr/local/libexec/couchmix-dev-override disable'
+  fi
   stop
 done
 echo "PASS A -> B -> A identity, SSH pairing, developer access, library, saves, Wi-Fi, Bluetooth and timezone"

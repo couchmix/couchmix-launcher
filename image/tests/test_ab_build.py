@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -28,7 +30,6 @@ class ReleaseGuard(unittest.TestCase):
 
 class RepairCountry(unittest.TestCase):
     def test_repaired_slot_restores_live_country_and_the_new_boot_config(self):
-        import runpy
         from unittest.mock import patch
 
         data = runpy.run_path(str(ROOT / "image/ab/data.py"))
@@ -53,3 +54,31 @@ class RepairCountry(unittest.TestCase):
             (shared / "wifi-country").write_text("US\nGB")
             with self.assertRaises(ValueError):
                 restore(shared, self.fail)
+        service = (ROOT / "image/ab/couchmix-wifi-restore.service").read_text()
+        self.assertIn("ExecStartPre=/usr/sbin/modprobe cfg80211\n", service)
+        self.assertIn("Before=NetworkManager.service\n", service)
+
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
+class HostIdentity(unittest.TestCase):
+    def test_existing_private_pins_survive_repair_of_inaccessible_and_missing_public_keys(self):
+        host_keys = runpy.run_path(str(ROOT / "image/ab/data.py"))["host_keys"]
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh, etc = Path(tmp, "private"), Path(tmp, "public")
+            etc.mkdir(mode=0o755)
+            host_keys(ssh, etc)
+            public = etc / "ssh_host_ed25519_key.pub"
+            pin = public.read_bytes()
+            self.assertTrue(pin.startswith(b"ssh-ed25519 "))
+            public.unlink()
+            public.symlink_to(ssh / public.name)
+            (ssh / public.name).unlink()
+            host_keys(ssh, etc)
+            self.assertEqual(public.read_bytes(), pin)
+            self.assertFalse(public.is_symlink())
+            self.assertEqual((ssh / public.name).read_bytes(), pin)
+            self.assertEqual(ssh.stat().st_mode & 0o777, 0o700)
+            for key in etc.glob("*_key"):
+                self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(key.readlink().parent, ssh)
+                self.assertEqual(key.with_suffix(".pub").stat().st_mode & 0o777, 0o644)

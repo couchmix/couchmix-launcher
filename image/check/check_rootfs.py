@@ -490,7 +490,10 @@ def check_system(img, repo, family):
         except OSError as e:
             check(label, False, str(e))
     gid = {l.split(":")[0]: int(l.split(":")[2]) for l in img.read("/etc/group").splitlines() if l}
-    for name, src in POLKIT_RULES.items():
+    rules = dict(POLKIT_RULES)
+    if img.ab:
+        rules["50-couchmix-updates.rules"] = "system/updater/50-couchmix-updates.rules"
+    for name, src in rules.items():
         rule = f"/etc/polkit-1/rules.d/{name}"
         try:
             st = os.stat(img.p(rule))
@@ -687,6 +690,66 @@ def check_game_network(img):
         check(f"game networking modules in {kernel.name}", not missing, ", ".join(sorted(missing)))
 
 
+def check_ab(img, repo, board):
+    systemd = "/etc/systemd/system"
+    lib = "/usr/local/lib/couchmix-updater"
+    files = [
+        ("/usr/local/libexec/couchmix-updater-root", "system/updater/couchmix-updater-root", 0o755),
+        ("/usr/local/libexec/couchmix-data", "image/ab/data.py", 0o755),
+        ("/usr/local/libexec/couchmix-dev-override", "image/ab/dev-override", 0o755),
+        ("/usr/local/libexec/couchmix-firstboot", "image/spike/firstboot.py", 0o755),
+        (lib + "/board_slot.py", f"image/spike/{board}/slot.py", 0o644),
+        (systemd + "/emergency.service.d/50-couchmix.conf", "system/updater/couchmix-update-emergency.conf", 0o644),
+        ("/etc/couchmix/update-keys/update-signers", None, 0o644),
+    ]
+    for source, names in (("system/updater", ["apply", "earlyboot", "service"]),
+                          ("console/updater", ["artifacts", "slots", "healthcheck"])):
+        files.extend((f"{lib}/{name}.py", f"{source}/{name}.py", 0o644) for name in names)
+    for unit in ("confirm", "deadline", "install", "rollback"):
+        name = f"couchmix-update-{unit}.service"
+        files.append((f"{systemd}/{name}", f"system/updater/{name}", 0o644))
+        check(f"{name} enablement", bool(img.wanted(name)) == (unit in ("confirm", "deadline")))
+    for name in ("couchmix-data.service", "couchmix-profile.service", "couchmix-profile.path", "couchmix-wifi-restore.service"):
+        files.append((f"{systemd}/{name}", f"image/ab/{name}", 0o644))
+    for dest, src, mode in files:
+        path = Path(img.p(dest))
+        try:
+            st = path.lstat()
+            matches = path.read_bytes() == Path(repo, src).read_bytes() if src else path.stat().st_size > 0
+            check(f"{dest} root-owned, mode {mode:o}, expected content",
+                  stat.S_ISREG(st.st_mode) and st.st_uid == st.st_gid == 0
+                  and stat.S_IMODE(st.st_mode) == mode and matches)
+        except OSError as exc:
+            check(dest, False, str(exc))
+    # The files alone do not protect the installation if a service or trust
+    # directory is replaceable by the console user.
+    protected = {Path(img.p(str(parent))) for path, _, _ in files for parent in Path(path).parents}
+    app = Path(img.p("/opt/couchmix"))
+    protected.update((app, app.parent))
+    protected.update(app.rglob("*"))
+    insecure = []
+    for path in protected:
+        if not os.path.lexists(path):
+            insecure.append(str(path.relative_to(img.root)))
+            continue
+        st = path.lstat()
+        if st.st_uid != 0 or st.st_gid != 0 or (not path.is_symlink() and st.st_mode & 0o022):
+            insecure.append(str(path.relative_to(img.root)))
+    check("root-only update and installed code ownership", not insecure, ", ".join(sorted(insecure)[:8]))
+    release = dict(line.split("=", 1) for line in img.read("/etc/couchmix-release").splitlines() if "=" in line)
+    check("factory slot A metadata", release.get("SLOT") == "A"
+          and re.fullmatch(r"[0-9a-f]{40}", release.get("REVISION", "")) is not None
+          and re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:beta|rc|dev)\.\d+)?", release.get("VERSION", "")) is not None)
+    binds = [line.split() for line in img.read("/etc/fstab").splitlines() if line.startswith("/data/")]
+    expected = {HOME, "/etc/NetworkManager/system-connections", "/etc/netplan", "/var/lib/NetworkManager",
+                "/var/lib/bluetooth", "/var/lib/couchmix-devmode", "/etc/couchmix/devmode.conf",
+                "/var/lib/systemd/rfkill", "/var/lib/systemd/linger", "/var/lib/systemd/timesync", "/var/log/journal"}
+    check("persistent bind mounts depend on DATA initialization",
+          expected == {fields[1] for fields in binds if len(fields) >= 4
+                       and {"bind", "x-systemd.requires=couchmix-data.service"} <= set(fields[3].split(","))})
+    check("zstd available for OTA", img.run("zstd", "--version").returncode == 0)
+
+
 def packaged(path):
     """Match the source exclusions in customize.sh and the deploy scripts."""
     tree, _, relative = path.partition("/")
@@ -760,6 +823,9 @@ def main():
     print("-- code"); check_code(img); check_git_files(img, a.git_files)
     print("-- system"); check_system(img, a.repo, family)
     print("-- packages"); check_packages(img, a.repo, a.records, family)
+    if img.ab:
+        print("-- A/B updater")
+        check_ab(img, a.repo, board)
     check_game_network(img)
     fails = results.count("FAIL")
     print(f"\n{len(results)} checks: {results.count('PASS')} passed, {fails} failed")
