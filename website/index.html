@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="A modern, open console for players and creators. Install games straight from GitHub, build with your favorite engine, and play on your TV.">
+  <title>Couchmix — Open Console</title>
+  <link rel="stylesheet" href="style.css?v=57f693ec">
+</head>
+<body>
+  <a class="skip" href="#features">Skip to features</a>
+
+  <header class="topbar">
+    <div class="container topbar__inner">
+      <a class="brand" href="#" aria-label="Couchmix">
+        <img src="assets/logo.webp?v=f1e2a5f9" alt="Couchmix" width="880" height="200">
+      </a>
+      <nav class="topnav" aria-label="Primary">
+        <a href="https://github.com/couchmix/couchmix-launcher/tree/main/image">Players</a>
+        <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Creators</a>
+        <div class="topnav__icons">
+          <a class="icon-link" href="https://discord.gg/couchmix" aria-label="Couchmix on Discord">
+            <svg aria-hidden="true" viewBox="0 0 127.14 96.36" width="23" height="18" fill="currentColor">
+              <path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/>
+            </svg>
+          </a>
+          <a class="icon-link" href="https://github.com/couchmix/couchmix-launcher" aria-label="Couchmix on GitHub">
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="22" height="22" fill="currentColor">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+            </svg>
+          </a>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" id="features" tabindex="-1">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero__art">
+        <h1 class="sr-only" id="hero-title">Couchmix</h1>
+        <img
+          src="assets/hero.webp?v=548b2613"
+          alt="COUCHMIX sprayed in black stencil graffiti behind a translucent frosted-polycarbonate Orange Pi 6 mini console"
+          width="1233"
+          height="736"
+          fetchpriority="high"
+        >
+      </div>
+      <p class="hero__lead">A modern, open console for players and creators.</p>
+    </section>
+
+    <section class="bento" aria-label="Couchmix features">
+      <!-- Row 1: Controllers (Tangerine) + Sandbox (Silver) -->
+      <div class="bento__row bento__row--r1">
+        <article class="card card--tangerine">
+          <div class="card__visual card__visual--controllers">
+            <img
+              class="controllers-img"
+              src="assets/controllers.webp?v=9522fa47"
+              alt="Matte white Switch Pro, Xbox, and PlayStation DualSense controllers"
+              width="1040"
+              height="317"
+            >
+          </div>
+          <h2 class="card__title">Play with Switch, Xbox, and PlayStation controllers.</h2>
+        </article>
+
+        <article class="card card--silver">
+          <div class="card__visual card__visual--cube">
+            <img
+              src="assets/sandbox-cube.webp?v=5401ae25"
+              alt="A fiery explosion safely contained inside a thick glass cube"
+              width="640"
+              height="640"
+              loading="lazy"
+            >
+          </div>
+          <h2 class="card__title">Games are isolated to protect your console.</h2>
+        </article>
+      </div>
+
+      <!-- Row 2: GitHub Install (Cobalt) + Languages & Engines (White bordered) -->
+      <div class="bento__row bento__row--r2">
+        <article class="card card--cobalt">
+          <div class="card__visual card__visual--octocat" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="52" height="52" fill="currentColor">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+            </svg>
+          </div>
+          <h2 class="card__title">Install games straight from GitHub.</h2>
+        </article>
+
+        <article class="card card--outlined">
+          <div class="card__visual card__visual--engines" aria-label="Supported game engines">
+            <div class="pill-cloud">
+              <span class="dot dot--tangerine" aria-hidden="true"></span>
+              <div class="pill-cloud__grid">
+                <span class="pill">Godot</span>
+                <span class="pill">Unity</span>
+                <span class="pill">Unreal</span>
+                <span class="pill">GameMaker</span>
+                <span class="pill">PICO-8</span>
+                <span class="pill">Ren'Py</span>
+                <span class="pill">L&Ouml;VE</span>
+                <span class="pill">MonoGame</span>
+                <span class="pill">Defold</span>
+                <span class="pill">Bevy</span>
+              </div>
+              <span class="dot dot--muted" aria-hidden="true"></span>
+              <span class="dot dot--cobalt" aria-hidden="true"></span>
+            </div>
+          </div>
+          <h2 class="card__title">Build games with the engines you love.</h2>
+        </article>
+      </div>
+
+      <!-- Row 3: Publish CLI (Black) + Share (Silver) -->
+      <div class="bento__row bento__row--r3">
+        <article class="card card--black">
+          <div class="card__visual card__visual--cli">
+            <pre class="terminal" aria-label="Couchmix CLI commands"><code><span class="tok-prompt">$</span> <span class="tok-cmd">couchmix dev</span>
+<span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">release</span> <span class="tok-cmd">v0.1.0</span></code></pre>
+          </div>
+          <h2 class="card__title">Publish games to GitHub with one command.</h2>
+        </article>
+
+        <article class="card card--silver">
+          <div class="card__visual card__visual--share">
+            <div class="share-diagram">
+              <svg
+                class="share-diagram__svg"
+                viewBox="0 0 380 124"
+                fill="none"
+                role="img"
+                aria-label="Console connected through GitHub to a friend's console"
+              >
+                <defs>
+                  <filter id="node-shadow" x="-20%" y="-20%" width="140%" height="150%">
+                    <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#0A0A0C" flood-opacity="0.08"/>
+                  </filter>
+                </defs>
+
+                <!-- Left <-> Center bidirectional link -->
+                <line x1="106" y1="60" x2="152" y2="60" stroke="#9BA1AE" stroke-width="1.8" stroke-dasharray="3 4" stroke-linecap="round"/>
+                <path d="M111 54.5L105 60l6 5.5" stroke="#FF4F17" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M147 54.5L153 60l-6 5.5" stroke="#FF4F17" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+                <!-- Center <-> Right bidirectional link -->
+                <line x1="228" y1="60" x2="274" y2="60" stroke="#9BA1AE" stroke-width="1.8" stroke-dasharray="3 4" stroke-linecap="round"/>
+                <path d="M233 54.5L227 60l6 5.5" stroke="#1D5BFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M269 54.5L275 60l-6 5.5" stroke="#1D5BFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+                <!-- Stem from GitHub hub down to URL pill -->
+                <line x1="190" y1="90" x2="190" y2="122" stroke="#C5CAD4" stroke-width="1.6" stroke-dasharray="3 3" stroke-linecap="round"/>
+
+                <!-- Left Console (isometric vector mini-console, tangerine LED) -->
+                <g filter="url(#node-shadow)" transform="translate(12, 24)">
+                  <!-- Base body / shaded front-right & front-left walls -->
+                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c2.3-1.3 3.7-3.7 3.7-6.3V31H8Z" fill="#E4E7EE"/>
+                  <!-- Front-left facet subtle tint -->
+                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c1.4.8 3 1.2 4.5 1.2V49L8 31Z" fill="#F0F2F6"/>
+                  <!-- Center vertical edge highlight -->
+                  <line x1="44" y1="49" x2="44" y2="67" stroke="#C5CAD4" stroke-width="1.4"/>
+                  <!-- Crisp base outline above both facets -->
+                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c2.3-1.3 3.7-3.7 3.7-6.3V31" fill="none" stroke="#14151A" stroke-width="2" stroke-linejoin="round"/>
+                  <!-- Top shell -->
+                  <path d="M39.5 6.4 11.7 22c-4.9 2.8-4.9 9.8 0 12.6l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c4.9-2.8 4.9-9.8 0-12.6L48.5 6.4c-2.8-1.6-6.2-1.6-9 0Z" fill="#FFFFFF" stroke="#14151A" stroke-width="2" stroke-linejoin="round"/>
+                  <!-- Inner subtle chip / board silhouette -->
+                  <path d="M44 17.5 29 26l15 8.5L59 26l-15-8.5Z" fill="#EDF0F6" stroke="#BCC3D0" stroke-width="1.2" stroke-linejoin="round"/>
+                  <!-- Subtle vent ticks on upper right edge -->
+                  <line x1="56" y1="16" x2="62" y2="19.4" stroke="#B6BDCB" stroke-width="1.4" stroke-linecap="round"/>
+                  <line x1="52.5" y1="18" x2="58.5" y2="21.4" stroke="#B6BDCB" stroke-width="1.4" stroke-linecap="round"/>
+                  <!-- Front-left ports -->
+                  <rect x="20" y="45" width="7" height="3.2" rx="1.6" transform="rotate(29 20 45)" fill="#14151A"/>
+                  <rect x="29.5" y="50.3" width="5.5" height="3" rx="1.5" transform="rotate(29 29.5 50.3)" fill="#14151A"/>
+                  <!-- Glowing Tangerine LED -->
+                  <circle cx="54.5" cy="52" r="4.2" fill="#FF4F17" opacity="0.22"/>
+                  <circle cx="54.5" cy="52" r="2.2" fill="#FF4F17"/>
+                </g>
+
+                <!-- Center GitHub Hub -->
+                <g filter="url(#node-shadow)">
+                  <circle cx="190" cy="60" r="28" fill="#0A0A0C" stroke="#FFFFFF" stroke-width="3"/>
+                  <g transform="translate(176, 46) scale(1.75)" fill="#FFFFFF">
+                    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+                  </g>
+                </g>
+
+                <!-- Right Console (isometric vector mini-console, cobalt LED) -->
+                <g filter="url(#node-shadow)" transform="translate(280, 24)">
+                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c2.3-1.3 3.7-3.7 3.7-6.3V31H8Z" fill="#E4E7EE"/>
+                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c1.4.8 3 1.2 4.5 1.2V49L8 31Z" fill="#F0F2F6"/>
+                  <line x1="44" y1="49" x2="44" y2="67" stroke="#C5CAD4" stroke-width="1.4"/>
+                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c2.3-1.3 3.7-3.7 3.7-6.3V31" fill="none" stroke="#14151A" stroke-width="2" stroke-linejoin="round"/>
+                  <path d="M39.5 6.4 11.7 22c-4.9 2.8-4.9 9.8 0 12.6l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c4.9-2.8 4.9-9.8 0-12.6L48.5 6.4c-2.8-1.6-6.2-1.6-9 0Z" fill="#FFFFFF" stroke="#14151A" stroke-width="2" stroke-linejoin="round"/>
+                  <path d="M44 17.5 29 26l15 8.5L59 26l-15-8.5Z" fill="#EDF0F6" stroke="#BCC3D0" stroke-width="1.2" stroke-linejoin="round"/>
+                  <line x1="56" y1="16" x2="62" y2="19.4" stroke="#B6BDCB" stroke-width="1.4" stroke-linecap="round"/>
+                  <line x1="52.5" y1="18" x2="58.5" y2="21.4" stroke="#B6BDCB" stroke-width="1.4" stroke-linecap="round"/>
+                  <rect x="20" y="45" width="7" height="3.2" rx="1.6" transform="rotate(29 20 45)" fill="#14151A"/>
+                  <rect x="29.5" y="50.3" width="5.5" height="3" rx="1.5" transform="rotate(29 29.5 50.3)" fill="#14151A"/>
+                  <!-- Glowing Cobalt LED -->
+                  <circle cx="54.5" cy="52" r="4.2" fill="#1D5BFF" opacity="0.22"/>
+                  <circle cx="54.5" cy="52" r="2.2" fill="#1D5BFF"/>
+                </g>
+              </svg>
+
+              <div class="repo-pill">
+                <span class="repo-pill__url"><span class="repo-pill__host">github.com/</span>you/game</span>
+              </div>
+            </div>
+          </div>
+          <h2 class="card__title">Share your games with friends.</h2>
+        </article>
+      </div>
+
+      <!-- Row 4: Bring Your Own Hardware Comparison -->
+      <article class="byoh-card" id="hardware" aria-labelledby="byoh-title">
+        <div class="byoh-card__head">
+          <div class="byoh-card__intro">
+            <h2 class="byoh-card__title" id="byoh-title">Bring your own hardware.</h2>
+            <p class="byoh-card__desc">Start with an $80 board for 2D and retro, or step up to a mini PC that rivals modern consoles.</p>
+          </div>
+          <div class="byoh-legend" aria-label="Chart legend">
+            <span class="legend-item"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</span>
+            <span class="legend-item"><span class="legend-swatch legend-swatch--console"></span>Consoles</span>
+            <span class="legend-item" id="split-legend"><span class="legend-swatch legend-swatch--split"></span><span id="split-legend-label">Undocked / Docked</span></span>
+          </div>
+        </div>
+
+        <div class="byoh-controls" role="tablist" aria-label="Comparison metric">
+          <button class="metric-tab is-active" type="button" role="tab" aria-selected="true" data-metric="gpu">GPU (TFLOPS)</button>
+          <button class="metric-tab" type="button" role="tab" aria-selected="false" data-metric="cpu">CPU</button>
+          <button class="metric-tab" type="button" role="tab" aria-selected="false" data-metric="ram">Memory (GB)</button>
+          <button class="metric-tab" type="button" role="tab" aria-selected="false" data-metric="bw">Bandwidth (GB/s)</button>
+          <button class="metric-tab" type="button" role="tab" aria-selected="false" data-metric="price">Price ($)</button>
+        </div>
+
+        <div class="bar-chart" id="hw-chart" role="tabpanel" aria-live="polite">
+          <!-- Populated statically for GPU high-to-low (default) and updated smoothly when switching tabs -->
+          <div class="bar-row bar-row--console" data-gpu="16.7" data-gpu-label="16.7 TF" data-cpu="8000" data-cpu-label="~8.0k GB6" data-ram="18" data-ram-label="18 GB" data-bw="576" data-bw-label="576 GB/s" data-price="900" data-price-label="$900">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">PlayStation 5 Pro</span>
+              <span class="tier-tag tier-tag--muted">Heavy 3D</span>
+            </div>
+            <div class="bar-row__track"><span class="bar-row__fill" style="width: 100%"></span></div>
+            <span class="bar-row__val">16.7 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--console" data-gpu="12.15" data-gpu-label="12.2 TF" data-cpu="7900" data-cpu-label="~7.9k GB6" data-ram="16" data-ram-label="16 GB" data-bw="560" data-bw-label="560 GB/s" data-price="750" data-price-label="$750">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">Xbox Series X</span>
+              <span class="tier-tag tier-tag--muted">Heavy 3D</span>
+            </div>
+            <div class="bar-row__track"><span class="bar-row__fill" style="width: 72.8%"></span></div>
+            <span class="bar-row__val">12.2 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--console" data-gpu="10.28" data-gpu-label="10.3 TF" data-cpu="7300" data-cpu-label="~7.3k GB6" data-ram="16" data-ram-label="16 GB" data-bw="448" data-bw-label="448 GB/s" data-price="600" data-price-label="$600">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">PlayStation 5</span>
+              <span class="tier-tag tier-tag--muted">Heavy 3D</span>
+            </div>
+            <div class="bar-row__track"><span class="bar-row__fill" style="width: 61.6%"></span></div>
+            <span class="bar-row__val">10.3 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--couchmix" data-gpu="4.2" data-gpu-label="4.2 TF" data-cpu="12100" data-cpu-label="12.1k GB6" data-ram="32" data-ram-base="16" data-ram-label="16–32 GB" data-bw="120" data-bw-label="120 GB/s" data-price="530" data-price-label="~$530">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">MINISFORUM UM780L Slim</span>
+              <span class="tier-tag">Modern 3D</span>
+            </div>
+            <div class="bar-row__track">
+              <span class="bar-row__fill" style="width: 25.1%"></span>
+              <span class="bar-row__base" style="width: 0%"></span>
+            </div>
+            <span class="bar-row__val">4.2 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--console" data-gpu="4.0" data-gpu-label="4.0 TF" data-cpu="7500" data-cpu-label="~7.5k GB6" data-ram="10" data-ram-label="10 GB" data-bw="224" data-bw-label="224 GB/s" data-price="500" data-price-label="$500">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">Xbox Series S</span>
+              <span class="tier-tag tier-tag--muted">Modern 3D</span>
+            </div>
+            <div class="bar-row__track"><span class="bar-row__fill" style="width: 24.0%"></span></div>
+            <span class="bar-row__val">4.0 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--console is-split" data-gpu="3.07" data-gpu-base="1.71" data-gpu-label="1.71–3.07 TF" data-cpu="2750" data-cpu-base="2500" data-cpu-label="~2.5–2.8k" data-ram="12" data-ram-label="12 GB" data-bw="102.4" data-bw-base="68" data-bw-label="68–102 GB/s" data-price="500" data-price-label="$500">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">Nintendo Switch 2</span>
+              <span class="tier-tag tier-tag--muted">Modern 3D</span>
+            </div>
+            <div class="bar-row__track">
+              <span class="bar-row__fill" style="width: 18.4%"></span>
+              <span class="bar-row__base" style="width: 10.2%"></span>
+            </div>
+            <span class="bar-row__val">1.71–3.07 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--couchmix" data-gpu="1.8" data-gpu-label="~1.8 TF" data-cpu="6500" data-cpu-label="6.5k GB6" data-ram="24" data-ram-base="8" data-ram-label="8–24 GB" data-bw="102" data-bw-label="102 GB/s" data-price="240" data-price-label="~$240">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">Orange Pi 6</span>
+              <span class="tier-tag">Modern 3D</span>
+            </div>
+            <div class="bar-row__track">
+              <span class="bar-row__fill" style="width: 10.8%"></span>
+              <span class="bar-row__base" style="width: 0%"></span>
+            </div>
+            <span class="bar-row__val">~1.8 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--couchmix" data-gpu="1.28" data-gpu-label="1.28 TF" data-cpu="3300" data-cpu-label="3.3k GB6" data-ram="32" data-ram-base="8" data-ram-label="8–32 GB" data-bw="47" data-bw-base="25" data-bw-label="25–47 GB/s*" data-price="220" data-price-label="~$220">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">wo-we H7</span>
+              <span class="tier-tag">2D &amp; Light 3D</span>
+            </div>
+            <div class="bar-row__track">
+              <span class="bar-row__fill" style="width: 7.7%"></span>
+              <span class="bar-row__base" style="width: 0%"></span>
+            </div>
+            <span class="bar-row__val">1.28 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--console is-split" data-gpu="0.39" data-gpu-base="0.16" data-gpu-label="0.16–0.39 TF" data-cpu="800" data-cpu-label="0.8k GB6" data-ram="4" data-ram-label="4 GB" data-bw="25.6" data-bw-base="21.3" data-bw-label="21–26 GB/s" data-price="300" data-price-label="$300">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">Nintendo Switch</span>
+              <span class="tier-tag tier-tag--muted">2D &amp; Light 3D</span>
+            </div>
+            <div class="bar-row__track">
+              <span class="bar-row__fill" style="width: 3.4%"></span>
+              <span class="bar-row__base" style="width: 1.8%"></span>
+            </div>
+            <span class="bar-row__val">0.16–0.39 TF</span>
+          </div>
+
+          <div class="bar-row bar-row--couchmix" data-gpu="0.12" data-gpu-label="0.12 TF" data-cpu="2100" data-cpu-label="2.1k GB6" data-ram="16" data-ram-base="2" data-ram-label="2–16 GB" data-bw="17" data-bw-label="17 GB/s" data-price="80" data-price-label="~$80">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">Raspberry Pi 5</span>
+              <span class="tier-tag">2D &amp; Emulators</span>
+            </div>
+            <div class="bar-row__track">
+              <span class="bar-row__fill" style="width: 1.8%"></span>
+              <span class="bar-row__base" style="width: 0%"></span>
+            </div>
+            <span class="bar-row__val">0.12 TF</span>
+          </div>
+        </div>
+
+        <details class="specs-disclosure">
+          <summary class="specs-disclosure__summary">Compare all specs side by side</summary>
+          <div class="table-wrap">
+            <table class="hw-table">
+              <thead>
+                <tr>
+                  <th scope="col">Device</th>
+                  <th scope="col">Best for</th>
+                  <th scope="col" class="num">GPU</th>
+                  <th scope="col">CPU</th>
+                  <th scope="col">Architecture</th>
+                  <th scope="col" class="num">Memory</th>
+                  <th scope="col" class="num">Bandwidth</th>
+                  <th scope="col" class="num">Price</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="is-couchmix">
+                  <th scope="row"><span class="row-dot"></span>Raspberry Pi 5</th>
+                  <td>2D &amp; Emulators</td>
+                  <td class="num">0.12 TF</td>
+                  <td>4c Cortex-A76 @ 2.4 GHz</td>
+                  <td class="arch">ARM64</td>
+                  <td class="num">2–16 GB</td>
+                  <td class="num">17 GB/s</td>
+                  <td class="num">~$80</td>
+                </tr>
+                <tr class="is-couchmix">
+                  <th scope="row"><span class="row-dot"></span>wo-we H7</th>
+                  <td>2D &amp; Light 3D</td>
+                  <td class="num">1.28 TF</td>
+                  <td>4c Zen+ @ 4.0 GHz</td>
+                  <td class="arch">x86</td>
+                  <td class="num">8–32 GB</td>
+                  <td class="num">25–47 GB/s*</td>
+                  <td class="num">~$220</td>
+                </tr>
+                <tr class="is-couchmix">
+                  <th scope="row"><span class="row-dot"></span>Orange Pi 6</th>
+                  <td>Modern 3D</td>
+                  <td class="num">~1.8 TF</td>
+                  <td>12c A720/A520 @ 2.6 GHz</td>
+                  <td class="arch">ARM64</td>
+                  <td class="num">8–24 GB</td>
+                  <td class="num">102 GB/s</td>
+                  <td class="num">~$240</td>
+                </tr>
+                <tr class="is-couchmix">
+                  <th scope="row"><span class="row-dot"></span>MINISFORUM UM780L Slim</th>
+                  <td>Modern 3D</td>
+                  <td class="num">4.2 TF</td>
+                  <td>8c/16t Zen 4 @ 5.1 GHz</td>
+                  <td class="arch">x86</td>
+                  <td class="num">16–32 GB</td>
+                  <td class="num">120 GB/s</td>
+                  <td class="num">~$530</td>
+                </tr>
+                <tr>
+                  <th scope="row">Nintendo Switch</th>
+                  <td>2D &amp; Light 3D</td>
+                  <td class="num">0.16–0.39 TF</td>
+                  <td>4c Cortex-A57 @ 1.0 GHz</td>
+                  <td class="arch">ARM64</td>
+                  <td class="num">4 GB</td>
+                  <td class="num">21–26 GB/s</td>
+                  <td class="num">$300</td>
+                </tr>
+                <tr>
+                  <th scope="row">Nintendo Switch 2</th>
+                  <td>Modern 3D</td>
+                  <td class="num">1.71–3.07 TF</td>
+                  <td>8c A78C @ 1.0–1.1 GHz</td>
+                  <td class="arch">ARM64</td>
+                  <td class="num">12 GB</td>
+                  <td class="num">68–102 GB/s</td>
+                  <td class="num">$500</td>
+                </tr>
+                <tr>
+                  <th scope="row">Xbox Series S</th>
+                  <td>Modern 3D</td>
+                  <td class="num">4.0 TF</td>
+                  <td>8c/16t Zen 2 @ 3.6 GHz</td>
+                  <td class="arch">x86</td>
+                  <td class="num">10 GB</td>
+                  <td class="num">224 GB/s</td>
+                  <td class="num">$500</td>
+                </tr>
+                <tr>
+                  <th scope="row">PlayStation 5</th>
+                  <td>Heavy 3D</td>
+                  <td class="num">10.3 TF</td>
+                  <td>8c/16t Zen 2 @ 3.5 GHz</td>
+                  <td class="arch">x86</td>
+                  <td class="num">16 GB</td>
+                  <td class="num">448 GB/s</td>
+                  <td class="num">$600</td>
+                </tr>
+                <tr>
+                  <th scope="row">Xbox Series X</th>
+                  <td>Heavy 3D</td>
+                  <td class="num">12.2 TF</td>
+                  <td>8c/16t Zen 2 @ 3.8 GHz</td>
+                  <td class="arch">x86</td>
+                  <td class="num">16 GB</td>
+                  <td class="num">560 GB/s</td>
+                  <td class="num">$750</td>
+                </tr>
+                <tr>
+                  <th scope="row">PlayStation 5 Pro</th>
+                  <td>Heavy 3D</td>
+                  <td class="num">16.7 TF</td>
+                  <td>8c/16t Zen 2 @ 3.85 GHz</td>
+                  <td class="arch">x86</td>
+                  <td class="num">18 GB</td>
+                  <td class="num">576 GB/s</td>
+                  <td class="num">$900</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+
+        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. Shaded Switch / Switch 2 bars show undocked (darker) and docked (lighter) modes. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). *wo-we H7 ships single-channel (~25 GB/s); a second DDR4 stick unlocks ~47 GB/s. Prices reflect typical 2026 US retail / MSRP.</p>
+      </article>
+
+      <!-- Row 5: Free & Open Source -->
+      <article class="oss-card" aria-labelledby="oss-title">
+        <div class="oss-card__copy">
+          <h2 class="oss-card__title" id="oss-title">Free and open source.</h2>
+          <p class="oss-card__desc">Couchmix is built on Debian Linux and released under the MIT license. Read the code, hack on the launcher, or build your own image for x86 and ARM64.</p>
+          <div class="oss-card__actions">
+            <a class="btn btn--dark oss-card__cta" href="https://github.com/couchmix/couchmix-launcher">
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
+                <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+              </svg>
+              Source on GitHub
+              <span class="arrow" aria-hidden="true">&#8599;</span>
+            </a>
+            <a class="oss-card__link" href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE">MIT License</a>
+          </div>
+        </div>
+
+        <div class="oss-stack" aria-label="Couchmix open software stack">
+          <div class="stack-layer stack-layer--top">
+            <span class="stack-layer__icon stack-layer__icon--tangerine" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
+                <rect x="3" y="5" width="14" height="10" rx="3" stroke="currentColor" stroke-width="2"/>
+                <path d="M6.5 10h3M8 8.5v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                <circle cx="13.2" cy="9.2" r="1" fill="currentColor"/>
+                <circle cx="14.7" cy="10.8" r="1" fill="currentColor"/>
+              </svg>
+            </span>
+            <span class="stack-layer__name">Couchmix</span>
+            <span class="stack-layer__meta">Launcher</span>
+          </div>
+          <div class="stack-layer">
+            <span class="stack-layer__icon stack-layer__icon--debian" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+                <path d="M13.5 12.1c-.4.5-1.1.5-1.5.1-.6-.6-.5-1.6.1-2.2.9-.9 2.4-.8 3.3.2 1.2 1.3 1 3.5-.4 4.7-1.9 1.6-4.8 1.3-6.4-.7-2-2.5-1.5-6.3 1.1-8.3 3.2-2.4 7.8-1.7 10.1 1.6 1.7 2.4 1.9 5.7.5 8.3-1.4 2.7-4.4 4.5-7.6 4.4-4.1-.1-7.8-3.4-8.3-7.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span class="stack-layer__name">Debian Linux</span>
+            <span class="stack-layer__meta">Operating system</span>
+          </div>
+          <div class="stack-layer">
+            <span class="stack-layer__icon stack-layer__icon--cobalt" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
+                <rect x="5.5" y="5.5" width="9" height="9" rx="1.8" stroke="currentColor" stroke-width="1.8"/>
+                <path d="M8 2.5v3M12 2.5v3M8 14.5v3M12 14.5v3M2.5 8h3M2.5 12h3M14.5 8h3M14.5 12h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span class="stack-layer__name">x86 &amp; ARM64</span>
+            <span class="stack-layer__meta">Architecture</span>
+          </div>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="container site-footer">
+    <div class="footer-card">
+      <div class="footer-brand">
+        <a class="brand brand--footer" href="#" aria-label="Couchmix">
+          <img src="assets/logo-white.webp?v=5ac6e89e" alt="Couchmix" width="880" height="200" loading="lazy">
+        </a>
+        <p class="footer-brand__copy">An open living-room console you can build, hack, and share.</p>
+        <div class="footer-brand__social">
+          <a class="footer-social-btn" href="https://discord.gg/couchmix" aria-label="Couchmix on Discord">
+            <svg aria-hidden="true" viewBox="0 0 127.14 96.36" width="19" height="15" fill="currentColor">
+              <path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/>
+            </svg>
+          </a>
+          <a class="footer-social-btn" href="https://github.com/couchmix/couchmix-launcher" aria-label="Couchmix on GitHub">
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="18" height="18" fill="currentColor">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+            </svg>
+          </a>
+        </div>
+      </div>
+
+      <nav class="footer-cols" aria-label="Footer navigation">
+        <div class="footer-col">
+          <h3 class="footer-col__title"><span class="footer-dot footer-dot--tangerine" aria-hidden="true"></span>Players</h3>
+          <ul class="footer-col__list">
+            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/image">Setup guide</a></li>
+            <li><a href="#hardware">Hardware</a></li>
+            <li><a href="https://github.com/topics/couchmix-game">Browse games</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3 class="footer-col__title"><span class="footer-dot footer-dot--cobalt" aria-hidden="true"></span>Creators</h3>
+          <ul class="footer-col__list">
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Developer guide</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/dev">Dev kit &amp; CLI</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#github-releases">Publish a game</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3 class="footer-col__title"><span class="footer-dot footer-dot--mint" aria-hidden="true"></span>Community</h3>
+          <ul class="footer-col__list">
+            <li><a href="https://github.com/couchmix/couchmix-launcher">GitHub</a></li>
+            <li><a href="https://discord.gg/couchmix">Discord</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE">MIT License</a></li>
+          </ul>
+        </div>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const chart = document.getElementById("hw-chart");
+      const tabs = document.querySelectorAll(".metric-tab");
+      if (!chart || !tabs.length) return;
+
+      const splitLegend = document.getElementById("split-legend");
+      const splitLegendLabel = document.getElementById("split-legend-label");
+      const splitLabels = {
+        gpu: "Undocked / Docked",
+        cpu: "Undocked / Docked",
+        ram: "Base / Max RAM",
+        bw: "Base / Max",
+        price: ""
+      };
+
+      const rows = Array.from(chart.querySelectorAll(".bar-row"));
+      const selectMetric = (metric) => {
+        const vals = rows.map((r) => parseFloat(r.dataset[metric]) || 0);
+        const max = Math.max(...vals, 1);
+        const sorted = [...rows].sort((a, b) => {
+          const diff = (parseFloat(b.dataset[metric]) || 0) - (parseFloat(a.dataset[metric]) || 0);
+          if (diff !== 0) return diff;
+          return (parseFloat(b.dataset[`${metric}Base`]) || parseFloat(b.dataset[metric]) || 0) -
+                 (parseFloat(a.dataset[`${metric}Base`]) || parseFloat(a.dataset[metric]) || 0);
+        });
+
+        sorted.forEach((row) => {
+          const val = parseFloat(row.dataset[metric]) || 0;
+          const baseVal = parseFloat(row.dataset[`${metric}Base`]);
+          const hasSplit = Number.isFinite(baseVal) && baseVal > 0 && baseVal < val;
+          const pct = Math.max(hasSplit ? 3.4 : 1.8, (val / max) * 100);
+          row.querySelector(".bar-row__fill").style.width = `${pct.toFixed(1)}%`;
+
+          const baseEl = row.querySelector(".bar-row__base");
+          row.classList.toggle("is-split", hasSplit);
+          if (baseEl) {
+            const basePct = hasSplit ? Math.min(pct - 1.4, Math.max(1.8, (baseVal / max) * 100)) : 0;
+            baseEl.style.width = `${basePct.toFixed(1)}%`;
+          }
+
+          row.querySelector(".bar-row__val").textContent = row.dataset[`${metric}Label`] || "";
+          chart.appendChild(row);
+        });
+
+        if (splitLegend && splitLegendLabel) {
+          const label = splitLabels[metric] || "";
+          splitLegend.hidden = !label;
+          if (label) splitLegendLabel.textContent = label;
+          const swatch = splitLegend.querySelector(".legend-swatch--split");
+          if (swatch) swatch.classList.toggle("is-warm", metric === "ram");
+        }
+
+        tabs.forEach((tab) => {
+          const active = tab.dataset.metric === metric;
+          tab.classList.toggle("is-active", active);
+          tab.setAttribute("aria-selected", active ? "true" : "false");
+        });
+      };
+
+      tabs.forEach((tab) => {
+        tab.addEventListener("click", () => selectMetric(tab.dataset.metric));
+      });
+
+      const params = new URLSearchParams(location.search);
+      const initial = params.get("metric");
+      if (initial && splitLabels.hasOwnProperty(initial)) selectMetric(initial);
+      if (params.get("specs") === "open") {
+        const specs = document.querySelector(".specs-disclosure");
+        if (specs) specs.open = true;
+      }
+    })();
+  </script>
+</body>
+</html>
