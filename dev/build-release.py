@@ -89,12 +89,15 @@ def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None, ota=False)
             files[name] = Path(path)
             hashes[name] = image_digests[name].removeprefix("sha256:")
         image_lines = [f"{name}  {image_digests[name]}" for name in sorted(image_digests) if name.endswith(".img.xz")]
+        notes += ("\n\nThird-party software and firmware retain their upstream licenses. See "
+                  "`/usr/share/doc/<package>/copyright` on the console for notices. To request corresponding "
+                  "source for GPL-covered software in this release, open a repository issue with the tag and package name.")
         notes += "\n\nBoard images (verified by rootfs and first-boot checks):\n" + "\n".join(image_lines)
     if ota:
         sys.path.insert(0, str(DEV.parent / "console"))
         from updater.artifacts import BOARDS, manifest_name, production_keys, verify_bundle, verify_manifest
         if repository != REPO or images_dir is None:
-            raise ValueError("Signed OTA publication requires the official release repository and both images")
+            raise ValueError("Signed OTA publication requires the official release repository and all board images")
         production_keys(SIGNERS)
         for board in BOARDS:
             manifests = list(images_dir.rglob(manifest_name(board, tag)))
@@ -166,7 +169,7 @@ def verify_downloads(repository, tag, hashes):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
-    parser.add_argument("--ota", action="store_true", help="require signed OTA artifacts for both boards")
+    parser.add_argument("--ota", action="store_true", help="require signed OTA artifacts for all boards")
     parser.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument("--images-dir", type=Path, default=None, help="verified board image artifacts directory to include in the release")

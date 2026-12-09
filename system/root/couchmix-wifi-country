@@ -61,6 +61,7 @@ ARMBIAN_ENV = str(bootargs.config_path("armbian-env"))
 GRUB = str(bootargs.config_path("grub"))
 SYSTEMD_BOOT = str(bootargs.config_path("systemd-boot"))
 PROFILE = "/etc/couchmix/device.json"
+RELEASE = Path("/etc/couchmix-release")
 RFKILL_STATE = "/var/lib/systemd/rfkill"
 NM_STATE = "/var/lib/NetworkManager/NetworkManager.state"
 IW = "/usr/sbin/iw"
@@ -173,6 +174,9 @@ def write_atomic(path, label, text):
 
 
 def write_cmdline(code):
+    # The live USB has its own EFI boot config and no installed slot.
+    if RELEASE.is_file() and "LAYOUT=live_usb" in RELEASE.read_text().splitlines():
+        return
     backend, path = boot_config()
     label = "cmdline" if backend == "pi-cmdline" else os.path.basename(path)
     try:

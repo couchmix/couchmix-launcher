@@ -28,12 +28,16 @@ def grow_table(disk, labels):
 
 def main(user):
     release_lines = Path("/etc/couchmix-release").read_text().splitlines()
+    if "LAYOUT=live_usb" in release_lines and "BOARD=x86_64" in release_lines:
+        # A live stick has no separate DATA partition to expand.
+        finish(user)
+        return
     if not {"LAYOUT=ab-spike", "LAYOUT=ab"}.intersection(release_lines):
         sys.exit("couchmix-firstboot requires an A/B spike image")
     labels = ["COUCHMIX"]
     if "BOARD=pi5" in release_lines:
         labels += ["BOOT_A", "BOOT_B"]
-    elif "BOARD=rock5c" not in release_lines:
+    elif not {"BOARD=rock5c", "BOARD=x86_64"}.intersection(release_lines):
         sys.exit("unrecognized A/B board")
     labels += ["ROOT_A", "ROOT_B", "DATA"]
     if subprocess.run(["systemd-detect-virt", "--container", "--quiet"]).returncode == 0:
@@ -47,7 +51,9 @@ def main(user):
             data_number != len(labels) or root_number not in (len(labels) - 2, len(labels) - 1)):
         sys.exit("root, DATA and COUCHMIX must be the expected partitions of the same disk")
 
-    if not Path("/data/.couchmix-grown").exists():
+    # The PC installer partitions the destination disk at its real capacity.
+    # Re-reading that live partition table can tear down DATA's bind mounts.
+    if "BOARD=x86_64" not in release_lines and not Path("/data/.couchmix-grown").exists():
         device = Path("/dev") / disk.name
         grow_table(device, labels)
         subprocess.run(["partx", "--update", "--nr", str(data_number), device], check=True)

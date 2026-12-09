@@ -52,6 +52,14 @@ group=root
 getent group polkitd > /dev/null && group=polkitd
 mkdir -p /etc/polkit-1/rules.d
 put "$tmp" /etc/polkit-1/rules.d/50-couchmix-wifi-country.rules root "$group" 640 || true
+if [ "${1:-}" = x86_64 ]; then
+  put "$HERE/../couchmix_system/installer.py" /usr/local/libexec/couchmix-install-disk root root 755 || true
+  put "$HERE/io.couchmix.install.policy" /usr/share/polkit-1/actions/io.couchmix.install.policy root root 644 || true
+  sed "s/@USER@/$U/g" "$HERE/50-couchmix-install.rules.in" > "$tmp"
+  put "$tmp" /etc/polkit-1/rules.d/50-couchmix-install.rules root "$group" 640 || true
+  printf '%s\n' '[Service]' 'ExecStartPre=/usr/local/libexec/couchmix-install-disk --cache-preseed' > "$tmp"
+  put "$tmp" /etc/systemd/system/couchmix-devmode-boot.service.d/installer.conf root root 644 && unit_changed=1
+fi
 rm -f "$tmp"
 # Running systemd (not a chroot) reads the unit now.
 if [ "$unit_changed" = 1 ] && [ -d /run/systemd/system ]; then

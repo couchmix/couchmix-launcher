@@ -19,6 +19,16 @@ if [ "${2:-}" = slot-b ]; then
 fi
 trap 'detach_all; rm -f "$IMG"' EXIT
 xz -dc -T0 "/img/$NAME.img.xz" > "$IMG"
+if [ -n "$(named_part COUCHMIX_USB)" ]; then
+  test "$(named_part COUCHMIX_USB):$(named_part COUCHMIX_LIVE):$(part_count)" = 1:2:2
+  mount_live_image
+  if [ "${2:-}" = boot ]; then
+    tar -C /mnt/root/boot -cf - couchmix-slot.cfg
+  else
+    tar --numeric-owner --xattrs -C /mnt/root -cf - .
+  fi
+  exit
+fi
 root_part=2
 # On ROCK 5C, /boot is inside the root filesystem on partition 1.
 if [ -n "$(card_part)" ]; then root_part=1; fi

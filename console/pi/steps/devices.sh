@@ -64,8 +64,7 @@ check_hardware_gpu() {
   return 1
 }
 
-step_input_group() {
-  say "device groups, wireless USB power and GPU check"
+step_device_groups() {
   # The supervisor, couchmix-input, the runner and the launcher read the
   # pads' event nodes, and the launcher the power button's: root:input
   # 0660, and uaccess covers only joysticks. video, render, audio and netdev
@@ -78,6 +77,11 @@ step_input_group() {
       need_reboot=1
     fi
   done
+}
+
+step_input_group() {
+  say "device groups, wireless USB power and GPU check"
+  step_device_groups
   # ROCK 5C's onboard AIC8800D80 Wi-Fi/Bluetooth sits on an internal USB 2.0
   # bus: keep USB autosuspend off so Bluetooth pads and Wi-Fi never stall.
   cat <<'RULES' | sudo tee /etc/udev/rules.d/64-couchmix-aic8800-usb.rules > /dev/null

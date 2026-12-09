@@ -54,6 +54,11 @@ class Updates(unittest.TestCase):
         (self.root / "run").mkdir()
         (self.root / "run/couchmix-dev-override").touch()
         self.assertEqual(cmd("update_check", {})["error"], "dev_override")
+        self.service.release["OTA"] = "unprovisioned"
+        self.assertEqual(cmd("update_check", {})["error"], "unprovisioned")
+        del self.service.release["OTA"]
+        self.service.release["LAYOUT"] = "live_usb"
+        self.assertEqual(cmd("update_check", {})["error"], "live_usb")
         self.service.release.pop("LAYOUT")
         self.assertEqual(cmd("update_check", {})["error"], "dev_console")
 

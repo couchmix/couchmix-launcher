@@ -7,12 +7,16 @@ home=/home/couchmix
 app=/opt/couchmix
 install -d -m 755 "$app/units" /usr/lib/systemd/user /etc/xdg/labwc
 for name in console launcher system; do
-    mv "$home/couchmix-$name" "$app/$name"
-    ln -s "/opt/couchmix/$name" "$home/couchmix-$name"
+    if [ ! -L "$home/couchmix-$name" ]; then
+        mv "$home/couchmix-$name" "$app/$name"
+        ln -s "/opt/couchmix/$name" "$home/couchmix-$name"
+    fi
     printf '%s\n' "$COUCHMIX_AB_REVISION" > "$app/$name/REVISION"
 done
-mv "$home/couchmix/lib" "$app/lib"
-ln -s "$app/lib" "$home/couchmix/lib"
+if [ ! -L "$home/couchmix/lib" ]; then
+    mv "$home/couchmix/lib" "$app/lib"
+    ln -s "$app/lib" "$home/couchmix/lib"
+fi
 chown -h couchmix:couchmix "$home"/couchmix-{console,system,launcher} "$home/couchmix/lib"
 mv "$home/.config/labwc/"* /etc/xdg/labwc/
 rmdir "$home/.config/labwc"

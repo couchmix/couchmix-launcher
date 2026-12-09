@@ -54,7 +54,10 @@ def excludes(text, dest):
 class Steps(unittest.TestCase):
     def setUp(self):
         self.files = sorted(f for f in os.listdir(STEPS) if f.endswith(".sh") and f != "lib.sh")
-        self.all = [s for f in self.files for s in defined(f)]
+        shared = {"step_device_groups", "step_session_boot"}
+        self.all = [s for f in self.files for s in defined(f) if s not in shared]
+        assembled = called(read("image", "assemble.sh"))
+        self.assertTrue(shared <= set(assembled))
         self.dev = defined("dev.sh")
         self.setup = called(read("console", "pi", "setup.sh"))
         self.image = called(read("image", "customize.sh"))
@@ -226,6 +229,8 @@ class Layout(unittest.TestCase):
         image = read("image", "customize.sh")
         for dest in ("couchmix-console", "couchmix-launcher", "couchmix-system"):
             self.assertEqual(excludes(image, dest), excludes(deploy, dest), dest)
+            unified_dest = "$app/" + dest.removeprefix("couchmix-")
+            self.assertEqual(excludes(read("image", "mmdebstrap.sh"), unified_dest), excludes(deploy, dest), dest)
         for project in ("launcher", "system"):
             dest = f"couchmix-{project}"
             self.assertEqual(excludes(image, dest), excludes(read(project, "deploy.sh"), dest), dest)
@@ -330,6 +335,24 @@ class Build(unittest.TestCase):
 
 
 class Pins(unittest.TestCase):
+    def test_userspace_candidate_must_match_the_installed_debian_package(self):
+        sys.path.insert(0, os.path.join(REPO, "image", "check"))
+        from check_rootfs import debian_candidate
+        policy = """libgbm1:
+  Installed: 26.1.6
+  Candidate: 26.1.6
+  Version table:
+ *** 26.1.6 990
+        100 http://deb.debian.org/debian trixie-backports/main arm64 Packages
+        100 /var/lib/dpkg/status
+     25.0.7 500
+        500 http://deb.debian.org/debian trixie/main arm64 Packages
+"""
+        self.assertTrue(debian_candidate(policy, "libgbm1", "26.1.6", True))
+        self.assertFalse(debian_candidate(policy.replace("Candidate: 26", "Candidate: 27"), "libgbm1", "26.1.6", True))
+        self.assertFalse(debian_candidate(policy.replace("deb.debian.org", "apt.armbian.com"), "libgbm1", "26.1.6", True))
+        self.assertFalse(debian_candidate(policy, "libgbm1", "26.1.6", False))
+
     def test_the_base_images_are_pinned(self):
         build = read("image", "build.sh")
         self.assertIn("BOARD=pi5", build)
@@ -338,8 +361,10 @@ class Pins(unittest.TestCase):
         sys.path.insert(0, os.path.join(REPO, "image", "check"))
         import check_rootfs
         boards = check_rootfs.load_boards(REPO)
-        self.assertEqual(set(boards), {"pi5", "rock5c"})
-        for name, meta in boards.items():
+        self.assertEqual(set(boards), {"pi5", "rock5c", "x86_64"})
+        self.assertEqual(boards["x86_64"]["ARCH"], "amd64")
+        for name in ("pi5", "rock5c"):
+            meta = boards[name]
             self.assertEqual(meta["BOARD"], name)
             self.assertTrue(meta["BASE_URL"].startswith(meta["ALLOWED_URL_PREFIX"]), name)
             self.assertRegex(meta["BASE_SHA256"], r"^[0-9a-f]{64}$")

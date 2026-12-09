@@ -22,7 +22,7 @@ cd "$(dirname "$0")/.."
 pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
 # Check before replacing any code on the target. Use this checkout's board
 # detection so the first deployment also works on a stock OS.
-ssh -- "$HOST" 'bash -ec "source /dev/stdin; require_arm_console"' < pi/steps/lib.sh
+ssh -- "$HOST" 'test -x /usr/local/libexec/couchmix-dev-override || bash -ec "source /dev/stdin; require_arm_console"' < pi/steps/lib.sh
 remote_rsync='if [ -x /usr/local/libexec/couchmix-dev-override ]; then sudo -n /usr/local/libexec/couchmix-dev-override enable || exit 1; fi; exec rsync'
 rsync -az --rsync-path="$remote_rsync" --delete \
   --exclude results/ --exclude '__pycache__/' \

@@ -126,6 +126,7 @@ class Parsing(unittest.TestCase):
             loader.exec_module(mod)
         with tempfile.TemporaryDirectory() as tmp:
             mod.PROFILE = os.path.join(tmp, "absent-profile")
+            mod.RELEASE = mod.Path(tmp, "couchmix-release")
             mod.CMDLINE = os.path.join(tmp, "no-cmdline.txt")
             mod.ARMBIAN_ENV = os.path.join(tmp, "armbianEnv.txt")
             # 1) armbianEnv.txt without extraargs= adds unquoted extraargs= line.
@@ -190,12 +191,18 @@ class Parsing(unittest.TestCase):
                 cfg = Path(tmp) / filename
                 cfg.write_text("# boot\n" + statement + " cfg80211.ieee80211_regdom=US\n")
                 installed = {"boot": {"karg_backend": backend}}
-                with patch.dict(helper["boot_config"].__globals__, PROFILE=str(pi), CMDLINE=str(pi),
+                with patch.dict(helper["boot_config"].__globals__, RELEASE=Path(tmp, "couchmix-release"), PROFILE=str(pi), CMDLINE=str(pi),
                                 load_profile=lambda: installed, **{filename: str(cfg)}):
                     helper["write_cmdline"]("GB")
                     self.assertEqual(helper["boot_country"](), (filename, "GB"))
                     self.assertEqual(cfg.read_text(), "# boot\n" + statement + " cfg80211.ieee80211_regdom=GB\n")
                     self.assertEqual(pi.read_text(), "root=untouched\n")
+                    Path(tmp, "couchmix-release").write_text("LAYOUT=live_usb\n")
+                    cfg.unlink()
+                    helper["write_cmdline"]("CA")
+                    self.assertFalse(cfg.exists())
+                    self.assertEqual(helper["failed"], [])
+                    Path(tmp, "couchmix-release").unlink()
 
     def test_what_a_beacon_can_say(self):
         """A beacon is anyone's to send: only two capitals of a country the

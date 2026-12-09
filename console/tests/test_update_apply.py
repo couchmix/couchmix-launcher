@@ -191,7 +191,7 @@ class UpdateApply(unittest.TestCase):
                     file.write_text(f"root=PARTLABEL=ROOT_{n} rootwait cfg80211.ieee80211_regdom=US\n")
                 elif board == "x86_64":
                     file = boot / "couchmix-slot.cfg"
-                    file.write_text(f"linux /vmlinuz root=PARTLABEL=ROOT_{n} ro cfg80211.ieee80211_regdom=US\n")
+                    file.write_text(f"linux /vmlinuz root=PARTUUID=$couchmix_root_uuid couchmix.slot={n} ro cfg80211.ieee80211_regdom=US\n")
                 else:
                     file = boot / "armbianEnv.txt"
                     file.write_text(f"rootdev=PARTLABEL=ROOT_{n}\nextraargs=panic=10 cfg80211.ieee80211_regdom=US\n")

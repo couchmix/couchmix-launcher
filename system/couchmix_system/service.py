@@ -207,7 +207,7 @@ import threading
 import time
 import traceback
 
-from . import announce, devhelper, devmode, display, edid, hardware, info, network, timezone, wificountry
+from . import announce, devhelper, devmode, display, edid, hardware, info, installer, network, timezone, wificountry
 from .device import load_profile
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, screen_off_ok
@@ -431,6 +431,7 @@ class Service:
         self.network = network.Network(network.Nmcli(getattr(args, "nmcli", None) or "nmcli", run), self.log,
                                        self.net_changed, back_file=getattr(args, "way_back", None),
                                        scanned=lambda: self.country.after_scan())
+        self.installer = installer.Installer(self.net_changed)
         # The Wi-Fi country: a thread of its own too.
         self.country = wificountry.WifiCountry(
             run, self.log, self.net_changed, nm=self.network.nm, net_state=self.network.wire,
@@ -528,7 +529,7 @@ class Service:
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
                 "network": self.network.wire(), "wifi_country": self.country.wire(),
                 "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
-                "devmode": self.devmode.wire(), "identity": self.identity()}
+                "devmode": self.devmode.wire(), "identity": self.identity(), "installer": self.installer.wire()}
 
     def publish(self):
         self.sync_devmode()
@@ -769,6 +770,8 @@ class Service:
 
     # ── power ──
     def power_start(self, action):
+        if self.installer.wire()["phase"] == "installing":
+            return {"ok": False, "error": "Disk installation is in progress."}
         if action not in ("reboot", "poweroff"):
             return {"ok": False, "error": "action is reboot or poweroff"}
         if self.power and self.power["state"] in ("quitting", "going"):
@@ -923,6 +926,13 @@ class Service:
     # ── clients ──
     def command(self, msg):
         cmd = msg.get("cmd")
+        if cmd == "install_status":
+            self.installer.refresh()
+            return {"ok": True, "installer": self.installer.wire()}
+        if cmd == "install_start":
+            if self.power:
+                return {"ok": False, "error": "The console is already powering down."}
+            return self.installer.start(msg)
         if cmd == "status":
             return {"ok": True, **self.state()}
         if cmd == "info":
@@ -1113,7 +1123,14 @@ class Service:
         self.time_zone_poll()
         self.after(NETWORK_EVERY_S, self.network_poll)
         self.start_nm_monitor()
+        if installer.live_release():
+            self.after(5, self.poll_installer)
         self.sup_connect()
+
+    def poll_installer(self):
+        self.installer.refresh()
+        self.publish()
+        self.after(5, self.poll_installer)
 
     def step(self, max_wait=None):
         now = time.monotonic()

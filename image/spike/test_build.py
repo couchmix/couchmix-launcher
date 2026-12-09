@@ -12,6 +12,16 @@ import firstboot
 
 
 class Build(unittest.TestCase):
+    def test_installed_pc_keeps_its_full_size_data_partition_mounted(self):
+        disk = Path("/sys/block/nvme0n1")
+        with mock.patch.object(Path, "read_text", return_value="BOARD=x86_64\nLAYOUT=ab\n"), \
+                mock.patch.object(firstboot, "mounted_partition", side_effect=[(disk, 2), (disk, 4), (disk, 1)]), \
+                mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run, \
+                mock.patch.object(firstboot, "finish") as finish:
+            firstboot.main("couchmix")
+        run.assert_called_once_with(["systemd-detect-virt", "--container", "--quiet"])
+        finish.assert_called_once_with("couchmix")
+
     @unittest.skipUnless(shutil.which("mkfs.ext4") or Path("/usr/sbin/mkfs.ext4").exists(), "requires e2fsprogs")
     def test_fs_shrinks_to_slot_capacity_despite_extra_bytes_in_container(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {

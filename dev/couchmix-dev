@@ -1398,6 +1398,8 @@ class DevQuit(Exception):
 def cmd_dev(args):
     dev_modules()
     project = game_project()
+    if not project.build_cmd and not project.source_files():
+        raise Fail(f"No game files in this directory. Start a new game with {COMMAND} new my-game.")
     target = dev_target(args, project)
     target.reach()
     try:
@@ -3185,8 +3187,9 @@ def main(argv=None):
     preparation_flags(s)
     s.set_defaults(fn=cmd_prepare_card)
 
-    s = sub.add_parser("flash", parents=[here], help="image and pair a Pi 5 or ROCK 5C over USB")
-    s.add_argument("--board", choices=("pi5", "rock5c"), help="board to flash")
+    from kit.flash_image import BOARDS
+    s = sub.add_parser("flash", parents=[here], help="write console media and pair over USB")
+    s.add_argument("--board", choices=BOARDS, help="board to flash")
     s.add_argument("--image", metavar="PATH", help="local .img or .img.xz, or a signed .tar.zst bundle with --repair")
     s.add_argument("--repair", action="store_true", help="restore both system slots on an A/B card and preserve DATA")
     s.add_argument("--version", metavar="VERSION", help="signed release to use with --repair (default: latest stable)")

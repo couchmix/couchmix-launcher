@@ -61,8 +61,8 @@ def _copy_limited(source, output, limit):
 
 
 def local_identity(bundle):
-    match = re.fullmatch(r"couchmix-ota-(pi5|rock5c)-(v[^/]+)\.tar\.zst", Path(bundle).name)
-    if not match or not artifacts.PUBLIC_TAG.fullmatch(match[2]):
+    match = re.fullmatch(r"couchmix-ota-([a-z0-9_]+)-(v[^/]+)\.tar\.zst", Path(bundle).name)
+    if not match or match[1] not in artifacts.BOARDS or not artifacts.PUBLIC_TAG.fullmatch(match[2]):
         raise Fail("Supply a local couchmix-ota-BOARD-vVERSION.tar.zst bundle with its adjacent signed manifest")
     return match.groups()
 
@@ -426,6 +426,9 @@ def run(args):
     signers = getattr(args, "repair_signers", None)
     if signers and not args.image:
         raise Fail("--repair-signers requires a local repair bundle supplied with --image")
+    requested = args.board or (local_identity(args.image)[0] if args.image else None)
+    if requested == "x86_64":
+        raise Fail("Boot the Couchmix live USB on the PC and select Repair Couchmix to keep games, saves and settings.")
     if not shutil.which("ssh-keygen"):
         raise Fail("Repair requires OpenSSH ssh-keygen with -Y support on PATH")
     if not args.yes and not sys.stdin.isatty():

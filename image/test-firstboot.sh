@@ -40,7 +40,8 @@ AB_DATA=couchmix-image-data-$$
 RC_DATA=couchmix-reboot-data-$$
 fails=0
 
-docker build -q --platform linux/arm64 -t couchmix-image-builder image/builder > /dev/null
+. image/check/platform.sh
+docker build -q --platform "$IMAGE_PLATFORM" -t "$BUILDER" image/builder > /dev/null
 docker volume create "$VOL" > /dev/null
 docker volume create "$KEYS" > /dev/null
 docker network create "$NET" > /dev/null
@@ -48,9 +49,9 @@ trap 'docker rm -f "$C" > /dev/null 2>&1; docker rmi -f "$TAG" > /dev/null 2>&1;
   docker volume rm -f "$VOL" "$KEYS" "$AB_DATA" "$RC_DATA" > /dev/null 2>&1; docker network rm "$NET" > /dev/null 2>&1; true' EXIT
 
 echo "== the root filesystem into Docker as $TAG"
-docker run --rm --privileged --platform linux/arm64 -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
-  couchmix-image-builder bash /repo/image/check/rootfs-tar.sh "$NAME" \
-  | docker import --platform linux/arm64 - "$TAG" > /dev/null
+docker run --rm --privileged --platform "$IMAGE_PLATFORM" -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
+  "$BUILDER" bash /repo/image/check/rootfs-tar.sh "$NAME" \
+  | docker import --platform "$IMAGE_PLATFORM" - "$TAG" > /dev/null
 
 in_c() { docker exec "$C" "$@"; }
 check() {  # check NAME COMMAND...: passes if the command does
@@ -79,21 +80,21 @@ links() { "$@" find /etc/systemd -type l -printf '%p -> %l\n' | sort; }
 ab=0
 data_mount=()
 reboot_mount=()
-if docker run --rm --platform linux/arm64 "$TAG" grep -Fxq LAYOUT=ab /etc/couchmix-release; then
+if docker run --rm --platform "$IMAGE_PLATFORM" "$TAG" grep -Fxq LAYOUT=ab /etc/couchmix-release; then
   ab=1
   data_mount=(-v "$AB_DATA:/data")
   reboot_mount=(-v "$RC_DATA:/data")
   bash image/ab/test-persistence.sh "$DIR" "$NAME" "$TAG"
 fi
 
-before=$(links docker run --rm --platform linux/arm64 "$TAG")
-BOARD=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD=//p" /etc/couchmix-release' | head -n 1)
-BOARD_FAMILY=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD_FAMILY=//p" /etc/couchmix-release' | head -n 1)
+before=$(links docker run --rm --platform "$IMAGE_PLATFORM" "$TAG")
+BOARD=$(docker run --rm --platform "$IMAGE_PLATFORM" "$TAG" sh -c 'sed -n "s/^BOARD=//p" /etc/couchmix-release' | head -n 1)
+BOARD_FAMILY=$(docker run --rm --platform "$IMAGE_PLATFORM" "$TAG" sh -c 'sed -n "s/^BOARD_FAMILY=//p" /etc/couchmix-release' | head -n 1)
 : "${BOARD:?the image's /etc/couchmix-release names no BOARD}"
 : "${BOARD_FAMILY:?the image's /etc/couchmix-release names no BOARD_FAMILY}"
 BOOT_DIR=/boot/firmware
 CARD_DIR=$BOOT_DIR
-if [ "$BOARD_FAMILY" = armbian-rk3588 ]; then
+if [ "$BOARD_FAMILY" != rpi ]; then
   # /boot is ext4, in the root filesystem; the card's files go on the
   # image's own FAT partition (image/card-part.sh), a directory here, as
   # fstab is emptied.
@@ -127,7 +128,7 @@ fi
 prelude="$fstab_edit; mkdir -p /run/systemd/system/systemd-timedated.service.d;
   printf '[Service]\\nCapabilityBoundingSet=\\n' > /run/systemd/system/systemd-timedated.service.d/50-no-clock.conf;
   for u in $(echo $host_units); do ln -s /dev/null /run/systemd/system/\$u; done"
-docker run -d --name "$C" --hostname couchmix --network "$NET" --privileged --cgroupns=private --platform linux/arm64 \
+docker run -d --name "$C" --hostname couchmix --network "$NET" --privileged --cgroupns=private --platform "$IMAGE_PLATFORM" \
   "${data_mount[@]}" --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
   "$TAG" /bin/sh -c "$prelude; exec /sbin/init" > /dev/null
 boot
@@ -152,10 +153,10 @@ check "the user manager is up (linger)" 'systemctl is-active user@1000.service'
 check "couchmix-firstboot disabled itself" 'test "$(systemctl is-enabled couchmix-firstboot.service)" = disabled'
 check "SSH on and enabled (developer mode, by default), its socket not" 'systemctl is-active -q ssh.service &&
    test "$(systemctl is-enabled ssh.service)" = enabled && test "$(systemctl is-enabled ssh.socket)" = disabled'
-if [ "$BOARD_FAMILY" = rpi ]; then
+if in_c test -e /usr/lib/systemd/system/userconfig.service; then
   check "userconfig and systemd-networkd stay disabled" \
     'test "$(systemctl is-enabled userconfig.service systemd-networkd.service | sort -u)" = disabled'
-else
+elif in_c test -f /etc/armbian-release; then
   check "armbian-firstrun masked and systemd-networkd disabled" \
     'test "$(systemctl is-enabled armbian-firstrun.service)" = masked &&
      test "$(systemctl is-enabled systemd-networkd.service)" = disabled'
@@ -283,8 +284,8 @@ check_tz "couchmix-system started again: still chosen, and said so (Settings' no
 
 echo "== developer mode"
 # The boot partition's config files, for setup.sh's run.
-docker run --rm --privileged --platform linux/arm64 -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
-  couchmix-image-builder bash /repo/image/check/rootfs-tar.sh "$NAME" boot \
+docker run --rm --privileged --platform "$IMAGE_PLATFORM" -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
+  "$BUILDER" bash /repo/image/check/rootfs-tar.sh "$NAME" boot \
   | docker exec -i "$C" sh -c "mkdir -p ${BOOT_DIR}.stand-in && tar -xf - -C ${BOOT_DIR}.stand-in"
 python3 image/check/devmode_boot.py --container "$C" --network "$NET" --image "$TAG" --keys "$KEYS" --repo "$REPO" \
   --boot-dir "$BOOT_DIR" --card-dir "$CARD_DIR" || fails=$((fails + 1))
@@ -304,7 +305,7 @@ echo "== the reboot fallback (a launcher that keeps failing)"
 RC=couchmix-image-reboot-$$
 trap 'docker rm -f "$C" "$RC" > /dev/null 2>&1; docker rmi -f "$TAG" > /dev/null 2>&1;
   docker volume rm -f "$VOL" "$KEYS" "$AB_DATA" "$RC_DATA" > /dev/null 2>&1; docker network rm "$NET" > /dev/null 2>&1; true' EXIT
-docker run -d --name "$RC" --hostname couchmix --network "$NET" --privileged --cgroupns=private --platform linux/arm64 \
+docker run -d --name "$RC" --hostname couchmix --network "$NET" --privileged --cgroupns=private --platform "$IMAGE_PLATFORM" \
   "${reboot_mount[@]}" --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 "$TAG" /bin/sh -c "$prelude; exec /sbin/init" > /dev/null
 rc_x() { docker exec "$RC" "$@"; }
 rc_user() { rc_x runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
@@ -349,7 +350,7 @@ for i in $(seq 1 120); do
   sleep 0.5
 done
 if [ "$ab" = 1 ]; then
-  rlog=$(docker run --rm --platform linux/arm64 "${reboot_mount[@]}" "$TAG" cat "/data$log")
+  rlog=$(docker run --rm --platform "$IMAGE_PLATFORM" "${reboot_mount[@]}" "$TAG" cat "/data$log")
 else
   rlog=$(docker cp "$RC:$log" - 2> /dev/null | tar -xOf - 2> /dev/null || true)
 fi

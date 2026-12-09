@@ -58,6 +58,10 @@ class UpdateService:
             db.execute("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)", (key, str(value)))
 
     def disabled(self):
+        if self.release.get("LAYOUT") == "live_usb":
+            return "live_usb"
+        if self.release.get("OTA") == "unprovisioned":
+            return "unprovisioned"
         if self.release.get("LAYOUT") != "ab" or (self.system / "etc/couchmix/devmode-setup-sh").exists():
             return "dev_console"
         if (self.system / "run/couchmix-dev-override").exists() or os.path.ismount(self.system / "opt/couchmix"):

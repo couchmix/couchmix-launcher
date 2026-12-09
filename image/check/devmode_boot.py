@@ -84,7 +84,7 @@ class Console:
     def mac(self, cmd, check=False, timeout=180):
         """A shell command on "the computer": another container on the network,
         from the same image, with the repo's couchmix-dev and the keys."""
-        return sh("docker", "run", "--rm", "--network", self.net, "--platform", "linux/arm64",
+        return sh("docker", "run", "--rm", "--network", self.net,
                   "-v", f"{self.repo}:/repo:ro", "-v", f"{self.keys}:/keys", self.tag,
                   "/bin/bash", "-c", cmd, check=check, timeout=timeout)
 
@@ -176,7 +176,7 @@ def pair_on_tv(con, key):
 def code_then_tv(con, code, accept=True):
     """pair --code, left running while it waits for the TV; then Allow
     (accept) or Don't allow, as the launcher asks for it."""
-    p = subprocess.Popen(["docker", "run", "--rm", "--network", con.net, "--platform", "linux/arm64",
+    p = subprocess.Popen(["docker", "run", "--rm", "--network", con.net,
                           "-v", f"{con.repo}:/repo:ro", "-v", f"{con.keys}:/keys", con.tag, "/bin/bash", "-c",
                           f"{CD} pair --json --code {code}"],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -194,7 +194,7 @@ def ssh_works(con, key, cmd="true"):
 
 
 def run(con):
-    sh("docker", "run", "--rm", "-v", f"{con.keys}:/keys", "--platform", "linux/arm64", con.tag, "/bin/sh", "-c",
+    sh("docker", "run", "--rm", "-v", f"{con.keys}:/keys",  con.tag, "/bin/sh", "-c",
        "rm -rf /keys/boot /keys/boot.pub /keys/mac /keys/mac.pub /keys/state && "
        "ssh-keygen -q -t ed25519 -N '' -C boot@test -f /keys/boot && "
        "ssh-keygen -q -t ed25519 -N '' -C mac@test -f /keys/mac && chmod 644 /keys/*.pub")

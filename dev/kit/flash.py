@@ -337,11 +337,11 @@ def run(args, command, pair_key):
     if not args.image and board is None:
         if not args.yes and sys.stdin.isatty():
             try:
-                board = input("Board for this drive (pi5 or rock5c): ").strip().lower()
+                board = input(f"Board for this drive ({', '.join(flash_image.BOARDS)}): ").strip().lower()
             except EOFError:
                 board = None
         if board not in flash_image.BOARDS:
-            raise Fail("specify --board pi5 or --board rock5c for an external drive, or supply --image PATH")
+            raise Fail("specify --board for an external drive, or supply --image PATH")
     if path is None:
         path = flash_image.resolve(None, board, prerelease=prerelease)
     rock = recovery is not None and recovery.board == "rock5c"

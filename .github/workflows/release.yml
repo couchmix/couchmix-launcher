@@ -148,7 +148,7 @@ jobs:
         with:
           pattern: couchmix-image-*
           path: images
-      - name: Sign both board manifests for the protected release
+      - name: Sign board manifests for the protected release
         if: vars.COUCHMIX_AB_UPDATES == '1'
         env:
           RELEASE_KEY: ${{ secrets.COUCHMIX_UPDATE_SIGNING_KEY }}
@@ -163,7 +163,8 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$RELEASE_KEY" > "$key"
           unset RELEASE_KEY
-          for board in pi5 rock5c; do
+          boards=$(PYTHONPATH=console python3 -c 'from updater.artifacts import BOARDS; print(" ".join(BOARDS))')
+          for board in $boards; do
             manifest="images/couchmix-image-$board/couchmix-ota-$board-$COUCHMIX_TAG-manifest.json"
             python3 image/ota.py sign "$manifest" "$key"
           done

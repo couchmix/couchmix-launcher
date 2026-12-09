@@ -27,6 +27,17 @@ class ReleaseGuard(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("placeholder", result.stderr.lower())
             self.assertFalse(Path(tmp, "out").exists())
+            # A tagged PC factory image can ship during the image-only rollout.
+            # A signed OTA release still takes the key gate above.
+            docker = Path(tmp, "docker")
+            docker.write_text("#!/bin/sh\necho testing-image-build >&2\nexit 42\n")
+            docker.chmod(0o755)
+            env.update(COUCHMIX_AB_UPDATES="0", COUCHMIX_AB_VERSION="1.2.3", COUCHMIX_AB_REVISION="a" * 40)
+            result = subprocess.run(["bash", ROOT / "image/build.sh", "--board", "x86_64",
+                                     "--out", f"{tmp}/out", "--cache", f"{tmp}/cache"],
+                                    cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 42, result.stderr)
+            self.assertIn("testing-image-build", result.stderr)
 
 
 class RepairCountry(unittest.TestCase):
@@ -49,7 +60,7 @@ class RepairCountry(unittest.TestCase):
                     self.assertTrue(check)
                     self.assertEqual(command, ["/usr/local/libexec/couchmix-wifi-country", "CA"])
                     write_cmdline(command[1])
-                with patch.dict(write_cmdline.__globals__, {"PROFILE": tmp + "/absent-profile",
+                with patch.dict(write_cmdline.__globals__, {"PROFILE": tmp + "/absent-profile", "RELEASE": Path(tmp, "release"),
                                                           "CMDLINE": str(config) if pi else tmp + "/absent",
                                                           "ARMBIAN_ENV": str(config), "failed": [], "did": []}):
                     restore(shared, run)

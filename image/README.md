@@ -6,8 +6,9 @@ The build produces a separate image for each supported board.
 | --- | --- | --- |
 | `pi5` (default) | Raspberry Pi 5, Pi 500 and CM5 | Raspberry Pi OS Lite, Debian trixie arm64 |
 | `rock5c` | Radxa ROCK 5C with Mali-G610 GPU | Armbian Minimal, Debian trixie arm64 with its vendor kernel and Mesa |
+| `x86_64` | UEFI mini PCs, including wo-we H7 and MINISFORUM UM780L Slim | Debian trixie amd64, built with `mmdebstrap` |
 
-Both images boot into the launcher's first-time setup. Developer mode turns on
+The ARM images boot into the launcher's first-time setup. The PC boots a live USB that offers installation and repair. Developer mode turns on
 key-only SSH at first boot, with no sudo. A computer pairs through the TV
 before it can log in, or through the card: the dev kit's `couchmix
 prepare-card` finds the card's boot partition on a computer by its
@@ -61,7 +62,21 @@ USB-C power supply.
 
 ## How it's built
 
-`build.sh` loads `image/boards/<board>.conf`, downloads the pinned base image
+For `x86_64`, `image/build.sh --board x86_64` bootstraps a Debian root and
+adds the PC kernel, firmware and signed EFI loaders. The live USB includes a
+compressed copy of the pristine installation slot. The build records the APT
+sources, package versions, and base archive checksum in the image's
+`.records/` directory.
+
+The shared Debian base requires Mesa 26.1.x from trixie-backports and labwc
+0.8.3 from trixie. A backports rotation can remove an older Mesa series.
+To reproduce an older image, use `--snapshot YYYYMMDDTHHMMSSZ` with a Debian
+snapshot containing the versions listed in that image's `packages.tsv`. To
+advance the graphics baseline, update its pin and version check in `base.sh`
+together, build both architectures, and verify display and game rendering on
+the supported hardware.
+
+For the ARM images, `build.sh` loads `image/boards/<board>.conf`, downloads the pinned base image
 (`downloads.raspberrypi.com` for `rpi`; `dl.armbian.com/<board>/` for
 `armbian-rk3588`)
 checked by sha256, and runs `inside.sh` in a privileged arm64 container

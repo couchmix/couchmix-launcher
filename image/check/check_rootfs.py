@@ -12,6 +12,7 @@ Each check reports its result. A failed check exits with status 1.
 
 import argparse
 import glob
+import json
 import os
 import re
 import stat
@@ -191,7 +192,8 @@ def check_user(img):
 def load_boards(repo):
     """Parse image/boards/*.conf -> {board: {key: value}}."""
     boards = {}
-    for path in sorted(glob.glob(os.path.join(repo, "image", "boards", "*.conf"))):
+    boards_dir = Path(repo, "image/boards")
+    for path in (*sorted(boards_dir.glob("*.conf")), *sorted(boards_dir.glob("*/board.conf"))):
         name = os.path.splitext(os.path.basename(path))[0]
         meta = {}
         with open(path) as f:
@@ -263,7 +265,7 @@ def check_units(img, family):
               img.link("/etc/systemd/system/sshswitch.service") or "not masked")
         check("userconfig (the rename wizard) not enabled", not img.wanted("userconfig.service"))
         check("no sshd rename banner", not img.exists("/etc/ssh/sshd_config.d/rename_user.conf"))
-    else:
+    elif family == "armbian-rk3588" and img.exists("/etc/armbian-release"):
         for u in ("armbian-firstrun.service", "armbian-ramlog.service"):
             check(f"{u} masked", img.link(f"/etc/systemd/system/{u}") == "/dev/null",
                   img.link(f"/etc/systemd/system/{u}") or "not masked")
@@ -271,7 +273,7 @@ def check_units(img, family):
     check("cloud-init off", img.exists("/etc/cloud/cloud-init.disabled")
           or (not img.exists("/etc/cloud") and not img.wanted("cloud-init.service")))
     preset = img.read("/etc/systemd/system-preset/00-couchmix.preset", "")
-    check("the first boot enables nothing by preset", "\ndisable *\n" in preset,
+    check("the first boot enables nothing by preset", "disable *" in preset.splitlines(),
           "no 00-couchmix.preset" if not preset else "")
     for u in ("NetworkManager.service", "bluetooth.service", "avahi-daemon.service"):
         check(f"{u} enabled", bool(img.wanted(u)))
@@ -439,9 +441,11 @@ def check_code(img):
         check(f"{helper} has its libraries", r.returncode == 0 and "not found" not in r.stdout, r.stderr.strip())
     layer_path = img.native("VkLayer_couchmix_vram.json")
     check("Vulkan implicit layer manifest installed", img.exists(layer_path))
+    multiarch = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}[
+        json.loads(img.read("/etc/couchmix/device.json"))["arch"]]
     for lib in ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libGLESv2.so.2", "libvulkan.so.1",
                 "libopenal.so.1", "libSDL2_mixer-2.0.so.0", "libSDL2_image-2.0.so.0", "libSDL2_ttf-2.0.so.0"):
-        check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))
+        check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/{multiarch}/{lib}"))))
     r = img.run("sh", "-c", "command -v bwrap && python3 -c 'import seccomp'")
     check("the jail's bwrap and python3-seccomp", r.returncode == 0, r.stderr.strip()[-200:])
     check("addr2line, for local games' crash backtraces", os.path.exists(img.p("/usr/bin/addr2line")))
@@ -467,6 +471,8 @@ def check_code(img):
 
 def check_system(img, repo, family):
     for r in UDEV_RULES:
+        if r == "64-couchmix-aic8800-usb.rules" and family == "debian-amd64":
+            continue
         check(f"udev {r}", img.exists(f"/etc/udev/rules.d/{r}"))
     for rule in ("63-couchmix-switch-hidraw.rules", "71-couchmix-pads.rules", "72-couchmix-hidraw.rules"):
         expected = (Path(repo) / "console/pi/udev" / rule).read_text()
@@ -491,6 +497,8 @@ def check_system(img, repo, family):
             check(label, False, str(e))
     gid = {l.split(":")[0]: int(l.split(":")[2]) for l in img.read("/etc/group").splitlines() if l}
     rules = dict(POLKIT_RULES)
+    if family == "debian-amd64":
+        rules["50-couchmix-install.rules"] = "system/root/50-couchmix-install.rules.in"
     if img.ab:
         rules["50-couchmix-updates.rules"] = "system/updater/50-couchmix-updates.rules"
     for name, src in rules.items():
@@ -557,7 +565,7 @@ def check_system(img, repo, family):
         check("cmdline.txt: no Wi-Fi country, no systemd.run", not any(
             w.startswith("cfg80211.ieee80211_regdom=") or w.startswith("systemd.run") for w in cmdline),
             " ".join(cmdline))
-    else:
+    elif family == "armbian-rk3588":
         armbian_path = os.path.join(img.boot, "armbianEnv.txt")
         if os.path.exists(armbian_path):
             kv = dict(l.split("=", 1) for l in open(armbian_path).read().splitlines()
@@ -588,7 +596,8 @@ def check_system(img, repo, family):
     # Per-device state, which the first boot makes.
     check("machine-id uninitialized (first boot)", img.read("/etc/machine-id", "") == "uninitialized\n",
           repr(img.read("/etc/machine-id", "")))
-    check("no D-Bus machine-id", not img.exists("/var/lib/dbus/machine-id"))
+    check("no baked-in D-Bus machine-id", not img.exists("/var/lib/dbus/machine-id")
+          or img.link("/var/lib/dbus/machine-id") == "/etc/machine-id")
     keys = glob.glob(img.p("/etc/ssh/ssh_host_*"))
     check("no SSH host keys", not keys, ", ".join(os.path.basename(k) for k in keys))
     for f in ("/var/lib/systemd/random-seed", "/var/lib/systemd/credential.secret"):
@@ -613,7 +622,7 @@ def check_system(img, repo, family):
     check("/tmp and /var/tmp empty", not tmp, ", ".join(tmp))
 
 
-def check_packages(img, repo, records, family):
+def check_packages(img, repo, records, family, unified=False):
     steps = open(os.path.join(repo, "console/pi/steps/packages.sh")).read()
     console = shell_array(steps, "PKGS_CONSOLE")
     if family == "armbian-rk3588":
@@ -635,11 +644,11 @@ def check_packages(img, repo, records, family):
     has_base_toolchain = ("dkms" in have
                           or any(p.startswith("linux-headers-") for p in have))
     check("the build's packages gone, but libraries the image uses",
-          has_build_record and (bool(build_only) or has_base_toolchain)
+          has_build_record and (bool(build_only) or has_base_toolchain or unified)
           and all(not p.endswith("-dev") and p not in build for p in kept),
           f"{len(build_only) - len(kept)} removed, kept {', '.join(kept)}" if has_build_record else "no record")
     for p in build:
-        if p.endswith("-dev") and (p in build_only or not has_base_toolchain):
+        if unified or (p.endswith("-dev") and (p in build_only or not has_base_toolchain)):
             check(f"no {p}", p not in have)
     check("openssh-server installed (developer mode starts it)", "openssh-server" in have)
     for p in ("sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"):
@@ -656,7 +665,7 @@ def check_packages(img, repo, records, family):
             for d, dirs, files in os.walk(img.p(top)):
                 found += [os.path.relpath(os.path.join(d, n), img.root) for n in dirs + files if "rpi-connect" in n]
         check("no rpi-connect files or units left", not found, ", ".join(found[:8]))
-    else:
+    elif family == "armbian-rk3588":
         mali_fw = (img.exists("/lib/firmware/arm/mali/arch10.8/mali_csffw.bin")
                    or img.exists("/usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin"))
         check("Mali-G610 CSF firmware (mali_csffw.bin) installed for panthor", mali_fw)
@@ -672,22 +681,61 @@ def check_packages(img, repo, records, family):
 
 
 def check_game_network(img):
-    required = {"tun", "nf_tables", "nf_conntrack", "nft_ct", "nf_conncount", "nft_connlimit"}
-    configured = img.read("/etc/modules-load.d/couchmix-network.conf", "").split()
-    check("game networking modules loaded at boot", set(configured) == required)
-    kernels = sorted(Path(img.p("/usr/lib/modules")).glob("*/kernel"))
-    check("board kernel module tree installed", bool(kernels))
-    for tree in kernels:
-        kernel = tree.parent
-        config = img.read(f"/boot/config-{kernel.name}", "").splitlines()
-        options = {"CONFIG_NF_TABLES_INET=y", "CONFIG_NF_CONNTRACK_MARK=y"}
-        check(f"inet firewall and conntrack marks in {kernel.name}", options.issubset(config))
-        builtin = img.read(f"/usr/lib/modules/{kernel.name}/modules.builtin", "").splitlines()
-        # modprobe accepts built-ins as well as .ko, .ko.xz, .ko.zst, etc.
-        available = {Path(line).stem for line in builtin}
-        available.update(path.name.split(".ko", 1)[0] for path in tree.rglob("*.ko*") if path.is_file())
-        missing = required - available
-        check(f"game networking modules in {kernel.name}", not missing, ", ".join(sorted(missing)))
+    script = Path(__file__).resolve().parents[1] / "check-network-modules.py"
+    result = subprocess.run([sys.executable, str(script), img.root], capture_output=True, text=True)
+    check("game networking kernel modules", result.returncode == 0, result.stderr.strip())
+
+
+def debian_candidate(policy, package, version, mesa):
+    """Verify the selected version and every archive advertising that version."""
+    if not version:
+        return False
+    block = re.search(rf"^{re.escape(package)}:\n((?:[ \t].*\n?)+)", policy, re.M)
+    if not block or f"  Candidate: {version}\n" not in block[1]:
+        return False
+    selected = re.search(rf"^ \*\*\* {re.escape(version)} -?\d+\n((?: {{8}}.*\n?)+)", block[1], re.M)
+    if not selected:
+        return False
+    sources = [line.split() for line in selected[1].splitlines() if "/var/lib/dpkg/status" not in line]
+    suite = r"trixie-backports" if mesa else r"trixie(?:-security|-updates)?"
+    archive = r"https?://(?:deb\.debian\.org/debian(?:-security)?|snapshot\.debian\.org/archive/debian(?:-security)?/\d{8}T\d{6}Z)/?"
+    return bool(sources) and all(len(row) == 5 and re.fullmatch(archive, row[1])
+                                 and re.fullmatch(suite + "/main", row[2]) and row[4] == "Packages" for row in sources)
+
+
+def check_unified(img, repo, board, records):
+    have = dpkg_status(img)
+    missing = [p for p in have if not Path(img.p(f"/usr/share/doc/{p}/copyright")).is_file()]
+    check("installed package copyrights", not missing, ", ".join(missing[:10]))
+    check("Debian Mesa baseline", re.match(r"(?:[0-9]+:)?26\.1\.", have.get("libgl1-mesa-dri", "")))
+    check("Debian labwc baseline", have.get("labwc", "").split("-")[0] == "0.8.3")
+    branding = img.read("/etc/os-release", "") + img.read("/etc/motd", "")
+    check("console identity", img.read("/etc/hostname", "").strip() == "couchmix"
+          and not re.search(r"armbian|raspberry pi os|raspbian", branding, re.I))
+    check("build records present", bool(records))
+    if records:
+        sources = Path(records, "apt-sources.list")
+        check("APT source record", sources.is_file() and "trixie" in sources.read_text())
+        packages = Path(records, "packages.tsv")
+        rows = [line.split("\t") for line in packages.read_text().splitlines()] if packages.exists() else []
+        recorded = {row[0].split(":")[0]: row[1] for row in rows if len(row) >= 2}
+        check("package version record", all(recorded.get(pkg) == ver for pkg, ver in have.items()))
+        apt_policy = Path(records, "apt-policy.txt")
+        policy = apt_policy.read_text() if apt_policy.is_file() else ""
+        mesa = ("libegl-mesa0", "libgbm1", "libgl1-mesa-dri", "mesa-vulkan-drivers")
+        for pkg in (*mesa, "labwc", "pipewire", "bluez", "network-manager", "libc6"):
+            check(f"{pkg} candidate from Debian", debian_candidate(policy, pkg, have.get(pkg), pkg in mesa))
+    if board == "x86_64":
+        check_root_files(img, repo, [
+            ("/usr/local/libexec/couchmix-install-disk", "system/couchmix_system/installer.py", 0o755),
+            ("/usr/share/polkit-1/actions/io.couchmix.install.policy", "system/root/io.couchmix.install.policy", 0o644),
+            ("/usr/local/lib/couchmix-updater/grub.cfg.in", "image/boards/x86_64/grub.cfg.in", 0o644),
+        ])
+        slot = img.read("/boot/couchmix-slot.cfg", "")
+        check("slot A boots its signed kernel with the selected GPT identity",
+              "root=PARTUUID=$couchmix_root_uuid" in slot and "couchmix.slot=A" in slot)
+        rc = subprocess.run([sys.executable, str(Path(repo, "image/check-hardware-policy.py")), img.root])
+        check("x86 kernel, microcode, firmware and package policy", rc.returncode == 0)
 
 
 def platform_files(board):
@@ -756,7 +804,7 @@ def check_ab(img, repo, board):
     release = dict(line.split("=", 1) for line in img.read("/etc/couchmix-release").splitlines() if "=" in line)
     check("factory slot A metadata", release.get("SLOT") == "A"
           and re.fullmatch(r"[0-9a-f]{40}", release.get("REVISION", "")) is not None
-          and re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:beta|rc|dev)\.\d+)?", release.get("VERSION", "")) is not None)
+          and re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:beta|rc|dev|0\.dev)\.\d+)?", release.get("VERSION", "")) is not None)
     binds = [line.split() for line in img.read("/etc/fstab").splitlines() if line.startswith("/data/")]
     expected = {HOME, "/etc/NetworkManager/system-connections", "/etc/netplan", "/var/lib/NetworkManager",
                 "/var/lib/bluetooth", "/var/lib/couchmix-devmode", "/etc/couchmix/devmode.conf",
@@ -839,13 +887,16 @@ def main():
     print("-- session"); check_session(img, a.repo, family)
     print("-- code"); check_code(img); check_git_files(img, a.git_files)
     print("-- system"); check_system(img, a.repo, family)
-    print("-- packages"); check_packages(img, a.repo, a.records, family)
+    unified = Path(a.repo, "image/boards", board, "board.conf").exists()
+    print("-- packages"); check_packages(img, a.repo, a.records, family, unified)
     if img.ab:
         print("-- A/B updater")
         check_ab(img, a.repo, board)
     else:
         check_root_files(img, a.repo, platform_files(board))
     check_game_network(img)
+    if unified:
+        check_unified(img, a.repo, board, a.records)
     fails = results.count("FAIL")
     print(f"\n{len(results)} checks: {results.count('PASS')} passed, {fails} failed")
     return 1 if fails else 0

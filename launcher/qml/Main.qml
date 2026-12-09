@@ -113,6 +113,7 @@ Item {
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }
         WhosPlaying { anchors.fill: parent; active: root.screen === "whos" }
         ProfileForm { anchors.fill: parent; active: root.screen === "profile" }
+        InstallDisk { anchors.fill: parent; active: root.screen === "install" }
         // Wi-Fi, and the first-time setup's own steps.
         WifiPassword { anchors.fill: parent; active: root.screen === "wifipass" }
         WifiJoin { anchors.fill: parent; active: root.screen === "wifijoin" }

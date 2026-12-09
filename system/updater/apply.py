@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -170,7 +171,13 @@ def validate_slot(root, boot, profile, slot, manifest, country):
     backend = profile["boot"]["karg_backend"]
     config = boot / bootargs.CONFIG_FILES[backend]
     text = config.read_text()
-    if bootargs.root_targets(backend, text) != ["PARTLABEL=ROOT_" + slot]:
+    target = "PARTLABEL=ROOT_" + slot
+    if backend == "grub":
+        target = "PARTUUID=$couchmix_root_uuid"
+        kernel = [line.split() for line in text.splitlines() if re.match(r"^\s*linux(?:efi)?\s", line)]
+        if len(kernel) != 1 or [arg for arg in kernel[0] if arg.startswith("couchmix.slot=")] != ["couchmix.slot=" + slot]:
+            raise ValueError("written slot boots the wrong root or slot")
+    if bootargs.root_targets(backend, text) != [target]:
         raise ValueError("written slot boots the wrong root")
     if country:
         config.write_text(bootargs.set_country(backend, text, country))

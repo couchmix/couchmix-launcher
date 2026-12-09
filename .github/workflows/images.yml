@@ -1,4 +1,4 @@
-name: Couchmix SD card images
+name: Couchmix console images
 
 on:
   pull_request:
@@ -51,6 +51,7 @@ on:
           - all
           - pi5
           - rock5c
+          - x86_64
         default: all
         required: true
       publish:
@@ -72,14 +73,14 @@ concurrency:
 
 jobs:
   build-and-verify:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    runs-on: ${{ matrix.board == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 150
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        board: ${{ (inputs.board == '' || inputs.board == 'all') && fromJSON('["pi5", "rock5c"]') || fromJSON(format('["{0}"]', inputs.board)) }}
+        board: ${{ (inputs.board == '' || inputs.board == 'all') && fromJSON('["pi5", "rock5c", "x86_64"]') || fromJSON(format('["{0}"]', inputs.board)) }}
     env:
       BOARD: ${{ matrix.board }}
       COUCHMIX_AB_UPDATES: ${{ ((github.repository == 'couchmix/couchmix-launcher' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && vars.COUCHMIX_AB_UPDATES == '1') || inputs.ab_candidate || github.event_name == 'pull_request') && '1' || '0' }}
@@ -110,9 +111,10 @@ jobs:
           ./test image
 
       - uses: actions/cache@v4
+        if: github.event_name == 'pull_request'
         with:
           path: image/cache
-          key: image-base-${{ matrix.board }}-${{ hashFiles(format('image/boards/{0}.conf', matrix.board)) }}
+          key: image-base-${{ runner.arch }}-${{ matrix.board }}-${{ hashFiles('image/base.sh', 'image/mmdebstrap.sh', 'console/pi/steps/packages.sh', 'launcher/packages.txt', 'image/builder/Dockerfile', format('image/boards/{0}.conf', matrix.board), format('image/boards/{0}/board.conf', matrix.board), format('image/boards/{0}/bsp.sh', matrix.board)) }}
 
       - name: Prepare A/B release metadata and trust
         if: env.COUCHMIX_AB_UPDATES == '1'
@@ -168,6 +170,29 @@ jobs:
               "$RUNNER_TEMP/ota-test" --signers "$COUCHMIX_AB_SIGNERS"
             cp "$COUCHMIX_AB_SIGNERS" image/out/candidate-update-signers
           fi
+
+      - name: Verify PC installation and repair under UEFI Secure Boot
+        if: matrix.board == 'x86_64'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -y install --no-install-recommends qemu-system-x86 qemu-utils ovmf mtools zstd fdisk acl
+          [[ -c /dev/kvm ]] || { echo "::error::Secure Boot acceptance requires a KVM-capable runner"; exit 1; }
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          [[ -r /dev/kvm && -w /dev/kvm ]] || { echo "::error::KVM device is inaccessible"; exit 1; }
+          args=()
+          if [[ -n "${COUCHMIX_AB_SIGNERS:-}" ]]; then
+            update="$RUNNER_TEMP/pc-update"
+            tag="v0.1.2-beta.$GITHUB_RUN_NUMBER"
+            COUCHMIX_AB_VERSION="${tag#v}" image/build.sh --board x86_64 --out "$update"
+            slots=("$update"/*.slots)
+            python3 image/ota.py pack x86_64 "$tag" "$GITHUB_SHA" "${slots[0]}" "$update"
+            rm -rf -- "${slots[0]}"
+            rm -f -- "$update"/*.img.xz*
+            python3 image/ota.py sign "$update/couchmix-ota-x86_64-$tag-manifest.json" \
+              "$RUNNER_TEMP/ota-test" --signers "$COUCHMIX_AB_SIGNERS"
+            args+=(--ota-dir "$update")
+          fi
+          image/test-install.sh "$IMG" "${args[@]}"
 
       - name: Write build and check summary
         if: always()

@@ -1,0 +1,8 @@
+polkit.addRule(function(action, subject) {
+    if (action.id == "io.couchmix.install" && subject.user == "@USER@") {
+        try {
+            polkit.spawn(["/usr/local/libexec/couchmix-install-disk", "--live"]);
+            return polkit.Result.YES;
+        } catch (e) { return polkit.Result.NO; }
+    }
+});

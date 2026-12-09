@@ -4,6 +4,7 @@ Requires=couchmix-data.service
 After=local-fs.target couchmix-data.service systemd-modules-load.service
 Before=NetworkManager.service
 ConditionPathExists=/data/system/wifi-country
+ConditionKernelCommandLine=!couchmix.live=1
 
 [Service]
 Type=oneshot

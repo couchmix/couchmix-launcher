@@ -46,7 +46,7 @@ class OtaRelease(unittest.TestCase):
             self.assertLess(semver_key(version()), semver_key("1.2.3-beta.1"))
 
     @unittest.skipUnless(shutil.which("zstd"), "needs zstd")
-    def test_pack_sign_and_verify_both_boards(self):
+    def test_pack_sign_and_verify_every_board(self):
         signers = self.root / "signers"
         signers.write_text(self.key("testkey"))
         for component in ("rootfs", "boot"):

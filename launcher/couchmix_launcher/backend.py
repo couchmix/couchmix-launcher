@@ -151,6 +151,7 @@ class Backend(QObject):
     wifipassChanged, wifipass = view_property("wifipass", "QVariantMap")
     wifijoinChanged, wifijoin = view_property("wifijoin", "QVariantMap")
     setupwifiChanged, setupwifi = view_property("setupwifi", "QVariantMap")
+    installChanged, install = view_property("install", "QVariantMap")
     setuptvChanged, setuptv = view_property("setuptv", "QVariantMap")
     # Developer mode's screen.
     devmodeChanged, devmode = view_property("devmode", "QVariantMap")
@@ -183,6 +184,7 @@ class Backend(QObject):
         "wifijoin": LauncherMenus.wifijoin_view,
         "setupwifi": LauncherMenus.setupwifi_view,
         "setuptv": LauncherMenus.setuptv_view,
+        "install": LauncherMenus.install_view,
         "devmode": LauncherMenus.devmode_view,
         "sleep": LauncherMenus.sleep_view,
         "picker": LauncherMenus.picker_view,

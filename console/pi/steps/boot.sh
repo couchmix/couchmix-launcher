@@ -179,7 +179,7 @@ step_console_mode() {
   fi
 }
 
-step_boot_time() {
+step_session_boot() {
   say "boot time"
   # The launcher on screen within 12 s of the kernel starting.
   # Undo:
@@ -258,6 +258,10 @@ step_boot_time() {
     echo "WARNING: $vendor isn't what setup.sh expects: left alone"
   fi
   rm -f "$tmp"
+}
+
+step_boot_time() {
+  step_session_boot
   # No kernel or systemd boot messages on the TV: they scrolled past on the
   # console (and its serial port) until labwc took over.
   boot_ensure_karg quiet

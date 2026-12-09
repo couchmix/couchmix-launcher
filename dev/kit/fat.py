@@ -15,6 +15,7 @@ from cli_common import Fail
 from kit import card
 
 SECTOR = 512
+ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
 BASIC_DATA = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7").bytes_le
 LINUX_FS = uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4").bytes_le
 CARD_FILES = (card.PUB, card.WIFI, card.SYSTEM, card.SECRET)
@@ -105,6 +106,12 @@ def _gpt(image, sectors, *, for_repair=False):
         partitions[name] = (start, end - start + 1)
         if (name, kind) == ("COUCHMIX", BASIC_DATA):
             matches.append((start, end - start + 1))
+
+    if ("COUCHMIX_USB", ESP) in layout.values():
+        _require(layout == {1: ("COUCHMIX_USB", ESP), 2: ("COUCHMIX_LIVE", LINUX_FS)},
+                 "unexpected live USB partition layout")
+        start, size = partitions["COUCHMIX_USB"]
+        return ranges, [Partition("x86_64", start, size)], partitions
 
     # Released ROCK cards have one FAT card partition and an Armbian root.
     # With A/B, both boards use GPT and the Pi has two extra firmware slots.
@@ -247,8 +254,10 @@ class _Volume:
             _require((part.ab_layout or part.board == "rock5c") and boot[43:54].rstrip(b" ") == b"COUCHMIX"
                      and entries > 0 and 4085 <= clusters < 65525, "expected FAT16 labelled COUCHMIX")
         else:
-            _require((part.board == "pi5" or part.ab_layout) and entries == 0 and 65525 <= clusters < 0x0ffffff0
+            _require((part.board in ("pi5", "x86_64") or part.ab_layout) and entries == 0 and 65525 <= clusters < 0x0ffffff0
                      and not (_u16(boot, 40) & 0x80) and _u16(boot, 42) == 0, "expected mirrored FAT32")
+            if part.board == "x86_64":
+                _require(boot[71:82].rstrip(b" ") == b"CMX_USB", "expected Couchmix USB FAT32 volume")
             if part.ab_layout:
                 _require(boot[71:82].rstrip(b" ") == b"COUCHMIX", "expected FAT32 labelled COUCHMIX")
             info, backup = struct.unpack_from("<HH", boot, 48)

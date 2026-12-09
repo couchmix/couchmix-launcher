@@ -57,7 +57,9 @@ class Updates:
         r, g = self.setting_row, self.setting_group
         update = self.system_update
         if not update.get("eligible"):
-            note = {"dev_console": "Updates are managed externally on this development console.",
+            note = {"live_usb": "Install Couchmix on this PC to receive console updates.",
+                    "unprovisioned": "Install a release image with update signing keys to receive console updates.",
+                    "dev_console": "Updates are managed externally on this development console.",
                     "dev_override": "Updates are off while this console runs deployed code. Turn off developer system access to resume updates.",
                     "invalid_layout": "The console update partitions are unavailable."}.get(update.get("reason"),
                                                                                           "Waiting for the console…")

@@ -91,3 +91,26 @@ for i, p in enumerate(json.load(sys.stdin)["partitiontable"]["partitions"], 1):
     if p.get("name") == sys.argv[1]:
         print(i)' "$1"
 }
+
+# Mount both filesystems of the PC installer, then expose its pristine slot A.
+# Keeping mounts read-only lets the same checks also work on released USB images.
+mount_live_image() {
+  local start sectors payload
+  read -r start sectors < <(part 1)
+  loop live_esp "$start" "$sectors" -r
+  read -r start sectors < <(part 2)
+  loop live_root "$start" "$sectors" -r
+  mkdir -p /mnt/live /mnt/card /mnt/root
+  mnt -t vfat -o ro "$live_esp" /mnt/card
+  mnt -t ext4 -o ro,noload "$live_root" /mnt/live
+  grep -Fxq LAYOUT=live_usb /mnt/live/etc/couchmix-release
+  test -f /mnt/card/EFI/BOOT/BOOTX64.EFI
+  test -s /mnt/card/EFI/BOOT/grubx64.efi
+  grep -Fxq 'couchmix-boot 1' /mnt/card/couchmix-boot.txt
+  payload=/mnt/live/usr/share/couchmix/installer/rootfs.img.zst
+  zstd -dq --sparse -f "$payload" -o /work/installed-slot.img
+  test "$(stat -c %s /work/installed-slot.img)" -eq $((4096 * 1024 * 1024))
+  local IMG=/work/installed-slot.img
+  loop installed_slot 0 8388608 -r
+  mnt -t ext4 -o ro,noload "$installed_slot" /mnt/root
+}
