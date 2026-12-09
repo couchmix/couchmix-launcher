@@ -1,5 +1,5 @@
 # Loop devices and mounts for the scripts that run in the builder container
-# (inside.sh, check/inside-check.sh, check/rootfs-tar.sh). Sourced. Needs
+# (check/inside-check.sh and check/rootfs-tar.sh). Sourced. Needs
 # IMG, the image file.
 #
 # Loop devices belong to the Docker VM's kernel, not the container: one
@@ -31,28 +31,25 @@ import json, sys
 print(json.load(sys.stdin)["partitiontable"]["label"])'
 }
 
-# card_part -> the number of the image's own FAT partition, the one named
-# COUCHMIX (image/card-part.sh, on a board profile with CARD_MIB), or
-# nothing. With it, the root filesystem is partition 1, /boot in it.
-card_part() {
-  sfdisk -J "$IMG" | python3 -c '
-import json, sys
-for i, p in enumerate(json.load(sys.stdin)["partitiontable"]["partitions"], 1):
-    if p.get("name") == "COUCHMIX":
-        print(i)'
-}
-
 # loop VAR START SIZE [losetup options]: a loop device over those sectors
 # of the image, in $VAR. (Not $(loop ...): the list of devices to detach
 # would stay in the subshell.)
 loop() {
-  local var=$1 start=$2 size=$3 dev try
+  local var=$1 start=$2 size=$3 dev major minor try
   shift 3
   for try in 1 2 3 4 5; do
-    dev=$(losetup -f)
-    # The container's /dev is the VM's as it was when the container
-    # started: a loop device the kernel made since has no node here.
-    [ -b "$dev" ] || mknod "$dev" b 7 "${dev#/dev/loop}"
+    dev=$(LC_ALL=C losetup -f) || return 1
+    # Docker snapshots /dev at startup. util-linux appends " (lost)" if
+    # the kernel allocated a loop number but its node is missing here.
+    dev=${dev%" (lost)"}
+    if [[ ! $dev =~ ^/dev/loop[0-9]+$ ]]; then
+      echo "unexpected free loop device: $dev" >&2
+      return 1
+    fi
+    if [[ ! -b $dev ]]; then
+      IFS=: read -r major minor < "/sys/class/block/${dev##*/}/dev" || return 1
+      mknod "$dev" b "$major" "$minor" || [[ -b $dev ]] || return 1
+    fi
     if losetup "$@" -o $((start * 512)) --sizelimit $((size * 512)) "$dev" "$IMG"; then
       loops+=("$dev")
       printf -v "$var" '%s' "$dev"
@@ -82,8 +79,7 @@ detach_all() {
   loops=()
 }
 
-# A GPT entry's number by its on-disk name. The source ROCK image keeps its
-# original partition numbering even though partition 2 physically comes first.
+# A GPT entry's number by its on-disk name.
 named_part() {
   sfdisk -J "$IMG" | python3 -c '
 import json, sys

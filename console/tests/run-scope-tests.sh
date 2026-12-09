@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run the supervisor tests that need real systemd scopes (memory and task
 # limits) in the systemd sim: systemd as PID 1 and the couch user's manager, as
-# on the Pi; and test_boot, setup.sh's boot changes. From console/:
+# on the console. test_boot checks the image's getty and session. From console/:
 #
 #   tests/run-scope-tests.sh                                 memory/task limits and test_boot
 #   tests/run-scope-tests.sh test_library_supervisor.TasksMax.test_one_that_aborts_at_once

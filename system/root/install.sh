@@ -1,7 +1,6 @@
 #!/bin/sh
 # The Wi-Fi country's root helper, installed for USER, the
-# console's user. Run as root, on the console (console/pi/setup.sh runs it
-# with sudo) or in the image's chroot:
+# console's user. The image builder runs this as root in the target chroot.
 #
 #   sh install.sh USER [BOARD]
 #

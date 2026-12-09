@@ -16,7 +16,7 @@ What it does:
   - None set: finding. The root helper unblocks Wi-Fi in the world
     domain (00, the most restrictive, which is legal everywhere: the
     kernel's domain anyway while none is set), NetworkManager is asked to
-    scan (the console's user may: setup.sh's polkit rule), and the scan's
+    scan (the image grants the console user permission), and the scan's
     results are read from the kernel (`iw dev wlan0 scan dump`, which
     needs no privilege and doesn't scan again). The country most access
     points announce wins, the strongest one's among a tie. Up to

@@ -40,6 +40,25 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def package_records(image):
+    stem = image.name.removesuffix(".img.xz")
+    records = image.with_name(stem + ".records")
+    names = ["base.txt", "packages.tsv", "apt-sources.list", "apt-policy.txt"]
+    if not image.name.startswith("couchmix-launcher-x86_64-"):
+        names.extend(["bsp.tsv", "bsp-sources.txt", "apt-preferences.txt"])
+    archive = image.with_name(stem + ".records.zip")
+    if records.is_symlink() or not records.is_dir():
+        raise ValueError(f"Missing build records for {image.name}")
+    with zipfile.ZipFile(archive, "w") as out:
+        for name in names:
+            path = records / name
+            if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+                raise ValueError(f"Missing build record {name} for {image.name}")
+            # Fixed timestamps keep a retry against the same downloaded artifacts idempotent.
+            out.writestr(zipfile.ZipInfo(name), path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+    return archive
+
+
 def build(tag, dist, repository=REPO):
     ver = version(tag)
     repository = repository_name(repository)
@@ -88,11 +107,16 @@ def publish(tag, dist, repository=REPO, *, images_dir=None, sha=None, ota=False)
         for name, path in image_paths.items():
             files[name] = Path(path)
             hashes[name] = image_digests[name].removeprefix("sha256:")
-        image_lines = [f"{name}  {image_digests[name]}" for name in sorted(image_digests) if name.endswith(".img.xz")]
-        notes += ("\n\nThird-party software and firmware retain their upstream licenses. See "
-                  "`/usr/share/doc/<package>/copyright` on the console for notices. To request corresponding "
-                  "source for GPL-covered software in this release, open a repository issue with the tag and package name.")
-        notes += "\n\nBoard images (verified by rootfs and first-boot checks):\n" + "\n".join(image_lines)
+        image_lines = []
+        for name in sorted(image_paths):
+            if name.endswith(".img.xz"):
+                record = package_records(files[name])
+                files[record.name] = record
+                hashes[record.name] = sha256(record)
+                image_lines.extend((f"{name}  {image_digests[name]}", f"{record.name}  sha256:{hashes[record.name]}"))
+        notes += ("\n\n" + image_publish.THIRD_PARTY_NOTICE + "\n\nEach image's .records.zip lists the installed "
+                  "packages, versions and APT sources. ARM archives also identify the board inputs and their upstream sources.")
+        notes += "\n\nVerified board images and build records\n" + "\n".join(image_lines)
     if ota:
         sys.path.insert(0, str(DEV.parent / "console"))
         from updater.artifacts import manifest_name, production_keys, verify_bundle, verify_manifest

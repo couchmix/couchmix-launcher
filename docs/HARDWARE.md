@@ -1,4 +1,4 @@
-# Couchmix mini PCs
+# Couchmix hardware
 
 The x86_64 image targets a 64-bit UEFI PC attached to a TV. The wo-we H7 (Ryzen 3 3200G, Vega 8) and MINISFORUM UM780L Slim (Ryzen 7 7840HS, Radeon 780M) share the Debian amd64 image and play native Linux AMD64 game releases.
 
@@ -24,3 +24,18 @@ Use **Settings → About** to read the device model and active renderer. A paire
 ## Hardware verification
 
 On each physical PC, record the firmware version, Secure Boot status, connector, active renderer and screen mode. Run a native game, check sound on HDMI and DisplayPort, pair a Bluetooth pad while using Wi-Fi, and test the power button. Verify a failed slot trial, a successful update, manual rollback and live USB repair with a known save on DATA. Virtual-machine coverage exercises the installation and boot sequence. Display scanout, wireless coexistence and watchdog recovery require the physical device.
+
+## ARM migration and physical qualification
+
+Claim the shared Pi before collecting a baseline. Save the image checksum, EEPROM version, screen mode, game revision, controller and power supply. Use the same TV, game, settings and workload for both images. Record the output of `couchmix-hw-check --json`, the soak's frame and drop counts and its frame-time report. Run `system/pi/check_display.py` against the active display. [Claim protocol](../CLAUDE.md) · [Soak runner](../console/bench/soak.py)
+
+The previous Pi OS and ROCK image builders are available together at commit `24b37cc6`. To build a comparison image, use a separate checkout so the old scripts and their pinned vendor image definitions stay together.
+
+```sh
+git worktree add --detach ../couchmix-legacy 24b37cc6
+(cd ../couchmix-legacy && COUCHMIX_AB_UPDATES=1 image/build.sh --board pi5)
+```
+
+On spare media, flash the new factory image with `--system`. Check V3D on the Pi and Panthor on the ROCK. Repeat the soak and scanout measurements, check HDMI audio during gameplay and pair controllers while Wi-Fi is busy. Test a failed trial, a healthy trial, confirmation, rollback and repair while retaining a known save. Capture serial or firmware boot evidence for Pi EEPROM tryboot and the RK U-Boot selector. Exercise all three deploy scripts, reboot, and disable the override to verify return to the factory application. [Physical slot and recovery procedure](../image/spike/README.md#bootloader-fault-tests)
+
+Before switching the shared development consoles, complete the Pi graphics comparison and reflash the Pi and ROCK 5C with system access. Qualify the Orange Pi 5B's integrated eMMC and radio on the physical board when available.

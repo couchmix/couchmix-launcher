@@ -47,21 +47,18 @@ docker run --rm -v "$PWD":/repo:ro -w /repo -e PYTHONPATH=launcher:console \
 
 `COUCHMIX_SCREENS=<dir>` saves what those tests render.
 
-## On the Pi or ROCK 5C
+## Deploying the launcher
 
-It's the default on both Raspberry Pi 5 and Radxa ROCK 5C: `console/pi/deploy.sh`
-copies `launcher/` to `~/couchmix-launcher` along with the console services, and
-`console/pi/setup.sh` runs `install-pi.sh` (path kept stable on both boards),
-which installs PySide6 from apt (`packages.txt`) and puts this unit in place. To
-update only the launcher, from the Mac:
+The factory image installs PySide6 and the other dependencies in
+`launcher/packages.txt`. On a Couchmix A/B console with developer system
+access, refresh the launcher from the repository root:
 
 ```sh
-launcher/deploy.sh --who "<who>" couchmix@couchmix.local [--units-only]
+launcher/deploy.sh --who "<who>" couchmix@couchmix.local
 ```
 
-It restarts the launcher, so it waits while someone else holds the console's
-claim (`console/pi/claim.sh`, the repo's `CLAUDE.md`); `--who` is your name
-on yours.
+The command respects the console claim, copies the launcher into the
+user-owned developer override on DATA and restarts its user service.
 
 ## A keyboard
 
@@ -206,8 +203,8 @@ installed. The Developer mode screen, laid out as the pairing screen:
   the last pairing went, and System access ("On, from the card" or
   "Off: couchmix prepare-card --system"). Turn off asks for confirmation,
   with Cancel focused, and says system access goes too.
-- **Set up by setup.sh** (the dev Pi, or a console whose user is in the
-  sudo group): "On, set up by setup.sh", and no Turn off, as before
+- **Legacy development console** (an older machine marked for permanent
+  development or whose user is already in the sudo group): "On, set up by setup.sh", and no Turn off, as before
   (couchmix-system says system access is on there). Computers pair with
   it all the same.
 
@@ -241,7 +238,7 @@ password keyboard: in order they'd spell it, so the launcher only counts
 them and couchmix-input logs them unnamed (`quiet`) while it's up.
 
 The first-time setup runs while couchmix-system says so (its marker,
-`~/couchmix/first-setup`, which `console/pi/setup.sh` doesn't write): the
+`~/couchmix/first-setup`, created by the factory image): the
 pairing screen (A is Next), the TV check ("Does this look right?": Keep, or
 the TV mode picker — skipped when the TV is already cleanly in its automatic
 1080p60 or 59.94 Hz mode), Wi-Fi (skipped when the console is online

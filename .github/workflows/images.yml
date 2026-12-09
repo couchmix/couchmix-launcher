@@ -75,15 +75,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
+  profiles:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.boards.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: boards
+        env:
+          REQUESTED_BOARD: ${{ inputs.board || 'all' }}
+        run: |
+          matrix=$(python3 image/board_matrix.py "$REQUESTED_BOARD")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   build-and-verify:
-    runs-on: ${{ matrix.board == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    needs: profiles
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        board: ${{ (inputs.board == '' || inputs.board == 'all') && fromJSON('["pi5", "rock5c", "opi5b", "x86_64"]') || fromJSON(format('["{0}"]', inputs.board)) }}
+      matrix: ${{ fromJSON(needs.profiles.outputs.matrix) }}
     env:
       BOARD: ${{ matrix.board }}
       COUCHMIX_AB_UPDATES: ${{ ((github.repository == 'couchmix/couchmix-launcher' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && vars.COUCHMIX_AB_UPDATES == '1') || inputs.ab_candidate || github.event_name == 'pull_request') && '1' || '0' }}
@@ -126,22 +141,16 @@ jobs:
           fi
 
       - uses: actions/cache@v4
-        if: github.event_name == 'pull_request' && matrix.board != 'pi5'
+        if: github.event_name == 'pull_request'
         with:
           path: image/cache/base-*
           key: image-base-${{ runner.arch }}-${{ hashFiles('image/base.sh', 'console/pi/steps/packages.sh', 'launcher/packages.txt', 'image/builder/Dockerfile') }}
 
       - uses: actions/cache@v4
-        if: github.event_name == 'pull_request' && env.PUBLIC_IMAGE == '1' && (matrix.board == 'rock5c' || matrix.board == 'opi5b')
+        if: github.event_name == 'pull_request' && env.PUBLIC_IMAGE == '1' && matrix.arch == 'arm64'
         with:
           path: image/cache/bsp
           key: image-bsp-${{ hashFiles(format('image/boards/{0}/bsp.lock', matrix.board)) }}
-
-      - uses: actions/cache@v4
-        if: github.event_name == 'pull_request' && matrix.board == 'pi5'
-        with:
-          path: image/cache/*.img.xz
-          key: image-vendor-${{ hashFiles('image/boards/pi5.conf') }}
 
       - name: Prepare A/B release metadata and trust
         if: env.COUCHMIX_AB_UPDATES == '1'

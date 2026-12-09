@@ -26,7 +26,20 @@ class Pi5SlotTests(unittest.TestCase):
         self.dt = self.work / "bootloader"
         self.dt.mkdir()
         self.patch("BOOTLOADER", self.dt)
-        self.mount = self.patch("mounted_partition", return_value=Path("/sys/block/test"))
+        self.blocks = self.work / "block"
+        self.blocks.mkdir()
+        self.disk = self.work / "disk"
+        self.disk.mkdir()
+        self.patch("BLOCK", self.blocks)
+        self.cmdline = self.work / "cmdline"
+        self.patch("CMDLINE", self.cmdline)
+        for slot in ("A", "B"):
+            part = self.disk / f"ROOT_{slot}"
+            part.mkdir()
+            (part / "partition").write_text("4" if slot == "A" else "5")
+            (part / "uevent").write_text(f"PARTNAME=ROOT_{slot}\n")
+            (self.blocks / part.name).symlink_to(part)
+        self.mount = self.patch("mounted_partition", return_value=self.disk)
 
     def patch(self, attribute, *args, **kwargs):
         scope = patch.object(pi5, attribute, *args, **kwargs)
@@ -34,6 +47,7 @@ class Pi5SlotTests(unittest.TestCase):
         return scope.start()
 
     def simulate_boot(self, partition, tryboot):
+        self.cmdline.write_text("root=PARTLABEL=ROOT_" + ("A" if partition == 2 else "B"))
         for field, value in (("partition", partition), ("tryboot", tryboot)):
             (self.dt / field).write_bytes(struct.pack(">I", value))
 
@@ -85,6 +99,22 @@ class Pi5SlotTests(unittest.TestCase):
         (self.card / "autoboot.txt").write_text("[all]\nboot_partition=4\n")
         with self.assertRaisesRegex(ValueError, "damaged"):
             pi5.run("confirm")
+
+    def test_kernel_and_firmware_provenance_checked_before_any_selector_write(self):
+        self.simulate_boot(3, 1)
+        for args in ("root=PARTLABEL=ROOT_A", "root=PARTLABEL=ROOT_B root=PARTLABEL=ROOT_B"):
+            self.cmdline.write_text(args)
+            with self.assertRaisesRegex(ValueError, "kernel root"):
+                pi5.run("confirm")
+        self.simulate_boot(3, 1)
+        decoy = self.work / "other-disk/partition5"
+        decoy.mkdir(parents=True)
+        (decoy / "partition").write_text("5")
+        (decoy / "uevent").write_text("PARTNAME=ROOT_B\n")
+        (self.blocks / "other").symlink_to(decoy)
+        with self.assertRaisesRegex(ValueError, "uniquely"):
+            pi5.run("confirm")
+        self.assertEqual(pi5.read_default(self.card), "A")
 
     def test_failed_file_flush_preserves_previous_selector(self):
         with patch.object(os, "fsync", side_effect=OSError("injected I/O error")):

@@ -162,6 +162,15 @@ class Release(unittest.TestCase):
             release.publish(TAG, self.dist)
         remote.assert_not_called()
 
+    def add_build_records(self, image):
+        directory = image.with_name(image.name.removesuffix(".img.xz") + ".records")
+        directory.mkdir()
+        for name in ("base.txt", "packages.tsv", "apt-sources.list", "apt-policy.txt",
+                     "bsp.tsv", "bsp-sources.txt", "apt-preferences.txt"):
+            (directory / name).write_text(name + "\n")
+        archive = directory.with_suffix(".records.zip")
+        self.asset_files[archive.name] = archive
+
     def make_board_images(self):
         images_dir = self.root / "images"
         images_dir.mkdir()
@@ -171,6 +180,7 @@ class Release(unittest.TestCase):
             folder.mkdir()
             img = folder / f"couchmix-launcher-{board}-20261208-{TAG}.img.xz"
             img.write_bytes(f"verified {board} image".encode())
+            self.add_build_records(img)
             digest = release.sha256(img)
             sidecar = folder / (img.name + ".sha256")
             sidecar.write_bytes(f"{digest}  {img.name}\n".encode())
@@ -245,6 +255,11 @@ class Release(unittest.TestCase):
         self.assertEqual(uploaded_names, {"couchmix.pyz", "install.sh", "install.ps1", *self.asset_files})
         for img_name in expected_images:
             self.assertIn(img_name, self.remote["body"])
+            archive = self.asset_files[img_name.removesuffix(".img.xz") + ".records.zip"]
+            with zipfile.ZipFile(archive) as contents:
+                self.assertEqual(contents.read("packages.tsv"), b"packages.tsv\n")
+                self.assertEqual("bsp-sources.txt" in contents.namelist(), "-x86_64-" not in img_name)
+
 
     def test_release_rejects_invalid_sha_or_incomplete_board_images(self):
         release.build(TAG, self.dist)
@@ -271,6 +286,7 @@ class Release(unittest.TestCase):
                 folder.mkdir()
                 img = folder / f"couchmix-launcher-{board}-20261208-{TAG}.img.xz"
                 img.write_bytes(f"{marker} {board} image".encode())
+                self.add_build_records(img)
                 digest = release.sha256(img)
                 sidecar = folder / (img.name + ".sha256")
                 sidecar.write_bytes(f"{digest}  {img.name}\n".encode())

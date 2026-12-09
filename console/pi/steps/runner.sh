@@ -1,6 +1,6 @@
 step_runner() {
   say "runner native helpers"
-  mkdir -p "$CM/lib" "$CM/dev" "$CM/github" "$CM/results" "$CM/saves" "$CM/data"
+  mkdir -p "$CM/lib"
   # Built again only when its source changed: the stamp is the source's
   # sha256 (couchmix-system's About shows it as the runner's revision).
   local stamp build
@@ -9,6 +9,9 @@ step_runner() {
      && [ "$(cat "$CM/lib/couchmix-shim.stamp" 2>/dev/null)" = "$stamp" ]; then
     echo "up to date"
   else
+    # A developer image acquires the compiler only when the native sources
+    # changed. The image builder already has its complete toolchain.
+    if (( $# )); then "$@"; fi
     build=$(mktemp -d)
     cp "$CONSOLE/runner/shim.c" "$CONSOLE/runner/audio_fader.c" "$CONSOLE/runner/wlproxy.c" "$CONSOLE/runner/vram_layer.c" "$CONSOLE/runner/VkLayer_couchmix_vram.json" "$CONSOLE/runner/Makefile" "$build/"
     make -s -C "$build" all

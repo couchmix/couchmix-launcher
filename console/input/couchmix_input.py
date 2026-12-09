@@ -505,7 +505,7 @@ def write_led(path, value):
 
 def set_pad_leds(node, slot, root="/sys/class/input"):
     """Show the pad's player number on its LEDs. Needs the udev rule in
-    console/pi/setup.sh; without it the kernel's own numbering stays."""
+    the image builder; without it the kernel's own numbering stays."""
     if not node:
         return False
     base = f"{root}/{node}/device/device/leds"

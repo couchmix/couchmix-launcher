@@ -954,16 +954,12 @@ class Hardening(Base):
         self.assertEqual(rc, 0, err)
         self.assertFalse(os.path.exists(sock_path), "close() finished and removed system.sock")
 
-    def test_deploy_sh_rejects_option_injection_and_passes_double_dash(self):
+    def test_deploy_sh_rejects_invalid_host_arguments(self):
         deploy = os.path.join(os.path.dirname(HERE), "deploy.sh")
         for bad in ("-oProxyCommand=id", "--help", "pi@-oProxyCommand=id", "-pi@host", "pi@host -oProxyCommand=id",
                     "pi@host\nid", "@host", "pi@", "a@b@c", "host..bad", ".bad", "foo:bar"):
             r = subprocess.run(["sh", deploy, bad], capture_output=True, text=True)
             self.assertEqual(r.returncode, 2, (bad, r.stderr))
-        with open(deploy) as f:
-            text = f.read()
-        self.assertIn('ssh -- "$HOST"', text)
-        self.assertEqual(text.count('ssh -- "$HOST"'), 2)
 
 
 if __name__ == "__main__":

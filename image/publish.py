@@ -14,6 +14,9 @@ from kit.flash_image import BOARDS
 # Orange Pi board calibration/config redistribution terms are recorded in
 # image/boards/opi5b/provenance. Local builds and signed candidate tests cover it.
 PUBLIC_BOARDS = tuple(board for board in BOARDS if board != "opi5b")
+THIRD_PARTY_NOTICE = ("Third-party software and firmware retain their upstream licenses. See "
+                      "/usr/share/doc/<package>/copyright on the console for notices. To request corresponding "
+                      "source for GPL-covered software in this release, open a repository issue with the tag and package name.")
 KEEP_PRERELEASES = 3
 PRERELEASE_TAG = re.compile(r"images-([0-9]+)-([0-9]+)")
 
@@ -47,7 +50,7 @@ def candidates(root, boards, sha):
         if built != sha:
             raise ValueError(f"image revision differs from the verified workflow commit for {board}")
         digest = _sha(image)
-        # image/inside.sh uses sha256sum, including the precise filename.
+        # image/pack.sh uses sha256sum, including the precise filename.
         if sidecar.stat().st_size > 4096 or sidecar.read_bytes() != f"{digest}  {image.name}\n".encode("ascii"):
             raise ValueError(f"SHA-256 mismatch for {image.name}")
         for p, hashed in ((image, digest), (sidecar, _sha(sidecar))):
@@ -108,7 +111,7 @@ def publish(root, boards, repo, sha, tag, *, keep=None):
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not PRERELEASE_TAG.fullmatch(tag):
         raise ValueError("invalid workflow commit or image release tag")
     paths, hashes = candidates(root, boards, sha)
-    notes = (f"Couchmix board images verified at commit {sha} by the root filesystem and first-boot checks.\n\n"
+    notes = (f"Couchmix board images verified at commit {sha} by the root filesystem and first-boot checks.\n\n{THIRD_PARTY_NOTICE}\n\n"
              + "\n".join(f"{name}  {hashes[name]}" for name in sorted(paths) if name.endswith(".img.xz")))
 
     def release():

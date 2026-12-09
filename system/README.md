@@ -20,10 +20,10 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, system access (the sudo rule and the bench's extras, only from the card), off, and the card's files on the boot partition (a key, system access, the pairing secret, a Wi-Fi network). Also the public key checks and `system_access` that `devmode.py` uses. |
 | `couchmix_system/announce.py` | The console's own `_couchmix._tcp` mDNS record, always out from couchmix-system's start (port 7979; TXT `txtvers`, `id`, `state` = `setup`/`off`/`dev` and nothing else): runs `mdns.py --stdin`, sends it the TXT when the state changes, reads back avahi's host name, and starts it again with a backoff (1 s up to 60 s) when it ends. |
 | `couchmix_system/mdns.py` | Publishes one service through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). `--stdin` takes TXT updates as JSON lines and withdraws at stdin's end; prints `published`, the name and avahi's host once the record is established; takes the next name on a collision, puts the record in again after a host name change, and exits 1 if avahi leaves the bus. |
-| `devmode/` | `install.sh USER [--setup-sh]`, the helper's units and the polkit rule: what an image (and `console/pi/setup.sh`) installs. |
+| `devmode/` | Developer-mode root helper, its units and polkit rule, installed by the image builder with `install.sh USER`. |
 | `couchmix_system/wificountry.py` | The Wi-Fi country: on a console with none, the one the access points nearby announce, else the household's pick in the setup, set through the root helper. |
 | `couchmix_system/timezone.py` | The time zone: looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
-| `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
+| `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (during image assembly). |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
 | `sim/` | In-process Wi-Fi test doubles (`fake_nmcli.py`, `fake_iw.py`) and container checks for NetworkManager, PipeWire, EDID parsing, Wi-Fi country setup and developer mode. |
 | `tests/` | Unit tests, `wlr-randr/`: what `wlr-randr --json` prints for four kinds of TV and the container harness's headless output, and `iw/`: the Pi's iw (a scan, its domain, its devices; names and addresses changed). `nm_mock.py` is python-dbusmock's NetworkManager template, made to join and fail like NetworkManager, for `test_network.py` against the real nmcli (`sim/nm/`). |
@@ -81,7 +81,7 @@ patching labwc itself.
   10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`).
   `--power-dry-run` asks logind `CanReboot`/`CanPowerOff` instead.
 - **Wi-Fi:** NetworkManager does it, through `nmcli`, as the console's user
-  (`console/pi/setup.sh` installs a polkit rule for exactly that). A new
+  (the factory image supplies the polkit rule). A new
   network gets a connection of its own, autoconnect off until it works;
   then it's named as the network and used from then on, after a reboot
   too. A join that fails (a wrong password, out of range, no internet when
@@ -120,8 +120,7 @@ patching labwc itself.
   least two access points and most of those nearby announce (moved).
   Never in Settings.
 - **Time zone:** the one `/etc/localtime` points
-  to. While `~/couchmix/time-zone-auto` is there (the image writes it;
-  `console/pi/setup.sh` doesn't, so the dev Pi keeps America/Los_Angeles)
+  to. While `~/couchmix/time-zone-auto` is there (the image writes it)
   it has never been chosen, and once the console is online (connectivity
   full) it's looked up: one HTTPS GET of GeoJS's
   `https://get.geojs.io/v1/ip/geo.json` (free, no key, and its terms
@@ -153,8 +152,7 @@ patching labwc itself.
   with a country, and otherwise only unblocks Wi-Fi in the world domain,
   setting no country and leaving the boot config alone. It's root's, apart
   from Couchmix's own code, which the console's user may replace.
-  `root/install.sh USER` installs it; setup.sh runs that, and so can the
-  image's build.
+  The image builder installs it with `root/install.sh USER`.
 
 ## Developer mode
 
@@ -276,17 +274,10 @@ How it works:
     developer mode is on, for couchmix-system's card pairing. The card's
     copy is overwritten with zeros and removed (renamed `.bad` when it
     isn't a secret; removed, not taken, while developer mode is off).
-- **A dev console** (set up by `console/pi/setup.sh`, which runs
-  `install.sh --setup-sh`, or whose user is in the sudo group, as the
-  Imager's first user is): developer mode reads as on, for good. The
-  helper changes nothing of SSH or sudo there and refuses off;
-  couchmix-system refuses off; the launcher has no Turn off. To turn it
-  off anyway, `/etc/couchmix/devmode-setup-sh` goes first, by hand.
-  It reads as having system access (how: `setup.sh` or `sudo group`).
-  setup.sh doesn't mark a console made from the image (it has
-  `/etc/couchmix-release`): `deploy.sh` to one with system access (it
-  needs sudo) leaves it as it was, and off still takes its SSH, keys,
-  sudo and extras away.
+- **Legacy development consoles** retain their existing locked-on state when
+  the old `/etc/couchmix/devmode-setup-sh` marker is present or the user is
+  already in the sudo group. A freshly installed A/B image obtains system
+  access from the developer card and supports switching developer mode off.
 
 An image needs: `install.sh USER` (run in its chroot),
 openssh-server installed and disabled (its host keys are made at first
@@ -390,7 +381,7 @@ docker rm -f couchmix-wifi-country-test
 ## Running it
 
 On the Pi, `console/pi/deploy.sh` copies this directory to `~/couchmix-system`
-and `pi/setup.sh` installs the unit; `system/deploy.sh --who "<who>"
+and the factory image installs the unit; `system/deploy.sh --who "<who>"
 couchmix@couchmix.local` updates just this, waiting while someone else holds
 the Pi's claim (`console/pi/claim.sh`). To ask it things over SSH:
 

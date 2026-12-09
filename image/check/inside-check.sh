@@ -9,14 +9,12 @@ IMG=/work/$NAME.img
 trap 'detach_all; rm -f "$IMG"' EXIT
 
 (cd /img && sha256sum -c "$NAME.img.xz.sha256")
-xz -dc -T0 "/img/$NAME.img.xz" > "$IMG"
+# Factory images reserve a blank standby slot; keep those zeros sparse on the runner.
+xz -dc -T0 "/img/$NAME.img.xz" | dd of="$IMG" bs=4M iflag=fullblock conv=sparse status=none
 sfdisk -d "$IMG"
-if [ "$(part_label)" = gpt ]; then
-  sgdisk -v "$IMG"
-fi
-cpart=$(card_part)
-card_dir=
-card_partuuid=
+test "$(part_label)" = gpt
+sgdisk -v "$IMG"
+cpart=$(named_part COUCHMIX)
 if [ -n "$(named_part COUCHMIX_USB)" ]; then
   test "$(named_part COUCHMIX_USB):$(named_part COUCHMIX_LIVE):$(part_count)" = 1:2:2
   mount_live_image
@@ -36,17 +34,13 @@ if [ -n "$(named_part COUCHMIX_USB)" ]; then
     cmp "$path/grubx64.efi" /mnt/root/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed
     cmp "$path/mmx64.efi" /mnt/root/usr/lib/shim/mmx64.efi.signed
   done
-  card_dir=/mnt/card
   boot_dir=/mnt/root/boot
 elif [ -n "$cpart" ]; then
-  # armbian-rk3588: the root filesystem (/boot in it) is partition 1, and
-  # the card's own FAT partition, COUCHMIX, is beside it (image/card-part.sh).
   root_part=$(named_part ROOT_A)
-  read -r s n < <(part "${root_part:-1}")
+  read -r s n < <(part "${root_part:?missing ROOT_A}")
   loop root "$s" "$n" -r
   read -r s n < <(part "$cpart")
   loop card "$s" "$n" -r
-  card_partuuid=$(sfdisk --part-uuid "$IMG" "$cpart")
   mkdir -p /mnt/root /mnt/card
   mnt -o ro,noload "$root" /mnt/root
   mnt -o ro "$card" /mnt/card
@@ -58,8 +52,16 @@ elif [ -n "$cpart" ]; then
     mkdir -p /mnt/boot
     mnt -t vfat -o ro "$boot" /mnt/boot
     boot_dir=/mnt/boot
+    [[ $cpart = 1 && $boot_part = 2 && $(named_part BOOT_B) = 3 && $root_part = 4 && $(named_part ROOT_B) = 5 && $(named_part DATA) = 6 ]]
+    # The first verified OTA populates the standby partitions. Its B firmware
+    # image is produced alongside the factory image during every build.
+    cmp /mnt/boot/LICENCE.broadcom /mnt/root/usr/lib/raspi-firmware/LICENCE.broadcom
+    if [[ -d /img/$NAME.slots ]]; then
+      mtype -i "/img/$NAME.slots/boot-b.img" ::/LICENCE.broadcom | cmp - /mnt/boot/LICENCE.broadcom
+      mtype -i "/img/$NAME.slots/boot-b.img" ::/cmdline.txt | grep -Ew 'root=PARTLABEL=ROOT_B'
+    fi
+
   fi
-  card_dir=/mnt/card
   if grep -qx BOARD_FAMILY=armbian-rk3588 /mnt/root/etc/couchmix-release; then
     board=$(sed -n 's/^BOARD=//p' /mnt/root/etc/couchmix-release)
     case $board in rock5c) vendor=rock-5c ;; opi5b) vendor=orangepi5b ;; *) exit 1 ;; esac
@@ -83,24 +85,15 @@ elif [ -n "$cpart" ]; then
   fi
   df -h /mnt/root /mnt/card
 else
-  read -r s n < <(part 2)
-  loop root "$s" "$n" -r
-  read -r s n < <(part 1)
-  loop boot "$s" "$n" -r
-  mkdir -p /mnt/root /mnt/boot
-  mnt -o ro,noload "$root" /mnt/root
-  mnt -t vfat -o ro "$boot" /mnt/boot
-  boot_dir=/mnt/boot
-  df -h /mnt/root /mnt/boot
+  echo "Missing Couchmix live or factory partitions" >&2
+  exit 1
 fi
 # For running the image's ldd and python3 in a chroot; nothing in it is
 # written (the mounts go over its directories).
 mnt -t proc proc /mnt/root/proc
 mnt --bind /dev /mnt/root/dev
 
-args=(--root /mnt/root --boot "$boot_dir" --repo /repo)
-[ -z "$card_dir" ] || args+=(--card "$card_dir")
-[ -z "$card_partuuid" ] || args+=(--card-partuuid "$card_partuuid")
+args=(--root /mnt/root --boot "$boot_dir" --card /mnt/card --repo /repo)
 [ -d "/img/$NAME.records" ] && args+=(--records "/img/$NAME.records")
 [ -s "/img/$NAME.git-files.txt" ] && args+=(--git-files "/img/$NAME.git-files.txt")
 echo

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs at the end of customize.sh in the gated image's chroot.
+# Install the persistent A/B application layout in the target chroot.
 set -euo pipefail
 : "${CM_REPO:?}" "${BOARD:?}" "${COUCHMIX_AB_REVISION:?}"
 here=$CM_REPO/image/ab
@@ -36,7 +36,6 @@ if [ "$(id -un)" = couchmix ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty 2>/de
     exec labwc -C /etc/xdg/labwc > "$HOME/couchmix/results/labwc.log" 2>&1
 fi
 EOF
-sed -i '/^# couchmix-labwc:/,$d' "$home/.bash_profile"
 install -m 755 "$here/data.py" /usr/local/libexec/couchmix-data
 install -m 755 "$here/dev-override" /usr/local/libexec/couchmix-dev-override
 install -m 644 "$here"/couchmix-{data.service,profile.path,profile.service,wifi-restore.service} /etc/systemd/system/

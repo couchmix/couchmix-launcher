@@ -175,9 +175,8 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   A password is never logged, nor a pairing code.
 
 The first-time setup runs on a console with the marker
-file (--setup-marker, ~/couchmix/first-setup). An image made for a new
-household has it; console/pi/setup.sh doesn't write it, so a console set up
-from a computer never sees the setup.
+file (--setup-marker, ~/couchmix/first-setup). A new factory installation supplies this marker.
+Completing setup removes it from the persistent home directory.
 
 From the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
 then its state events, to know whether a game is in front.
@@ -1281,7 +1280,7 @@ def main(argv=None):
                    help="the boot config (cmdline.txt, with fallback to /boot/armbianEnv.txt) where the Wi-Fi country is kept")
     p.add_argument("--time-zone-marker", default=os.path.join(home, "couchmix", "time-zone-auto"),
                    help="while this file is there the time zone was never chosen, and it's looked up once "
-                        "the console is online (timezone.py); the image writes it, setup.sh doesn't")
+                        "the console is online (timezone.py)")
     p.add_argument("--time-zone-how", default=os.path.join(home, "couchmix", "time-zone.json"),
                    help="how the time zone in use was set (looked up or chosen), kept for Settings")
     p.add_argument("--timedatectl", default=timezone.TIMEDATECTL, help="the timedatectl command")
@@ -1304,7 +1303,7 @@ def main(argv=None):
     p.add_argument("--launcher-dir", default=code_dir("launcher"))
     p.add_argument("--console-dir", default=code_dir("console"))
     p.add_argument("--runner-stamp", default=os.path.join(native, "couchmix-shim.stamp"),
-                   help="the runner's revision for About: its native helpers' source hash, which setup.sh writes")
+                   help="source hash recorded when building the native runner helpers, shown in About")
     p.add_argument("--send", metavar="JSON", help="send one command to a running service and print the reply")
     p.add_argument("--follow", type=float, default=0.0, help="with --send: print events for this long too")
     args = p.parse_args(argv)

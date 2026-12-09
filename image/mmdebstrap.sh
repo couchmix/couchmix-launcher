@@ -91,8 +91,6 @@ if [[ -n ${BSP_LOCK:-} ]]; then
     chroot "$root" apt-cache policy "${vendor_pkgs[@]}" >>"$record/apt-policy.txt"
 fi
 find "$app" -type f -printf '%P\n' | sort >"$record/couchmix-files.txt"
-: >"$record/build-only-packages.txt"
-: >"$record/removed-from-base.txt"
 chroot "$root" apt-get clean
 rm -f "$root/usr/sbin/policy-rc.d"
 # NetworkManager maintains resolv.conf on Debian.

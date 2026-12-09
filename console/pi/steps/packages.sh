@@ -1,5 +1,5 @@
 # Packages (see lib.sh). The launcher's own (PySide6, Qt Quick) are in
-# launcher/packages.txt, which its install-pi.sh installs.
+# launcher/packages.txt, which the image builder installs.
 
 # The couchmix-1 runtime (docs/DEVELOPING.md, "Runtime libraries"):
 # the libraries a game's program may take for granted, at trixie's
@@ -31,67 +31,3 @@ PKGS_CONSOLE=(
   "${PKGS_RUNTIME[@]}"
 )
 PKGS_BUILD=(make gcc libc6-dev libpipewire-0.3-dev)
-# The ROCK 5C needs GPT partitioning tools for first-boot rootfs
-# expansion, and base system services omitted from Armbian's minimal image;
-# Mali-G610 CSF firmware comes from armbian-firmware on Armbian or
-# firmware-misc-nonfree on plain Debian trixie.
-PKGS_ARMBIAN_RK3588=(
-  gdisk cloud-guest-utils dosfstools
-  network-manager avahi-daemon libnss-mdns iw sudo polkitd
-)
-
-# Where image mode lists what PKGS_BUILD brought in, for customize.sh.
-BUILD_ONLY_LIST=/var/lib/couchmix-image/build-only.txt
-
-installed_packages() {
-  dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort
-}
-
-step_packages() {
-  say "packages"
-  local board_pkgs=()
-  if [ "$(board_family)" = armbian-rk3588 ]; then
-    board_pkgs=("${PKGS_ARMBIAN_RK3588[@]}")
-    if [ ! -f /lib/firmware/arm/mali/arch10.8/mali_csffw.bin ] \
-        && [ ! -f /usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin ]; then
-      board_pkgs=(firmware-misc-nonfree "${board_pkgs[@]}")
-    fi
-    if grep -rqs 'trixie-backports' /etc/apt/sources.list /etc/apt/sources.list.d/ 2> /dev/null; then
-      local pref=/etc/apt/preferences.d/50-couchmix-mesa-backports.pref
-      local tmp
-      tmp=$(mktemp)
-      cat > "$tmp" <<'PREF'
-# Prefer newer Mesa (panfrost / panvk for Mali-G610) when trixie-backports is configured.
-Package: libegl-mesa0 libgbm1 libgl1-mesa-dri libglapi-mesa libglx-mesa0 mesa-vulkan-drivers mesa-libgallium
-Pin: release n=trixie-backports
-Pin-Priority: 990
-PREF
-      if ! sudo cmp -s "$tmp" "$pref"; then
-        sudo install -D -o root -g root -m 644 "$tmp" "$pref"
-      fi
-      rm -f "$tmp"
-    fi
-  fi
-  sudo apt-get "${APT_LOCK[@]}" update -qq
-  if live; then
-    sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
-      ${board_pkgs[@]+"${board_pkgs[@]}"} "${PKGS_BUILD[@]}"
-    return
-  fi
-  apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
-    ${board_pkgs[@]+"${board_pkgs[@]}"}
-  # Anything apt would already take away is the base image's business:
-  # kept as it is, so removing the build's packages takes nothing else.
-  local orphans
-  orphans=$(apt-get -s autoremove | awk '$1 == "Remv" { print $2 }')
-  if [ -n "$orphans" ]; then
-    # shellcheck disable=SC2086
-    apt-mark manual $orphans > /dev/null
-  fi
-  local before
-  before=$(installed_packages)
-  apt-get install -y -qq --no-install-recommends "${PKGS_BUILD[@]}"
-  mkdir -p "$(dirname "$BUILD_ONLY_LIST")"
-  comm -13 <(printf '%s\n' "$before") <(installed_packages) > "$BUILD_ONLY_LIST"
-  echo "$(wc -l < "$BUILD_ONLY_LIST") packages for the build only"
-}

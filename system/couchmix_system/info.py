@@ -4,7 +4,7 @@ Versions are read once, at start. The launcher, the console services and this se
 are rsync'd copies on the Pi, not git checkouts: their deploy scripts
 write each one's git revision to a REVISION file next to it. A checkout
 (the sim, a laptop) is asked git instead. The runner's revision is its
-native build's source hash, from the stamp console/pi/setup.sh
+native build's source hash, from the stamp the image builder
 writes when it builds it.
 
 Uptime, temperature and throttling are read on every ask.

@@ -20,11 +20,20 @@ ext4() {
     mkfs.ext4 -q -F -m 1 -L "$label" -d "$root" "$image"
     e2fsck -fn "$image"
 }
+if [[ $BOARD == pi5 ]]; then
+    # Firmware is its own A/B partition. Leave an empty mountpoint in each root.
+    firmware=$work/pi-firmware
+    mv "$root/boot/firmware" "$firmware"
+    install -d -m 755 "$root/boot/firmware"
+fi
 for slot in A B; do
     cp "$base_release" "$root/etc/couchmix-release"
     printf 'LAYOUT=ab\nSLOT=%s\n' "$slot" >>"$root/etc/couchmix-release"
     {
         echo "PARTLABEL=ROOT_$slot / ext4 defaults,noatime 0 1"
+        if [[ $BOARD == pi5 ]]; then
+            echo "PARTLABEL=BOOT_$slot /boot/firmware vfat defaults,noatime,fmask=0133,dmask=0022 0 2"
+        fi
         echo 'PARTLABEL=COUCHMIX /boot/couchmix-card vfat defaults,noatime,umask=0077 0 2'
         if [[ $BOARD == x86_64 ]]; then
             echo 'PARTLABEL=DATA /data ext4 defaults,noatime 0 2'
@@ -33,7 +42,13 @@ for slot in A B; do
         fi
         cat "$work/binds"
     } > "$root/etc/fstab"
-    python3 "$slot_tool" configure-boot "$root/boot" "$slot"
+    if [[ $BOARD == pi5 ]]; then
+        boot_image=$slots/boot.img
+        [[ $slot == A ]] || boot_image=$slots/boot-b.img
+        python3 "$repo/image/boards/pi5/pack.py" boot "$firmware" "$slot" "$boot_image"
+    else
+        python3 "$slot_tool" configure-boot "$root/boot" "$slot"
+    fi
     image=$slots/rootfs.img
     [[ $slot = A ]] || image=$slots/rootfs-b.img
     ext4 "$image" "ROOT_$slot" 4G
@@ -43,6 +58,11 @@ case "$BOARD" in
         img=$work/live.img
         table=live-gpt.json
         source "$repo/image/boards/x86_64/pack.sh"
+        ;;
+    pi5)
+        img=$work/card.img
+        table=gpt.json
+        python3 "$repo/image/boards/pi5/pack.py" factory "$slots" "$img"
         ;;
     rock5c|opi5b)
         img=$work/card.img

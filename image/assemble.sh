@@ -3,8 +3,7 @@
 # helpers directly in /opt; only the user's settings and data live in /home.
 set -euo pipefail
 : "${CM_REPO:?}" "${BOARD:?}" "${BOARD_FAMILY:?}" "${OUT_NAME:?}" "${COUCHMIX_AB_REVISION:?}"
-CM_MODE=image CM_USER=couchmix CM_BOARD=$BOARD
-export CM_MODE CM_USER CM_BOARD
+export CM_USER=couchmix
 useradd -m -u 1000 -s /bin/bash couchmix
 usermod -p '!' root
 usermod -p '!' couchmix
@@ -37,7 +36,7 @@ step_wifi_powersave
 step_watchdog
 install -m 644 /opt/couchmix/launcher/systemd/couchmix-launcher.service "$home/.config/systemd/user/"
 install -D -m 750 -o root -g couchmix /tmp/couchmix-lsto /usr/local/libexec/couchmix-lsto
-python3 -c 'import os, struct; os.setxattr("/usr/local/libexec/couchmix-lsto", "security.capability", struct.pack("<5I", 0x02000001, 1 << 13, 0, 0, 0))'
+python3 -c 'import os, struct, sys; os.setxattr(sys.argv[1], "security.capability", struct.pack("<5I", 0x02000001, 1 << 13, 0, 0, 0))' /usr/local/libexec/couchmix-lsto
 printf 'first setup of %s\n' "$OUT_NAME" >"$home/couchmix/first-setup"
 echo 'automatic until first connection' >"$home/couchmix/time-zone-auto"
 chown -R couchmix:couchmix "$home"
@@ -46,7 +45,7 @@ systemctl enable NetworkManager.service bluetooth.service avahi-daemon.service
 install -d /etc/systemd/system-preset /var/lib/NetworkManager
 printf 'disable *\n' >/etc/systemd/system-preset/00-couchmix.preset
 printf '[main]\nNetworkingEnabled=true\nWirelessEnabled=true\nWWANEnabled=true\n' >/var/lib/NetworkManager/NetworkManager.state
-install -m 755 "$CM_REPO/image/spike/firstboot.py" /usr/local/libexec/couchmix-firstboot
+install -m 755 "$CM_REPO/image/firstboot/couchmix-firstboot" /usr/local/libexec/couchmix-firstboot
 sed 's/@USER@/couchmix/' "$CM_REPO/image/firstboot/couchmix-firstboot.service" >/etc/systemd/system/couchmix-firstboot.service
 systemctl enable couchmix-firstboot.service
 : >/etc/fstab

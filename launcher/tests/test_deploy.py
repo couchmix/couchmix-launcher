@@ -1,78 +1,108 @@
-"""Launcher deployment arguments and installer syntax."""
-
-import json
+"""Run the three deployment entry points against a disposable console."""
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-LAUNCHER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = Path(__file__).resolve().parents[2]
+SCRIPTS = {"console": "console/pi/deploy.sh", "launcher": "launcher/deploy.sh", "system": "system/deploy.sh"}
 
 
 class DeployTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="shell-test-")
-        self.addCleanup(shutil.rmtree, self.tmp, True)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.checkout = self.root / "checkout"
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for script in (*SCRIPTS.values(), "console/pi/deploy-component.sh"):
+            target = self.checkout / script
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copy(REPO / script, target)
+        self.log = self.root / "calls"
+        self.log.touch()
+        self.release = self.root / "release"
+        self.app = self.root / "override"
+        self.helper = self.root / "dev-override"
+        for name in SCRIPTS:
+            (self.app / name).mkdir(parents=True)
+        self.tool(self.checkout / "console/pi/claim.sh", 'echo "claim $*" >> "$LOG"')
+        self.tool(self.helper, 'echo "helper $*" >> "$LOG"; test "$1" != enable || test "$ACCESS" = yes')
+        self.tool(self.bin / "sudo", 'test "$1" = -n || exit 1; shift; echo "sudo $*" >> "$LOG"; exec "$@"')
+        self.tool(self.bin / "id", 'test "$1" = -un || exit 1; echo "${SSH_USER:-couchmix}"')
+        self.tool(self.bin / "git", 'printf "%s\\n" "$REV"')
+        self.tool(self.bin / "rsync", 'echo "rsync $*" >> "$LOG"; exit "${SYNC_RC:-0}"')
+        self.tool(self.bin / "ssh", '''#!/usr/bin/env python3
+import os, sys
+assert sys.argv[1:3] == ["--", "couchmix@host"], sys.argv
+cmd = sys.argv[3].replace("/etc/couchmix-release", os.environ["RELEASE"])
+cmd = cmd.replace("/usr/local/libexec/couchmix-dev-override", os.environ["HELPER"])
+cmd = cmd.replace("/data/dev-override", os.environ["APP"])
+os.execl("/bin/sh", "sh", "-c", cmd)
+''')
+        self.env = dict(os.environ, RELEASE=str(self.release), HELPER=str(self.helper),
+                        APP=str(self.app), LOG=str(self.log), ACCESS="yes",
+                        REV="tag'$(echo invalid)", PATH=f"{self.bin}:{os.environ['PATH']}")
 
-    def test_deploy_sh_quotes_nowait_protects_host_and_escapes_ssh_args(self):
-        repo = os.path.join(self.tmp, "repo")
-        os.makedirs(os.path.join(repo, "launcher"))
-        os.makedirs(os.path.join(repo, "console", "pi"))
-        shutil.copy2(os.path.join(LAUNCHER_DIR, "deploy.sh"), os.path.join(repo, "launcher", "deploy.sh"))
+    def tool(self, file, body):
+        file.write_text(("" if body.startswith("#!") else "#!/bin/sh\n") + body + "\n")
+        file.chmod(0o755)
 
-        calls = os.path.join(self.tmp, "calls.jsonl")
-        claim_path = os.path.join(repo, "console", "pi", "claim.sh")
-        with open(claim_path, "w", encoding="utf-8") as f:
-            f.write("#!/usr/bin/env bash\npython3 -c 'import json,sys; open(sys.argv[1],\"a\").write(json.dumps([\"claim\",sys.argv[2:]])+\"\\n\")' \"$FAKE_LOG\" \"$@\"\n")
-        os.chmod(claim_path, 0o755)
+    def deploy(self, component, *args, **env):
+        return subprocess.run([self.checkout / SCRIPTS[component], *args],
+                              text=True, capture_output=True, env={**self.env, **env})
 
-        bindir = os.path.join(self.tmp, "bin")
-        os.mkdir(bindir)
-        git_stub = os.path.join(bindir, "git")
-        with open(git_stub, "w", encoding="utf-8") as f:
-            f.write("#!/bin/sh\necho deadbeef1234\n")
-        os.chmod(git_stub, 0o755)
-        for tool in ("rsync", "ssh"):
-            p = os.path.join(bindir, tool)
-            with open(p, "w", encoding="utf-8") as f:
-                f.write(f"#!/usr/bin/env bash\npython3 -c 'import json,sys; open(sys.argv[1],\"a\").write(json.dumps([\"{tool}\",sys.argv[2:]])+\"\\n\")' \"$FAKE_LOG\" \"$@\"\n")
-            os.chmod(p, 0o755)
+    def test_all_component_deploys_on_every_ab_profile(self):
+        for board in ("pi5", "rock5c", "opi5b", "x86_64"):
+            self.release.write_text(f"BOARD={board}\nLAYOUT=ab\n")
+            for component in SCRIPTS:
+                with self.subTest(board=board, component=component):
+                    self.log.write_text("")
+                    res = self.deploy(component, "--who", "dev", "--no-wait", "couchmix@host")
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    calls = self.log.read_text().splitlines()
+                    self.assertEqual(calls[:3], ["claim couchmix@host wait dev --no-wait",
+                                                f"sudo {self.helper} enable", "helper enable"])
+                    names = list(SCRIPTS) if component == "console" else [component]
+                    self.assertEqual(len(calls), 4 + len(names))
+                    for line, name in zip(calls[3:], names):
+                        self.assertTrue(line.endswith(f" -- {name}/ couchmix@host:/data/dev-override/{name}/"), line)
+                        self.assertEqual((self.app / name / "REVISION").read_text().strip(), self.env["REV"])
+                    self.assertEqual(calls[-1], f"helper refresh {component}")
 
-        env = {**os.environ, "PATH": bindir + os.pathsep + os.environ.get("PATH", ""), "FAKE_LOG": calls}
-        bad = subprocess.run(
-            ["bash", os.path.join(repo, "launcher", "deploy.sh"), "-oProxyCommand=bad"],
-            env=env, capture_output=True, text=True,
-        )
-        self.assertEqual(bad.returncode, 2)
+    def test_unsupported_target_or_missing_grant_stops_before_writing(self):
+        for layout, access in (("legacy", "yes"), ("live_usb", "yes"), ("ab", "no")):
+            self.log.write_text("")
+            self.release.write_text(f"LAYOUT={layout}\n")
+            res = self.deploy("launcher", "couchmix@host", ACCESS=access)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertNotIn("rsync", self.log.read_text())
+            self.assertFalse((self.app / "launcher/REVISION").exists())
 
-        marker = os.path.join(self.tmp, "never-created")
-        tricky_arg = f"space 'quote' $(touch {marker})"
-        res = subprocess.run(
-            ["bash", os.path.join(repo, "launcher", "deploy.sh"), "--no-wait", "user@example", "--units-only", tricky_arg],
-            env=env, capture_output=True, text=True,
-        )
-        self.assertEqual(res.returncode, 0, f"stdout={res.stdout!r} stderr={res.stderr!r}")
-        with open(calls, encoding="utf-8") as f:
-            recorded = [json.loads(line) for line in f]
-        self.assertEqual(recorded[0], ["claim", ["user@example", "wait", "--no-wait"]])
-        self.assertIn("--", recorded[1][1])
-        self.assertEqual(recorded[2][1][:2], ["--", "user@example"])
-        ssh_argv = recorded[3][1]
-        self.assertEqual(ssh_argv[:3], ["-t", "--", "user@example"])
-        # Evaluate the remote command string under bash -c with a stub install-pi.sh to prove $(touch ...) never executes!
-        stub_install = os.path.join(self.tmp, "install-pi.sh")
-        with open(stub_install, "w", encoding="utf-8") as f:
-            f.write("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
-        os.chmod(stub_install, 0o755)
-        remote_cmd = ssh_argv[3].replace("bash couchmix-launcher/install-pi.sh", f"sh {stub_install}")
-        eval_res = subprocess.run(["bash", "-c", remote_cmd], capture_output=True, text=True, check=True)
-        self.assertFalse(os.path.exists(marker))
-        self.assertEqual(eval_res.stdout.splitlines(), ["--units-only", tricky_arg])
+    def test_rsync_failure_skips_refresh(self):
+        self.release.write_text("LAYOUT=ab\n")
+        self.assertNotEqual(self.deploy("console", "couchmix@host", SYNC_RC="23").returncode, 0)
+        self.assertNotIn("refresh", self.log.read_text())
 
-    def test_install_pi_sh_parses(self):
-        syntax = subprocess.run(["bash", "-n", os.path.join(LAUNCHER_DIR, "install-pi.sh")], capture_output=True, text=True)
-        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+    def test_wrong_ssh_user_stops_before_enabling_the_override(self):
+        self.release.write_text("LAYOUT=ab\n")
+        self.assertNotEqual(self.deploy("console", "couchmix@host", SSH_USER="root").returncode, 0)
+        self.assertNotIn("sudo", self.log.read_text())
+        self.assertNotIn("rsync", self.log.read_text())
+
+    def test_host_after_option_terminator(self):
+        self.release.write_text("LAYOUT=ab\n")
+        self.assertEqual(self.deploy("launcher", "--", "couchmix@host").returncode, 0)
+        self.assertEqual(self.deploy("launcher", "--", "-oProxyCommand=bad").returncode, 2)
+
+    def test_invalid_hosts_and_retired_install_flags_are_rejected_locally(self):
+        for component in SCRIPTS:
+            for args in (["-oProxyCommand=bad"], ["a@host;echo"], ["couchmix@host", "--image"]):
+                self.assertEqual(self.deploy(component, *args).returncode, 2, args)
+        self.assertEqual(self.log.read_text(), "")
 
 
 if __name__ == "__main__":

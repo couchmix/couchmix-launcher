@@ -20,7 +20,10 @@ if (( $# )); then
   [[ -f "$ota/$asset" ]]
 fi
 
-work=$(mktemp -d)
+# The virtual NVMe can grow past the capacity of a RAM-backed /tmp.
+scratch=${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/couchmix}
+mkdir -p "$scratch"
+work=$(mktemp -d "$scratch/ovmf.XXXXXXXX")
 cd "$work"
 pid=
 cleanup() {

@@ -3,13 +3,7 @@ step_game_network() {
   # The runner can create the TAP and firewall in each game's namespaces
   # without root once its kernel modules are available.
   local modules=(tun nf_tables nf_conntrack nft_ct nf_conncount nft_connlimit)
-  printf '%s\n' "${modules[@]}" | sudo tee /etc/modules-load.d/couchmix-network.conf > /dev/null
-  if live; then
-    local module
-    for module in "${modules[@]}"; do
-      sudo modprobe "$module"
-    done
-  fi
+  printf '%s\n' "${modules[@]}" | tee /etc/modules-load.d/couchmix-network.conf > /dev/null
 }
 
 step_wifi_polkit() {
@@ -26,12 +20,12 @@ step_wifi_polkit() {
   #   wifi.scan               ask for a Wi-Fi scan
   # Not turning Wi-Fi or networking off, the hostname, global DNS, sleep, or
   # anything outside NetworkManager. polkit picks the file up by itself.
-  # Undo: sudo rm /etc/polkit-1/rules.d/50-couchmix-network.rules
+  # Undo: rm /etc/polkit-1/rules.d/50-couchmix-network.rules
   local rules=/etc/polkit-1/rules.d/50-couchmix-network.rules
   local tmp
   tmp=$(mktemp)
   cat > "$tmp" <<RULES
-// Made by couchmix-console/pi/setup.sh: $CM_USER, the console's
+// Made by the Couchmix image builder: $CM_USER, the console's
 // user, may join, change and forget Wi-Fi networks through NetworkManager
 // without a password, so couchmix-system can do it from the controller.
 polkit.addRule(function(action, subject) {
@@ -43,8 +37,8 @@ polkit.addRule(function(action, subject) {
     }
 });
 RULES
-  if ! sudo cmp -s "$tmp" "$rules"; then
-    sudo install -o root -g polkitd -m 640 "$tmp" "$rules"
+  if ! cmp -s "$tmp" "$rules"; then
+    install -o root -g polkitd -m 640 "$tmp" "$rules"
     echo "installed $rules"
   fi
   rm -f "$tmp"
@@ -58,31 +52,19 @@ step_wifi_powersave() {
   # ssh or mDNS) until it joins again. The CYW43455's power
   # saving with a mesh router is the likely cause, and a console on mains
   # power gains nothing from it. NetworkManager applies this to every Wi-Fi
-  # connection as it comes up; iw turns it off on the one up now.
-  # Undo: sudo rm /etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf
+  # connection as it comes up.
+  # Undo: rm /etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf
   local conf=/etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf
   local tmp
   tmp=$(mktemp)
   cat > "$tmp" <<CONF
-# Made by couchmix-console/pi/setup.sh: no Wi-Fi power saving (2 = disable).
+# Made by the Couchmix image builder: no Wi-Fi power saving (2 = disable).
 [connection]
 wifi.powersave = 2
 CONF
-  if ! sudo cmp -s "$tmp" "$conf"; then
-    sudo install -o root -g root -m 644 "$tmp" "$conf"
-    if live; then
-      sudo nmcli general reload conf
-    fi
+  if ! cmp -s "$tmp" "$conf"; then
+    install -o root -g root -m 644 "$tmp" "$conf"
     echo "installed $conf"
   fi
   rm -f "$tmp"
-  if live; then
-    local net iface
-    for net in "${CM_SYS_NET:-/sys/class/net}"/*; do
-      if [ -d "$net/wireless" ] || [ -d "$net/phy80211" ]; then
-        iface=${net##*/}
-        sudo iw dev "$iface" set power_save off || true
-      fi
-    done
-  fi
 }

@@ -4,11 +4,9 @@ runs this once the image's root filesystem has booted twice in its
 container, with nothing of the repo's code in the console but what the
 image has. Standard library only; it drives Docker.
 
-  devmode_boot.py --container C --network NET --image TAG --keys VOLUME --repo REPO [--boot-dir DIR] [--card-dir DIR]
+  devmode_boot.py --container C --network NET --image TAG --keys VOLUME --repo REPO [--card-dir DIR]
 
-DIR is the boot partition's directory (/boot/firmware by default), and
---card-dir where the card's files go when that's another (the ROCK 5C
-image's own FAT partition, /boot/couchmix-card).
+The card directory defaults to /boot/couchmix-card on A/B consoles.
 
 Checked, in order:
   - on by default from the image's first boot, without system access (no
@@ -29,10 +27,7 @@ Checked, in order:
     (as the launcher asks for it); ssh in with it, against the pin;
   - system access's extras: the reboot fallback in dry run, the user in
     systemd-journal and reading the journal;
-  - setup.sh run on it over ssh, as deploy.sh does (with the image's own
-    cmdline.txt standing in for the boot partition): it
-    works and doesn't mark the console, so
-    developer mode can still be turned off;
+  - run all three developer deploys over SSH and rsync;
   - off, from couchmix-system: no SSH, no keys, no card secret, no sudo
     rule, no extras, and still none after another boot.
 
@@ -67,8 +62,7 @@ def sh(*args, check=True, timeout=900, input=None):
 class Console:
     def __init__(self, a):
         self.c, self.net, self.tag, self.keys, self.repo = a.container, a.network, a.image, a.keys, a.repo
-        self.boot_dir = a.boot_dir.rstrip("/")
-        self.card_dir = (a.card_dir or a.boot_dir).rstrip("/")
+        self.card_dir = a.card_dir.rstrip("/")
 
     def x(self, cmd, check=False, timeout=900):
         """A shell command in the console, as root."""
@@ -94,10 +88,10 @@ class Console:
                       f"--send {shlex.quote(json.dumps(msg))}", check=True)
         return json.loads(r.stdout)
 
-    def devmode(self):
+    def devmode(self, timeout=20):
         # Disabling an active developer override restarts couchmix.target.
         # Its system socket disappears between the old and new user services.
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + timeout
         while True:
             try:
                 return self.ask({"cmd": "devmode"})["devmode"]
@@ -109,7 +103,7 @@ class Console:
     def wait_dev(self, pred, timeout, what):
         deadline, d = time.monotonic() + timeout, None
         while time.monotonic() < deadline:
-            d = self.devmode()
+            d = self.devmode(timeout=deadline - time.monotonic())
             if pred(d):
                 return d
             time.sleep(1)
@@ -314,38 +308,41 @@ def run(con):
     check("the user reads the journal", r.returncode == 0
           and "insufficient permissions" not in r.stderr, r.stderr)
 
-    print("== setup.sh on it, as deploy.sh runs it", flush=True)
-    con.x(f"mkdir -p {con.boot_dir} && cp -a {con.boot_dir}.stand-in/. {con.boot_dir}/", check=True)
-    stub_modprobe = con.x("test -d /lib/modules/$(uname -r)").returncode != 0
-    if stub_modprobe:
-        con.x("printf '#!/bin/sh\\nexit 0\\n' > /usr/local/sbin/modprobe && chmod 755 /usr/local/sbin/modprobe",
-              check=True)
-    masked_getty = con.x("test -L /run/systemd/system/getty@tty1.service").returncode == 0
-    if masked_getty:
-        con.x("rm -f /run/systemd/system/getty@tty1.service && systemctl daemon-reload", check=True)
-    try:
-        r = con.mac(f"install -m 600 /keys/mac /tmp/k && ssh {SSH_OPTS} -i /tmp/k {USER}@{con.ip()} "
-                    "bash couchmix-console/pi/setup.sh", timeout=1800)
-    finally:
-        if stub_modprobe:
-            con.x("rm -f /usr/local/sbin/modprobe")
-        if masked_getty:
-            con.x("ln -sf /dev/null /run/systemd/system/getty@tty1.service && systemctl daemon-reload")
-    if con.boot_dir != "/boot":
-        con.x(f"for f in $(ls -A {con.boot_dir}.stand-in 2>/dev/null); do rm -rf {con.boot_dir}/\"$f\"; done")
-    for _ in range(60):  # setup.sh restarted couchmix-system
+    print("== deploy with developer system access", flush=True)
+    # The stand-in computer has the packaged application and its recorded
+    # revision. Supply that revision in place of a Git checkout on the host.
+    r = con.mac(f"""set -eu
+install -d -m 700 /root/.ssh
+install -m 600 /keys/mac /root/.ssh/id_ed25519
+cat >/root/.ssh/config <<CONF
+Host deploy-console
+    HostName {con.ip()}
+    HostKeyAlias couchmix-{cid}
+    UserKnownHostsFile /keys/state/couchmix-dev/known_hosts
+    StrictHostKeyChecking yes
+    BatchMode yes
+CONF
+mkdir /tmp/deploy-bin
+printf '%s\n' '#!/bin/sh' 'cat /opt/couchmix/console/REVISION' >/tmp/deploy-bin/git
+chmod +x /tmp/deploy-bin/git
+export PATH=/tmp/deploy-bin:$PATH
+cd /opt/couchmix
+for script in launcher/deploy.sh system/deploy.sh console/pi/deploy.sh; do
+    "$script" --no-wait {USER}@deploy-console
+done""", timeout=1800)
+    for _ in range(60):  # the console refresh restarted couchmix-system
         if con.user(f"test -S {RUN}/couchmix-system.sock").returncode == 0 and con.user(
                 f"PYTHONPATH={HOME}/couchmix-system python3 -m couchmix_system --send "
                 + shlex.quote(json.dumps({"cmd": "devmode"}))).returncode == 0:
             break
         time.sleep(1)
     tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-12:])
-    check("setup.sh works on a console from the image in developer mode", r.returncode == 0, tail)
-    check("setup.sh: a console from the image isn't marked", con.x("test -e /etc/couchmix/devmode-setup-sh")
-          .returncode != 0, tail)
+    check("paired developer can deploy launcher, system and console", r.returncode == 0, tail)
+    check("the active override is a user-owned bind mount",
+          con.user("mountpoint -q /opt/couchmix && test -O /data/dev-override && test -O /data/dev-override/lib").returncode == 0)
     d = con.devmode()
-    check("setup.sh: developer mode still on, and not locked on", d["on"] and d["locked"] is None, json.dumps(d))
-    check("setup.sh: the extras still system access's", d["extras"] == "installed", json.dumps(d))
+    check("the deploy preserved developer mode", d["on"] and d["locked"] is None, json.dumps(d))
+    check("the deploy preserved system access", d["extras"] == "installed", json.dumps(d))
 
     print("== off, from couchmix-system", flush=True)
     r = con.ask({"cmd": "devmode", "on": False})
@@ -388,8 +385,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for a in ("container", "network", "image", "keys", "repo"):
         p.add_argument(f"--{a}", required=True)
-    p.add_argument("--boot-dir", default="/boot/firmware")
-    p.add_argument("--card-dir")
+    p.add_argument("--card-dir", default="/boot/couchmix-card")
     con = Console(p.parse_args())
     try:
         run(con)

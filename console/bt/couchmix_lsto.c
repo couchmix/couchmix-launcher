@@ -20,7 +20,7 @@
  * nothing. couchmix-bt runs as the console user from a user unit, and a user
  * manager can't hand a service a capability (AmbientCapabilities fails with
  * 218/CAPABILITIES), so this small program carries the capability itself:
- * console/pi/setup.sh builds it into /usr/local/libexec, root's and the
+ * the image builder builds it into /usr/local/libexec, root's and the
  * console user's group's only, with cap_net_raw in its file capabilities.
  * It does this one thing, for a link that's already up.
  *
@@ -231,7 +231,7 @@ static int command(int fd, uint16_t opcode, const uint8_t *params, uint8_t plen,
         caps_drop();
     if (w != 4 + plen) {
         if (w < 0 && err == EPERM)
-            fail("not_permitted", "writing needs CAP_NET_RAW: is the file capability set? (console/pi/setup.sh)");
+            fail("not_permitted", "writing needs CAP_NET_RAW: is the file capability set? (image/assemble.sh)");
         fail("write_failed", w < 0 ? strerror(err) : "short write");
     }
     double deadline = now() + 2.0;

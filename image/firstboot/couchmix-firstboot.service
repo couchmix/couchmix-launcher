@@ -1,6 +1,6 @@
 # The first boot of a console made from the Couchmix image: what only the
 # device can do, once (image/firstboot/couchmix-firstboot). The script
-# disables this unit when it's done. image/customize.sh installs it with
+# disables this unit when it's done. image/assemble.sh installs it with
 # @USER@ as the console's user.
 [Unit]
 Description=Couchmix: the first boot of a new console

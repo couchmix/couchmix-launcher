@@ -145,7 +145,7 @@ class WorkflowShapes(unittest.TestCase):
         for expected in ("image/**", "console/**", "launcher/**", "system/**", ".github/workflows/images.yml"):
             self.assertIn(expected, paths)
         self.assertTrue(matches(paths, "console/runner/jail.py"))
-        self.assertTrue(matches(paths, "image/boards/pi5.conf"))
+        self.assertTrue(matches(paths, "image/boards/pi5/board.conf"))
         self.assertFalse(matches(paths, "README.md"))
         self.assertFalse(matches(paths, "console/tests/test_github.py"))
         self.assertTrue(on["schedule"])

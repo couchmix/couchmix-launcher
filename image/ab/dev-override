@@ -1,10 +1,11 @@
-#!/bin/sh
+#!/bin/bash
 # The user's --system grant is recorded by the root-owned developer-mode helper.
 set -eu
 app=/opt/couchmix
 tree=/data/dev-override
 intent=/data/system/dev-override-enabled
 active=/run/couchmix-dev-override
+lock=/run/couchmix-dev-override.lock
 base=/data/system/dev-override-base
 allowed() {
     /usr/bin/python3 -I -c 'import json; s=json.load(open("/var/lib/couchmix-devmode/state.json")); exit(not (s.get("on") is True and s.get("system") is True and not s.get("turning_off")))'
@@ -13,15 +14,17 @@ install_missing() {
     for package do
         if [ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" != "install ok installed" ]; then
             sudo -n apt-get update
-            sudo -n apt-get install -y --no-install-recommends "$@"
+            sudo -n apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends "$@"
             return
         fi
     done
 }
 case ${1:-} in
 enable|restore)
-    exec 9>/run/lock/couchmix-dev-override
+    exec 9>"$lock"
     flock 9
+    chgrp couchmix "$lock"
+    chmod 0640 "$lock"
     if [ "$1" = restore ] && [ ! -f "$intent" ]; then exit 0; fi
     if ! allowed; then
         if [ "$1" = restore ]; then rm -f "$intent"; exit 0; fi
@@ -60,8 +63,10 @@ raise SystemExit(state in ("installing", "pending_boot", "verifying"))
     touch "$active"
     ;;
 disable)
-    exec 9>/run/lock/couchmix-dev-override
+    exec 9>"$lock"
     flock 9
+    chgrp couchmix "$lock"
+    chmod 0640 "$lock"
     rm -f "$intent"
     if mountpoint -q "$app"; then
         umount -l "$app"
@@ -73,12 +78,17 @@ disable)
     rm -f "$active"
     ;;
 refresh)
-    test "$(id -un)" = couchmix && mountpoint -q "$app"
+    test "$(id -un)" = couchmix
+    exec 9<"$lock"
+    flock 9
+    mountpoint -q "$app"
     case ${2:-} in
     console)
-        # A production slot drops the headers and compiler after image build.
-        install_missing make gcc libc6-dev libpipewire-0.3-dev
-        bash -ec 'CONSOLE=/opt/couchmix/console; CM="$HOME/couchmix"; say() { echo "$*"; }; source "$CONSOLE/pi/steps/runner.sh"; step_runner'
+        CONSOLE=$app/console
+        CM=$tree
+        say() { echo "$*"; }
+        source "$CONSOLE/pi/steps/runner.sh"
+        step_runner install_missing make gcc libc6-dev libpipewire-0.3-dev
         ;;
     system|launcher) ;;
     *) exit 2 ;;
@@ -96,5 +106,5 @@ refresh)
     *) systemctl --user restart "couchmix-$2.service" ;;
     esac
     ;;
-*) echo 'usage: couchmix-dev-override enable|disable|restore' >&2; exit 2 ;;
+*) echo 'usage: couchmix-dev-override enable|disable|restore|refresh {console|launcher|system}' >&2; exit 2 ;;
 esac

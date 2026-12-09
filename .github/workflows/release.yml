@@ -168,7 +168,7 @@ jobs:
             manifest="images/couchmix-image-$board/couchmix-ota-$board-$COUCHMIX_TAG-manifest.json"
             python3 image/ota.py sign "$manifest" "$key"
           done
-      - name: Publish the tested CLI and board images
+      - name: Publish the tested CLI, board images and package records
         env:
           GH_TOKEN: ${{ secrets.COUCHMIX_RELEASE_TOKEN || github.token }}
           AB_UPDATES: ${{ vars.COUCHMIX_AB_UPDATES }}

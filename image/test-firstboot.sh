@@ -1,22 +1,7 @@
 #!/bin/bash
-# The first boot without hardware: the image's root
-# filesystem booted in a container with systemd as PID 1, twice. Checks what
-# couchmix-firstboot does on the first boot (linger, its log), that it
-# disables itself and doesn't run on the second, that developer mode comes
-# on by default (SSH for keys only, with none yet, and no sudo: system
-# access only comes from the card) and stays on,
-# and that Raspberry Pi OS makes the per-device state the image leaves out.
-# Then the time zone: its never-chosen marker, and the polkit rule that lets
-# the console's user set it through timedated (and nothing else of
-# timedated's), as couchmix-system does. Then developer mode, on the image
-# as it is (check/devmode_boot.py): off, then on
-# from the card's files on the boot partition (a key, system access, a
-# pairing secret and a Wi-Fi network), a computer paired over the container
-# network (couchmix find and pair, allowed as the TV would), system access's
-# extras, setup.sh run on it as deploy.sh does, and off. Then the reboot fallback, in
-# another: a launcher that keeps failing logs a reboot under the dev Pi's
-# dry-run file, and without it (the image's way) reboots the console. The
-# image file isn't written: the containers' changes go with them.
+# Boot the installed slot with systemd, check persistent identity and settings
+# across A/B switches, pair over SSH and exercise each deploy entry point.
+# A separate container tests the launcher's crash-loop reboot and dry run.
 #
 #   image/test-firstboot.sh IMAGE.img.xz
 #
@@ -79,31 +64,17 @@ boot() {
 # Every unit enablement (symlink) under /etc/systemd.
 links() { "$@" find /etc/systemd -type l -printf '%p -> %l\n' | sort; }
 
-ab=0
-data_mount=()
-reboot_mount=()
-if docker run --rm --platform "$IMAGE_PLATFORM" "$TAG" grep -Fxq LAYOUT=ab /etc/couchmix-release; then
-  ab=1
-  data_mount=(-v "$AB_DATA:/data")
-  reboot_mount=(-v "$RC_DATA:/data")
-  bash image/ab/test-persistence.sh "$DIR" "$NAME" "$TAG"
-fi
+docker run --rm --platform "$IMAGE_PLATFORM" "$TAG" grep -Fxq LAYOUT=ab /etc/couchmix-release
+data_mount=(-v "$AB_DATA:/data")
+reboot_mount=(-v "$RC_DATA:/data")
+bash image/ab/test-persistence.sh "$DIR" "$NAME" "$TAG"
 
 before=$(links docker run --rm --platform "$IMAGE_PLATFORM" "$TAG")
 BOARD=$(docker run --rm --platform "$IMAGE_PLATFORM" "$TAG" sh -c 'sed -n "s/^BOARD=//p" /etc/couchmix-release' | head -n 1)
 BOARD_FAMILY=$(docker run --rm --platform "$IMAGE_PLATFORM" "$TAG" sh -c 'sed -n "s/^BOARD_FAMILY=//p" /etc/couchmix-release' | head -n 1)
 : "${BOARD:?the image's /etc/couchmix-release names no BOARD}"
 : "${BOARD_FAMILY:?the image's /etc/couchmix-release names no BOARD_FAMILY}"
-BOOT_DIR=/boot/firmware
-CARD_DIR=$BOOT_DIR
-if [ "$BOARD_FAMILY" != rpi ]; then
-  # /boot is ext4, in the root filesystem; the card's files go on the
-  # image's own FAT partition (image/card-part.sh), a directory here, as
-  # fstab is emptied.
-  BOOT_DIR=/boot
-  CARD_DIR=/boot/couchmix-card
-fi
-if [ "$ab" = 1 ]; then CARD_DIR=/boot/couchmix-card; fi
+CARD_DIR=/boot/couchmix-card
 echo "== first boot ($BOARD, $BOARD_FAMILY)"
 # The container is privileged and shares the Docker VM's kernel: what
 # would change the VM rather than the container (swap on a loop device,
@@ -119,14 +90,11 @@ host_units="rpi-setup-loop@.service rpi-resize-swap-file.service systemd-zram-se
   NetworkManager.service NetworkManager-wait-online.service"
 # timedated, setting a zone, also tells the kernel its offset (settimeofday):
 # here the Docker VM's. Without CAP_SYS_TIME that fails, and it goes on.
-fstab_edit=": > /etc/fstab"
-if [ "$ab" = 1 ]; then
-  # Docker provides /etc/hostname as a bind mount on every start. The
-  # appliance restores it with an atomic rename in the slot's writable /etc.
-  fstab_edit="if mountpoint -q /etc/hostname; then umount /etc/hostname || exit 1; fi;
-    sed -i '/x-systemd.requires=couchmix-data.service/!d' /etc/fstab"
-  host_units+=" couchmix-update-confirm.service couchmix-update-deadline.service couchmix-wifi-restore.service"
-fi
+# Docker provides /etc/hostname as a bind mount on every start. The
+# appliance restores it with an atomic rename in the slot's writable /etc.
+fstab_edit="if mountpoint -q /etc/hostname; then umount /etc/hostname || exit 1; fi;
+  sed -i '/x-systemd.requires=couchmix-data.service/!d' /etc/fstab"
+host_units+=" couchmix-update-confirm.service couchmix-update-deadline.service couchmix-wifi-restore.service"
 prelude="$fstab_edit; mkdir -p /run/systemd/system/systemd-timedated.service.d;
   printf '[Service]\\nCapabilityBoundingSet=\\n' > /run/systemd/system/systemd-timedated.service.d/50-no-clock.conf;
   for u in $(echo $host_units); do ln -s /dev/null /run/systemd/system/\$u; done"
@@ -155,28 +123,13 @@ check "the user manager is up (linger)" 'systemctl is-active user@1000.service'
 check "couchmix-firstboot disabled itself" 'test "$(systemctl is-enabled couchmix-firstboot.service)" = disabled'
 check "SSH on and enabled (developer mode, by default), its socket not" 'systemctl is-active -q ssh.service &&
    test "$(systemctl is-enabled ssh.service)" = enabled && test "$(systemctl is-enabled ssh.socket)" = disabled'
-if in_c test -e /usr/lib/systemd/system/userconfig.service; then
-  check "userconfig and systemd-networkd stay disabled" \
-    'test "$(systemctl is-enabled userconfig.service systemd-networkd.service | sort -u)" = disabled'
-elif in_c test -f /etc/armbian-release; then
-  check "armbian-firstrun masked and systemd-networkd disabled" \
-    'test "$(systemctl is-enabled armbian-firstrun.service)" = masked &&
-     test "$(systemctl is-enabled systemd-networkd.service)" = disabled'
-fi
 check "sshd listens on port 22" 'ss -Hltn "sport = :22" | grep -q .'
 check "no key to get in with yet" '! test -s /home/couchmix/.ssh/authorized_keys'
 check "SSH host keys made on the first boot" 'ls /etc/ssh/ssh_host_*_key.pub'
-if [ "$BOARD_FAMILY" = rpi ]; then
-  check "the rename wizard didn't run" 'test "$(systemctl show -P ExecMainStartTimestampMonotonic userconfig.service)" = 0'
-fi
 check "the first-time setup's marker is still there" 'test -f /home/couchmix/couchmix/first-setup'
 check "the time zone's never-chosen marker, the user's" \
   'test "$(stat -c %U /home/couchmix/couchmix/time-zone-auto)" = couchmix'
-if [ "$BOARD_FAMILY" = rpi ]; then
-  check "the time zone Raspberry Pi OS's until it's looked up" 'readlink /etc/localtime | grep "/Europe/London$"'
-else
-  check "the time zone the base OS's until it's looked up" 'readlink /etc/localtime | grep "/zoneinfo/"'
-fi
+check "the factory time zone until it is looked up" 'readlink /etc/localtime | grep "/zoneinfo/"'
 check "no sudo for couchmix (developer mode, without system access)" '! runuser -u couchmix -- sudo -n true &&
    test ! -e /etc/sudoers.d/couchmix-dev'
 check "the user units there, couchmix.target wanting the five" \
@@ -185,13 +138,8 @@ check "the user units there, couchmix.target wanting the five" \
      test "$(u show -P LoadState $s.service)" = loaded || exit 1
      u show -P Wants couchmix.target | tr " " "\n" | grep -qx $s.service || exit 1
    done; u list-unit-files --no-legend "couchmix*"'
-if [ "$ab" = 1 ]; then
-  autostart=/etc/xdg/labwc/autostart
-  profile=/etc/profile.d/couchmix-session.sh
-else
-  autostart=/home/couchmix/.config/labwc/autostart
-  profile=/home/couchmix/.bash_profile
-fi
+autostart=/etc/xdg/labwc/autostart
+profile=/etc/profile.d/couchmix-session.sh
 check "labwc on the autologin tty starts couchmix.target" \
   "grep -q 'systemctl --user start couchmix.target' $autostart &&
    grep -q couchmix-labwc $profile &&
@@ -210,15 +158,9 @@ check "couchmix-firstboot didn't run again" \
   'test "$(systemctl show -P ExecMainStartTimestampMonotonic couchmix-firstboot.service)" = 0'
 check "the user manager is up at boot (linger)" 'systemctl is-active user@1000.service'
 check "SSH still on" 'systemctl is-active -q ssh.service'
-if [ "$ab" = 1 ]; then
-  check "developer mode restored its saved state in the active slot" \
-    'test "$(systemctl show -P Result couchmix-devmode-boot.service)" = success &&
-     test -s /var/lib/couchmix-devmode/state.json && mountpoint -q /var/lib/couchmix-devmode'
-else
-  check "one first boot log entry" 'test "$(grep -c "first boot of" /var/log/couchmix-firstboot.log)" = 1'
-  check "couchmix-devmode-boot didn't run again (the state's there)" \
-    'test "$(systemctl show -P ConditionResult couchmix-devmode-boot.service)" = no'
-fi
+check "developer mode restored its saved state in the active slot" \
+  'test "$(systemctl show -P Result couchmix-devmode-boot.service)" = success &&
+   test -s /var/lib/couchmix-devmode/state.json && mountpoint -q /var/lib/couchmix-devmode'
 check "the time zone's marker still there" 'test -f /home/couchmix/couchmix/time-zone-auto'
 
 echo "== the time zone"
@@ -285,12 +227,8 @@ check_tz "couchmix-system started again: still chosen, and said so (Settings' no
   'r["time_zone"]["zone"] == "Asia/Tokyo" and r["time_zone"]["how"] == "chosen" and not r["time_zone"]["auto"]'
 
 echo "== developer mode"
-# The boot partition's config files, for setup.sh's run.
-docker run --rm --privileged --platform "$IMAGE_PLATFORM" -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
-  "$BUILDER" bash /repo/image/check/rootfs-tar.sh "$NAME" boot \
-  | docker exec -i "$C" sh -c "mkdir -p ${BOOT_DIR}.stand-in && tar -xf - -C ${BOOT_DIR}.stand-in"
 python3 image/check/devmode_boot.py --container "$C" --network "$NET" --image "$TAG" --keys "$KEYS" --repo "$REPO" \
-  --boot-dir "$BOOT_DIR" --card-dir "$CARD_DIR" || fails=$((fails + 1))
+  --card-dir "$CARD_DIR" || fails=$((fails + 1))
 
 check_ic() {
   if [ "$2" = 0 ]; then echo "PASS $1${3:+: $3}"; else echo "FAIL $1${3:+: $3}"; fails=$((fails + 1)); fi
@@ -300,8 +238,7 @@ echo "== the reboot fallback (a launcher that keeps failing)"
 # The launcher's unit: five failures in a minute, then OnFailure= starts
 # couchmix-reboot@, which reboots the console, or only logs it while the
 # dev Pi's ~/.config/couchmix/reboot-dry-run is there (or within 5 minutes
-# of boot: the Docker VM's uptime here). With no display the launcher fails
-# at once, as a broken one would. On a Pi, polkit lets the user of the
+# of boot: the Docker VM's uptime here). On a Pi, polkit lets the user of the
 # autologin's seat session reboot (allow_active); the container has no
 # seat or tty1, so a rule here stands in for that session.
 RC=couchmix-image-reboot-$$
@@ -330,6 +267,14 @@ if [ "$up" -lt 310 ]; then
   sleep $((310 - up))
 fi
 log=/home/couchmix/couchmix/results/reboot.log
+# Fail each real launcher start immediately in this disposable user manager.
+# A headless Qt startup under emulation can take longer than the restart
+# policy's interval allows for five failures.
+rc_user sh -ec '
+  drop="$XDG_RUNTIME_DIR/systemd/user/couchmix-launcher.service.d"
+  mkdir -p "$drop"
+  printf "[Service]\nExecStartPost=/usr/bin/false\n" > "$drop/crash-test.conf"
+  systemctl --user daemon-reload'
 crash_loop() {  # start the launcher, and wait for couchmix-reboot@ to have done its part
   rc_user systemctl --user reset-failed couchmix-launcher.service > /dev/null 2>&1 || true
   rc_user systemctl --user start couchmix-launcher.service > /dev/null 2>&1 || true
@@ -351,11 +296,7 @@ for i in $(seq 1 120); do
   [ "$(docker inspect -f '{{.State.Running}}' "$RC")" = false ] && break
   sleep 0.5
 done
-if [ "$ab" = 1 ]; then
-  rlog=$(docker run --rm --platform "$IMAGE_PLATFORM" "${reboot_mount[@]}" "$TAG" cat "/data$log")
-else
-  rlog=$(docker cp "$RC:$log" - 2> /dev/null | tar -xOf - 2> /dev/null || true)
-fi
+rlog=$(docker run --rm --platform "$IMAGE_PLATFORM" "${reboot_mount[@]}" "$TAG" cat "/data$log")
 check_ic "without it, as on the image: the launcher failing again and again reboots the console (the container stopped)" \
   "$([ "$(docker inspect -f '{{.State.Running}}' "$RC")" = false ] &&
      echo "$rlog" | grep -q 'rebooting: couchmix-launcher.service failed repeatedly'; echo $?)" \

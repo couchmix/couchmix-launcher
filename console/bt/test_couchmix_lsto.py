@@ -22,8 +22,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CC = shutil.which("cc") or shutil.which("gcc")
-# setup.sh's lsto step, which the SD card image runs too.
-SETUP = os.path.join(HERE, "..", "pi", "steps", "devices.sh")
+# the target image assembly step.
+ASSEMBLE = os.path.join(HERE, "..", "..", "image", "assemble.sh")
 CAP_NET_RAW = 1 << 13
 ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
 # The fake controller's writes need CAP_NET_RAW, as the kernel's do: root's.
@@ -197,7 +197,7 @@ ssize_t read(int fd, void *buf, size_t n) {
 }
 """
 
-# A small program that prints its own capabilities, for setup.sh's xattr.
+# A small program that prints its own capabilities, for the installed helper's xattr.
 CAPPROBE = r"""
 #include <linux/capability.h>
 #include <stdio.h>
@@ -480,15 +480,15 @@ class Helper(unittest.TestCase):
 
     @unittest.skipUnless(ROOT and shutil.which("setpriv"),
                          "needs root and setpriv")
-    def test_setup_sh_gives_it_cap_net_raw(self):
-        """The bytes setup.sh writes as security.capability (it has no
+    def test_image_gives_it_cap_net_raw(self):
+        """The bytes the image builder writes as security.capability (it has no
         setcap): a program with them, run by another user, has CAP_NET_RAW
         permitted and effective, and nothing else. The helper with them
         starts (its capset works) and drops the effective set."""
-        with open(SETUP) as f:
+        with open(ASSEMBLE) as f:
             text = f.read()
-        snippet = re.search(r"sudo python3 -c '(import os, struct, sys; os.setxattr[^']*)' \"\$lsto\"", text)
-        self.assertTrue(snippet, "step_lsto's setxattr line")
+        snippet = re.search(r"^python3 -c '([^']*os.setxattr[^']*)' /usr/local/libexec/couchmix-lsto$", text, re.M)
+        self.assertTrue(snippet, "image assembly installs the helper capability")
         probe = os.path.join(self.tmp, "capprobe")
         self.build_source(CAPPROBE, probe)
         capped = os.path.join(self.tmp, "couchmix-lsto-capped")

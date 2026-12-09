@@ -1,0 +1,21 @@
+Raspberry Pi trixie/main arm64 archive. The key comes from
+raspberrypi-archive-keyring 2025.1+rpt1 in the signed package index.
+https://archive.raspberrypi.com/debian/dists/trixie/InRelease
+OpenPGP fingerprint CF8A1AF502A2AA2D763BAE7E82B129927FA3303E
+
+BCM2712 Linux, device-tree overlays and boot firmware
+https://archive.raspberrypi.com/debian/pool/main/l/linux/linux_6.18.65-1+rpt1.dsc
+https://archive.raspberrypi.com/debian/pool/main/r/raspi-firmware/raspi-firmware_1.20260915-1.dsc
+
+Broadcom Wi-Fi/BT firmware and UART/BlueZ integration
+https://archive.raspberrypi.com/debian/pool/main/f/firmware-nonfree/firmware-nonfree_20260519-1~bpo13+1+rpt4.dsc
+https://archive.raspberrypi.com/debian/pool/main/b/bluez-firmware/bluez-firmware_1.2-13+rpt3.dsc
+https://archive.raspberrypi.com/debian/pool/main/p/pi-bluetooth/pi-bluetooth_0.1.20.dsc
+
+Hardware diagnostic tools
+https://archive.raspberrypi.com/debian/pool/main/r/raspi-utils/raspi-utils_20261202-1.dsc
+https://archive.raspberrypi.com/debian/pool/main/k/kms++/kms++_0~git20250807.1813ada-1.dsc
+
+BCM2712 boot configuration and the kernel/initramfs naming contract
+https://www.raspberrypi.com/documentation/computers/config_txt.html
+https://www.raspberrypi.com/documentation/computers/linux_kernel.html
