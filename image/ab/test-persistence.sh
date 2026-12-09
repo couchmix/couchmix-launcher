@@ -31,6 +31,9 @@ boot() {
     --cgroupns=private --platform linux/arm64 --stop-signal SIGRTMIN+3 \
     -v "$data":/data -v "$repo/image/ab/check-library.py":/check-library.py:ro --tmpfs /run --tmpfs /run/lock --tmpfs /boot/couchmix-card \
     "$1" bash -ec '
+      # Expose the regular file from the slot so profile restoration can
+      # replace it atomically, just as it does on the card.
+      if mountpoint -q /etc/hostname; then umount /etc/hostname; fi
       sed -i "/x-systemd.requires=couchmix-data.service/!d" /etc/fstab
       mkdir -p /run/systemd/system
       for u in NetworkManager.service NetworkManager-wait-online.service bluetooth.service couchmix-wifi-restore.service \
@@ -64,6 +67,7 @@ inventory() {
     /var/lib/couchmix-devmode/state.json | sort;
     runuser -u couchmix -- python3 /check-library.py verify;
     readlink /etc/localtime; test -f /etc/sudoers.d/couchmix-dev;
+    grep -Fxq ota-console /etc/hostname; test "$(hostname)" = ota-console;
     id -nG couchmix | tr " " "\n" | sort;
     id -nG couchmix | tr " " "\n" | grep -Fxq systemd-journal;
     runuser -u couchmix -- ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key.pub;
@@ -110,14 +114,16 @@ docker exec "$con" bash -ec '
     python3 /check-library.py seed'\''
   printf "[General]\nName=Test controller\n" >/var/lib/bluetooth/test-controller/info
   ln -sfn ../usr/share/zoneinfo/Asia/Tokyo /etc/localtime
+  printf "%s\n" ota-console >/etc/hostname
+  hostname ota-console
   systemctl start couchmix-profile.service'
 inventory > "$tmp/expected"
 docker diff "$con" | sort > "$tmp/after"
-# Changes to real slot files from developer mode and timezone are explicitly
+# Changes to real slot files from developer mode, hostname and timezone are explicitly
 # re-materialized. Every game, credential, pairing and setting written above
 # should have gone through a bind mount. Flag newly written paths otherwise.
 if comm -13 "$tmp/before" "$tmp/after" | cut -c3- | grep -Ev \
-  '^(/etc(/(localtime|group-?|gshadow-?|sudoers\.d(/couchmix-dev)?|ssh(/sshd_config\.d(/00-couchmix-dev\.conf)?)?|systemd(/system(/(sshd\.service|multi-user\.target\.wants(/ssh\.service)?))?)?))?|/var(/log(/(auth\.log|wtmp|lastlog))?)?)$'; then
+  '^(/etc(/(localtime|hostname|group-?|gshadow-?|sudoers\.d(/couchmix-dev)?|ssh(/sshd_config\.d(/00-couchmix-dev\.conf)?)?|systemd(/system(/(sshd\.service|multi-user\.target\.wants(/ssh\.service)?))?)?))?|/var(/log(/(auth\.log|wtmp|lastlog))?)?)$'; then
   echo "unexpected slot writes during per-console state audit" >&2
   exit 1
 fi
@@ -144,4 +150,4 @@ for next in B A; do
   fi
   stop
 done
-echo "PASS A -> B -> A identity, SSH pairing, developer access, library, saves, Wi-Fi, Bluetooth and timezone"
+echo "PASS A -> B -> A identity, hostname, SSH pairing, developer access, library, saves, Wi-Fi, Bluetooth and timezone"

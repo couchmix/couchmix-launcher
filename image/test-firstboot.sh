@@ -118,7 +118,10 @@ host_units="rpi-setup-loop@.service rpi-resize-swap-file.service systemd-zram-se
 # here the Docker VM's. Without CAP_SYS_TIME that fails, and it goes on.
 fstab_edit=": > /etc/fstab"
 if [ "$ab" = 1 ]; then
-  fstab_edit="sed -i '/x-systemd.requires=couchmix-data.service/!d' /etc/fstab"
+  # Docker provides /etc/hostname as a bind mount on every start. The
+  # appliance restores it with an atomic rename in the slot's writable /etc.
+  fstab_edit="if mountpoint -q /etc/hostname; then umount /etc/hostname || exit 1; fi;
+    sed -i '/x-systemd.requires=couchmix-data.service/!d' /etc/fstab"
   host_units+=" couchmix-update-confirm.service couchmix-update-deadline.service couchmix-wifi-restore.service"
 fi
 prelude="$fstab_edit; mkdir -p /run/systemd/system/systemd-timedated.service.d;
