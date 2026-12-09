@@ -261,8 +261,11 @@ def run(con):
     check("couchmix-system: on, from the boot key", d["available"] and d["on"] and d["how"] == "boot"
           and d["locked"] is None and d["ssh"] == "active", json.dumps(d))
     con.wait_dev(lambda d: (d["pair"] or {}).get("listening"), 15, "pairing listening")
-    cid = con.out(f"PYTHONPATH={HOME}/couchmix-system python3 -c "
-                  "'from couchmix_system import info; print(info.console_id())'")
+    identity_file = ("/data/system/console-id" if con.x("grep -Fxq LAYOUT=ab /etc/couchmix-release").returncode == 0
+                     else "/etc/machine-id")
+    seed = con.out(f"cat {identity_file}")
+    cid = hashlib.sha256(b"couchmix-console-id\n" + seed.encode()).hexdigest()[:12]
+    check("the console advertises its installed identity", bool(seed) and con.ask({"cmd": "status"})["identity"]["id"] == cid)
     time.sleep(2)  # avahi has the record out
     r = con.mac(f"{CD} find --json")
     mine = [c for c in last_json(r.stdout).get("consoles", []) if c.get("id") == cid]
