@@ -313,6 +313,13 @@ def opened_image(path, raw_required, work, downloaded=False):
 def run(args, command, pair_key):
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         raise Fail(f"run {command} flash as the user who will pair the console; the writer requests its own elevation")
+    if getattr(args, "repair", False):
+        from . import repair
+        return repair.run(args)
+    if getattr(args, "version", None):
+        raise Fail("--version requires --repair")
+    if getattr(args, "repair_signers", None):
+        raise Fail("--repair-signers requires --repair and a local --image")
     if args.no_prepare and (args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin):
         raise Fail("--no-prepare cannot be combined with Wi-Fi or system provisioning")
     prerelease = bool(getattr(args, "prerelease", False))

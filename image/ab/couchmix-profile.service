@@ -1,0 +1,8 @@
+[Unit]
+Description=Persist per-console account, hostname and time zone
+Requires=couchmix-data.service
+After=couchmix-data.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-data save

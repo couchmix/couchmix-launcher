@@ -38,6 +38,27 @@ For an offline tool installation, point `COUCHMIX_FLASH_TOOLS_DIR` at a trusted 
 
 For board-specific photos and recovery instructions, see the [Raspberry Pi USB boot guide](https://github.com/raspberrypi/usbboot#raspberry-pi-5-pi-500-and-pi-500) and [Radxa’s ROCK 5C MaskROM guide](https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux#enter-to-maskrom).
 
+## Repair an A/B console
+
+Connect the board over USB as above or insert its card into a reader. Select the matching board when starting repair.
+
+```sh
+couchmix flash --repair --board pi5
+```
+
+Repair installs the latest signed stable release into both system slots, restores slot A as the boot default, and preserves the DATA partition containing games, saves and console settings. Supply `--version vX.Y.Z` to select a specific published release. Choose a version compatible with your saved data. The kit verifies the release before opening the disk writer and checks both GPT copies against the expected A/B layout. Single-root v0.1.0 media require a backup and full flash.
+
+To repair offline, keep the bundle, its matching `-manifest.json` and `-manifest.json.sig` in one directory and pass the bundle to `--image`. For a local test build signed with a development key, explicitly name the trusted OpenSSH allowed_signers file from the candidate build. Public releases use the kit's embedded signing keys.
+
+```sh
+couchmix flash --repair --board pi5 --image ./couchmix-ota-pi5-v0.2.0.tar.zst
+couchmix flash --repair --board pi5 --image ./couchmix-ota-pi5-v0.2.0-beta.1.tar.zst --repair-signers ./update-signers
+```
+
+Repair stages the system images in the Couchmix user cache. To use a different drive, set `TMPDIR` to a directory on it. Repair checks free space before transferring the bundle and falls back to the user cache if `TMPDIR` is too small. For the current layout, allow 8.5 GiB on Pi 5 or 8 GiB on ROCK 5C, plus the compressed download and 16 MiB. ROCK reserves at least 128 MiB for USB card-partition readback in place of the download. The temporary files are removed when repair exits.
+
+The computer needs OpenSSH with `ssh-keygen -Y`. Repair can decompress with Python 3.14's standard zstd module, a `zstd` command on PATH, or a zstd-capable `bsdtar` (including a system `tar` based on libarchive). The kit's bundled Python 3.13 needs an external decoder. If the system tar lacks zstd support, use `brew install zstd` on macOS or add the official `zstd.exe` to PATH on Windows. A Windows machine also needs the OpenSSH Client optional feature. [Zstandard releases](https://github.com/facebook/zstd/releases)
+
 ## Start a game
 
 ```sh

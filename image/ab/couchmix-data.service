@@ -1,0 +1,13 @@
+[Unit]
+Description=Prepare persistent Couchmix state
+DefaultDependencies=no
+Requires=data.mount
+After=data.mount
+Before=local-fs.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-data init
+ExecStop=/usr/local/libexec/couchmix-data save
+RemainAfterExit=yes

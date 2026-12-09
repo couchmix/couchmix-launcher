@@ -786,6 +786,17 @@ class SystemAccess(CardBase):
         self.assertEqual(self.boot_files(), ["couchmix-dev.pub.used", "couchmix-system-dev.used"])
         self.assertTrue(self.exists(self.keys()) and self.exists(self.paths.sudoers))
 
+    def test_key_on_a_new_slot_restores_existing_system_access(self):
+        os.makedirs(os.path.dirname(self.paths.override))
+        open(self.paths.override, "w").close()
+        self.helper().on(system=True)
+        os.unlink(self.paths.sudoers)
+        self.run.calls.clear()
+        self.card("couchmix-dev.pub", (ED + "\n").encode())
+        self.helper().boot()
+        self.assertTrue(self.exists(self.paths.sudoers))
+        self.assertIn(["gpasswd", "-a", self.me, "systemd-journal"], self.run.calls)
+
     def test_added_to_developer_mode_thats_on_already(self):
         self.helper().boot()  # the default
         self.card("couchmix-system-dev")

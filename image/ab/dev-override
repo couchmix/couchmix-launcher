@@ -1,0 +1,100 @@
+#!/bin/sh
+# The user's --system grant is recorded by the root-owned developer-mode helper.
+set -eu
+app=/opt/couchmix
+tree=/data/dev-override
+intent=/data/system/dev-override-enabled
+active=/run/couchmix-dev-override
+base=/data/system/dev-override-base
+allowed() {
+    /usr/bin/python3 -I -c 'import json; s=json.load(open("/var/lib/couchmix-devmode/state.json")); exit(not (s.get("on") is True and s.get("system") is True and not s.get("turning_off")))'
+}
+install_missing() {
+    for package do
+        if [ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" != "install ok installed" ]; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends "$@"
+            return
+        fi
+    done
+}
+case ${1:-} in
+enable|restore)
+    exec 9>/run/lock/couchmix-dev-override
+    flock 9
+    if [ "$1" = restore ] && [ ! -f "$intent" ]; then exit 0; fi
+    if ! allowed; then
+        if [ "$1" = restore ]; then rm -f "$intent"; exit 0; fi
+        echo 'Enable developer mode with system access on this console first.' >&2
+        exit 1
+    fi
+    # Serialise a new bind mount with the root writer's eligibility check.
+    # The writer releases its lock after handing the trial boot to firmware.
+    exec 8>>/data/system/updater/lock
+    if ! flock -n 8 || ! /usr/bin/python3 -I -c '
+import json
+from pathlib import Path
+p = Path("/data/system/updater/state.json")
+state = json.loads(p.read_bytes())["state"] if p.exists() else "idle"
+raise SystemExit(state in ("installing", "pending_boot", "verifying"))
+'; then
+        echo 'Wait for the console update to finish before deploying code.' >&2
+        exit 1
+    fi
+    if [ ! -d "$tree" ] || ! cmp -s /etc/couchmix-release "$base"; then
+        if mountpoint -q "$app"; then
+            echo 'Disable the active developer override before refreshing its base release.' >&2
+            exit 1
+        fi
+        tmp=$(mktemp -d /data/.dev-override.XXXXXXXX)
+        trap 'rm -rf "$tmp"' EXIT
+        cp -a "$app/." "$tmp/"
+        chown -R couchmix:couchmix "$tmp"
+        rm -rf --one-file-system -- "$tree"
+        mv -T "$tmp" "$tree"
+        cp /etc/couchmix-release "$base.new"
+        mv -f "$base.new" "$base"
+    fi
+    touch "$intent"
+    if ! mountpoint -q "$app"; then mount --bind "$tree" "$app"; fi
+    touch "$active"
+    ;;
+disable)
+    exec 9>/run/lock/couchmix-dev-override
+    flock 9
+    rm -f "$intent"
+    if mountpoint -q "$app"; then
+        umount -l "$app"
+        if systemctl -q is-active user@1000.service; then
+            systemctl --user --machine=couchmix@.host daemon-reload
+            systemctl --user --machine=couchmix@.host --no-block try-restart couchmix.target
+        fi
+    fi
+    rm -f "$active"
+    ;;
+refresh)
+    test "$(id -un)" = couchmix && mountpoint -q "$app"
+    case ${2:-} in
+    console)
+        # A production slot drops the headers and compiler after image build.
+        install_missing make gcc libc6-dev libpipewire-0.3-dev
+        bash -ec 'CONSOLE=/opt/couchmix/console; CM="$HOME/couchmix"; say() { echo "$*"; }; source "$CONSOLE/pi/steps/runner.sh"; step_runner'
+        ;;
+    system|launcher) ;;
+    *) exit 2 ;;
+    esac
+    for unit in "$app"/console/pi/systemd/couchmix* "$app"/launcher/systemd/couchmix* "$app"/system/systemd/couchmix*; do
+        name=$(basename "$unit")
+        sed -e 's@%h/couchmix-console@/opt/couchmix/console@g' \
+            -e 's@%h/couchmix-launcher@/opt/couchmix/launcher@g' \
+            -e 's@%h/couchmix-system@/opt/couchmix/system@g' "$unit" > "$app/units/$name.new"
+        mv "$app/units/$name.new" "$app/units/$name"
+    done
+    systemctl --user daemon-reload
+    case "$2" in
+    console) systemctl --user restart couchmix.target ;;
+    *) systemctl --user restart "couchmix-$2.service" ;;
+    esac
+    ;;
+*) echo 'usage: couchmix-dev-override enable|disable|restore' >&2; exit 2 ;;
+esac

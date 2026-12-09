@@ -103,6 +103,14 @@ Item {
                 font.weight: Theme.medium
                 font.pixelSize: 32 * pwr.u
             }
+            ProgressBar {
+                objectName: "updateProgress"
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: typeof pwr.info.progress === "number"
+                width: 480 * pwr.u
+                height: 12 * pwr.u
+                value: pwr.info.progress || 0
+            }
         }
     }
 }

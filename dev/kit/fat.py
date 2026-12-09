@@ -6,6 +6,7 @@ four card files in the root directory may be changed.
 """
 
 import struct
+import re
 import uuid
 import zlib
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from kit import card
 
 SECTOR = 512
 BASIC_DATA = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7").bytes_le
+LINUX_FS = uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4").bytes_le
 CARD_FILES = (card.PUB, card.WIFI, card.SYSTEM, card.SECRET)
 MAX_ROOT_BYTES = 65536 * 32  # maximum FAT directory size
 MAX_FILE_BYTES = 64 * 1024  # only provisioning files and the marker are read
@@ -45,6 +47,7 @@ class Partition:
     board: str
     start_lba: int
     size_lba: int
+    ab_layout: bool = False
 
     @property
     def offset(self):
@@ -55,7 +58,7 @@ class Partition:
         return self.size_lba * SECTOR
 
 
-def _gpt(image, sectors):
+def _gpt(image, sectors, *, for_repair=False):
     header = bytearray(_read(image, SECTOR, SECTOR))
     _require(header[:8] == b"EFI PART", "missing GPT header")
     size, checksum = struct.unpack_from("<II", header, 12)
@@ -71,21 +74,53 @@ def _gpt(image, sectors):
              "bad GPT dimensions")
     table = _read(image, lba * SECTOR, length)
     _require(zlib.crc32(table) == crc, "GPT partition array checksum mismatch")
-    ranges, matches = [], []
+    if for_repair:
+        mirror = bytearray(_read(image, backup * SECTOR, SECTOR))
+        mirror_crc = _u32(mirror, 16)
+        struct.pack_into("<I", mirror, 16, 0)
+        mirror_table, = struct.unpack_from("<Q", mirror, 72)
+        _require(mirror[:24] == header[:24] and mirror[40:72] == header[40:72]
+                 and mirror[80:size] == header[80:size] and zlib.crc32(mirror[:size]) == mirror_crc
+                 and struct.unpack_from("<QQ", mirror, 24) == (backup, current)
+                 and last < mirror_table and mirror_table + (length + SECTOR - 1) // SECTOR <= backup
+                 and _read(image, mirror_table * SECTOR, length) == table,
+                 "backup GPT does not match the primary")
+    ranges, matches, layout, partitions, identifiers = [], [], {}, {}, set()
     for pos in range(0, length, stride):
         kind = table[pos:pos + 16]
         if kind == bytes(16):
             continue
+        if for_repair:
+            identifier = table[pos + 16:pos + 32]
+            _require(identifier != bytes(16) and identifier not in identifiers, "duplicate or missing partition UUID")
+            identifiers.add(identifier)
         start, end = struct.unpack_from("<QQ", table, pos + 32)
         _require(first <= start <= end <= last, "GPT partition outside usable space")
         ranges.append((start, end))
-        if kind == BASIC_DATA and table[pos + 56:pos + 128] == "COUCHMIX".encode("utf-16le").ljust(72, b"\0"):
-            matches.append(Partition("rock5c", start, end - start + 1))
-    return ranges, matches
+        try:
+            name = table[pos + 56:pos + 128].decode("utf-16le").rstrip("\0")
+        except UnicodeDecodeError:
+            raise Fail("Invalid Couchmix image: invalid GPT partition name") from None
+        layout[1 + pos // stride] = (name, kind)
+        partitions[name] = (start, end - start + 1)
+        if (name, kind) == ("COUCHMIX", BASIC_DATA):
+            matches.append((start, end - start + 1))
+
+    # Released ROCK cards have one FAT card partition and an Armbian root.
+    # With A/B, both boards use GPT and the Pi has two extra firmware slots.
+    board, ab = "rock5c", False
+    if any(name in {"ROOT_A", "ROOT_B", "BOOT_A", "BOOT_B", "DATA"} for name, _ in layout.values()):
+        pi = any(name in {"BOOT_A", "BOOT_B"} for name, _ in layout.values())
+        labels = ["COUCHMIX"] + (["BOOT_A", "BOOT_B"] if pi else []) + ["ROOT_A", "ROOT_B", "DATA"]
+        expected = {i: (name, BASIC_DATA if name in {"COUCHMIX", "BOOT_A", "BOOT_B"} else LINUX_FS)
+                    for i, name in enumerate(labels, 1)}
+        _require(layout == expected, "unexpected A/B partition layout")
+        board, ab = ("pi5" if pi else "rock5c"), True
+    return ranges, [Partition(board, start, length, ab) for start, length in matches], partitions
 
 
 def locate(image, image_size=None):
-    """Return the marked Pi (MBR FAT32) or ROCK (GPT COUCHMIX FAT16) partition."""
+    """Return the marked provisioning partition on released and A/B images."""
     if image_size is None:
         image_size = image.seek(0, 2)
     sectors = image_size // SECTOR
@@ -94,7 +129,7 @@ def locate(image, image_size=None):
     entries = [mbr[p:p + 16] for p in range(446, 510, 16) if mbr[p + 4]]
     if any(entry[4] == 0xee for entry in entries):
         _require(len(entries) == 1, "hybrid MBR is unsupported")
-        ranges, matches = _gpt(image, sectors)
+        ranges, matches, _ = _gpt(image, sectors)
     else:
         ranges, matches = [], []
         for entry in entries:
@@ -109,6 +144,22 @@ def locate(image, image_size=None):
     part = matches[0]
     _Volume(image, part.offset, part).check_marker()
     return part
+
+
+def repair_layout(image, capacity, board):
+    """Resolve repair extents only on recognized A/B media with matching GPT copies."""
+    mbr = _read(image, 0, SECTOR)
+    kinds = [mbr[i + 4] for i in range(446, 510, 16) if mbr[i + 4]]
+    _require(mbr[510:] == b"\x55\xaa" and kinds == [0xee], "expected a protective MBR (a full flash is required for single-root media)")
+    ranges, cards, parts = _gpt(image, capacity // SECTOR, for_repair=True)
+    _require(len(cards) == 1 and cards[0].ab_layout, "a full flash is required for single-root media")
+    _require(cards[0].board == board, "repair board mismatch")
+    extents = sorted(ranges)
+    _require(all(a[1] < b[0] for a, b in zip(extents, extents[1:]))
+             and extents[0][0] == parts["COUCHMIX"][0] and extents[-1][0] == parts["DATA"][0]
+             and extents[0][0] >= (32768 if board == "rock5c" else 2048)
+             and cards[0].size <= 128 * 1024**2, "invalid or overlapping repair extents")
+    return {label: Partition(board, start, length, True) for label, (start, length) in parts.items()}
 
 
 def _short_checksum(alias):
@@ -165,7 +216,7 @@ class _Entry:
 
 
 class _Volume:
-    def __init__(self, stream, offset, part):
+    def __init__(self, stream, offset, part, *, repair=False):
         self.stream = stream
         self.offset = offset
         self.size = part.size
@@ -193,28 +244,91 @@ class _Volume:
         self.info_offsets = []
         self.root_clusters = []
         if fat16:
-            _require(part.board == "rock5c" and boot[43:54].rstrip(b" ") == b"COUCHMIX"
+            _require((part.ab_layout or part.board == "rock5c") and boot[43:54].rstrip(b" ") == b"COUCHMIX"
                      and entries > 0 and 4085 <= clusters < 65525, "expected FAT16 labelled COUCHMIX")
         else:
-            _require(part.board == "pi5" and entries == 0 and 65525 <= clusters < 0x0ffffff0
+            _require((part.board == "pi5" or part.ab_layout) and entries == 0 and 65525 <= clusters < 0x0ffffff0
                      and not (_u16(boot, 40) & 0x80) and _u16(boot, 42) == 0, "expected mirrored FAT32")
+            if part.ab_layout:
+                _require(boot[71:82].rstrip(b" ") == b"COUCHMIX", "expected FAT32 labelled COUCHMIX")
             info, backup = struct.unpack_from("<HH", boot, 48)
             if 0 < info < reserved:
                 self.info_offsets.append(info * self.bps)
                 if 0 < backup < reserved and info + backup < reserved:
                     self.info_offsets.append((info + backup) * self.bps)
         self.fat = bytearray(self.read(self.fat_offset, fat_size))
-        _require(self.fat == self.read(self.fat_offset + fat_size, fat_size), "FAT copies disagree")
+        mirror = self.read(self.fat_offset + fat_size, fat_size)
+        disputed = set()
+        self.reconciled = self.fat != mirror
+        if self.reconciled:
+            _require(repair, "FAT copies disagree")
+            disputed = self.reconcile_single_clusters(mirror)
         if fat16:
             self.root = bytearray(self.read(self.root_offset, entries * 32))
         else:
             self.root_clusters = self.chain(_u32(boot, 44), MAX_ROOT_BYTES // self.cluster_size)
             _require(self.root_clusters, "missing FAT32 root directory")
             self.root = bytearray().join(self.read(self.cluster_offset(c), self.cluster_size) for c in self.root_clusters)
+        if repair:
+            # Renaming a one-cluster selector can leave an allocation in only
+            # one FAT. The directory decides whether the cluster is still live.
+            used = self.referenced_clusters()
+            for cluster in disputed - used:
+                self.set_link(cluster, 0)
         self.scan_from = 2
         self.freed = set()
         self.allocated = set()
         self.contents = {}
+
+    def reconcile_single_clusters(self, mirror):
+        """Permit one-cluster allocations/releases torn between the two tables.
+
+        Conflicting links could change which bytes belong to another file. No
+        root directory entry can resolve that ambiguity, so fail before writing.
+        """
+        width = self.width
+        disputed = set()
+        for pos in range(0, len(mirror), width):
+            old, other = self.fat[pos:pos + width], mirror[pos:pos + width]
+            if old == other:
+                continue
+            index = pos // width
+            a, b = int.from_bytes(old, "little"), int.from_bytes(other, "little")
+            clean_flags = 3 << (14 if width == 2 else 26)
+            if index == 1 and (a ^ b) & ~clean_flags == 0:
+                self.set_link(1, (a & b) & self.mask)
+                continue
+            _require(2 <= index <= self.last_cluster and a & ~self.mask == b & ~self.mask
+                     and all(v == 0 or v >= self.mask - 7 for v in (a & self.mask, b & self.mask)),
+                     "FAT copies disagree on a cluster chain; cannot safely repair this card")
+            self.set_link(index, self.mask)
+            disputed.add(index)
+        return disputed
+
+    def referenced_clusters(self):
+        """Account for every live chain before allocating or replacing a file."""
+        used = set(self.root_clusters)
+        directories = [self.root]
+        while directories:
+            directory = directories.pop()
+            for pos in range(0, len(directory), 32):
+                entry = directory[pos:pos + 32]
+                if entry[0] == 0:
+                    break
+                if entry[0] == 0xe5 or entry[11] & 0x08 or entry[:11] in (b".          ", b"..         "):
+                    continue
+                first = _u16(entry, 26)
+                if self.width == 4:
+                    first |= _u16(entry, 20) << 16
+                is_directory = entry[11] & 0x10
+                count = (_u32(entry, 28) + self.cluster_size - 1) // self.cluster_size
+                chain = self.chain(first, MAX_ROOT_BYTES // self.cluster_size if is_directory else count)
+                _require((bool(chain) if is_directory else len(chain) == count) and used.isdisjoint(chain),
+                         "cross-linked or incomplete file on the card partition")
+                used.update(chain)
+                if is_directory:
+                    directories.append(b"".join(self.read(self.cluster_offset(c), self.cluster_size) for c in chain))
+        return used
 
     def read(self, pos, length):
         _require(0 <= pos and pos + length <= self.size, "read exceeds FAT partition")
@@ -328,14 +442,19 @@ class _Volume:
     def add(self, name, data):
         aliases = {entry.alias for entry in self.directory()}
         stem, _, ext = name.upper().partition(".")
-        for number in range(1, 1000000):
-            suffix = f"~{number}"
-            alias = (stem[:8 - len(suffix)] + suffix).ljust(8).encode() + ext[:3].ljust(3).encode()
-            if alias not in aliases:
-                break
+        direct = stem.ljust(8).encode() + ext.ljust(3).encode()
+        if re.fullmatch(r"[A-Z0-9_]{1,8}(?:\.[A-Z0-9_]{1,3})?", name.upper()) and direct not in aliases:
+            alias = direct
+            long = b""
         else:
-            raise Fail("Could not allocate a short filename in the card partition")
-        long = _long_entries(name, alias)
+            for number in range(1, 1000000):
+                suffix = f"~{number}"
+                alias = (stem[:8 - len(suffix)] + suffix).ljust(8).encode() + ext[:3].ljust(3).encode()
+                if alias not in aliases:
+                    break
+            else:
+                raise Fail("Could not allocate a short filename in the card partition")
+            long = _long_entries(name, alias)
         pos = self.reserve_slots(len(long) + 32)
         chain = []
         for cursor in range(0, len(data), self.cluster_size):
@@ -370,7 +489,9 @@ class _Volume:
                 info = bytearray(self.read(pos, self.bps))
                 if info[:4] == b"RRaA" and info[484:488] == b"rrAa" and info[508:512] == b"\0\0\x55\xaa":
                     free = _u32(info, 488)
-                    if free != 0xffffffff:
+                    if self.reconciled:
+                        struct.pack_into("<I", info, 488, 0xffffffff)
+                    elif free != 0xffffffff:
                         free += len(self.freed) - len(self.allocated)
                         struct.pack_into("<I", info, 488, free if 0 <= free < self.last_cluster else 0xffffffff)
                     struct.pack_into("<I", info, 492, 0xffffffff)  # unknown next-free hint
@@ -400,3 +521,42 @@ def patch(stream, partition, files, *, slice_only=False):
     checked.check_marker()
     actual = {entry.name: checked.read_file(entry) for entry in checked.directory() if entry.name.casefold() in CARD_FILES}
     _require(files == actual, "card file read-back failed")
+
+
+def reset_boot_selector(stream, partition):
+    """Restore the default to A on a private copy of the shared FAT partition."""
+    if partition.board == "pi5":
+        values = {"autoboot.txt": b"[all]\ntryboot_a_b=1\nboot_partition=2\n[tryboot]\nboot_partition=3\n"}
+    else:
+        values = {"default.env": b"CMXA", "backup.env": b"CMXA", "try.env": b"CMX-"}
+    _replace_controls(stream, partition, values)
+
+
+def mark_repaired(stream, partition, version):
+    _replace_controls(stream, partition, {"couchmix-repaired": (version + "\n").encode("ascii")}, repair=True)
+
+
+def _replace_controls(stream, partition, values, *, repair=False):
+    volume = _Volume(stream, 0, partition, repair=repair)
+    volume.check_marker()
+    entries = list(volume.directory())
+    for name, value in values.items():
+        matches = [entry for entry in entries if entry.name.casefold() == name]
+        _require(len(matches) <= 1, f"duplicate {name} selector")
+        if matches:
+            entry, = matches
+            if volume.read_file(entry) == value:
+                continue
+            if entry.size == len(value):
+                # All v1 selectors fit one cluster. Keep the FAT and directory
+                # entry intact when repairing an ordinary slot flip.
+                volume.write(volume.cluster_offset(entry.cluster), value)
+                continue
+            volume.remove(entry)
+        volume.add(name, value)
+    volume.save()
+    checked = _Volume(stream, 0, partition)
+    checked.check_marker()
+    found = {entry.name.casefold(): checked.read_file(entry) for entry in checked.directory()
+             if entry.name.casefold() in values}
+    _require(found == values, "could not reset the boot selector")

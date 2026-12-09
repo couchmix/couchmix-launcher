@@ -20,6 +20,7 @@ LIBRARY_COMMANDS = PROFILE_COMMANDS | {
     "select_program", "cancel_program", "set_program", "remove", "set_internet", "clear_save", "clear_data", "storage",
     "set_channel", "set_default_channel",
 }
+LIBRARY_MUTATIONS = LIBRARY_COMMANDS - {"profiles", "library", "game", "storage", "github_search", "github_cover", "check_update"}
 # Commands that name no game, or validate their own.
 UNSCOPED = PROFILE_COMMANDS | {"library", "storage", "github_search", "dev_register", "set_default_channel"}
 ERRORS = (ValueError, OSError, sqlite3.Error, Refused)

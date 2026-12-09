@@ -21,6 +21,9 @@ def build(output, version="development", repository=DEFAULT_REPOSITORY):
         files[name] = DEV / name
     for source in (DEV / "kit").glob("*.py"):
         files["kit/" + source.name] = source
+    for name in ("__init__.py", "artifacts.py", "slots.py"):
+        files["updater/" + name] = DEV.parent / "console/updater" / name
+    files["kit/update-signers"] = DEV.parent / "image/update-keys/update-signers"
     starter = DEV / "kit/starter"
     for source in starter.rglob("*"):
         name = source.relative_to(starter)

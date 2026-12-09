@@ -1,0 +1,359 @@
+"""Supervisor side of console updates. Only the fixed root jobs can change slots."""
+import fcntl
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from . import releases
+from .artifacts import MAX_MANIFEST, semver_key, verify_manifest, verify_bundle
+
+COMMANDS = {"update_status", "update_check", "update_apply", "update_cancel",
+            "update_set_channel", "update_ack_rollback", "update_rollback"}
+BLOCKING = {"installing", "verifying", "rebooting"}
+
+
+class UpdateService:
+    def __init__(self, supervisor, *, system=Path("/"), startup_delay=90):
+        self.sup = supervisor
+        self.store = supervisor.library.store
+        self.system = system
+        self.stage = system / "data/updater/staging"
+        self.signers = system / "etc/couchmix/update-keys/update-signers"
+        try:
+            lines = (system / "etc/couchmix-release").read_text().splitlines()
+        except FileNotFoundError:
+            lines = []
+        self.release = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+        self.state = "idle"
+        self.available = None
+        self.error = None
+        self.progress = 0
+        self.worker = None
+        self.monitor = None
+        self.stop = threading.Event()
+        self.cancel = threading.Event()
+        self.manual_at = float("-inf")
+        self.next_check = time.monotonic() + startup_delay
+        self.last_checked = None
+        self.root = {}
+        self.install_lock = None
+        if self.release.get("LAYOUT") == "ab":
+            self.channel = self.setting("update_channel") or "stable"
+            self.last_checked = self.setting("update_last_checked")
+            self.read_root()
+            self.monitor = threading.Thread(target=self.loop, name="console-update", daemon=True)
+            self.monitor.start()
+        else:
+            self.channel = "stable"
+
+    def setting(self, key, value=None):
+        db = self.store.db
+        if value is None:
+            row = db.execute("SELECT value FROM library_settings WHERE key=?", (key,)).fetchone()
+            return row[0] if row else None
+        with db:
+            db.execute("INSERT OR REPLACE INTO library_settings(key,value) VALUES(?,?)", (key, str(value)))
+
+    def disabled(self):
+        if self.release.get("LAYOUT") != "ab" or (self.system / "etc/couchmix/devmode-setup-sh").exists():
+            return "dev_console"
+        if (self.system / "run/couchmix-dev-override").exists() or os.path.ismount(self.system / "opt/couchmix"):
+            return "dev_override"
+        labels = self.system / "dev/disk/by-partlabel"
+        if (not all((labels / name).exists() for name in ("ROOT_A", "ROOT_B", "DATA", "COUCHMIX"))
+                or self.release.get("SLOT") not in ("A", "B") or semver_key(self.release.get("VERSION")) is None):
+            return "invalid_layout"
+        return None
+
+    def read_root(self):
+        try:
+            root = json.loads((self.system / "data/system/updater/state.json").read_bytes())
+            if isinstance(root, dict):
+                self.root = root
+        except (OSError, ValueError):
+            pass
+
+    def effective_state(self):
+        state = self.root.get("state")
+        if state == "pending_boot":
+            return "verifying" if self.root.get("target_slot") == self.release.get("SLOT") else "rebooting"
+        if state in BLOCKING:
+            return state
+        if state == "error" and self.state == "idle":
+            return "error"
+        return self.state
+
+    def blocked(self):
+        return self.effective_state() in BLOCKING
+
+    def status(self):
+        disabled = self.disabled()
+        state = self.effective_state()
+        root = self.root
+        target = root.get("rollback_target")
+        if isinstance(target, str):
+            target = {"version": target, "slot": "B" if self.release.get("SLOT") == "A" else "A"}
+        rollback = None
+        if root.get("state") == "rolled_back":
+            rollback = {"failed_version": root.get("failed_version"), "rolled_back_to": self.release.get("VERSION"),
+                        "reason": root.get("reason"), "seen": self.setting("update_ack") == root.get("attempt")}
+        return {"eligible": disabled is None, "reason": disabled, "board": self.release.get("BOARD"),
+                "current_version": self.release.get("VERSION"), "active_slot": self.release.get("SLOT"),
+                "channel": self.channel, "state": state, "available": self.available,
+                "progress": root.get("progress", 0) if root.get("state") == "installing" else self.progress,
+                "error": (self.error or root.get("reason")) if state == "error" else None,
+                "last_checked": self.last_checked, "rollback_target": target, "rollback": rollback}
+
+    def publish(self):
+        self.sup.broadcast({"event": "system_update", "update": self.status()})
+
+    def change(self, state, *, error=None, progress=0):
+        with self.sup.lock:
+            self.state, self.error, self.progress = state, error, progress
+            self.publish()
+
+    def dev_busy(self):
+        # Older dev kits lock only the per-game file; unlocked files persist.
+        for path in self.store.locks.glob("*.lock"):
+            try:
+                with path.open("rb") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    def busy(self):
+        return bool(self.sup.game or self.sup.library.installing or self.dev_busy())
+
+    def start(self, fn, *args):
+        self.cancel.clear()
+        ready = fn == self.check and self.state == "ready"
+        def work():
+            try:
+                fn(*args)
+            except InterruptedError:
+                if ready and self.state == "checking":
+                    self.change("ready", progress=1)
+                else:
+                    self.change("idle")
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                if fn == self.check and (isinstance(exc, OSError) or getattr(exc, "kind", None) in
+                                         ("offline", "rate_limited", "forbidden")):
+                    self.next_check = min(self.next_check, time.monotonic() + 900)
+                if ready and self.state == "checking":
+                    # Discovery did not modify the already verified offline update.
+                    self.change("ready", progress=1)
+                else:
+                    self.change("error", error=str(exc))
+            finally:
+                with self.sup.lock:
+                    self.worker = None
+                self.store.close()
+        self.worker = threading.Thread(target=work, daemon=True, name="console-update-worker")
+        self.worker.start()
+
+    def staged_manifest(self):
+        with (self.stage / "manifest.json").open("rb") as manifest, (self.stage / "manifest.json.sig").open("rb") as sig:
+            return verify_manifest(manifest.read(MAX_MANIFEST + 1), sig.read(4097), self.signers)
+
+    def restore(self):
+        # Local staging and a reboot during download both use the same directory.
+        if not (self.stage / "manifest.json").is_file():
+            return
+        with (self.stage / ".stage.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            doc = self.staged_manifest()
+            if (doc["board"] != self.release["BOARD"] or semver_key(doc["version"]) <= semver_key(self.release["VERSION"])
+                    or (doc.get("min_from_version") and semver_key(doc["min_from_version"]) > semver_key(self.release["VERSION"]))
+                    or self.channel == "stable" and doc["channel"] == "beta"
+                    or doc["version"] == self.root.get("failed_version")):
+                return
+            verify_bundle(self.stage / "bundle.tar.zst", doc)
+        if self.cancel.is_set() or self.disabled():
+            raise InterruptedError()
+        with self.sup.lock:
+            self.available = doc
+            self.change("ready", progress=1)
+
+    def loop(self):
+        with self.sup.lock:
+            if not self.disabled() and not self.blocked():
+                self.start(self.restore)
+        try:
+            while not self.stop.wait(1):
+                with self.sup.lock:
+                    old = self.root
+                    self.read_root()
+                    if self.root != old:
+                        self.publish()
+                    if (time.monotonic() >= self.next_check and not self.disabled() and not self.busy()
+                            and not self.worker and not self.blocked()):
+                        self.next_check = time.monotonic() + 86400
+                        self.start(self.check, False)
+        finally:
+            self.store.close()
+
+    def background_page(self):
+        while not self.cancel.is_set() and not self.stop.is_set():
+            if self.disabled() or self.busy():
+                self.next_check = time.monotonic() + 30
+                break
+            delay = self.store.claim_console_poll(self.sup.library.poll_spacing)
+            if not delay:
+                return
+            self.cancel.wait(min(delay, 5))
+        raise InterruptedError("Console update check paused")
+
+    def check(self, manual):
+        before = self.state
+        self.change("checking")
+        found = releases.candidate(self.store.client, self.release["BOARD"], self.release["VERSION"],
+                                   self.channel, self.signers, None if manual else self.root.get("failed_version"),
+                                   refresh=manual, before_page=None if manual else self.background_page)
+        self.last_checked = int(time.time())
+        self.setting("update_last_checked", self.last_checked)
+        if self.cancel.is_set() or self.disabled():
+            raise InterruptedError()
+        if not found:
+            self.available = None
+            self.change("up_to_date")
+            return
+        doc, raw, sig, url = found
+        if before == "ready" and doc == self.available and (self.stage / "bundle.tar.zst").is_file():
+            self.change("ready", progress=1)
+            return
+        self.available = doc
+        self.stage.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.change("downloading")
+        def interrupted():
+            if self.cancel.is_set() or self.stop.is_set() or self.disabled():
+                return True
+            if self.busy():
+                self.next_check = time.monotonic() + 30
+                return True
+            return False
+        with (self.stage / ".stage.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if interrupted():
+                raise InterruptedError()
+            # Once a replacement is selected its previous staged archive no
+            # longer needs to occupy DATA alongside the partial download.
+            for name in ("manifest.json", "manifest.json.sig", "bundle.tar.zst"):
+                (self.stage / name).unlink(missing_ok=True)
+            for old in self.stage.glob("*.part"):
+                if old.name != doc["sha256"] + ".part":
+                    old.unlink(missing_ok=True)
+            def progress(fraction):
+                if fraction - self.progress >= .01 or fraction == 1:
+                    self.change("downloading", progress=fraction)
+            path = releases.download(self.store.client, url, self.stage, doc, interrupted, progress)
+            if interrupted():
+                raise InterruptedError()
+            for name, data in (("manifest.json.sig", sig), ("manifest.json", raw)):
+                tmp = self.stage / (name + ".new")
+                tmp.write_bytes(data)
+                tmp.replace(self.stage / name)
+            path.replace(self.stage / "bundle.tar.zst")
+            self.change("ready", progress=1)
+
+    def apply(self, action):
+        try:
+            with self.sup.lock:
+                if self.sup.game:
+                    reply = self.sup.quit()
+                    if not reply["ok"]:
+                        raise ValueError(reply["error"])
+            end = time.monotonic() + 120
+            while self.sup.game:
+                if self.stop.wait(.2) or time.monotonic() >= end:
+                    raise ValueError("Game did not finish saving before the update")
+            if self.disabled() or self.sup.library.installing or self.dev_busy():
+                raise ValueError("An installation or developer deployment is active")
+            unit = ["systemctl", "--no-ask-password", "start", f"couchmix-update-{action}.service"]
+            if action == "install":
+                # A local SSH staging command uses the same lock. Keep the
+                # player's confirmed manifest in place until root consumes it.
+                with (self.stage / ".stage.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    if self.staged_manifest() != self.available:
+                        raise ValueError("The staged release changed. Check for updates again.")
+                    subprocess.run(unit, check=True, timeout=1800)
+            else:
+                subprocess.run(unit, check=True, timeout=1800)
+            self.change("rebooting")
+        except subprocess.CalledProcessError:
+            with self.sup.lock:
+                self.read_root()
+                if self.root.get("state") == "error" and self.root.get("reason"):
+                    raise ValueError(self.root["reason"]) from None
+            raise
+        finally:
+            with self.sup.lock:
+                if self.install_lock:
+                    self.install_lock.close()
+                    self.install_lock = None
+
+    def command(self, cmd, msg):
+        if cmd == "update_status":
+            return {"ok": True, "update": self.status()}
+        reason = self.disabled()
+        if reason:
+            return {"ok": False, "error": reason}
+        if cmd == "update_ack_rollback":
+            if self.root.get("attempt"):
+                self.setting("update_ack", self.root["attempt"])
+        elif cmd == "update_cancel":
+            if self.state not in ("checking", "downloading"):
+                return {"ok": False, "error": "not_downloading"}
+            self.cancel.set()
+            self.next_check = time.monotonic() + 86400
+        elif self.worker or self.blocked():
+            return {"ok": False, "error": "update_in_progress"}
+        elif cmd == "update_set_channel":
+            channel = msg.get("channel")
+            if channel not in ("stable", "beta"):
+                return {"ok": False, "error": "invalid_channel"}
+            self.setting("update_channel", channel)
+            self.channel = channel
+            self.available = None
+            self.state, self.error = "idle", None
+            self.next_check = time.monotonic()
+        elif cmd == "update_check":
+            if time.monotonic() - self.manual_at < 30:
+                return {"ok": False, "error": "rate_limited"}
+            self.manual_at = time.monotonic()
+            self.next_check = self.manual_at + 86400
+            self.start(self.check, True)
+        elif cmd in ("update_apply", "update_rollback"):
+            if self.sup.library.installing or self.dev_busy():
+                return {"ok": False, "error": "install_in_progress"}
+            if cmd == "update_apply" and self.state != "ready":
+                return {"ok": False, "error": "update_not_ready"}
+            if cmd == "update_rollback" and not self.root.get("rollback_target"):
+                return {"ok": False, "error": "no_rollback"}
+            handle = (self.store.meta / "update-install.lock").open("a")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.close()
+                return {"ok": False, "error": "install_in_progress"}
+            expected = (self.available or {}).get("version") if cmd == "update_apply" else self.root.get("rollback_target")
+            if "version" in msg and expected != msg["version"]:
+                handle.close()
+                return {"ok": False, "error": "update_target_changed"}
+            self.install_lock = handle
+            self.change("installing")
+            self.start(self.apply, "install" if cmd == "update_apply" else "rollback")
+        self.publish()
+        return {"ok": True, "update": self.status()}
+
+    def close(self):
+        self.cancel.set()
+        self.stop.set()
+        if self.monitor:
+            self.monitor.join()

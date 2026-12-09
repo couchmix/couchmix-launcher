@@ -108,8 +108,8 @@ class SettingsScreen(SystemBase):
         self.assertEqual((v["focus"], v["pane"]), (0, False))
         self.assertEqual([(s["label"], s["detail"]) for s in v["sections"]],
                          [("Display", ""), ("Sound", ""), ("Controllers", ""), ("Network", ""),
-                          ("Storage", "41.2 GB free"), ("Time zone", ""), ("About", ""),
-                          ("Power", "")])
+                          ("Storage", "41.2 GB free"), ("Time zone", ""), ("Updates", ""),
+                          ("About", ""), ("Power", "")])
         modes, screen, background = v["groups"]
         self.assertEqual(background["label"], "Room background")
         self.assertEqual((modes["label"], screen["label"]), ("TV mode", "Screen off after"))

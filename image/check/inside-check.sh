@@ -20,7 +20,8 @@ card_partuuid=
 if [ -n "$cpart" ]; then
   # armbian-rk3588: the root filesystem (/boot in it) is partition 1, and
   # the card's own FAT partition, COUCHMIX, is beside it (image/card-part.sh).
-  read -r s n < <(part 1)
+  root_part=$(named_part ROOT_A)
+  read -r s n < <(part "${root_part:-1}")
   loop root "$s" "$n" -r
   read -r s n < <(part "$cpart")
   loop card "$s" "$n" -r
@@ -29,6 +30,14 @@ if [ -n "$cpart" ]; then
   mnt -o ro,noload "$root" /mnt/root
   mnt -o ro "$card" /mnt/card
   boot_dir=/mnt/root/boot
+  boot_part=$(named_part BOOT_A)
+  if [ -n "$boot_part" ]; then
+    read -r s n < <(part "$boot_part")
+    loop boot "$s" "$n" -r
+    mkdir -p /mnt/boot
+    mnt -t vfat -o ro "$boot" /mnt/boot
+    boot_dir=/mnt/boot
+  fi
   card_dir=/mnt/card
   df -h /mnt/root /mnt/card
 else

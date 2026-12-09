@@ -8,16 +8,31 @@ set -euo pipefail
 NAME=${1:?usage: rootfs-tar.sh NAME [boot]}
 IMG=/work/$NAME.img
 . /repo/image/loop.sh
+if [ "${2:-}" = slot-b ]; then
+  IMG=/img/$NAME.slots/rootfs-b.img
+  trap detach_all EXIT
+  loop root 0 "$(( $(stat -c %s "$IMG") / 512 ))" -r
+  mkdir -p /mnt/root
+  mnt -o ro,noload "$root" /mnt/root
+  tar --numeric-owner --xattrs -C /mnt/root -cf - .
+  exit
+fi
 trap 'detach_all; rm -f "$IMG"' EXIT
 xz -dc -T0 "/img/$NAME.img.xz" > "$IMG"
 root_part=2
 # On ROCK 5C, /boot is inside the root filesystem on partition 1.
 if [ -n "$(card_part)" ]; then root_part=1; fi
+ab_root=$(named_part ROOT_A)
+if [ -n "$ab_root" ]; then root_part=$ab_root; fi
 if [ "${2:-}" = boot ]; then
-  read -r s n < <(part 1)
+  boot_part=$(named_part BOOT_A)
+  # ROCK keeps /boot in the selected root.
+  boot_in_root=0
+  if [ -z "$boot_part" ] && [ -n "$(card_part)" ]; then boot_part=$root_part; boot_in_root=1; fi
+  read -r s n < <(part "${boot_part:-1}")
   loop boot "$s" "$n" -r
   mkdir -p /mnt/boot
-  if [ "$root_part" -eq 1 ]; then
+  if [ "$boot_in_root" -eq 1 ]; then
     mnt -o ro,noload "$boot" /mnt/boot
     boot_dir=/mnt/boot/boot
   else

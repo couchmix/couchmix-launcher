@@ -76,6 +76,14 @@ class Image:
         # image's own FAT one (armbian-rk3588).
         self.card = card or boot
         self.card_partuuid = card_partuuid.lower() if card_partuuid else None
+        self.ab = "LAYOUT=ab" in self.read("/etc/couchmix-release", "").splitlines()
+
+    def code(self, name):
+        return f"/opt/couchmix/{name}" if self.ab else f"{HOME}/couchmix-{name}"
+
+    def native(self, name):
+        return f"/opt/couchmix/lib/{name}" if self.ab else f"{HOME}/couchmix/lib/{name}"
+
 
     def p(self, path):
         return os.path.join(self.root, path.lstrip("/"))
@@ -325,6 +333,10 @@ def check_card_mount(img):
     }
     partuuid_ok = (len(mine) == 1 and re.fullmatch(r"PARTUUID=[0-9a-f-]{36}", mine[0][0]) is not None
                    and (img.card_partuuid is None or mine[0][0].lower() == f"partuuid={img.card_partuuid}"))
+    if img.ab:
+        partuuid_ok = len(mine) == 1 and mine[0][0] == "PARTLABEL=COUCHMIX"
+        want_opts = {"umask=0077"}
+        check("persistent DATA mount", any(f[:3] == ["PARTLABEL=DATA", "/data", "ext4"] for f in lines))
     check("fstab: the card's partition at /boot/couchmix-card",
           partuuid_ok and mine[0][2] == "vfat" and want_opts <= set(opts),
           " | ".join(" ".join(f) for f in mine) or "none")
@@ -342,15 +354,17 @@ def check_devmode_off(img):
 
 
 def check_session(img, repo, family):
-    units = f"{HOME}/.config/systemd/user"
+    units = "/opt/couchmix/units" if img.ab else f"{HOME}/.config/systemd/user"
     for u in USER_UNITS:
         check(f"user unit {u}", img.exists(f"{units}/{u}"))
+        if img.ab:
+            check(f"system-installed user unit {u}", img.link(f"/usr/lib/systemd/user/{u}") == f"{units}/{u}")
     with open(os.path.join(repo, "launcher/systemd/couchmix-launcher.service")) as f:
-        check("the Qt launcher's unit", img.read(f"{units}/couchmix-launcher.service", "") == f.read())
+        check("the Qt launcher's unit", img.read(f"{units}/couchmix-launcher.service", "") == f.read().replace("%h/couchmix-launcher", img.code("launcher") if img.ab else "%h/couchmix-launcher"))
     for f in ("rc.xml", "autostart", "environment"):
         with open(os.path.join(repo, "console/pi/labwc", f)) as fh:
-            check(f"labwc {f}", img.read(f"{HOME}/.config/labwc/{f}", "") == fh.read())
-    check("labwc on the autologin tty", "couchmix-labwc" in img.read(f"{HOME}/.bash_profile", ""))
+            check(f"labwc {f}", img.read(f"/etc/xdg/labwc/{f}" if img.ab else f"{HOME}/.config/labwc/{f}", "") == fh.read())
+    check("labwc on the autologin tty", "couchmix-labwc" in img.read("/etc/profile.d/couchmix-session.sh" if img.ab else f"{HOME}/.bash_profile", ""))
     with open(os.path.join(repo, "console/pi/boot/getty-tty1.conf")) as f:
         check("getty@tty1 drop-in", img.read("/etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf", "")
               == f.read())
@@ -388,7 +402,7 @@ def check_session(img, repo, family):
 def check_code(img):
     revs = {}
     for d in ("couchmix-console", "couchmix-launcher", "couchmix-system"):
-        revs[d] = img.read(f"{HOME}/{d}/REVISION", "").strip()
+        revs[d] = img.read(f"{img.code(d.removeprefix('couchmix-'))}/REVISION", "").strip()
     check("code revisions", len(set(revs.values())) == 1 and "" not in revs.values(),
           ", ".join(f"{k} {v}" for k, v in revs.items()))
     release = img.read("/etc/couchmix-release", "")
@@ -408,22 +422,22 @@ def check_code(img):
     for source in ("dev", "github"):
         directory = img.p(f"{HOME}/couchmix/{source}")
         check(f"empty {source} game directory", os.path.isdir(directory) and not os.listdir(directory))
-    check("development diagnostics excluded", not img.exists(f"{HOME}/couchmix-console/carts"))
+    check("development diagnostics excluded", not img.exists(f"{img.code('console')}/carts"))
     r = img.run("python3", "-B", "-c",
                 "import sqlite3, ssl, tarfile, zipfile, zlib; "
                 "assert ssl.create_default_context().get_ca_certs(); "
                 "sqlite3.connect(':memory:').execute('SELECT 1')")
     check("GitHub release HTTPS, SQLite cache and unpacking libraries", r.returncode == 0, r.stderr.strip())
     check("Git absent from the console image", not img.exists("/usr/bin/git"))
-    r = img.run("python3", "-B", f"{HOME}/couchmix-console/supervisor/couchmix_supervisor.py", "--help")
+    r = img.run("python3", "-B", f"{img.code('console')}/supervisor/couchmix_supervisor.py", "--help")
     check("the installed supervisor imports and accepts --home",
           r.returncode == 0 and "--home" in r.stdout, r.stderr.strip())
     for helper in ("couchmix-shim.so", "couchmix-wlproxy", "couchmix-audio-fader", "libVkLayer_couchmix_vram.so"):
-        path = f"{HOME}/couchmix/lib/{helper}"
-        check(f"{helper} installed", os.path.isfile(img.p(path)) and os.stat(img.p(path)).st_uid == UID)
+        path = img.native(helper)
+        check(f"{helper} installed", os.path.isfile(img.p(path)) and os.stat(img.p(path)).st_uid == (0 if img.ab else UID))
         r = img.run("ldd", path)
         check(f"{helper} has its libraries", r.returncode == 0 and "not found" not in r.stdout, r.stderr.strip())
-    layer_path = f"{HOME}/couchmix/lib/VkLayer_couchmix_vram.json"
+    layer_path = img.native("VkLayer_couchmix_vram.json")
     check("Vulkan implicit layer manifest installed", img.exists(layer_path))
     for lib in ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libGLESv2.so.2", "libvulkan.so.1",
                 "libopenal.so.1", "libSDL2_mixer-2.0.so.0", "libSDL2_image-2.0.so.0", "libSDL2_ttf-2.0.so.0"):
@@ -444,7 +458,7 @@ def check_code(img):
                 "print('PySide6 on Qt', QtCore.qVersion())")
     check("the launcher's and services' Python modules import", r.returncode == 0,
           (r.stdout.strip().splitlines() or [""])[-1] + r.stderr.strip()[-300:])
-    r = img.run("python3", "-c", f"import sys; sys.path.insert(0, '{HOME}/couchmix-system'); "
+    r = img.run("python3", "-c", f"import sys; sys.path.insert(0, '{img.code('system')}'); "
                 "import couchmix_system.service, couchmix_system.devmode, couchmix_system.wificountry, "
                 "couchmix_system.mdns")
     check("couchmix-system imports, developer mode's and the Wi-Fi country's parts too", r.returncode == 0,
@@ -476,7 +490,10 @@ def check_system(img, repo, family):
         except OSError as e:
             check(label, False, str(e))
     gid = {l.split(":")[0]: int(l.split(":")[2]) for l in img.read("/etc/group").splitlines() if l}
-    for name, src in POLKIT_RULES.items():
+    rules = dict(POLKIT_RULES)
+    if img.ab:
+        rules["50-couchmix-updates.rules"] = "system/updater/50-couchmix-updates.rules"
+    for name, src in rules.items():
         rule = f"/etc/polkit-1/rules.d/{name}"
         try:
             st = os.stat(img.p(rule))
@@ -535,7 +552,7 @@ def check_system(img, repo, family):
     check("Wi-Fi radio on (world regulatory domain)", "WirelessEnabled=true" in state, state.strip().replace("\n", " | "))
     if family == "rpi":
         cmdline = open(os.path.join(img.boot, "cmdline.txt")).read().split()
-        for want in ("cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet", "resize", "console=tty1"):
+        for want in ("cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet", "root=PARTLABEL=ROOT_A" if img.ab else "resize", "console=tty1"):
             check(f"cmdline.txt {want}", want in cmdline)
         check("cmdline.txt: no Wi-Fi country, no systemd.run", not any(
             w.startswith("cfg80211.ieee80211_regdom=") or w.startswith("systemd.run") for w in cmdline),
@@ -565,7 +582,7 @@ def check_system(img, repo, family):
             check("RK3588 boot configuration (armbianEnv.txt)", False, f"none in {img.boot}")
     seeds = [s for s in SEEDS if os.path.lexists(os.path.join(img.boot, s))]
     check("no Imager or cloud-init seed files on the boot partition", not seeds, ", ".join(seeds))
-    if family != "rpi":
+    if img.ab or family != "rpi":
         check_card_mount(img)
     check_boot_marker(img)
     # Per-device state, which the first boot makes.
@@ -673,6 +690,66 @@ def check_game_network(img):
         check(f"game networking modules in {kernel.name}", not missing, ", ".join(sorted(missing)))
 
 
+def check_ab(img, repo, board):
+    systemd = "/etc/systemd/system"
+    lib = "/usr/local/lib/couchmix-updater"
+    files = [
+        ("/usr/local/libexec/couchmix-updater-root", "system/updater/couchmix-updater-root", 0o755),
+        ("/usr/local/libexec/couchmix-data", "image/ab/data.py", 0o755),
+        ("/usr/local/libexec/couchmix-dev-override", "image/ab/dev-override", 0o755),
+        ("/usr/local/libexec/couchmix-firstboot", "image/spike/firstboot.py", 0o755),
+        (lib + "/board_slot.py", f"image/spike/{board}/slot.py", 0o644),
+        (systemd + "/emergency.service.d/50-couchmix.conf", "system/updater/couchmix-update-emergency.conf", 0o644),
+        ("/etc/couchmix/update-keys/update-signers", None, 0o644),
+    ]
+    for source, names in (("system/updater", ["apply", "earlyboot", "service"]),
+                          ("console/updater", ["artifacts", "slots", "healthcheck"])):
+        files.extend((f"{lib}/{name}.py", f"{source}/{name}.py", 0o644) for name in names)
+    for unit in ("confirm", "deadline", "install", "rollback"):
+        name = f"couchmix-update-{unit}.service"
+        files.append((f"{systemd}/{name}", f"system/updater/{name}", 0o644))
+        check(f"{name} enablement", bool(img.wanted(name)) == (unit in ("confirm", "deadline")))
+    for name in ("couchmix-data.service", "couchmix-profile.service", "couchmix-profile.path", "couchmix-wifi-restore.service"):
+        files.append((f"{systemd}/{name}", f"image/ab/{name}", 0o644))
+    for dest, src, mode in files:
+        path = Path(img.p(dest))
+        try:
+            st = path.lstat()
+            matches = path.read_bytes() == Path(repo, src).read_bytes() if src else path.stat().st_size > 0
+            check(f"{dest} root-owned, mode {mode:o}, expected content",
+                  stat.S_ISREG(st.st_mode) and st.st_uid == st.st_gid == 0
+                  and stat.S_IMODE(st.st_mode) == mode and matches)
+        except OSError as exc:
+            check(dest, False, str(exc))
+    # The files alone do not protect the installation if a service or trust
+    # directory is replaceable by the console user.
+    protected = {Path(img.p(str(parent))) for path, _, _ in files for parent in Path(path).parents}
+    app = Path(img.p("/opt/couchmix"))
+    protected.update((app, app.parent))
+    protected.update(app.rglob("*"))
+    insecure = []
+    for path in protected:
+        if not os.path.lexists(path):
+            insecure.append(str(path.relative_to(img.root)))
+            continue
+        st = path.lstat()
+        if st.st_uid != 0 or st.st_gid != 0 or (not path.is_symlink() and st.st_mode & 0o022):
+            insecure.append(str(path.relative_to(img.root)))
+    check("root-only update and installed code ownership", not insecure, ", ".join(sorted(insecure)[:8]))
+    release = dict(line.split("=", 1) for line in img.read("/etc/couchmix-release").splitlines() if "=" in line)
+    check("factory slot A metadata", release.get("SLOT") == "A"
+          and re.fullmatch(r"[0-9a-f]{40}", release.get("REVISION", "")) is not None
+          and re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:beta|rc|dev)\.\d+)?", release.get("VERSION", "")) is not None)
+    binds = [line.split() for line in img.read("/etc/fstab").splitlines() if line.startswith("/data/")]
+    expected = {HOME, "/etc/NetworkManager/system-connections", "/etc/netplan", "/var/lib/NetworkManager",
+                "/var/lib/bluetooth", "/var/lib/couchmix-devmode", "/etc/couchmix/devmode.conf",
+                "/var/lib/systemd/rfkill", "/var/lib/systemd/linger", "/var/lib/systemd/timesync", "/var/log/journal"}
+    check("persistent bind mounts depend on DATA initialization",
+          expected == {fields[1] for fields in binds if len(fields) >= 4
+                       and {"bind", "x-systemd.requires=couchmix-data.service"} <= set(fields[3].split(","))})
+    check("zstd available for OTA", img.run("zstd", "--version").returncode == 0)
+
+
 def packaged(path):
     """Match the source exclusions in customize.sh and the deploy scripts."""
     tree, _, relative = path.partition("/")
@@ -703,7 +780,7 @@ def check_git_files(img, git_files):
     trees = {"console": "couchmix-console", "launcher": "couchmix-launcher", "system": "couchmix-system"}
     have = set()
     for src, dest in trees.items():
-        top = img.p(f"{HOME}/{dest}")
+        top = img.p(img.code(src))
         for d, _, fs in os.walk(top):
             for f in fs:
                 rel = os.path.relpath(os.path.join(d, f), top)
@@ -746,6 +823,9 @@ def main():
     print("-- code"); check_code(img); check_git_files(img, a.git_files)
     print("-- system"); check_system(img, a.repo, family)
     print("-- packages"); check_packages(img, a.repo, a.records, family)
+    if img.ab:
+        print("-- A/B updater")
+        check_ab(img, a.repo, board)
     check_game_network(img)
     fails = results.count("FAIL")
     print(f"\n{len(results)} checks: {results.count('PASS')} passed, {fails} failed")

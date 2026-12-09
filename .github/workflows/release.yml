@@ -129,6 +129,7 @@ jobs:
   publish:
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher' && needs.windows-embedded.result == 'success' && needs.install-smoke.result == 'success' && needs.board-images.result == 'success' }}
     needs: [install-smoke, windows-embedded, board-images]
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -147,7 +148,30 @@ jobs:
         with:
           pattern: couchmix-image-*
           path: images
+      - name: Sign both board manifests for the protected release
+        if: vars.COUCHMIX_AB_UPDATES == '1'
+        env:
+          RELEASE_KEY: ${{ secrets.COUCHMIX_UPDATE_SIGNING_KEY }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          test "$GITHUB_REPOSITORY" = couchmix/couchmix-launcher
+          test "$COUCHMIX_RELEASE_REPOSITORY" = "$GITHUB_REPOSITORY"
+          test "$REF_PROTECTED" = true && test -n "$RELEASE_KEY"
+          python3 image/ota.py check-keys
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_KEY" > "$key"
+          unset RELEASE_KEY
+          for board in pi5 rock5c; do
+            manifest="images/couchmix-image-$board/couchmix-ota-$board-$COUCHMIX_TAG-manifest.json"
+            python3 image/ota.py sign "$manifest" "$key"
+          done
       - name: Publish the tested CLI and board images
         env:
           GH_TOKEN: ${{ secrets.COUCHMIX_RELEASE_TOKEN || github.token }}
-        run: python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --images-dir images --sha "$GITHUB_SHA" --publish
+          AB_UPDATES: ${{ vars.COUCHMIX_AB_UPDATES }}
+        run: |
+          args=()
+          if [[ "$AB_UPDATES" == 1 ]]; then args+=(--ota); fi
+          python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --images-dir images --sha "$GITHUB_SHA" --publish "${args[@]}"

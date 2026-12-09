@@ -95,7 +95,16 @@ class Console:
         return json.loads(r.stdout)
 
     def devmode(self):
-        return self.ask({"cmd": "devmode"})["devmode"]
+        # Disabling an active developer override restarts couchmix.target.
+        # Its system socket disappears between the old and new user services.
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                return self.ask({"cmd": "devmode"})["devmode"]
+            except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)
 
     def wait_dev(self, pred, timeout, what):
         deadline, d = time.monotonic() + timeout, None
@@ -261,8 +270,11 @@ def run(con):
     check("couchmix-system: on, from the boot key", d["available"] and d["on"] and d["how"] == "boot"
           and d["locked"] is None and d["ssh"] == "active", json.dumps(d))
     con.wait_dev(lambda d: (d["pair"] or {}).get("listening"), 15, "pairing listening")
-    cid = con.out(f"PYTHONPATH={HOME}/couchmix-system python3 -c "
-                  "'from couchmix_system import info; print(info.console_id())'")
+    identity_file = ("/data/system/console-id" if con.x("grep -Fxq LAYOUT=ab /etc/couchmix-release").returncode == 0
+                     else "/etc/machine-id")
+    seed = con.out(f"cat {identity_file}")
+    cid = hashlib.sha256(b"couchmix-console-id\n" + seed.encode()).hexdigest()[:12]
+    check("the console advertises its installed identity", bool(seed) and con.ask({"cmd": "status"})["identity"]["id"] == cid)
     time.sleep(2)  # avahi has the record out
     r = con.mac(f"{CD} find --json")
     mine = [c for c in last_json(r.stdout).get("consoles", []) if c.get("id") == cid]
@@ -363,8 +375,13 @@ def run(con):
     check("still off: SSH not running, nothing on port 22", con.out("systemctl is-active ssh") != "active"
           and not con.out("ss -Hltn 'sport = :22'"))
     check("still off: no sudo", not con.can_sudo())
-    check("couchmix-devmode-boot didn't run (no key file)",
-          con.out("systemctl show -P ConditionResult couchmix-devmode-boot.service") == "no")
+    if con.x("grep -Fxq LAYOUT=ab /etc/couchmix-release").returncode == 0:
+        check("developer mode remains off after slot state restoration",
+              con.out("systemctl show -P Result couchmix-devmode-boot.service") == "success"
+              and json.loads(con.out("/usr/local/libexec/couchmix-devmode status"))["on"] is False)
+    else:
+        check("couchmix-devmode-boot didn't run (no key file)",
+              con.out("systemctl show -P ConditionResult couchmix-devmode-boot.service") == "no")
 
 
 def main():

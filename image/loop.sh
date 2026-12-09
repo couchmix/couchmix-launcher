@@ -81,3 +81,13 @@ detach_all() {
   mounts=()
   loops=()
 }
+
+# A GPT entry's number by its on-disk name. The source ROCK image keeps its
+# original partition numbering even though partition 2 physically comes first.
+named_part() {
+  sfdisk -J "$IMG" | python3 -c '
+import json, sys
+for i, p in enumerate(json.load(sys.stdin)["partitiontable"]["partitions"], 1):
+    if p.get("name") == sys.argv[1]:
+        print(i)' "$1"
+}

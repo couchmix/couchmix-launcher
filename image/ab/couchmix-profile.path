@@ -1,0 +1,12 @@
+[Unit]
+Description=Save per-console account, hostname and time zone changes
+Requires=couchmix-data.service
+After=couchmix-data.service
+
+[Path]
+PathChanged=/etc/shadow
+PathChanged=/etc/hostname
+PathChanged=/etc/localtime
+
+[Install]
+WantedBy=multi-user.target

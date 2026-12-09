@@ -1,0 +1,378 @@
+"""Signed OTA verification, fixed partition writes and boot transaction recovery."""
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def module(name, relative):
+    spec = importlib.util.spec_from_file_location(name, REPO / relative)
+    item = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(item)
+    return item
+
+
+artifacts = module("artifacts", "console/updater/artifacts.py")
+slots = module("slots", "console/updater/slots.py")
+with patch.dict(sys.modules, artifacts=artifacts, slots=slots):
+    apply = module("apply", "system/updater/apply.py")
+    early = module("earlyboot", "system/updater/earlyboot.py")
+    with patch.dict(sys.modules, apply=apply, board_slot=Mock(), earlyboot=early):
+        service = module("service", "system/updater/service.py")
+    stage = module("stage", "console/updater/stage.py")
+health = module("healthcheck", "console/updater/healthcheck.py")
+
+
+class UpdateApply(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.stack = self.enterContext(contextlib.ExitStack())
+        self.staging = self.work / "staging"
+        self.staging.mkdir()
+        self.keys = self.work / "signers"
+        for obj, name, value in ((apply, "STAGE", self.staging), (apply, "CONTROL", self.work),
+                                 (apply, "KEYS", self.keys), (service, "STATE", self.work / "state.json"),
+                                 (early, "TRIAL_FLAG", self.work / "trial"),
+                                 (early, "CONFIRMED", self.work / "confirmed"),
+                                 (service, "REPAIRED", self.work / "repaired")):
+            self.stack.enter_context(patch.object(obj, name, value))
+        self.current = {"LAYOUT": "ab", "BOARD": "rock5c", "VERSION": "1.0.0", "SLOT": "A", "REVISION": "1234567"}
+        self.manifest = {"schema": 1, "tag": "v1.1.0", "version": "1.1.0", "revision": "abcdef0",
+                         "board": "rock5c", "channel": "stable", "asset": "couchmix-ota-rock5c-v1.1.0.tar.zst",
+                         "size": 5, "sha256": hashlib.sha256(b"bytes").hexdigest()}
+
+    def key(self, name):
+        key = self.work / name
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        with self.keys.open("a") as accepted:
+            accepted.write("release@couchmix " + key.with_suffix(".pub").read_text())
+        return key
+
+    def sign(self, key, namespace="couchmix-ota-v1"):
+        manifest = self.staging / "manifest.json"
+        signature = self.staging / "manifest.json.sig"
+        signature.unlink(missing_ok=True)
+        manifest.write_text(json.dumps(self.manifest))
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-n", namespace, "-f", key, manifest], check=True)
+
+    def test_only_verified_private_bytes_are_used(self):
+        source = self.staging / "bundle.tar.zst"
+        source.write_bytes(b"bytes")
+        for signer in ("active", "recovery"):
+            key = self.key(signer)
+            self.sign(key)
+            with apply.verified_bundle(self.current) as (doc, immutable):
+                source.write_bytes(b"EVIL!")
+                self.assertEqual((doc["tag"], immutable.read()), ("v1.1.0", b"bytes"))
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                with apply.verified_bundle(self.current):
+                    pass
+            source.write_bytes(b"bytes")
+        self.sign(key, "other")
+        with self.assertRaisesRegex(ValueError, "signature"):
+            with apply.verified_bundle(self.current):
+                pass
+        self.sign(key)
+        (self.staging / "manifest.json").write_text(json.dumps({**self.manifest, "revision": "fffffff"}))
+        with self.assertRaisesRegex(ValueError, "signature"):
+            with apply.verified_bundle(self.current):
+                pass
+        self.sign(key)
+        self.keys.write_text("")
+        with self.assertRaisesRegex(ValueError, "signature"):
+            with apply.verified_bundle(self.current):
+                pass
+
+    def test_root_policy_precedes_any_bundle_open(self):
+        key = self.key("active")
+        self.sign(key)
+        for override in ({"BOARD": "pi5"}, {"VERSION": "1.1.0"}, {"VERSION": "1.2.0"}, {"VERSION": "broken"}):
+            with self.assertRaisesRegex(ValueError, "incompatible"):
+                with apply.verified_bundle({**self.current, **override}):
+                    pass
+        self.manifest["min_from_version"] = "1.0.1"
+        self.sign(key)
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            with apply.verified_bundle(self.current):
+                pass
+
+    def test_stage_rejects_symlink_and_fifo(self):
+        key = self.key("active")
+        self.sign(key)
+        source = self.staging / "bundle.tar.zst"
+        source.symlink_to(self.work / "active")
+        with self.assertRaises(OSError):
+            with apply.verified_bundle(self.current):
+                pass
+        source.unlink()
+        import os
+        os.mkfifo(source)
+        with self.assertRaisesRegex(ValueError, "regular"):
+            with apply.verified_bundle(self.current):
+                pass
+
+    def test_local_stage_publishes_exact_files(self):
+        key = self.key("release")
+        self.sign(key)
+        bundle = self.work / "release.tar.zst"
+        bundle.write_bytes(b"bytes")
+        dest = self.work / "local-stage"
+        dest.mkdir()
+        manifest, sig = self.staging / "manifest.json", self.staging / "manifest.json.sig"
+        self.assertEqual(stage.stage(manifest, sig, bundle, dest, self.keys), self.manifest)
+        self.assertEqual((dest / "bundle.tar.zst").read_bytes(), b"bytes")
+        bundle.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            stage.stage(manifest, sig, bundle, dest, self.keys)
+        self.assertEqual((dest / "bundle.tar.zst").read_bytes(), b"bytes")
+
+    @unittest.skipUnless(shutil.which("zstd"), "requires the image's zstd decoder")
+    def test_verified_tar_writes_expected_images_and_deltas_only(self):
+        archive = self.work / "bundle.tar"
+        names = ["rootfs.img", "rootfs-b.delta", "boot.img", "boot-b.delta"]
+        def pack(names):
+            with tarfile.open(archive, "w") as out:
+                for name in names:
+                    data = (slots.HEADER.pack(slots.MAGIC, 1024) + slots.RECORD.pack(512, 512) + b"b" * 512
+                            + slots.RECORD.pack(1024, 0)) if name.endswith(".delta") else b"a" * 1024
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    out.addfile(info, io.BytesIO(data))
+            compressed = archive.with_suffix(".tar.zst")
+            subprocess.run(["zstd", "-q", "-f", archive, "-o", compressed], check=True)
+            return compressed
+        targets = [(self.work / "ROOT", 1024), (self.work / "BOOT", 1024)]
+        for path, size in targets:
+            path.write_bytes(b"c" * size)
+        compressed = pack(names)
+        for slot in ("A", "B"):
+            with compressed.open("rb") as f:
+                apply.write_devices(f, targets, slot, lambda _n: None)
+            for path, _ in targets:
+                self.assertEqual(path.read_bytes(), b"a" * 512 + (b"a" if slot == "A" else b"b") * 512)
+        with compressed.open("rb") as f:
+            apply.write_devices(f, [(path, 2048) for path, _ in targets], "B", lambda _n: None)
+        with compressed.open("rb") as f, self.assertRaisesRegex(ValueError, "does not fit"):
+            apply.write_devices(f, [(path, 512) for path, _ in targets], "B", lambda _n: None)
+        with pack(["../DATA", *names]).open("rb") as f, self.assertRaisesRegex(ValueError, "expected regular"):
+            apply.write_devices(f, targets, "B", lambda _n: None)
+        self.assertFalse((self.work / "DATA").exists())
+
+    def test_prepared_slot_pointers_and_regdom(self):
+        root, boot = self.work, self.work / "boot"
+        boot.mkdir()
+        (root / "etc").mkdir()
+        for board in ("rock5c", "pi5"):
+            for n in ("A", "B"):
+                (root / "etc/couchmix-release").write_text(
+                    f"BOARD={board}\nLAYOUT=ab\nSLOT={n}\nVERSION=1.1.0\nREVISION=abcdef0\n")
+                fstab = (f"PARTLABEL=ROOT_{n} / ext4 defaults 0 1\nPARTLABEL=COUCHMIX /boot/couchmix-card vfat defaults 0 2\n"
+                         f"PARTLABEL=DATA /data ext4 defaults 0 2\n")
+                if board == "pi5":
+                    fstab += f"PARTLABEL=BOOT_{n} /boot/firmware vfat defaults 0 2\n"
+                    file = boot / "cmdline.txt"
+                    file.write_text(f"root=PARTLABEL=ROOT_{n} rootwait cfg80211.ieee80211_regdom=US\n")
+                else:
+                    file = boot / "armbianEnv.txt"
+                    file.write_text(f"rootdev=PARTLABEL=ROOT_{n}\nextraargs=panic=10 cfg80211.ieee80211_regdom=US\n")
+                (root / "etc/fstab").write_text(fstab)
+                apply.validate_slot(root, boot, board, n, self.manifest, "CA")
+                self.assertIn("cfg80211.ieee80211_regdom=CA", file.read_text())
+                self.assertNotIn("=US", file.read_text())
+                file.write_text("root=UUID=wont-boot\n")
+                with self.assertRaisesRegex(ValueError, "wrong root"):
+                    apply.validate_slot(root, boot, board, n, self.manifest, None)
+
+    def test_reconcile_requires_trial_health_then_sets_rollback(self):
+        pending = {"state": "pending_boot", "target_version": "1.1.0", "target_revision": "abcdef0", "target_slot": "B",
+                   "previous_version": "1.0.0", "previous_slot": "A", "pre_boot_hw": {}, "rollback_target": None}
+        running = {**self.current, "SLOT": "B", "VERSION": "1.1.0", "REVISION": "abcdef0"}
+        with patch.object(service, "health", side_effect=ValueError("lost wifi")), self.assertRaisesRegex(ValueError, "lost wifi"):
+            service.reconcile(pending, running, {"trial": True})
+        self.assertEqual(service.load()["state"], "verifying")
+        with patch.object(service, "health"), patch.object(subprocess, "run"):
+            service.reconcile(pending, running, {"trial": True})
+        service.board_slot.run.assert_called_with("confirm")
+        self.assertEqual((service.load()["state"], service.load()["rollback_target"]), ("idle", "1.0.0"))
+        # Interrupted after FAT commit but before journal completion.
+        pending.update(state="verifying", commit_intent=True)
+        with patch.object(subprocess, "run"):
+            service.reconcile(pending, running, {"trial": False})
+        self.assertEqual(service.load()["state"], "idle")
+
+    def test_install_confirm_then_optional_manual_rollback(self):
+        current = self.current.copy()
+        state = {"running": "A", "trial": False}
+        calls = []
+        def board_action(action):
+            calls.append(action)
+            if action == "trial":
+                state["running"] = "B" if state["running"] == "A" else "A"
+                state["trial"] = True
+            elif action == "confirm":
+                state["trial"] = False
+        @contextlib.contextmanager
+        def verified(_current):
+            yield self.manifest, io.BytesIO(b"signed artifact")
+        baseline = json.dumps({"bt_adapter": True, "wifi_iface": True,
+                               "drm_connected": True, "hdmi_audio_sink": False})
+        with (patch.object(service, "release", return_value=current),
+              patch.object(service, "policy"),
+              patch.object(Path, "is_mount", return_value=True),
+              patch.object(service.board_slot, "boot_status", return_value=state),
+              patch.object(service.board_slot, "run", side_effect=board_action),
+              patch.object(service, "health", return_value=baseline),
+              patch.object(apply, "verified_bundle", verified),
+              patch.object(apply, "inactive_devices", return_value=[]),
+              patch.object(apply, "write_devices") as writer,
+              patch.object(apply, "check_written") as checker,
+              patch.object(subprocess, "run")):
+            service.dispatch("install")
+            writer.assert_called_once()
+            self.assertEqual(service.load()["state"], "pending_boot")
+            self.assertIsNone(service.load()["rollback_target"])
+            current.update(SLOT="B", VERSION="1.1.0", REVISION="abcdef0")
+            service.dispatch("boot")
+            self.assertEqual(service.load()["rollback_target"], "1.0.0")
+            service.dispatch("rollback")
+            self.assertEqual(service.load()["target_slot"], "A")
+            current.update(self.current)
+            service.dispatch("boot")
+            self.assertEqual(service.load()["state"], "idle")
+            self.assertIsNone(service.load()["rollback_target"])
+            self.assertEqual(calls, ["trial", "confirm", "trial", "confirm"])
+            self.assertEqual(checker.call_count, 2)
+
+    def test_failed_manual_rollback_can_retry_with_full_previous_slot_identity(self):
+        original = {"state": "idle", "attempt": "original-attempt", "rollback_target": "0.9.0",
+                    "target_version": "1.0.0", "target_slot": "A", "target_revision": "1234567",
+                    "previous_version": "0.9.0", "previous_slot": "B", "previous_revision": "1122334",
+                    "pre_boot_hw": {"bt_adapter": True}, "manual_rollback": False}
+        service.save(original.copy())
+        with (patch.object(service, "release", return_value=self.current),
+              patch.object(service, "policy"), patch.object(Path, "is_mount", return_value=True),
+              patch.object(service.board_slot, "boot_status", return_value={"running": "A", "trial": False}),
+              patch.object(service, "health", return_value="{}"),
+              patch.object(apply, "inactive_devices", return_value=[]),
+              patch.object(apply, "check_written") as validate,
+              patch.object(service.board_slot, "run") as reboot):
+            reboot.side_effect = subprocess.CalledProcessError(1, "systemctl")
+            with self.assertRaises(subprocess.CalledProcessError):
+                service.dispatch("rollback")
+            failed = service.load()
+            self.assertEqual(failed["state"], "error")
+            for key, value in original.items():
+                if key != "state":
+                    self.assertEqual(failed[key], value, key)
+            reboot.side_effect = subprocess.CalledProcessError(-15, "systemctl")
+            service.dispatch("rollback")
+            pending = service.load()
+            self.assertEqual((pending["state"], pending["manual_rollback"], pending["target_version"],
+                              pending["target_revision"], pending["target_slot"]),
+                             ("pending_boot", True, "0.9.0", "1122334", "B"))
+            self.assertNotEqual(pending["attempt"], original["attempt"])
+            self.assertEqual(validate.call_count, 2)
+
+    def test_interrupted_reboot_handoff_reconciles_the_actual_mounted_slot(self):
+        # Abrupt termination is not a firmware rejection. No Python exception
+        # handler runs on SIGTERM delivered to the installing process itself.
+        state = {"state": "installing", "attempt": "new-install"}
+        with (patch.object(service.board_slot, "run", side_effect=SystemExit(143)),
+              self.assertRaises(SystemExit)):
+            service.start_trial(state, self.current, "B", "1.1.0", "abcdef0", {}, rollback=False)
+        self.assertEqual(service.load()["state"], "pending_boot")
+        running = {**self.current, "SLOT": "B", "VERSION": "1.1.0", "REVISION": "abcdef0"}
+        with (patch.object(service, "health"), patch.object(service.board_slot, "run") as confirm,
+              patch.object(subprocess, "run")):
+            service.reconcile(service.load(), running, {"trial": True})
+        confirm.assert_called_once_with("confirm")
+        self.assertEqual(service.load()["rollback_target"], "1.0.0")
+
+    def test_install_failure_after_invalidation_keeps_boot_default(self):
+        current = self.current.copy()
+        state = {"running": "A", "trial": False}
+        service.save({"state": "idle", "rollback_target": "0.9.0"})
+        @contextlib.contextmanager
+        def verified(_current):
+            yield self.manifest, io.BytesIO(b"correctly signed, malformed filesystem")
+        with (patch.object(service, "release", return_value=current),
+              patch.object(service, "policy"),
+              patch.object(Path, "is_mount", return_value=True),
+              patch.object(service.board_slot, "boot_status", return_value=state),
+              patch.object(service.board_slot, "run") as select,
+              patch.object(service, "health", return_value="{}"),
+              patch.object(apply, "verified_bundle", verified),
+              patch.object(apply, "inactive_devices", return_value=[]),
+              patch.object(apply, "write_devices"),
+              patch.object(apply, "check_written", side_effect=ValueError("wrong root")),
+              self.assertRaisesRegex(ValueError, "wrong root")):
+            service.dispatch("install")
+        select.assert_not_called()
+        self.assertEqual(service.load()["state"], "error")
+        self.assertIsNone(service.load()["rollback_target"])
+
+    def test_failed_trial_and_manual_repair_reconciliation(self):
+        pending = {"state": "pending_boot", "target_slot": "B", "target_version": "1.1.0"}
+        service.reconcile(pending, self.current, {"trial": False})
+        self.assertEqual(service.load()["failed_version"], "1.1.0")
+        self.assertIsNone(service.load()["rollback_target"])
+        service.REPAIRED.write_text("1.0.0\n")
+        service.reconcile(pending, self.current, {"trial": False})
+        self.assertEqual(service.load()["state"], "idle")
+        self.assertFalse(service.REPAIRED.exists())
+
+    def test_deadline_uses_early_boot_flags_and_forces_fallback(self):
+        with (patch.object(early, "early_trial", return_value=True), patch.object(early.time, "sleep"),
+              patch.object(early, "keep_journal") as journal, patch.object(subprocess, "run") as reboot):
+            early.deadline()
+        journal.assert_called_once()
+        reboot.assert_called_once_with(["systemctl", "reboot", "--force"], check=True)
+
+
+class HealthTests(unittest.TestCase):
+    def test_baseline_diff_and_gpu_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            marker = runtime / "couchmix-launcher.ready"
+            before = {"bt_adapter": True, "wifi_iface": True, "drm_connected": True, "hdmi_audio_sink": False}
+            mark = {"pid": 123, "version": "1.1.0", "revision": "abcdef0", "frames_swapped": 1}
+            marker.write_text(json.dumps(mark))
+            with (patch.object(health, "user_units", return_value={"couchmix-launcher.service": 123}),
+                  patch.object(health, "request", return_value={"versions": {"system": "abcdef0"}}),
+                  patch.object(health, "hardware", return_value=before.copy()) as hw):
+                health.check(runtime, "1.1.0", "abcdef0", before)
+                hw.return_value["wifi_iface"] = False
+                with self.assertRaisesRegex(ValueError, "wifi_iface"):
+                    health.check(runtime, "1.1.0", "abcdef0", before)
+                hw.return_value["wifi_iface"] = True
+                marker.write_text(json.dumps({**mark, "frames_swapped": 0}))
+                with self.assertRaisesRegex(ValueError, "frame"):
+                    health.check(runtime, "1.1.0", "abcdef0", before)
+
+    def test_healthy_soak_and_restarted_service(self):
+        elapsed = [0]
+        def sleep(seconds):
+            elapsed[0] += seconds
+        with patch.object(health, "check", return_value={"launcher": 1}):
+            health.soak(None, "1.1.0", "abcdef0", {}, clock=lambda: elapsed[0], sleep=sleep)
+        self.assertGreaterEqual(elapsed[0], 15)
+        with (patch.object(health, "check", side_effect=[{"launcher": 1}, {"launcher": 2}]),
+              self.assertRaisesRegex(ValueError, "PID")):
+            health.soak(None, "1.1.0", "abcdef0", {}, clock=lambda: elapsed[0], sleep=sleep)
+
+
+if __name__ == "__main__":
+    unittest.main()

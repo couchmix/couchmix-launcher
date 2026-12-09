@@ -4,7 +4,7 @@ Image decompression, preflight, confirmations, credential lifecycle, temporary
 files and the native command lines run as in the packaged CLI. test_fat covers
 the on-disk FAT format independently with mkfs.fat, mtools and fsck.fat.
 """
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import replace
 import hashlib
 import io
@@ -100,6 +100,26 @@ class FlashCommand(unittest.TestCase):
 
     def run_cli(self, *flags):
         return cd.main(["flash", *map(str, flags)])
+
+    def test_repair_cli_selects_local_candidate_and_scoped_writer(self):
+        from kit import repair
+        candidate = self.home / "couchmix-ota-pi5-v1.2.3.tar.zst"
+        signers = self.home / "update-signers"
+        images = {"ROOT_A": self.home / "root.img"}
+        sizes = {name: 4096 for name in repair.labels("pi5")}
+        with mock.patch.object(repair.shutil, "which", return_value="ssh-keygen"), \
+                mock.patch.object(repair, "preflight_disk", return_value=sizes), \
+                mock.patch.object(repair, "repair_assets", return_value=nullcontext(("v1.2.3", images))) as verified, \
+                mock.patch.object(flash_host, "repair_disk") as writer:
+            self.assertEqual(self.run_cli("--repair", "--device", self.disk.path, "--image", candidate,
+                                          "--version", "v1.2.3", "--repair-signers", signers, "--yes"), 0)
+            self.assertEqual(verified.call_args.args, ("pi5", "v1.2.3", sizes))
+            self.assertEqual(verified.call_args.kwargs, {"local": str(candidate), "signers": str(signers)})
+            writer.assert_called_once_with(self.disk, "pi5", "1.2.3", images)
+            self.disk_writer.assert_not_called()
+            self.key.assert_not_called()
+            self.fail_cli("--repair-signers", signers, text="requires --repair and a local --image")
+            self.fail_cli("--repair", "--repair-signers", signers, text="requires a local repair bundle")
 
     def fail_cli(self, *flags, text, code=1):
         with self.assertRaises(SystemExit) as caught:

@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from updater.artifacts import semver_key
 from runner.saves import available_space
 
 from .registry import repository
@@ -26,11 +27,6 @@ MAX_BACKOFF = 86400
 # One anonymous request lists this many recent releases for both channels.
 RELEASE_PAGE = 20
 CHANNELS = ("stable", "prerelease")
-SEMVER = re.compile(
-    r"[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?"
-    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-)
 ARM = re.compile(
     r"(?:^|[^a-z0-9])(?:linux[-_.]?arm64|linux[-_.]?aarch64|aarch64(?:[-_.]linux)?|arm64[-_.]linux)(?:[^a-z0-9]|$)",
     re.I,
@@ -84,22 +80,6 @@ class GitHubRedirect(HTTPRedirectHandler):
             fp.close()
             raise _DeferredRedirect(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def semver_key(tag):
-    """SemVer 2.0 precedence as a sortable tuple, or None for another kind of tag.
-    A leading v is allowed and build metadata (+...) is ignored."""
-    match = SEMVER.fullmatch(tag) if isinstance(tag, str) else None
-    if not match:
-        return None
-    major, minor, patch, pre = match.groups()
-    if pre is None:
-        # A normal version outranks each of its pre-releases.
-        return (int(major), int(minor), int(patch), 1, ())
-    # Numeric identifiers sort numerically and below alphanumeric ones;
-    # a longer list of equal leading identifiers ranks higher.
-    ids = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
-    return (int(major), int(minor), int(patch), 0, ids)
 
 
 def newer(a, b):
@@ -252,12 +232,14 @@ class GitHub:
             """)
 
     @contextmanager
-    def request(self, url, *, metadata=False, timeout=12, defer_redirects=False):
+    def request(self, url, *, metadata=False, timeout=12, defer_redirects=False, range_start=0):
         headers = {
             "User-Agent": "Couchmix-Console",
             "Accept": "application/vnd.github+json" if metadata else "*/*",
         }
         try:
+            if range_start:
+                headers["Range"] = f"bytes={range_start}-"
             req = Request(url, headers=headers)
             req.defer_redirects = defer_redirects
             with self.open(req, timeout=timeout) as response:

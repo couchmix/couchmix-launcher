@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the running Couchmix slot and confirm a healthy trial
+RequiresMountsFor=/data /boot/couchmix-card
+After=couchmix-update-deadline.service systemd-user-sessions.service couchmix-firstboot.service
+Wants=couchmix-update-deadline.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-updater-root boot
+TimeoutStartSec=165
+[Install]
+WantedBy=multi-user.target

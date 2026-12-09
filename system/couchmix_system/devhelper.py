@@ -319,6 +319,7 @@ class Paths:
         self.root = root
         self.conf = j("etc", "couchmix", "devmode.conf")
         self.marker = j("etc", "couchmix", "devmode-setup-sh")
+        self.override = j("usr", "local", "libexec", "couchmix-dev-override")
         self.state = j("var", "lib", "couchmix-devmode", "state.json")
         self.lock = j("run", "couchmix-devmode.lock")
         self.sudoers = j("etc", "sudoers.d", "couchmix-dev")
@@ -667,9 +668,10 @@ class Helper:
             return "locked"
         s = self.state()
         keep = bool(s.get("on") and s.get("system") and not s.get("turning_off"))
+        slot_boot = how == "boot" and os.path.isfile(self.paths.override)
         try:
             self.ssh_on(block)
-            if system:
+            if system or (slot_boot and keep):
                 self.sudo_on()
             elif not keep:
                 with contextlib.suppress(FileNotFoundError):
@@ -690,7 +692,7 @@ class Helper:
             s.update(system=False, system_how=None)
         s["turning_off"] = False
         s["error"] = None
-        if s["system"] and s["extras"].get("state") != "installed":
+        if s["system"] and (slot_boot or s["extras"].get("state") != "installed"):
             self.install_extras(s)
         self.save(s)
         self.say(f"on ({how}): SSH for {self.user}'s keys"
@@ -736,27 +738,33 @@ class Helper:
         if why:
             raise Refused(f"developer mode stays on here ({why}): this console is for development. "
                           f"Take {self.paths.marker} away by hand first to turn it off.")
-        key_err = None
         with self.locked():
             if self.why_locked():  # marked meanwhile
                 raise Refused("developer mode stays on here")
-            s = self.state()
-            s["turning_off"] = True
-            self.save(s)
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(self.paths.sudoers)
-            self.ssh_off()
-            try:
-                self.as_user(self.remove_keys_fn())
-            except (Failed, OSError) as e:
-                key_err = self.remove_keys_fallback(e)
-            self.remove_secret()
-            self.extras_off(s)
-            s.update(on=False, how=None, since=None, error=key_err, turning_off=False, system=False,
-                     system_how=None)
-            self.save(s)
+            self._finish_off_locked(self.state())
         self.say("off: no SSH, no keys, no card secret, no sudo, no extras")
         return "off"
+
+    def _finish_off_locked(self, s):
+        """Keep a power loss during disable from restoring the old keys on a new slot."""
+        key_err = None
+        s["turning_off"] = True
+        self.save(s)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.paths.sudoers)
+        self.ssh_off()
+        if self.paths.root == "/" and os.path.exists("/usr/local/libexec/couchmix-dev-override"):
+            self.sh("/usr/local/libexec/couchmix-dev-override", "disable")
+        try:
+            self.as_user(self.remove_keys_fn())
+        except (Failed, OSError) as e:
+            key_err = self.remove_keys_fallback(e)
+        self.remove_secret()
+        self.extras_off(s)
+        s.update(on=False, how=None, since=None, error=key_err, turning_off=False, system=False,
+                 system_how=None)
+        self.save(s)
+        return key_err
 
     def remove_keys_fn(self):
         path = self.keys_path()
@@ -1035,6 +1043,22 @@ class Helper:
 
     def _default_on(self):
         if os.path.lexists(self.paths.state):
+            if os.path.isfile(self.paths.override):
+                # The state lives on DATA. Reconcile the newly booted slot's SSH
+                # enablement, sudoers, journal group and signed-in keys.
+                state = self.state()
+                if state.get("turning_off"):
+                    self._finish_off_locked(state)
+                    return "off"
+                if state.get("on"):
+                    system = state.get("system") is True
+                    return self._on(how="boot", block=False, system=system)
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(self.paths.sudoers)
+                self.ssh_off()
+                for group in EXTRA_GROUPS:
+                    if self.user in (self.group_members(group) or ()):
+                        self.sh("gpasswd", "-d", self.user, group)
             return "left as it is"
         if self.why_locked():
             return "locked"

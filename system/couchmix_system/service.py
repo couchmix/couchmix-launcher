@@ -1228,6 +1228,9 @@ def default_runtime_dir(env=None, uid=None):
 def main(argv=None):
     rt = default_runtime_dir()
     home = os.path.expanduser("~")
+    ab = os.path.isdir("/opt/couchmix/console")
+    code_dir = lambda name: f"/opt/couchmix/{name}" if ab else os.path.join(home, f"couchmix-{name}")
+    native = "/opt/couchmix/lib" if ab else os.path.join(home, "couchmix", "lib")
     p = argparse.ArgumentParser(prog="couchmix_system", description=__doc__.split("\n")[0])
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-system.sock"))
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
@@ -1258,7 +1261,7 @@ def main(argv=None):
     p.add_argument("--devmode-keys", help="authorized_keys file used for pairing")
     p.add_argument("--devmode-host-key", default=devmode.HOST_KEY,
                    help="sshd's ed25519 host key, which pairing hands the computer to pin")
-    p.add_argument("--machine-id", default="/etc/machine-id", help="what the console's id is made from (info.py)")
+    p.add_argument("--machine-id", default="/data/system/console-id" if ab else "/etc/machine-id", help="what the console's id is made from (info.py)")
     p.add_argument("--devmode-root", default="/", help="where developer mode's files are (a test harness's own)")
     p.add_argument("--devmode-helper", default=devmode.HELPER,
                    help="the root helper, installed (it's there: developer mode is available)")
@@ -1267,9 +1270,9 @@ def main(argv=None):
                         "(default: mdns.py, through avahi-daemon's D-Bus)")
     p.add_argument("--power-dry-run", action="store_true",
                    help="Restart and Shut down only ask logind whether they could")
-    p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))
-    p.add_argument("--console-dir", default=os.path.join(home, "couchmix-console"))
-    p.add_argument("--runner-stamp", default=os.path.join(home, "couchmix", "lib", "couchmix-shim.stamp"),
+    p.add_argument("--launcher-dir", default=code_dir("launcher"))
+    p.add_argument("--console-dir", default=code_dir("console"))
+    p.add_argument("--runner-stamp", default=os.path.join(native, "couchmix-shim.stamp"),
                    help="the runner's revision for About: its native helpers' source hash, which setup.sh writes")
     p.add_argument("--send", metavar="JSON", help="send one command to a running service and print the reply")
     p.add_argument("--follow", type=float, default=0.0, help="with --send: print events for this long too")

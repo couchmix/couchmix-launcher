@@ -81,7 +81,8 @@ def _unittest_discover(
 
 
 def _run_image(fail_fast: bool, _sanitize: bool) -> bool:
-    return _unittest_discover("image/tests", cwd=ROOT, fail_fast=fail_fast)
+    suites = ["image/tests", "image/spike", "image/spike/pi5", "image/spike/rock5c"]
+    return all(_unittest_discover(path, cwd=ROOT, fail_fast=fail_fast) for path in suites)
 
 
 def _run_system(fail_fast: bool, _sanitize: bool) -> bool:

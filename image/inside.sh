@@ -127,9 +127,17 @@ printf '#!/bin/sh\n# image/inside.sh: no services start in the image'"'"'s chroo
 chmod 755 "$MNT/usr/sbin/policy-rc.d"
 
 step "customize.sh"
+ab_args=()
+if [ "${COUCHMIX_AB_UPDATES:-0}" = 1 ]; then
+  ab_args+=("COUCHMIX_AB_UPDATES=1" "COUCHMIX_AB_REVISION=${COUCHMIX_AB_REVISION:?}")
+  if [ -n "${COUCHMIX_AB_SIGNERS:-}" ]; then
+    cp "$COUCHMIX_AB_SIGNERS" "$MNT/tmp/ab-signers"
+    ab_args+=("COUCHMIX_AB_SIGNERS=/tmp/ab-signers")
+  fi
+fi
 chroot "$MNT" /usr/bin/env -i \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 \
-  BOARD="$BOARD" BOARD_FAMILY="$BOARD_FAMILY" BOOT_MNT="$BOOT_MNT" CARD_MNT="$CARD_MNT" CARD_PARTUUID="$CARD_PARTUUID" \
+  "${ab_args[@]}" BOARD="$BOARD" BOARD_FAMILY="$BOARD_FAMILY" BOOT_MNT="$BOOT_MNT" CARD_MNT="$CARD_MNT" CARD_PARTUUID="$CARD_PARTUUID" \
   CM_REPO=/tmp/couchmix-repo CM_REVISION="$CM_REVISION" CM_IMAGE_NAME="$OUT_NAME" \
   BASE_URL="${BASE_URL:-}" BASE_SHA256="$BASE_SHA256" \
   /bin/bash /tmp/couchmix-repo/image/customize.sh
@@ -210,6 +218,13 @@ if [ -n "$CARD_PART" ]; then
   fsck.vfat -n "$card"
 fi
 detach_all
+
+if [ "${COUCHMIX_AB_UPDATES:-0}" = 1 ]; then
+  step "A/B root slots, per-board OTA payloads and persistent DATA"
+  python3 "$REPO/image/spike/build.py" "$BOARD" "$IMG" "$IMG.ab" \
+    --production-version "${COUCHMIX_AB_VERSION:?}" --slots "/out/$OUT_NAME.slots"
+  mv "$IMG.ab" "$IMG"
+fi
 
 step "compressed"
 ls -l "$IMG"

@@ -33,6 +33,11 @@ RECORD=/var/lib/couchmix-image   # image/inside.sh moves it to the output
 
 say() { printf '\n== %s\n' "$*"; }
 
+if [ "${COUCHMIX_AB_UPDATES:-0}" = 1 ]; then
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends zstd
+fi
+
 say "the console's user: $CM_USER ($BOARD, $BOARD_FAMILY)"
 systemctl set-default multi-user.target
 if [ "$BOARD_FAMILY" = rpi ]; then
@@ -386,4 +391,8 @@ for f in user-data meta-data network-config firstrun.sh userconf userconf.txt ss
 done
 chown -R "$CM_USER:$CM_USER" "$CM_HOME"
 ls -la "$CM_HOME" "$CM"
+if [ "${COUCHMIX_AB_UPDATES:-0}" = 1 ]; then
+  "$CM_REPO/image/ab/install.sh"
+  sed -i "s/^REVISION=.*/REVISION=$COUCHMIX_AB_REVISION/" /etc/couchmix-release
+fi
 say "done"

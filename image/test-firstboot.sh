@@ -36,6 +36,8 @@ C=couchmix-image-firstboot-$$
 VOL=couchmix-image-firstboot-$$
 KEYS=couchmix-image-keys-$$
 NET=couchmix-image-net-$$
+AB_DATA=couchmix-image-data-$$
+RC_DATA=couchmix-reboot-data-$$
 fails=0
 
 docker build -q --platform linux/arm64 -t couchmix-image-builder image/builder > /dev/null
@@ -43,7 +45,7 @@ docker volume create "$VOL" > /dev/null
 docker volume create "$KEYS" > /dev/null
 docker network create "$NET" > /dev/null
 trap 'docker rm -f "$C" > /dev/null 2>&1; docker rmi -f "$TAG" > /dev/null 2>&1;
-  docker volume rm -f "$VOL" "$KEYS" > /dev/null 2>&1; docker network rm "$NET" > /dev/null 2>&1; true' EXIT
+  docker volume rm -f "$VOL" "$KEYS" "$AB_DATA" "$RC_DATA" > /dev/null 2>&1; docker network rm "$NET" > /dev/null 2>&1; true' EXIT
 
 echo "== the root filesystem into Docker as $TAG"
 docker run --rm --privileged --platform linux/arm64 -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
@@ -74,6 +76,16 @@ boot() {
 # Every unit enablement (symlink) under /etc/systemd.
 links() { "$@" find /etc/systemd -type l -printf '%p -> %l\n' | sort; }
 
+ab=0
+data_mount=()
+reboot_mount=()
+if docker run --rm --platform linux/arm64 "$TAG" grep -Fxq LAYOUT=ab /etc/couchmix-release; then
+  ab=1
+  data_mount=(-v "$AB_DATA:/data")
+  reboot_mount=(-v "$RC_DATA:/data")
+  bash image/ab/test-persistence.sh "$DIR" "$NAME" "$TAG"
+fi
+
 before=$(links docker run --rm --platform linux/arm64 "$TAG")
 BOARD=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD=//p" /etc/couchmix-release' | head -n 1)
 BOARD_FAMILY=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD_FAMILY=//p" /etc/couchmix-release' | head -n 1)
@@ -88,6 +100,7 @@ if [ "$BOARD_FAMILY" = armbian-rk3588 ]; then
   BOOT_DIR=/boot
   CARD_DIR=/boot/couchmix-card
 fi
+if [ "$ab" = 1 ]; then CARD_DIR=/boot/couchmix-card; fi
 echo "== first boot ($BOARD, $BOARD_FAMILY)"
 # The container is privileged and shares the Docker VM's kernel: what
 # would change the VM rather than the container (swap on a loop device,
@@ -103,11 +116,19 @@ host_units="rpi-setup-loop@.service rpi-resize-swap-file.service systemd-zram-se
   NetworkManager.service NetworkManager-wait-online.service"
 # timedated, setting a zone, also tells the kernel its offset (settimeofday):
 # here the Docker VM's. Without CAP_SYS_TIME that fails, and it goes on.
-prelude=": > /etc/fstab; mkdir -p /run/systemd/system/systemd-timedated.service.d;
+fstab_edit=": > /etc/fstab"
+if [ "$ab" = 1 ]; then
+  # Docker provides /etc/hostname as a bind mount on every start. The
+  # appliance restores it with an atomic rename in the slot's writable /etc.
+  fstab_edit="if mountpoint -q /etc/hostname; then umount /etc/hostname || exit 1; fi;
+    sed -i '/x-systemd.requires=couchmix-data.service/!d' /etc/fstab"
+  host_units+=" couchmix-update-confirm.service couchmix-update-deadline.service couchmix-wifi-restore.service"
+fi
+prelude="$fstab_edit; mkdir -p /run/systemd/system/systemd-timedated.service.d;
   printf '[Service]\\nCapabilityBoundingSet=\\n' > /run/systemd/system/systemd-timedated.service.d/50-no-clock.conf;
   for u in $(echo $host_units); do ln -s /dev/null /run/systemd/system/\$u; done"
 docker run -d --name "$C" --hostname couchmix --network "$NET" --privileged --cgroupns=private --platform linux/arm64 \
-  --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
+  "${data_mount[@]}" --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
   "$TAG" /bin/sh -c "$prelude; exec /sbin/init" > /dev/null
 boot
 after=$(links in_c)
@@ -161,10 +182,17 @@ check "the user units there, couchmix.target wanting the five" \
      test "$(u show -P LoadState $s.service)" = loaded || exit 1
      u show -P Wants couchmix.target | tr " " "\n" | grep -qx $s.service || exit 1
    done; u list-unit-files --no-legend "couchmix*"'
+if [ "$ab" = 1 ]; then
+  autostart=/etc/xdg/labwc/autostart
+  profile=/etc/profile.d/couchmix-session.sh
+else
+  autostart=/home/couchmix/.config/labwc/autostart
+  profile=/home/couchmix/.bash_profile
+fi
 check "labwc on the autologin tty starts couchmix.target" \
-  'grep -q "systemctl --user start couchmix.target" /home/couchmix/.config/labwc/autostart &&
-   grep -q couchmix-labwc /home/couchmix/.bash_profile &&
-   cat /etc/systemd/system/getty@tty1.service.d/autologin.conf | grep -o "autologin couchmix"'
+  "grep -q 'systemctl --user start couchmix.target' $autostart &&
+   grep -q couchmix-labwc $profile &&
+   grep -o 'autologin couchmix' /etc/systemd/system/getty@tty1.service.d/autologin.conf"
 check "developer mode on by default, without system access or the extras" \
   'test "$(systemctl is-enabled couchmix-devmode-boot.service)" = enabled &&
    python3 /usr/local/libexec/couchmix-devmode status | python3 -c "import json, sys; d = json.load(sys.stdin);
@@ -176,12 +204,18 @@ echo "== second boot"
 docker restart -t 20 "$C" > /dev/null
 boot
 check "couchmix-firstboot didn't run again" \
-  'test "$(systemctl show -P ExecMainStartTimestampMonotonic couchmix-firstboot.service)" = 0 &&
-   test "$(grep -c "first boot of" /var/log/couchmix-firstboot.log)" = 1'
+  'test "$(systemctl show -P ExecMainStartTimestampMonotonic couchmix-firstboot.service)" = 0'
 check "the user manager is up at boot (linger)" 'systemctl is-active user@1000.service'
 check "SSH still on" 'systemctl is-active -q ssh.service'
-check "couchmix-devmode-boot didn't run again (the state's there)" \
-  'test "$(systemctl show -P ConditionResult couchmix-devmode-boot.service)" = no'
+if [ "$ab" = 1 ]; then
+  check "developer mode restored its saved state in the active slot" \
+    'test "$(systemctl show -P Result couchmix-devmode-boot.service)" = success &&
+     test -s /var/lib/couchmix-devmode/state.json && mountpoint -q /var/lib/couchmix-devmode'
+else
+  check "one first boot log entry" 'test "$(grep -c "first boot of" /var/log/couchmix-firstboot.log)" = 1'
+  check "couchmix-devmode-boot didn't run again (the state's there)" \
+    'test "$(systemctl show -P ConditionResult couchmix-devmode-boot.service)" = no'
+fi
 check "the time zone's marker still there" 'test -f /home/couchmix/couchmix/time-zone-auto'
 
 echo "== the time zone"
@@ -269,9 +303,9 @@ echo "== the reboot fallback (a launcher that keeps failing)"
 # seat or tty1, so a rule here stands in for that session.
 RC=couchmix-image-reboot-$$
 trap 'docker rm -f "$C" "$RC" > /dev/null 2>&1; docker rmi -f "$TAG" > /dev/null 2>&1;
-  docker volume rm -f "$VOL" "$KEYS" > /dev/null 2>&1; docker network rm "$NET" > /dev/null 2>&1; true' EXIT
+  docker volume rm -f "$VOL" "$KEYS" "$AB_DATA" "$RC_DATA" > /dev/null 2>&1; docker network rm "$NET" > /dev/null 2>&1; true' EXIT
 docker run -d --name "$RC" --hostname couchmix --network "$NET" --privileged --cgroupns=private --platform linux/arm64 \
-  --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 "$TAG" /bin/sh -c "$prelude; exec /sbin/init" > /dev/null
+  "${reboot_mount[@]}" --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 "$TAG" /bin/sh -c "$prelude; exec /sbin/init" > /dev/null
 rc_x() { docker exec "$RC" "$@"; }
 rc_user() { rc_x runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 for i in $(seq 1 120); do rc_x test -S /run/systemd/private 2> /dev/null && break; sleep 0.5; done
@@ -314,7 +348,11 @@ for i in $(seq 1 120); do
   [ "$(docker inspect -f '{{.State.Running}}' "$RC")" = false ] && break
   sleep 0.5
 done
-rlog=$(docker cp "$RC:$log" - 2> /dev/null | tar -xOf - 2> /dev/null || true)
+if [ "$ab" = 1 ]; then
+  rlog=$(docker run --rm --platform linux/arm64 "${reboot_mount[@]}" "$TAG" cat "/data$log")
+else
+  rlog=$(docker cp "$RC:$log" - 2> /dev/null | tar -xOf - 2> /dev/null || true)
+fi
 check_ic "without it, as on the image: the launcher failing again and again reboots the console (the container stopped)" \
   "$([ "$(docker inspect -f '{{.State.Running}}' "$RC")" = false ] &&
      echo "$rlog" | grep -q 'rebooting: couchmix-launcher.service failed repeatedly'; echo $?)" \

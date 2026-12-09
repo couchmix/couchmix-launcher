@@ -7,6 +7,10 @@
 # (image/customize.sh, in its chroot): this is the order a console takes
 # them in, with the development console's own (pi/steps/dev.sh) among them.
 set -euo pipefail
+if [ -x /usr/local/libexec/couchmix-dev-override ]; then
+  sudo -n /usr/local/libexec/couchmix-dev-override enable
+  exec /usr/local/libexec/couchmix-dev-override refresh console
+fi
 
 STEPS=$(cd "$(dirname "$0")" && pwd)/steps
 CM_MODE=device

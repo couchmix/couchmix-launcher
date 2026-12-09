@@ -259,6 +259,7 @@ class Sync:
     def __init__(self):
         self.stage = None
         self.lock = None
+        self.update_lock = None
         self.keep_stage = False
         self.accepted = False
         self.missing = {}
@@ -270,6 +271,12 @@ class Sync:
         root.mkdir(parents=True, exist_ok=True)
         locks = CM / "meta/dev-locks"
         locks.mkdir(parents=True, exist_ok=True)
+        self.update_lock = (CM / "meta/update-install.lock").open("a+b")
+        try:
+            fcntl.flock(self.update_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.close()
+            raise ValueError("The console is installing a system update.") from None
         self.lock = (locks / (slug + ".lock")).open("a+b")
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -404,6 +411,9 @@ class Sync:
             discard_unused(self.stage)
         if self.lock:
             self.lock.close()
+        if self.update_lock:
+            self.update_lock.close()
+            self.update_lock = None
         self.stage = self.lock = None
         self.keep_stage = False
         self.accepted = False

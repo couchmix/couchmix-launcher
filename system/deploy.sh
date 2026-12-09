@@ -29,8 +29,9 @@ case $HOST in
 esac
 cd "$(dirname "$0")"
 ../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
-rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ -- ./ "$HOST:couchmix-system/"
+remote_rsync='if [ -x /usr/local/libexec/couchmix-dev-override ]; then sudo -n /usr/local/libexec/couchmix-dev-override enable || exit 1; fi; exec rsync'
+rsync -az --rsync-path="$remote_rsync" --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ -- ./ "$HOST:couchmix-system/"
 # The copy on the Pi has no .git: Settings > About reads this.
 git describe --always --dirty --abbrev=12 | ssh -- "$HOST" 'cat > couchmix-system/REVISION'
-ssh -- "$HOST" 'cp couchmix-system/systemd/couchmix-system.service ~/.config/systemd/user/ &&
+ssh -- "$HOST" 'if test -x /usr/local/libexec/couchmix-dev-override; then exec /usr/local/libexec/couchmix-dev-override refresh system; fi; cp couchmix-system/systemd/couchmix-system.service ~/.config/systemd/user/ &&
   systemctl --user daemon-reload && systemctl --user restart couchmix-system.service'
