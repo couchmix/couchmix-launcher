@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from test_tool import TOOL, cmdev
@@ -83,6 +84,58 @@ class DirectoryDeployment(unittest.TestCase):
 
     def sync(self, pinned=False):
         return cmdev.sync_game(self.agent, self.project, pinned)
+
+    def test_remote_arch_reaches_the_build_before_upload(self):
+        class SystemPeer(socketserver.StreamRequestHandler):
+            def handle(self):
+                msg = json.loads(self.rfile.readline())
+                if msg == {"cmd": "info"}:
+                    self.wfile.write(b'{"reply_to":"info","ok":true,"device":{"arch":"arm64"}}\n')
+
+        path = self.root / "couchmix-system.sock"
+        server = socketserver.ThreadingUnixStreamServer(str(path), SystemPeer)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        (self.game / "build.py").write_text("import os\nfrom pathlib import Path\n"
+                                          "Path('built-for').write_text(os.environ['COUCHMIX_ARCH'])\n")
+        (self.game / "couchmix-dev.json").write_text('{"build":"python3 build.py"}')
+        project = cmdev.Project(self.game)
+        with mock.patch.dict(os.environ, {"COUCHMIX_ARCH": "amd64"}):
+            cmdev.cmd_push(SimpleNamespace(launch=False), self.agent.target, project)
+        self.assertEqual((self.target / "built-for").read_text(), "arm64")
+
+    def test_one_shot_commands_reconnect_if_build_loses_ssh(self):
+        for command in (cmdev.cmd_run, cmdev.cmd_push):
+            agent = mock.Mock(hello={"arch": "amd64"})
+            project = mock.Mock()
+            calls = mock.Mock()
+            calls.attach_mock(project.build, "build")
+            calls.attach_mock(agent.ensure, "ensure")
+            with mock.patch.object(cmdev, "Agent", return_value=agent), \
+                    mock.patch.object(cmdev, "sync_game", calls.sync), mock.patch.object(cmdev, "play"), \
+                    mock.patch.object(cmdev, "say"):
+                command(SimpleNamespace(watch=False, verbose=False, reset_save=False, launch=False), "paired", project)
+            self.assertEqual([call[0] for call in calls.mock_calls], ["build", "ensure", "sync"])
+
+    def test_dev_selects_prebuilt_executable_after_connecting(self):
+        from test_pack import elf
+        import terminal_ui
+
+        (self.game / "game").unlink()
+        for name, machine in (("console-arm", 183), ("console-pc", 62)):
+            program = self.game / name
+            program.write_bytes(elf(machine=machine))
+            program.chmod(0o755)
+        agent = mock.Mock(hello={"arch": "amd64"})
+        agent.mark.side_effect = cmdev.DevQuit
+        with mock.patch.object(cmdev, "game_project", return_value=self.project), \
+                mock.patch.object(cmdev, "dev_target", return_value=mock.Mock()), \
+                mock.patch.object(cmdev, "Agent", return_value=agent), \
+                mock.patch.object(terminal_ui, "LiveLog"), mock.patch.object(terminal_ui, "Terminal"):
+            cmdev.cmd_dev(SimpleNamespace())
+        agent.mark.assert_called_once()
+        self.assertEqual(cmdev.resolve_game(self.project).program, "console-pc")
 
     def test_sync_and_relaunch_preserve_files_and_apply_removals(self):
         (self.game / "obsolete").write_text("gone")

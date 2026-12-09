@@ -1,8 +1,8 @@
 # Making games for Couchmix
 
-Couchmix runs native Linux aarch64 games on the Raspberry Pi 5 and the
-Radxa ROCK 5C. Develop on your laptop, playtest a folder over SSH, and
-publish a Linux ARM64 release on GitHub when you're ready for players.
+Couchmix runs native 64-bit Linux games. ARM consoles use the `arm64` build,
+and AMD and Intel PCs use `amd64`. Develop on your laptop, playtest a folder
+over SSH, and publish both builds on one GitHub Release.
 
 ## Playtest on the TV
 
@@ -11,7 +11,7 @@ publish a Linux ARM64 release on GitHub when you're ready for players.
 2. Install the Couchmix development kit on your laptop. On the same network,
    use `couchmix find` and `couchmix pair` and approve the laptop on the TV.
    [Development kit](../dev/README.md)
-3. Start with the native starter or use your own engine's Linux ARM64 export.
+3. Start with the native starter or use your engine's Linux export for the target console.
 
    ```sh
    couchmix new my-game
@@ -31,7 +31,7 @@ keep its assets and bundled libraries in the project. Couchmix finds a
 single executable automatically. For multiple executables, startup
 arguments, or custom metadata, add `couchmix.json` at the root. A
 startup script needs a Unix shebang and an interpreter available on the
-console. Native binaries must target Linux aarch64.
+console. The executable and its bundled libraries must target the same architecture.
 
 ```text
 my-game/
@@ -62,9 +62,8 @@ defaults to the repository or local folder name.
 
 ## Publish on GitHub
 
-A game is published as a GitHub Release with a Linux ARM64 asset, such as
-`my-game-linux-arm64.tar.gz`, in a public repository. The development kit
-sets this up for you:
+Publish `my-game-linux-arm64.tar.gz` and `my-game-linux-amd64.tar.gz` on the
+same release in a public repository. Each console selects its native asset.
 
 1. Run `couchmix init` in the game's repository. It detects the kind of
    project and writes what's missing, without replacing existing files:
@@ -77,18 +76,16 @@ sets this up for you:
    | `build.py` | Couchmix starter | Runs `build.py` in the Couchmix SDK container |
    | `CMakeLists.txt` | CMake (C/C++: SDL, raylib, SFML, ...) | CMake and Ninja in the SDK container |
    | `Makefile` | Make (C/C++) | `make` in the SDK container |
-   | `Cargo.toml` | Rust (Bevy, macroquad, SDL, ...) | `cargo build --release` on an ARM64 runner |
-   | `go.mod` | Go (Ebitengine, raylib-go, ...) | `go build` with cgo on an ARM64 runner |
-   | `build.zig` | Zig | `zig build -Dtarget=aarch64-linux-gnu` |
-   | `project.godot` | Godot 4 | A headless export with the `Linux ARM64` preset |
-   | `game.project` | Defold | `bob.jar --platform arm64-linux` |
-   | `*.csproj` | .NET (MonoGame, FNA, Raylib-cs) | `dotnet publish -r linux-arm64 --self-contained` |
+   | `Cargo.toml` | Rust (Bevy, macroquad, SDL, ...) | `cargo build --release` on each native runner |
+   | `go.mod` | Go (Ebitengine, raylib-go, ...) | `go build` with cgo on each native runner |
+   | `build.zig` | Zig | `zig build` for each Linux GNU target |
+   | `project.godot` | Godot 4 | A headless export with the matching Linux export preset |
+   | `game.project` | Defold | `bob.jar` with the matching Linux platform |
+   | `*.csproj` | .NET (MonoGame, FNA, Raylib-cs) | A self-contained publish for `linux-arm64` and `linux-x64` |
    | anything else | A ready-to-run folder, LÖVE, scripts | Releases the folder as it is, or after `couchmix-dev.json`'s build |
 
-   Choose one with `--template`. Every workflow links native code with
-   `-Wl,-z,max-page-size=16384` where it controls the linker. A Godot
-   project needs an export preset for Linux with Architecture `arm64`,
-   named `Linux ARM64`. Unity and GameMaker have no Linux ARM64 player.
+   Choose one with `--template`. For Godot, add Linux export presets named `Linux ARM64` and
+   `Linux x86_64`, each configured with its corresponding architecture.
    Unreal Engine is too large for GitHub's free runners, so export locally
    and run `couchmix release --upload --dir` with the packaged folder.
 2. Commit, push, and make the repository public. Add the `couchmix-game`
@@ -96,7 +93,7 @@ sets this up for you:
    `couchmix release --add-topic` adds it for you.
 3. Run `couchmix release v0.1.0`. It checks that the work is committed,
    tags the commit, and pushes the tag. The workflow then builds the
-   game on GitHub's ARM64 runners, checks it as the console does, and
+   game on native ARM64 and AMD64 runners, validates both archives, and
    publishes the release. Without a release workflow, or with
    `--upload`, the kit builds and uploads from your computer with the
    [GitHub CLI](https://cli.github.com). `--dry-run` shows what would
@@ -109,13 +106,19 @@ sets this up for you:
 Use `--dir dist` when the build leaves the game in another folder. The
 root's `couchmix.json` and cover are added when that folder has none.
 Packing refuses a build the console would refuse, such as one for the
-wrong architecture, a program not aligned for 16 KiB pages, or a link
+wrong architecture, an ARM64 program with only 4 KiB alignment, or a link
 outside the game. It warns when several programs could start the game
 and `couchmix.json` doesn't set `exec`, since players then have to
 choose one. It writes a reproducible `.tar.gz` that keeps
 executable permissions, including from Windows. Keep `couchmix.json`
 and `cover.png` at the repository root as well: the TV reads them from
 there for its store preview before installing.
+
+Use `--arch arm64` or `--arch amd64` with `check`, `pack`, or
+`release --upload` to build and validate a specific target. The default,
+`auto`, infers the target from the built ELF files. For a script-only game,
+it uses `COUCHMIX_ARCH` or the host architecture. During `couchmix dev`,
+the CLI reads the console's architecture and sets `COUCHMIX_ARCH` for the build.
 
 ### Release workflows
 
@@ -131,7 +134,13 @@ permissions:
   contents: write
 jobs:
   release:
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+          - {arch: amd64, runner: ubuntu-24.04}
+    runs-on: ${{ matrix.runner }}
     container: ghcr.io/couchmix/sdk:v1
     steps:
       - uses: actions/checkout@v4
@@ -143,13 +152,14 @@ jobs:
       - uses: couchmix/release-action@v1
         with:
           dir: dist
+          arch: ${{ matrix.arch }}
 ```
 
 The action checks the game as the console does, packs it, and publishes
 it on the tag's GitHub Release. It's a Docker action that runs in the
 Couchmix SDK image, so it follows any Linux job, whatever built the game.
 Its inputs are `dir` (the built game; the repository root by default),
-`asset-name` (a `.tar.gz` name that says `linux-arm64` or `aarch64`),
+`arch` (`auto`, `arm64`, or `amd64`), `asset-name` (a `.tar.gz` name identifying the target),
 `tag` (the pushed tag by default), `prerelease` (`auto`, `true`, or
 `false`), `generate-notes`, and `token`. Its outputs are `tag`,
 `prerelease`, `url`, `asset`, and `sha256`. Re-running a failed job
@@ -158,11 +168,10 @@ finishes the same release.
 The Couchmix SDK image, `ghcr.io/couchmix/sdk:v1`, holds Debian
 trixie's development files for every library the console provides, a C
 and C++ toolchain, CMake, Ninja, and the `couchmix` CLI. Its
-`linux/arm64` variant builds natively. Its `linux/amd64` variant
-cross-compiles with `aarch64-linux-gnu-gcc`, `aarch64-linux-gnu-g++`, and
-`aarch64-linux-gnu-pkg-config`, the same names the arm64 variant
-answers to. CMake picks up a toolchain file from the image that links
-for 16 KiB pages. Jobs run as root in it, so a build that needs another
+`linux/arm64` and `linux/amd64` variants use the native compiler by
+default. To cross-build the starter on AMD64, run `python3 build.py --arch arm64`.
+For CMake cross builds, pass
+`-DCMAKE_TOOLCHAIN_FILE=/usr/local/share/couchmix/aarch64-linux-gnu.cmake`. Jobs run as root in it, so a build that needs another
 Debian trixie package can `apt-get install` it in a step first. The
 starter's `build.py` compiles in this image when Docker or Podman is
 installed.
@@ -195,13 +204,13 @@ also stays on disk until the new one is ready. A release can contain up to
 
 ## Runtime libraries
 
-Couchmix provides Debian trixie's aarch64 SDL2, SDL3, EGL, GLES, desktop GL,
+Couchmix provides Debian trixie's native SDL2, SDL3, EGL, GLES, desktop GL,
 Vulkan, GBM, OpenAL, PulseAudio, ALSA, and PipeWire libraries. SDL2 image,
 mixer, TTF and net and SDL3 image and TTF are included. Bundle additional
 libraries your engine needs in `lib/`. The native QA programs are small
 working SDL2, SDL3, and GLES examples. [Package list](../console/pi/steps/packages.sh) · [Examples](../console/carts)
 
-Static AArch64 Linux binaries and dynamically linked glibc binaries are both supported.
+Both architectures support static binaries and the native glibc dynamic loader. AMD64 uses 4 KiB pages.
 Keep ELF load segments compatible with the Pi's 16 KiB pages. For a toolchain that
 defaults to 4 KiB alignment, link with `-Wl,-z,max-page-size=16384`.
 
@@ -240,7 +249,7 @@ published release have separate identities.
 
 ## Targeting different boards
 
-The Pi 5 and ROCK 5C have different GPUs and memory budgets. A game scope
+Console GPUs and memory budgets vary by device. A game scope
 reserves 512 MiB of system memory for the console and uses the remaining
 budget for the game. The supervisor exports `COUCHMIX_MEMORY_MAX` in bytes,
 `COUCHMIX_HARDWARE_TIER`, and `COUCHMIX_PREFERRED_GRAPHICS` so the game

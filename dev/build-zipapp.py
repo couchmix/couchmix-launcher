@@ -15,7 +15,7 @@ DEV = Path(__file__).resolve().parent
 def build(output, version="development", repository=DEFAULT_REPOSITORY):
     repository = repository_name(repository)
     files = {"__main__.py": DEV / "couchmix-dev"}
-    for name in ("__init__.py", "manifest.py"):
+    for name in ("__init__.py", "manifest.py", "architecture.py"):
         files[f"runner/{name}"] = DEV.parent / "console/runner" / name
     for name in ("guest_agent.py", "cli_common.py", "terminal_ui.py", "watcher.py", "project_files.py"):
         files[name] = DEV / name

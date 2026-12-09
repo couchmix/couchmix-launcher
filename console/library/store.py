@@ -667,6 +667,8 @@ class Store:
                 key: remote[key]
                 for key in (
                     "installable",
+                    "release_status",
+                    "available_arches",
                     "latest_tag",
                     "latest_prerelease",
                     "latest_prerelease_tag",
@@ -701,9 +703,13 @@ class Store:
             found = self.client.releases(repo, channel=channel, tag=wanted, refresh=True)
             chosen = found["selected"]
             if not chosen:
+                if found["unsupported_arch"]:
+                    arches = found["available_arches"]
+                    raise ReleaseError("unsupported_arch", "Available Linux builds: " + ", ".join(arches) + ".",
+                                       available_arches=arches)
                 if wanted is not None:
                     raise ReleaseError(
-                        "not_found", f"GitHub Release {wanted} has no native Linux ARM64 .tar.gz or .zip asset."
+                        "not_found", f"GitHub Release {wanted} has no compatible Linux .tar.gz or .zip asset."
                     )
                 if channel == "stable" and found["has_prereleases"]:
                     raise ReleaseError(
@@ -711,7 +717,7 @@ class Store:
                         "Only a pre-release is available. Switch this game to pre-releases to install it.",
                     )
                 raise ReleaseError(
-                    "not_found", "No native Linux ARM64 .tar.gz or .zip asset in the latest GitHub Release."
+                    "not_found", "No compatible Linux .tar.gz or .zip asset in the latest GitHub Release."
                 )
             tag, asset, prerelease = chosen["tag"], chosen["asset"], chosen["prerelease"]
             # Choosing a pre-release by hand opts this game in, so the page

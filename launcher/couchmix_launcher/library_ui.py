@@ -22,7 +22,7 @@ ERRORS = {
     "forbidden": "GitHub refused access to this release.",
     "http_error": "GitHub couldn't serve this release.",
     "bad_archive": "The release archive couldn't be installed.",
-    "no_release": "This repository has no compatible Linux ARM64 release.",
+    "no_release": "This repository has no compatible Linux release.",
     "rate_limited": "GitHub's request limit has been reached. Try again later.",
 }
 ERROR_DEFAULT = "The download didn't work."
@@ -312,6 +312,14 @@ def _space(e):
     return (need, free) if need and free and e["need"] > e["free"] else None
 
 
+def architecture_status(arches):
+    if arches == ["arm64"]:
+        return "Available for ARM64 consoles only."
+    if arches == ["amd64"]:
+        return "Available for x86_64 consoles only."
+    return "This release needs a different console architecture."
+
+
 def error_sentence(e):
     """For a failed download: e is the error, or just its kind."""
     codes = _codes(e)
@@ -319,6 +327,8 @@ def error_sentence(e):
     if space:
         return f"Not enough free space: it needs {space[0]}, and {space[1]} is free. Delete a game to make room."
     for k in reversed(codes):
+        if k == "unsupported_arch":
+            return architecture_status(e.get("available_arches") if isinstance(e, dict) else None)
         if k in ERRORS:
             return ERRORS[k]
     return ERROR_DEFAULT
@@ -328,7 +338,7 @@ def error_detail(e):
     """The line under the sentence: the error's own words, unless the
     sentence already has what they say (the sizes of a no_space, which
     the worker gives in other units)."""
-    if not isinstance(e, dict) or _space(e):
+    if not isinstance(e, dict) or _space(e) or e.get("kind") == "unsupported_arch":
         return None
     return e.get("detail")
 
@@ -587,11 +597,13 @@ def status(rec, dl=None):
     if rec.get("preview_error"):
         return "bad", "Couldn't load game details.", rec["preview_error"], None
     if rec.get("installable") is False:
+        if rec.get("release_status") == "unsupported_arch":
+            return "dim", architecture_status(rec.get("available_arches")), None, None
         tag = rec.get("latest_prerelease_tag")
         if isinstance(tag, str) and tag:
             return ("dim", f"Only a pre-release ({tag}) is available.",
                     "Choose Release channel or Switch version to install it.", None)
-        return "dim", "No compatible Linux ARM64 release.", None, None
+        return "dim", "No compatible Linux release.", None, None
     if has_save(rec):
         return "dim", "Not installed. Its save data is kept.", None, None
     return "dim", "Not installed.", None, None

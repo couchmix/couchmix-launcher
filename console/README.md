@@ -1,6 +1,6 @@
 # Couchmix console services
 
-The supervisor launches a native aarch64 game from its installed folder in
+The supervisor launches a native ARM64 or AMD64 game from its installed folder in
 a systemd scope using bubblewrap, seccomp, and a dedicated Wayland proxy. The
 library manages public GitHub releases and developer builds. Input and
 Bluetooth services route controllers and handle the Home button.

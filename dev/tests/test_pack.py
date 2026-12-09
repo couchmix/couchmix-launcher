@@ -20,15 +20,15 @@ cmdev = load_tool()
 from kit import pack  # noqa: E402  (dev/ is on sys.path once the tool is loaded)
 
 sys.path.insert(0, os.path.join(REPO, "console"))
-from library import archives, github  # noqa: E402
-from runner import manifest  # noqa: E402
+from library import archives  # noqa: E402
+from runner import architecture, manifest  # noqa: E402
 
 EM_X86_64 = 62
 
 
 def elf(machine=manifest.EM_AARCH64, align=0x10000, interp=True):
     """A minimal ELF64 executable: one PT_LOAD over the file and a PT_INTERP."""
-    loader = manifest.INTERP.encode() + b"\0"
+    loader = architecture.PROFILES["amd64" if machine == EM_X86_64 else "arm64"].interp.encode() + b"\0"
     phnum = 2 if interp else 1
     data = 64 + phnum * 56
     size = data + len(loader)
@@ -112,12 +112,12 @@ class Pack(unittest.TestCase):
         self.assertTrue(all(m.uid == 0 and m.gid == 0 and m.uname == "" for m in found.values()))
         self.assertEqual(report["files"], 5)
         self.assertEqual(report["size"], path.stat().st_size)
-        self.assertTrue(github.ARM.search(report["asset"]) and not github.OTHER_OS.search(report["asset"]))
+        self.assertEqual(architecture.asset_arch(report["asset"]), "arm64")
         # The console's own unpacker and validator accept it.
         tree = Path(self.temp.name) / "installed"
         tree.mkdir()
         archives.unpack(path, tree, report["asset"])
-        game = manifest.load_tree(tree, title="moon-race")
+        game = manifest.load_tree(tree, title="moon-race", arch="arm64")
         self.assertEqual((game.name, game.exec, game.cover), ("Moon Race", ["bin/game"], "cover.png"))
         # A second pack never packs the first archive (it's under build/).
         rc, again, err = self.pack_json()
@@ -186,16 +186,34 @@ class Pack(unittest.TestCase):
         self.assertEqual(sorted(members(report["path"])), ["bin/game", "couchmix.json", "cover.jpg"])
         self.assertEqual(report["title"], "Built")
 
+    def test_amd64_elf_is_named_by_its_machine_and_accepts_4k_pages(self):
+        self.game()
+        write(self.root / "bin/game", elf(machine=EM_X86_64, align=0x1000), 0o755)
+        with mock.patch.dict(os.environ, {"COUCHMIX_ARCH": "arm64"}):
+            rc, report, err = self.pack_json()
+        self.assertEqual((rc, report.get("asset")), (0, "moon-race-linux-amd64.tar.gz"), err)
+        rc, report, _ = self.pack_json("--arch", "arm64")
+        self.assertEqual(rc, 1)
+        self.assertFalse(report["ok"])
+
+    def test_pure_script_honors_explicit_arch_then_environment(self):
+        write(self.root / "bin/game", "#!/bin/sh\nexit 0\n", 0o755)
+        with mock.patch.dict(os.environ, {"COUCHMIX_ARCH": "amd64"}):
+            for args, arch in (((), "amd64"), (("--arch", "arm64"), "arm64")):
+                rc, report, err = self.pack_json(*args)
+                self.assertEqual((rc, report.get("arch")), (0, arch), err)
+                self.assertEqual(report["asset"], f"moon-race-linux-{arch}.tar.gz")
+
     def test_wrong_machine_and_4k_pages_are_refused(self):
         for data, words in ((elf(machine=EM_X86_64), "another machine"), (elf(align=0x1000), "16 KiB pages")):
             with self.subTest(words=words):
                 write(self.root / "bin/game", data, 0o755)
-                rc, report, err = self.pack_json()
+                rc, report, err = self.pack_json("--arch", "arm64")
                 self.assertEqual(rc, 1)
                 self.assertFalse(report["ok"])
                 self.assertIn(words, report["error"])
                 self.assertFalse(list(self.root.glob("build/*.tar.gz")))
-                rc, out, err = run("pack", "--no-build", cwd=self.root)
+                rc, out, err = run("pack", "--arch", "arm64", "--no-build", cwd=self.root)
                 self.assertEqual(rc, 1)
                 self.assertIn(words, err)
 
@@ -284,6 +302,9 @@ class Pack(unittest.TestCase):
 
     def test_asset_names_the_console_installs(self):
         self.game()
+        rc, report, _ = self.pack_json("--asset-name=bin/game", "-o", str(self.root))
+        self.assertEqual(rc, 1)
+        self.assertIn("Invalid asset name", report["error"])
         for bad in ("game-windows-arm64.tar.gz", "game-x86_64.tar.gz", "game-linux-arm64.zip", "../x-linux-arm64.tar.gz",
                     "-linux-arm64.tar.gz"):
             with self.subTest(bad=bad):
@@ -298,14 +319,12 @@ class Pack(unittest.TestCase):
                            ("win32_port.macos", "port"), ("ios", "game"), ("freebsd-pong", "pong"),
                            ("pong+windows", "pong")):
             with self.subTest(slug=slug):
-                asset = pack.asset_name(slug)
+                asset = pack.asset_name(slug, "arm64")
                 self.assertEqual(asset, f"{name}-linux-arm64.tar.gz")
-                self.assertEqual(pack.check_asset_name(asset), asset)
+                self.assertEqual(pack.check_asset_name(asset, "arm64"), asset)
 
     def test_limits_match_the_console(self):
         self.assertEqual(pack.MAX_FILES, archives.MAX_FILES)
-        self.assertEqual((pack.ARM.pattern, pack.ARM.flags), (github.ARM.pattern, github.ARM.flags))
-        self.assertEqual((pack.OTHER_OS.pattern, pack.OTHER_OS.flags), (github.OTHER_OS.pattern, github.OTHER_OS.flags))
         self.assertEqual(pack.COVERS, manifest.COVERS)
 
     def test_size_and_count_limits(self):

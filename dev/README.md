@@ -1,6 +1,6 @@
 # Developing games for Couchmix
 
-Build native Linux ARM64 games on your laptop, then sync their game folders over SSH to a Raspberry Pi 5 or ROCK 5C.
+Build native Linux ARM64 and AMD64 games on your laptop and sync them to a Couchmix console over SSH.
 
 ## Install and pair
 
@@ -68,9 +68,9 @@ couchmix check
 couchmix dev
 ```
 
-The starter includes a prebuilt ARM64 SDL3 game. Each player can move with the left stick or D-pad, hop with A, and change color with B. Editing `src/main.c` triggers a rebuild on the laptop. To publish it, push the project to a public GitHub repository and run `couchmix release v0.1.0`. The included workflow builds the game and publishes its `<repo>-linux-arm64.tar.gz` Release asset. Set the repository topic to `couchmix-game` for discovery on TV.
+The starter builds its SDL3 game for the connected console. `couchmix dev` passes the target to the build as `COUCHMIX_ARCH`. Each player can move with the left stick or D-pad, hop with A, and change color with B. Editing `src/main.c` triggers a rebuild on the laptop. To publish it, push the project to a public GitHub repository and run `couchmix release v0.1.0`. The included workflow builds the game and publishes `<repo>-linux-arm64.tar.gz` and `<repo>-linux-amd64.tar.gz` on the same release. Set the repository topic to `couchmix-game` for discovery on TV.
 
-For an existing game, put the ARM64 executable and its assets in a folder. A single executable or script under the root or `bin/` is detected automatically. With multiple programs, specify the game’s entry point and any arguments in `couchmix.json`.
+For an existing game, put the target console’s native executable and its assets in a folder. A single executable or script under the root or `bin/` is detected automatically. With multiple programs, specify the game’s entry point and any arguments in `couchmix.json`.
 
 ```json
 {
@@ -122,7 +122,7 @@ Use `couchmix use` to choose among paired TVs and `couchmix forget` to remove a 
 
 Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:v1`. `dev/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
 
-`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. Change the action's inputs or outputs in both places: `action.yml` in `couchmix/release-action`, then a new `v1.x.y` tag there with `v1` moved to it (`git tag -f v1 'v1.x.y^{}' && git push -f origin v1`). A change that breaks `v1` workflows or the console's runtime ABI needs `v2` (both `ghcr.io/couchmix/sdk:v2` and `couchmix/release-action@v2`).
+`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. The separate action repository needs an optional `arch` input with `default: auto`; GitHub exposes it as `INPUT_ARCH`. After the dual-architecture SDK is published on `main`, release the updated action and move its `v1` tag to that commit.
 
 ## Verify the kit
 

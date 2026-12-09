@@ -2,7 +2,7 @@ name: Couchmix SDK image
 
 # ghcr.io/couchmix/sdk:v1, the container game release workflows build
 # games in and the couchmix/release-action Docker action runs: linux/arm64
-# with a native toolchain, linux/amd64 with a cross one. Each architecture
+# and linux/amd64 with native toolchains plus optional amd64 → arm64 cross. Each architecture
 # is built on its own runner (no emulation) and smoke-tested; main
 # publishes both under one tag.
 
@@ -11,8 +11,10 @@ on:
     branches: [main]
     paths:
       - dev/sdk/**
+      - dev/tests/fake_release_gh.py
       - console/pi/steps/packages.sh
       - console/runner/__init__.py
+      - console/runner/architecture.py
       - console/runner/manifest.py
       - console/updater/*.py
       - image/update-keys/update-signers
@@ -23,8 +25,10 @@ on:
   pull_request:
     paths:
       - dev/sdk/**
+      - dev/tests/fake_release_gh.py
       - console/pi/steps/packages.sh
       - console/runner/__init__.py
+      - console/runner/architecture.py
       - console/runner/manifest.py
       - console/updater/*.py
       - image/update-keys/update-signers
@@ -55,8 +59,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: ubuntu-24.04-arm, platform: linux/arm64, arch: arm64, way: native}
-          - {runner: ubuntu-24.04, platform: linux/amd64, arch: amd64, way: cross}
+          - {runner: ubuntu-24.04-arm, platform: linux/arm64, arch: arm64}
+          - {runner: ubuntu-24.04, platform: linux/amd64, arch: amd64}
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -81,9 +85,10 @@ jobs:
           cache-from: type=gha,scope=sdk-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=sdk-${{ matrix.arch }}
       - name: Build, check and pack the starter game in it
-        env:
-          WAY: ${{ matrix.way }}
-        run: docker run --rm -v "$PWD":/src:ro couchmix-sdk:smoke bash /src/dev/sdk/smoke.sh "$WAY"
+        run: docker run --rm -v "$PWD":/src:ro couchmix-sdk:smoke bash /src/dev/sdk/smoke.sh native
+      - name: Check the opt-in ARM64 cross toolchain on AMD64
+        if: matrix.arch == 'amd64'
+        run: docker run --rm -v "$PWD":/src:ro couchmix-sdk:smoke bash /src/dev/sdk/smoke.sh cross
       - name: Sign in to GitHub Packages
         if: env.PUBLISH == 'true'
         uses: docker/login-action@v3
@@ -150,7 +155,7 @@ jobs:
           [ "${#refs[@]}" -eq 2 ] || { echo "expected 2 digests, got ${#refs[@]}" >&2; exit 1; }
           docker buildx imagetools create \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --annotation "index:org.opencontainers.image.description=Build, check and release native Linux aarch64 games for Couchmix (v1 runtime, Debian trixie)" \
+            --annotation "index:org.opencontainers.image.description=Build, check and release native Linux arm64 and amd64 games for Couchmix (v1 runtime, Debian trixie)" \
             --annotation "index:org.opencontainers.image.licenses=MIT" \
             --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
             -t "$IMAGE:v1" -t "$IMAGE:v1-${GITHUB_SHA::12}" "${refs[@]}"

@@ -16,8 +16,8 @@ try:
 except ImportError:  # CI's Python has no PyYAML; the text checks still run
     yaml = None
 
-PAGES = "-Wl,-z,max-page-size=16384"
-SDK_JOB = "runs-on: ubuntu-24.04-arm\n    container: ghcr.io/couchmix/sdk:v1\n"
+PAGES = "-Wl,-z,max-page-size=${{ matrix.page_size }}"
+SDK_JOB = "runs-on: ${{ matrix.runner }}\n    container: ghcr.io/couchmix/sdk:v1\n"
 GODOT_PRESETS = '''[preset.0]
 
 name="Pi build"
@@ -27,6 +27,11 @@ runnable=true
 [preset.0.options]
 
 binary_format/architecture="arm64"
+[preset.1]
+name="PC build"
+platform="Linux"
+[preset.1.options]
+binary_format/architecture="x86_64"
 '''
 
 # Each kind: its files, then what its workflow and couchmix.json must have.
@@ -39,29 +44,29 @@ PROJECTS = {
     "make": ({"Makefile": "TARGET := racer\nall:\n\tcc -o $(TARGET) main.c $(LDFLAGS)\n"},
              [SDK_JOB, f'export LDFLAGS="{PAGES}', "name 'racer'", "dir: dist"], ["bin/racer"]),
     "rust": ({"Cargo.toml": '[package]\nname = "moon_race"\nversion = "0.1.0"\n', "Cargo.lock": ""},
-             ["runs-on: ubuntu-24.04-arm", "container: ghcr.io/couchmix/sdk:v1", f"-C link-arg={PAGES}",
+             ["runs-on: ${{ matrix.runner }}", "container: ghcr.io/couchmix/sdk:v1", f"-C link-arg={PAGES}",
               "cargo build --release --locked", "target/release/moon_race", "release-action@v1"],
              ["bin/moon_race"]),
     "go": ({"go.mod": "module github.com/studio/moon-race/v2\n\ngo 1.22\n", "cmd/racer/main.go": "package main\n"},
            ["actions/setup-go@v5", f"CGO_LDFLAGS: '{PAGES}'", f"-extldflags={PAGES}", "./cmd/racer",
             "dist/bin/racer", "release-action@v1"], ["bin/racer"]),
     "zig": ({"build.zig": 'const exe = b.addExecutable(.{ .name = "zigrace", .root_source_file = x });\n'},
-            ["mlugg/setup-zig@v2", "-Dtarget=aarch64-linux-gnu", "--prefix dist", "release-action@v1"],
+            ["mlugg/setup-zig@v2", '-Dtarget="$(uname -m)-linux-gnu"', "--prefix dist", "release-action@v1"],
             ["bin/zigrace"]),
     "godot": ({"project.godot": '[application]\n\nconfig/name="Moon Base"\n'
                                 'config/features=PackedStringArray("4.3", "Forward Plus")\n',
                "export_presets.cfg": GODOT_PRESETS},
-              ["GODOT_VERSION: '4.3'", "EXPORT_PRESET: 'Pi build'", "Godot_v${GODOT_VERSION}-stable_export_templates.tpz",
+              ["GODOT_VERSION: '4.3'", "PRESET_ARM64: 'Pi build'", "PRESET_AMD64: 'PC build'", "Godot_v${GODOT_VERSION}-stable_export_templates.tpz",
                "--export-release \"$EXPORT_PRESET\" dist/bin/moon-base", "release-action@v1"], ["bin/moon-base"]),
     "defold": ({"game.project": "[project]\ntitle = Moon Dash\n"},
-               ["--platform arm64-linux", "bob.jar", "release-action@v1", "dir: dist"], None),
+               ['--platform "$machine-linux"', "bob.jar", "release-action@v1", "dir: dist"], None),
     "dotnet": ({"Tools.csproj": "<Project><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>",
                 "MoonRace.csproj": "<Project><PropertyGroup><OutputType>WinExe</OutputType>"
                                    "<TargetFramework>net9.0</TargetFramework><AssemblyName>Moon.Race</AssemblyName>"
                                    "</PropertyGroup></Project>"},
                ["actions/setup-dotnet@v4", "dotnet-version: '9.0.x'", "dotnet publish MoonRace.csproj",
-                "-r linux-arm64 --self-contained true", "test -x dist/bin/Moon.Race"], ["bin/Moon.Race"]),
-    "generic": ({"main.lua": "-- a game\n"}, ["runs-on: ubuntu-24.04\n", "release-action@v1\n"], None),
+                '-r "$rid" --self-contained true', "rid=linux-x64", "test -x dist/bin/Moon.Race"], ["bin/Moon.Race"]),
+    "generic": ({"main.lua": "-- a game\n"}, ["runs-on: ${{ matrix.runner }}\n", "release-action@v1\n"], None),
 }
 
 
@@ -91,6 +96,9 @@ class Init(unittest.TestCase):
     def check_workflow(self, text):
         self.assertIn("tags: ['v*']", text)
         self.assertIn("contents: write", text)
+        self.assertIn("arch: arm64, runner: ubuntu-24.04-arm", text)
+        self.assertIn("arch: amd64, runner: ubuntu-24.04,", text)
+        self.assertIn("arch: ${{ matrix.arch }}", text)
         if yaml is None:
             return
         doc = yaml.safe_load(text)
@@ -98,7 +106,13 @@ class Init(unittest.TestCase):
         self.assertEqual(on, {"push": {"tags": ["v*"]}})
         self.assertEqual(doc["permissions"], {"contents": "write"})
         release = doc["jobs"]["release"]
+        self.assertEqual(release["runs-on"], "${{ matrix.runner }}")
+        rows = release["strategy"]["matrix"]["include"]
+        self.assertEqual([(row["arch"], row["runner"], row["page_size"]) for row in rows],
+                         [("arm64", "ubuntu-24.04-arm", 16384), ("amd64", "ubuntu-24.04", 4096)])
+        self.assertEqual(release["env"]["COUCHMIX_ARCH"], "${{ matrix.arch }}")
         steps = release["steps"]
+        self.assertEqual(steps[-1]["with"]["arch"], "${{ matrix.arch }}")
         self.assertEqual(steps[0]["uses"], "actions/checkout@v4")
         self.assertEqual(steps[-1]["uses"], "couchmix/release-action@v1")
         for step in steps:
@@ -139,7 +153,9 @@ class Init(unittest.TestCase):
         self.assertIn('name it "Linux ARM64"', said)
         workflow = (root / ".github/workflows/release.yml").read_text()
         self.assertIn(f"GODOT_VERSION: '{scaffold.DEFAULT_GODOT}'", workflow)
-        self.assertIn("EXPORT_PRESET: 'Linux ARM64'", workflow)
+        self.assertIn("PRESET_ARM64: 'Linux ARM64'", workflow)
+        self.assertIn("PRESET_AMD64: 'Linux x86_64'", workflow)
+        self.assertIn('name it "Linux x86_64"', said)
 
     def test_go_skips_command_folders_whose_names_would_break_the_shell(self):
         root = self.project({"go.mod": "module example.com/moon\n",

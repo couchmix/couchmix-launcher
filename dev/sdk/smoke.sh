@@ -1,13 +1,23 @@
 #!/bin/bash
-# Check a Couchmix SDK image from the inside: the console's libraries are
-# there for aarch64, the starter game builds and passes couchmix check and
-# pack, the release action's entry point publishes it (to a stand-in gh),
-# and CMake links for 16 KiB pages.
-#
+# Build, check, pack and exercise the release action with a local gh stand-in.
 #   docker run --rm -v "$PWD":/src:ro IMAGE bash /src/dev/sdk/smoke.sh native|cross
 set -euo pipefail
 
 way="${1:?usage: smoke.sh native|cross}"
+host=$(dpkg --print-architecture)
+[[ "$COUCHMIX_ARCH" == "$host" ]] || { echo "Wrong SDK default: $COUCHMIX_ARCH on $host" >&2; exit 1; }
+case "$way" in
+  native) arch=$host; cc=gcc; cxx=g++; pc=pkg-config ;;
+  cross) [[ "$host" == amd64 ]]; arch=arm64; cc=aarch64-linux-gnu-gcc; cxx=aarch64-linux-gnu-g++
+         pc=aarch64-linux-gnu-pkg-config
+         export CMAKE_TOOLCHAIN_FILE=/usr/local/share/couchmix/aarch64-linux-gnu.cmake ;;
+  *) echo "Expected native or cross" >&2; exit 2 ;;
+esac
+export COUCHMIX_ARCH=$arch
+case "$arch" in
+  amd64) machine=x86-64; alignment=0x1000 ;;
+  arm64) machine="ARM aarch64"; alignment=0x4000 ;;
+esac
 src="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -15,54 +25,66 @@ trap 'rm -rf "$work"' EXIT
 say() { printf '== %s\n' "$*"; }
 
 say "toolchain"
-for tool in aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-pkg-config \
+for tool in "$cc" "$cxx" "$pc" \
             cmake ninja make python3 git gh couchmix; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
 done
 couchmix --version
 
 say "the couchmix-1 runtime's development files"
-aarch64-linux-gnu-pkg-config --exists --print-errors \
+"$pc" --exists --print-errors \
   sdl2 SDL2_image SDL2_mixer SDL2_ttf SDL2_net sdl3 sdl3-image sdl3-ttf \
   egl glesv2 glesv1_cm gl opengl glu gbm vulkan openal libpipewire-0.3 libpulse alsa \
   wayland-client wayland-egl libdecor-0 xkbcommon x11 xext xi
+
+if [[ "$arch" == arm64 ]]; then
+  wrapper=aarch64-linux-gnu-pkg-config
+  if [[ "$host" == arm64 ]]; then
+    local_pc=/usr/local/lib/pkgconfig
+  else
+    local_pc=/usr/local/lib/aarch64-linux-gnu/pkgconfig
+  fi
+  mkdir -p "$work/pc" "$local_pc"
+  printf 'Name: probe\nDescription: SDK smoke\nVersion: 1\n' > "$work/pc/couchmix-override.pc"
+  PKG_CONFIG_LIBDIR="$work/pc" "$wrapper" --exists couchmix-override
+  cp "$work/pc/couchmix-override.pc" "$local_pc/couchmix-local.pc"
+  "$wrapper" --exists couchmix-local
+fi
 
 say "the starter game ($way)"
 cp -R "$src/dev/kit/starter" "$work/game"
 cd "$work/game"
 python3 build.py --force --with "$way"
-grep -q 'ARM aarch64' <<< "$(file bin/game)" || { file bin/game; exit 1; }
-couchmix check --json
-couchmix pack --no-build --json -o "$work/game-linux-arm64.tar.gz"
-packed="$(tar -tzf "$work/game-linux-arm64.tar.gz")"
+grep -Fq "$machine" <<< "$(file bin/game)" || { file bin/game; exit 1; }
+couchmix check --arch "$arch" --json
+couchmix pack --no-build --arch "$arch" --json -o "$work/game-linux-$arch.tar.gz"
+packed="$(tar -tzf "$work/game-linux-$arch.tar.gz")"
 grep -Eqx '(\./)?bin/game' <<< "$packed" || { echo "the packed game has no bin/game:" >&2; echo "$packed" >&2; exit 1; }
 
 say "couchmix github-action, as couchmix/release-action runs it (gh faked)"
 mkdir "$work/bin"
-cat > "$work/bin/gh" <<'EOF'
-#!/bin/bash
-echo "$*" >> "$GH_LOG"
-case "$1 $2" in
-  "release view") [ -f "$GH_STATE" ] || { echo "release not found" >&2; exit 1; }; cat "$GH_STATE" ;;
-  "release create") printf '{"tagName":"%s","isDraft":true,"isPrerelease":true,"assets":[]}' "$3" > "$GH_STATE" ;;
-  "release upload" | "release edit") ;;
-  "api repos/"*) echo '{"private":false,"topics":["couchmix-game"]}' ;;
-  *) echo "unexpected: gh $*" >&2; exit 1 ;;
-esac
+install -m755 "$src/dev/tests/fake_release_gh.py" "$work/bin/gh"
+cat > "$work/gh.json" <<'EOF'
+{"repo":"couchmix/smoke-windows","private":false,"topics":["couchmix-game"],"remote_tags":["v0.1.0-beta.1"],"pushed":true,"releases":[]}
 EOF
-chmod +x "$work/bin/gh"
 cd "$work/game"
 # A Docker action keeps an input's hyphens in its variable's name.
-env PATH="$work/bin:$PATH" GH_LOG="$work/gh.log" GH_STATE="$work/gh.json" GITHUB_ACTIONS=true \
+env PATH="$work/bin:$PATH" FAKE_GH_LOG="$work/gh.log" FAKE_GH_STATE="$work/gh.json" GITHUB_ACTIONS=true \
   GITHUB_REPOSITORY=couchmix/smoke-windows GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.1.0-beta.1 \
-  GITHUB_OUTPUT="$work/outputs" INPUT_DIR=. INPUT_TAG= 'INPUT_ASSET-NAME=' INPUT_PRERELEASE=auto \
+  GITHUB_OUTPUT="$work/outputs" INPUT_DIR=. INPUT_ARCH="$arch" INPUT_TAG= 'INPUT_ASSET-NAME=' INPUT_PRERELEASE=auto \
   'INPUT_GENERATE-NOTES=true' INPUT_TOKEN=token \
   couchmix github-action
-for line in tag=v0.1.0-beta.1 prerelease=true asset=smoke-linux-arm64.tar.gz; do
+for line in tag=v0.1.0-beta.1 prerelease=true "asset=smoke-linux-$arch.tar.gz"; do
   grep -qx "$line" "$work/outputs" || { echo "no $line in the outputs:" >&2; cat "$work/outputs" >&2; exit 1; }
 done
-grep -q '^release upload v0.1.0-beta.1 .*/smoke-linux-arm64.tar.gz -R couchmix/smoke-windows --clobber$' \
-  "$work/gh.log" || { cat "$work/gh.log" >&2; exit 1; }
+python3 - "$work/gh.json" "$arch" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as stream:
+    release, = json.load(stream)["releases"]
+assert not release["draft"] and release["prerelease"]
+asset, = release["assets"]
+assert asset["name"] == f"smoke-linux-{sys.argv[2]}.tar.gz" and asset["state"] == "uploaded"
+PYTHON
 
 say "CMake with the SDK's toolchain file"
 mkdir "$work/cmake"
@@ -78,8 +100,8 @@ EOF
 printf '#include <SDL3/SDL.h>\nint main(void) { return SDL_Init(0) ? 0 : 1; }\n' > main.c
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build build >/dev/null
-grep -q 'ARM aarch64' <<< "$(file build/probe)" || { file build/probe; exit 1; }
+grep -Fq "$machine" <<< "$(file build/probe)" || { file build/probe; exit 1; }
 aligns="$(readelf -lW build/probe | awk '$1 == "LOAD" { print $NF }' | sort -u)"
-[ "$aligns" = 0x4000 ] || { echo "PT_LOAD alignment is $aligns, not 0x4000" >&2; exit 1; }
+[ "$aligns" = "$alignment" ] || { echo "PT_LOAD alignment is $aligns, expected $alignment" >&2; exit 1; }
 
 say "ok"

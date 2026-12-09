@@ -202,8 +202,9 @@ class GitHubReleases(unittest.TestCase):
         response.headers = {}
         return response
 
-    def release(self, tag, platform="linux-arm64", prerelease=False, keep=False):
+    def release(self, tag, platform=None, prerelease=False, keep=False):
         """Publish tag as GitHub's newest release; keep lists the earlier ones under it."""
+        platform = platform or f"linux-{self.sup.library.store.client.arch}"
         name = f"moon-race-{platform}.zip"
         asset_url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
         manifest = {"title": "Moon Race", "description": f"Build {tag}", "players": 2}
@@ -565,15 +566,19 @@ class GitHubReleases(unittest.TestCase):
                 resume.set()
             self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="idle"))
 
-    def test_release_without_an_arm64_build(self):
-        wrong_asset = self.release("v1", "linux-x86_64")
+    def test_foreign_release_explains_required_arch_and_never_downloads(self):
+        other = "amd64" if self.sup.library.store.client.arch == "arm64" else "arm64"
+        wrong_asset = self.release("v1", f"linux-{other}")
         detail = self.c.call("game", id=self.gid)["game"]
         self.assertFalse(detail["installable"])
+        self.assertEqual(detail["release_status"], "unsupported_arch")
+        self.assertEqual(detail["available_arches"], [other])
         self.install_release("download", "failed")
         self.assertNotIn(wrong_asset, self.requests)
         snapshot = self.c.call("library")
         self.assertEqual(snapshot["games"], [])
-        self.assertEqual(snapshot["downloads"][self.gid]["error"]["kind"], "not_found")
+        self.assertEqual(snapshot["downloads"][self.gid]["error"]["kind"], "unsupported_arch")
+        self.assertEqual(snapshot["downloads"][self.gid]["error"]["available_arches"], [other])
         self.assertEqual(self.c.call("game", id=self.gid)["game"]["download"]["state"], "failed")
 
     def test_publication_in_progress_and_mixed_case_failure_reset(self):
@@ -588,7 +593,7 @@ class GitHubReleases(unittest.TestCase):
         self.assertNotIn(self.gid, self.c.call("status")["failures"])
 
     def multi_release(self, tag, programs, manifest=None):
-        name = f"moon-race-linux-arm64.zip"
+        name = f"moon-race-linux-{self.sup.library.store.client.arch}.zip"
         asset_url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
         bundle = io.BytesIO()
         with zipfile.ZipFile(bundle, "w") as archive:

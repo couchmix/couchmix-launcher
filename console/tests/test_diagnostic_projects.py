@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
@@ -47,8 +46,7 @@ class DiagnosticProjects(unittest.TestCase):
                     self.assertEqual((root / "couchmix.json").read_bytes(),
                                      (DIAGNOSTICS / name / "couchmix.json").read_bytes())
                     self.assertTrue(os.access(root / "bin/game", os.X_OK))
-                    if platform.machine() in ("aarch64", "arm64"):
-                        self.assertEqual(manifest.load_tree(root).program, "bin/game")
+                    self.assertEqual(manifest.load_tree(root).program, "bin/game")
 
 
 class Jail(unittest.TestCase):

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import quote
 
 from cli_common import Fail
@@ -209,7 +210,7 @@ class Release:
                 self.project.build(profile="release")
             from kit import pack as packing
             files, _ = packing.select(self.project, self.args.pack_dir)
-            packing.validate(files, self.project.title, self.manifest)
+            packing.validate(files, self.project.title, self.manifest, arch=self.args.arch)
             self.say("The game checks out locally.")
         except (Fail, OSError, ValueError) as error:
             first = str(error).strip().splitlines()[0] if str(error).strip() else "no details"
@@ -261,43 +262,181 @@ class Release:
         return {"mode": "tag", "url": actions, "release_url": url}
 
     # ── upload mode ──
-    def view(self, repo, tag):
-        result = self.gh("release", "view", tag, "-R", repo, "--json", "tagName,isDraft,isPrerelease,assets",
-                         check=False)
-        if result.returncode:
-            text = result.stderr.lower()
-            if "release not found" in text or "http 404" in text or "not found" in text:
-                return None
-            raise Fail(f"gh release view failed: {result.stderr.strip() or result.returncode}")
-        return json.loads(result.stdout)
+    def release_for_tag(self, repo, tag, *, drafts=False):
+        """Only a published release owns a tag. Writers can also see several drafts."""
+        base = f"repos/{repo}/releases"
+        result = self.gh("api", f"{base}/tags/{quote(tag, safe='')}", check=False)
+        if result.returncode == 0:
+            release = json.loads(result.stdout)
+            if release["tag_name"] == tag and release["draft"] is False:
+                return [release]
+        elif "HTTP 404" not in result.stderr:
+            raise Fail(f"Couldn't look up release {tag}: {result.stderr.strip()}")
+        elif not drafts:
+            return []
+
+        # A tag lookup can select a draft. Find every matching record by ID.
+        rows = self.gh("api", f"{base}?per_page=100", "--paginate", "--jq", ".[] | @json")
+        releases = (json.loads(line) for line in rows.stdout.splitlines())
+        matches = [r for r in releases if r["tag_name"] == tag]
+        published = [r for r in matches if r["draft"] is False]
+        return published or (matches if drafts else [])
 
     def target(self, repo, tag):
-        """How gh release create finds the tagged commit."""
+        """Omit target_commitish for existing tags, or tag a verified commit."""
         env = os.environ
-        if in_actions() and env.get("GITHUB_REF_TYPE") == "tag" and env.get("GITHUB_REF_NAME") == tag:
-            return ["--verify-tag"]  # this run is for the pushed tag
         remote = self.gh("api", f"repos/{repo}/git/ref/tags/{quote(tag, safe='')}", check=False)
         if remote.returncode == 0:
-            return ["--verify-tag"]
+            return {}
+        if "HTTP 404" not in remote.stderr:
+            raise Fail(f"Couldn't verify the tag {tag}: {remote.stderr.strip()}")
+        if in_actions() and env.get("GITHUB_REF_TYPE") == "tag" and env.get("GITHUB_REF_NAME") == tag:
+            raise Fail(f"The pushed tag {tag} no longer exists on GitHub")
         if in_actions() and re.fullmatch(r"[0-9a-f]{40}", env.get("GITHUB_SHA", "")):
-            return ["--target", env["GITHUB_SHA"]]  # a new tag on the commit this run checked out
+            return {"target_commitish": env["GITHUB_SHA"]}
         if self.git_root() is None:
             self.say(f"Note: this isn't a git repository, so GitHub tags the default branch's latest commit as {tag}.")
-            return []
+            return {}
         sha = self.git("rev-parse", "HEAD").stdout.strip()
         found = self.gh("api", f"repos/{repo}/commits/{sha}", "--jq", ".sha", check=False)
         if found.returncode or found.stdout.strip() != sha:
             raise Fail(f"Your latest commit ({sha[:12]}) isn't on GitHub yet: git push first, then release.")
-        return ["--target", sha]
+        return {"target_commitish": sha}
 
     def notes(self):
         if self.args.notes is not None:
-            return ["--notes", self.args.notes]
+            return {"body": self.args.notes}
         if self.args.notes_file is not None:
-            return ["--notes-file", self.args.notes_file]
-        if self.args.generate_notes:
-            return ["--generate-notes"]
-        return ["--notes", ""]
+            try:
+                body = sys.stdin.read() if self.args.notes_file == "-" else Path(self.args.notes_file).read_text("utf-8")
+            except (OSError, ValueError) as error:
+                raise Fail(f"Couldn't read release notes: {error}") from error
+            return {"body": body}
+        return {"generate_release_notes": True} if self.args.generate_notes else {"body": ""}
+
+    def change_release(self, path, method, body):
+        return self.gh("api", path, "--method", method, "--header", "Content-Type: application/json", "--input", "-",
+                       input=json.dumps(body), check=False)
+
+    @staticmethod
+    def asset(release, name):
+        return next((a for a in release["assets"] if a["name"] == name), None)
+
+    def upload_asset(self, repo, release_id, name, path):
+        endpoint = f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name={quote(name, safe='')}"
+        return self.gh("api", endpoint, "--method", "POST", "--header", "Content-Type: application/gzip",
+                       "--header", f"Content-Length: {path.stat().st_size}", "--input", str(path), check=False)
+
+    def published(self, repo, tag, *, name=None):
+        """Wait briefly for publication or a concurrent asset upload to become visible."""
+        for delay in (0, 0.2, 0.6, 1):
+            if delay:
+                time.sleep(delay)
+            releases = self.release_for_tag(repo, tag)
+            if releases:
+                release = releases[0]
+                same = self.asset(release, name)
+                if name is None or (same and same["state"] == "uploaded"):
+                    return release
+        return None
+
+    def finish_draft(self, repo, draft, name, path):
+        """Upload to this exact draft, verify receipt and only then publish it."""
+        endpoint = f"repos/{repo}/releases/{draft['id']}"
+        if self.asset(draft, name) is None:
+            upload = self.upload_asset(repo, draft["id"], name, path)
+            current = self.gh("api", endpoint, check=False)
+            if current.returncode:
+                return current.stderr.strip() or f"couldn't verify draft {draft['id']}"
+            release = json.loads(current.stdout)
+            same = self.asset(release, name)
+            # A failed upload can mean another writer supplied the same name.
+            if same is None or same["state"] != "uploaded":
+                return upload.stderr.strip() or f"incomplete draft asset {name}"
+            if release["draft"] is False:
+                return ""
+        edit = self.change_release(endpoint, "PATCH", {"draft": False})
+        return edit.stderr.strip() if edit.returncode else ""
+
+    def remove_redundant_draft(self, repo, release_id):
+        # Only reached for a draft created here after a different ID won the tag.
+        endpoint = f"repos/{repo}/releases/{release_id}"
+        loser = self.gh("api", endpoint, check=False)
+        if loser.returncode:
+            if "HTTP 404" not in loser.stderr:
+                self.warn(f"Couldn't inspect redundant draft {release_id}: {loser.stderr.strip()}")
+        elif json.loads(loser.stdout)["draft"] is True:
+            removed = self.gh("api", endpoint, "--method", "DELETE", check=False)
+            if removed.returncode and "HTTP 404" not in removed.stderr:
+                self.warn(f"Couldn't remove redundant draft {release_id}: {removed.stderr.strip()}")
+
+    def publish_asset(self, repo, tag, prerelease, report):
+        """Create or resume a draft, then verify the asset on the published release."""
+        name, path = report["asset"], Path(report["path"])
+        digest = "sha256:" + report["sha256"]
+        owned = draft = published = None
+        for candidate in self.release_for_tag(repo, tag, drafts=True):
+            if not candidate["draft"]:
+                published = candidate
+                break
+            same = self.asset(candidate, name)
+            # Replacing bytes or changing flags on a shared draft could mutate an
+            # already published release if another writer publishes it first.
+            if (candidate["prerelease"] == prerelease
+                    and all(a["state"] == "uploaded" for a in candidate["assets"])
+                    and (same is None or same.get("digest") == digest)):
+                draft = candidate
+                break
+
+        if published is None:
+            error = ""
+            if draft is None:
+                body = {"tag_name": tag, "name": tag, "draft": True, "prerelease": prerelease,
+                        **self.notes(), **self.target(repo, tag)}
+                created = self.change_release(f"repos/{repo}/releases", "POST", body)
+                if created.returncode:
+                    error = created.stderr.strip()
+                else:
+                    draft = json.loads(created.stdout)
+                    if draft["tag_name"] != tag or draft["draft"] is not True:
+                        raise Fail(f"GitHub didn't create the requested draft for {tag}")
+                    owned = draft["id"]
+            if draft:
+                error = self.finish_draft(repo, draft, name, path)
+            published = self.published(repo, tag)
+            if published is None:
+                raise Fail(f"Couldn't publish {tag}: {error or 'published release not found'}")
+
+        same = self.asset(published, name)
+        if same is None or same["state"] != "uploaded":
+            # Append only. A concurrent writer can already be uploading the name.
+            error = ""
+            if same is None:
+                upload = self.upload_asset(repo, published["id"], name, path)
+                error = upload.stderr.strip()
+            confirmed = self.published(repo, tag, name=name)
+            if confirmed is None or confirmed["id"] != published["id"]:
+                raise Fail(f"Couldn't confirm {name} on the published {tag}: {error or 'asset missing or incomplete'}")
+            published = confirmed
+            same = self.asset(published, name)
+
+        if owned is not None and owned != published["id"]:
+            self.remove_redundant_draft(repo, owned)
+
+        actual = same.get("digest")
+        url = release_url(repo, tag)
+        if actual == digest:
+            if draft and draft["id"] == published["id"]:
+                self.say(f"Published {tag}{' as a pre-release' if published['prerelease'] else ''}: {url}")
+            else:
+                self.say(f"{tag} is already published with this {name}: {url}")
+        elif actual:
+            self.warn(f"{tag} is already published with a different {name}; it was left as it is. "
+                      f"Release a new version to ship this build.")
+        else:
+            self.say(f"{tag} is already published with a {name} (GitHub can't tell whether it's this build): {url}")
+        return {"prerelease": published["prerelease"], "sha256": actual.removeprefix("sha256:") if actual else None,
+                "size": same["size"]}
 
     def run_upload(self, tag, repo, prerelease):
         if not self.gh_cmd and not self.args.dry_run:
@@ -318,13 +457,14 @@ class Release:
                     self.plan(f"build and pack the game (it doesn't pack yet: {error})")
                 name = report["asset"] or "the asset"
                 try:
-                    existing = self.view(repo, tag) if self.gh_cmd else None
+                    matches = self.release_for_tag(repo, tag, drafts=True) if self.gh_cmd else []
+                    existing = next(iter(matches), None)
                 except Fail as error:
                     self.say(f"Note: couldn't look up {tag} on {repo} ({error}).")
                     existing = None
                 if existing is None:
                     self.plan(f"create a draft {'pre-release' if prerelease else 'release'} {tag} on {repo}")
-                if existing is None or existing.get("isDraft"):
+                if existing is None or existing.get("draft"):
                     self.plan(f"upload {name} and publish {tag}")
                 elif name not in {a.get("name") for a in existing.get("assets", [])}:
                     self.plan(f"upload {name} to the published release {tag}")
@@ -337,57 +477,9 @@ class Release:
             name = report["asset"]
             for warning in report.get("warnings", []):
                 self.warn(warning)
-            # gh names an asset after its file: -o can name the kept copy anything.
-            upload = Path(report["path"])
-            if upload.name != name:
-                upload = Path(temp) / name
-                shutil.copyfile(report["path"], upload)
             self.say(f"Packed {report['files']} files into {name} ({report['size']:,} bytes).")
-            existing = self.view(repo, tag)
-            if existing is None:
-                self.gh("release", "create", tag, "-R", repo, "--draft", "--title", tag,
-                        *(["--prerelease"] if prerelease else []), *self.notes(), *self.target(repo, tag))
-                existing = self.view(repo, tag)
-                if existing is None:
-                    raise Fail(f"GitHub didn't keep the draft release {tag}; try again")
-            published = {}
-            if existing.get("isDraft"):
-                self.gh("release", "upload", tag, str(upload), "-R", repo, "--clobber")
-                self.gh("release", "edit", tag, "-R", repo, "--draft=false",
-                        f"--prerelease={'true' if prerelease else 'false'}")
-                self.say(f"Published {tag}{' as a pre-release' if prerelease else ''}: {url}")
-            else:
-                # A published release keeps its own pre-release flag.
-                published["prerelease"] = bool(existing.get("isPrerelease"))
-                same = next((a for a in existing.get("assets", []) if a.get("name") == name), None)
-                if same is None:
-                    self.gh("release", "upload", tag, str(upload), "-R", repo)
-                    self.say(f"Added {name} to the published release {tag}: {url}")
-                elif (digest := same.get("digest") or self.digest(repo, tag, name)) is None:
-                    published["sha256"] = None
-                    self.say(f"{tag} is already published with a {name}, so it was left as it is "
-                             f"(this gh can't tell whether it's this build): {url}")
-                elif digest == "sha256:" + report["sha256"]:
-                    self.say(f"{tag} is already published with this {name}: {url}")
-                else:
-                    # A published asset may already be on consoles. Its bytes are
-                    # never swapped under the same tag; a new build is a new version.
-                    published["sha256"] = digest.removeprefix("sha256:")
-                    self.warn(f"{tag} is already published with a different {name}; it was left as it is. "
-                              f"Release a new version to ship this build.")
+            published = self.publish_asset(repo, tag, prerelease, report)
             return {**self.result(tag, prerelease, report, url, kept=bool(self.args.output)), **published}
-
-    def digest(self, repo, tag, name):
-        """The published asset's sha256:..., from the API when gh release view
-        is too old to say (gh before 2.67), or None."""
-        result = self.gh("api", f"repos/{repo}/releases/tags/{quote(tag, safe='')}", check=False)
-        try:
-            assets = json.loads(result.stdout).get("assets") if result.returncode == 0 else None
-        except (ValueError, AttributeError):
-            return None
-        same = next((a for a in assets or [] if isinstance(a, dict) and a.get("name") == name), None)
-        digest = same.get("digest") if same else None
-        return digest if isinstance(digest, str) and digest.startswith("sha256:") else None
 
     @staticmethod
     def result(tag, prerelease, report, url, kept):

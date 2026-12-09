@@ -45,6 +45,8 @@ def dev_modules():
 
 
 dev_modules()
+if not ARCHIVE:
+    sys.path.insert(0, os.path.join(REPO, "console"))
 from cli_common import (Fail, checked_port, clean_text, say, state_dir, state_path,
                         write_private)
 
@@ -660,10 +662,6 @@ def refusal(r):
 
 
 def manifest_module():
-    if not ARCHIVE:
-        console = os.path.join(REPO, "console")
-        if console not in sys.path:
-            sys.path.insert(0, console)
     from runner import manifest
     return manifest
 
@@ -687,6 +685,7 @@ class Project:
             raise Fail(f"Invalid name, build, console or watch in {self.path}")
         self.title = clean_text(self.title, 128)
         self.game = "dev:" + self.name
+        self.arch = "auto"
         self.created_outputs = set() if self.build_cmd and self.watch == ["**/*"] else None
         self.watch_filter = None
 
@@ -696,8 +695,11 @@ class Project:
         command = self.build_cmd
         if command in ("python build.py", "python3 build.py"):
             command = [sys.executable, "build.py"]
+        env = dict(os.environ, COUCHMIX_BUILD_PROFILE=profile)
+        if self.arch != "auto":
+            env["COUCHMIX_ARCH"] = self.arch
         result = run_process(command, tick=tick, shell=isinstance(command, str), cwd=self.dir,
-                             env=dict(os.environ, COUCHMIX_BUILD_PROFILE=profile),
+                             env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         log = "\n".join(log_text(line, 8192) for line in result.stdout.decode("utf-8", "replace").splitlines())
         if result.returncode:
@@ -775,7 +777,7 @@ def find_project(start):
     paths = {path.relative_to(root).as_posix(): path for folder in (root, root / "bin")
              if folder.is_dir() for path in folder.iterdir() if path.is_file()}
     try:
-        manifest_module().load_tree(root, source_files=paths)
+        manifest_module().load_tree(root, source_files=paths, arch="auto")
     except (OSError, ValueError, manifest_module().Refused):
         return None
     return Project(root)
@@ -791,7 +793,7 @@ def resolve_game(project, source=None):
     if "couchmix.json" not in source and (project.root / "couchmix.json").exists():
         raise Fail("couchmix.json is excluded by the project's ignore rules.")
     try:
-        return manifest_module().load_tree(project.root, title=project.title, source_files=source)
+        return manifest_module().load_tree(project.root, title=project.title, source_files=source, arch=project.arch)
     except (ValueError, OSError, manifest_module().Refused) as error:
         raise Fail(str(error)) from error
 
@@ -990,7 +992,7 @@ def cmd_init(args):
     paths = {p.relative_to(root).as_posix(): p for folder in (root, root / "bin")
              if folder.is_dir() for p in folder.iterdir() if p.is_file() and p.name != "couchmix.json"}
     with suppress(OSError, ValueError, manifest_module().Refused):
-        program = manifest_module().load_tree(root, source_files=paths).exec
+        program = manifest_module().load_tree(root, source_files=paths, arch="auto").exec
     plan = scaffold.plan(root, template, slug=slug(root.name), build=project.build_cmd or None,
                          detected_program=program)
     if not args.no_manifest:
@@ -1024,13 +1026,15 @@ COMMAND_TOPIC = "couchmix-game"
 
 def pack_report(args, project, directory, output, name, log=None):
     from kit import pack
-    return pack.pack(project, manifest_module(), directory=directory, output=output, name=name, log=log)
+    return pack.pack(project, manifest_module(), directory=directory, output=output, name=name, log=log,
+                     arch=args.arch, slug=getattr(args, "asset_slug", None))
 
 
 def cmd_pack(args):
     stream = sys.stderr if args.json else sys.stdout
     try:
         project = game_project()
+        project.arch = args.arch
         if not args.no_build:
             project.build(profile="release")
         report = pack_report(args, project, args.pack_dir, args.output, args.asset_name,
@@ -1056,6 +1060,7 @@ def cmd_release(args):
     from kit import publish
     try:
         project = game_project()
+        project.arch = args.arch
         release = publish.Release(
             args, project, manifest=manifest_module(),
             pack=lambda directory, output, name: pack_report(args, project, directory, output, name,
@@ -1077,10 +1082,12 @@ def cmd_github_action(args):
     from kit import action, publish
     env = os.environ
     try:
-        argv = action.release_argv(env)
+        argv = action.release_argv(env, arch=args.arch)
         action.credentials(env)
         release_args = args.release_parser.parse_args(argv)
+        release_args.asset_slug = action.repository_slug(env.get("GITHUB_REPOSITORY"))
         project = game_project()
+        project.arch = release_args.arch
         release = publish.Release(
             release_args, project, manifest=manifest_module(),
             pack=lambda directory, output, name: pack_report(release_args, project, directory, output, name,
@@ -1391,11 +1398,6 @@ class DevQuit(Exception):
 def cmd_dev(args):
     dev_modules()
     project = game_project()
-    if not project.build_cmd:
-        try:
-            resolve_game(project)
-        except Fail as error:
-            raise Fail(f"{error} Start a new game with {COMMAND} new my-game.") from error
     target = dev_target(args, project)
     target.reach()
     try:
@@ -1451,6 +1453,12 @@ def dev_session(args, project, target, captures, reset_save=False):
 
     with closing(Agent(target)) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
             Terminal() as terminal, project_watcher(project) as watcher:
+        project.arch = agent.hello["arch"]
+        if not project.build_cmd:
+            try:
+                resolve_game(project)
+            except Fail as error:
+                raise Fail(f"{error} Start a new game with {COMMAND} new my-game.") from error
         hotkeys = "q quit  r rebuild  s reset save  h Home  p screenshot  c check"
         if terminal.tty and not terminal.hud("Connecting", hotkeys):
             say(hotkeys)
@@ -1579,8 +1587,10 @@ def report(agent, project, mark):
 def cmd_run(args, target, project):
     if args.watch:
         return dev_session(args, project, target, set(), reset_save=args.reset_save)
-    project.build()
     with closing(Agent(target)) as agent:
+        project.arch = agent.hello["arch"]
+        project.build()
+        agent.ensure()
         count = sync_game(agent, project, pinned=False)
         if args.verbose:
             say(f"Sent {count} changed files.")
@@ -1588,8 +1598,10 @@ def cmd_run(args, target, project):
 
 
 def cmd_push(args, target, project):
-    project.build(profile="release")
     with closing(Agent(target)) as agent:
+        project.arch = agent.hello["arch"]
+        project.build(profile="release")
+        agent.ensure()
         count = sync_game(agent, project, pinned=True)
         say(f"Installed {project.title} on {target}. Sent {count} changed files.")
         if args.launch:
@@ -1787,10 +1799,11 @@ def cmd_screenshot(args, target, project):
 def cmd_check(args):
     try:
         project = game_project()
+        project.arch = args.arch
         project.build(profile="release")
         result = resolve_game(project)
         report = {"ok": True, "game": project.game, "runtime": "native",
-                  "path": result.exec[0], "args": result.exec[1:]}
+                  "arch": result.arch, "path": result.exec[0], "args": result.exec[1:]}
     except (OSError, ValueError, Fail) as e:
         if not args.json:
             raise Fail(str(e)) from e
@@ -3078,7 +3091,10 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_screenshot)
 
+    arch_option = {"choices": ("arm64", "amd64", "auto"), "default": "auto",
+                  "help": "target game architecture (auto detects the built executable)"}
     s = sub.add_parser("check", parents=[common], help="validate the Linux launch target locally")
+    s.add_argument("--arch", **arch_option)
     s.add_argument("--json", action="store_true")
     s.add_argument("--static", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_check)
@@ -3099,22 +3115,24 @@ def main(argv=None):
     s.set_defaults(fn=cmd_push)
 
     s = sub.add_parser("pack", parents=[here], help="build, check and archive the game for a GitHub Release")
+    s.add_argument("--arch", **arch_option)
     s.add_argument("--dir", dest="pack_dir", metavar="DIR",
                    help="the built game folder, like dist (default: the project, as couchmix dev syncs it)")
     s.add_argument("-o", "--output", metavar="PATH",
-                   help="the archive to write (default: build/NAME-linux-arm64.tar.gz)")
-    s.add_argument("--asset-name", metavar="NAME", help="the archive's file name (default: NAME-linux-arm64.tar.gz)")
+                   help="the archive to write (default: build/NAME-linux-ARCH.tar.gz)")
+    s.add_argument("--asset-name", metavar="NAME", help="the archive's file name (default: NAME-linux-ARCH.tar.gz)")
     s.add_argument("--no-build", action="store_true", help="don't run couchmix-dev.json's build first")
     s.add_argument("--json", action="store_true", help="as JSON, for a program (or a coding agent)")
     s.set_defaults(fn=cmd_pack)
 
     s = sub.add_parser("release", parents=[here],
                        help="publish a version: push its tag to the release workflow, or upload it with gh")
+    s.add_argument("--arch", **arch_option)
     s.add_argument("tag", metavar="TAG", help="the version, like v0.1.0 (v0.2.0-beta.1 is a pre-release)")
     s.add_argument("--upload", action="store_true",
                    help="build, pack and upload here with gh, not in GitHub Actions")
     s.add_argument("--dir", dest="pack_dir", metavar="DIR", help="with --upload: the built game folder (as pack --dir)")
-    s.add_argument("--asset-name", metavar="NAME", help="the archive's file name (default: NAME-linux-arm64.tar.gz)")
+    s.add_argument("--asset-name", metavar="NAME", help="the archive's file name (default: NAME-linux-ARCH.tar.gz)")
     s.add_argument("-o", "--output", metavar="PATH", help="with --upload: keep the archive here")
     s.add_argument("--no-build", action="store_true", help="don't run couchmix-dev.json's build first")
     s.add_argument("--prerelease", action=argparse.BooleanOptionalAction, default=None,
@@ -3134,7 +3152,9 @@ def main(argv=None):
     s.set_defaults(fn=cmd_release)
     # The couchmix/release-action entry point: its inputs come from the
     # environment GitHub Actions sets, so it's left out of the help.
-    sub.add_parser("github-action").set_defaults(fn=cmd_github_action, release_parser=s)
+    action_parser = sub.add_parser("github-action")
+    action_parser.add_argument("--arch", choices=arch_option["choices"])
+    action_parser.set_defaults(fn=cmd_github_action, release_parser=s)
 
     s = sub.add_parser("find", parents=[here], help="the consoles on this network, and what to do next with each")
     s.add_argument("--json", action="store_true", help="as JSON, for a program (or a coding agent)")
