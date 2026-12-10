@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="description" content="A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV.">
   <title>Couchmix — Open Console</title>
-  <link rel="stylesheet" href="style.css?v=211075bd">
+  <link rel="stylesheet" href="style.css?v=fb28e326">
 </head>
 <body>
   <a class="skip" href="#features">Skip to features</a>
@@ -54,7 +54,7 @@
 
     <section class="bento" aria-label="Couchmix features">
       <!-- Row 1: Set up + Install -->
-      <div class="bento__row bento__row--r1">
+      <div class="bento__row">
         <article class="card card--pink">
           <div class="card__visual card__visual--hardware">
             <img
@@ -78,8 +78,8 @@
         </article>
       </div>
 
-      <!-- Row 2: Play (Cobalt) + Build (White bordered) -->
-      <div class="bento__row bento__row--r2">
+      <!-- Row 2: Play + Build -->
+      <div class="bento__row">
         <article class="card card--cobalt">
           <div class="card__visual card__visual--controllers">
             <img
@@ -93,29 +93,29 @@
           <h2 class="card__title">Play with Switch Pro, Xbox, and PlayStation controllers.</h2>
         </article>
 
-        <article class="card card--outlined">
-          <div class="card__visual card__visual--engines" aria-label="Supported game engines">
-            <div class="pill-cloud">
-              <div class="pill-cloud__grid">
-                <span class="pill">Godot</span>
-                <span class="pill">Unity</span>
-                <span class="pill">Unreal</span>
-                <span class="pill">GameMaker</span>
-                <span class="pill">PICO-8</span>
-                <span class="pill">Ren'Py</span>
-                <span class="pill">L&Ouml;VE</span>
-                <span class="pill">MonoGame</span>
-                <span class="pill">Defold</span>
-                <span class="pill">Bevy</span>
+        <article class="card engine-card" id="game-engines" aria-labelledby="engines-title">
+          <h2 class="card__title" id="engines-title">Build games with the engines you love.</h2>
+          <div class="engine-groups">
+            <div class="engine-group">
+              <span class="engine-symbol engine-symbol--native" aria-hidden="true">▶</span>
+              <div>
+                <h3>Native games</h3>
+                <p>Godot, Unity, Unreal, GameMaker, PICO-8, Ren’Py, LÖVE, MonoGame, Defold, Bevy</p>
+              </div>
+            </div>
+            <div class="engine-group">
+              <span class="engine-symbol engine-symbol--web" aria-hidden="true">JS</span>
+              <div>
+                <h3>Web games <small>Coming soon</small></h3>
+                <p>Phaser, Three.js, PixiJS, GDevelop, Babylon.js, PlayCanvas</p>
               </div>
             </div>
           </div>
-          <h2 class="card__title">Build games with the engines you love.</h2>
         </article>
       </div>
 
       <!-- Row 3: Publish CLI (Black) + Share (Silver) -->
-      <div class="bento__row bento__row--r3">
+      <div class="bento__row">
         <article class="card card--black">
           <div class="card__visual card__visual--cli">
             <pre class="terminal" aria-label="Couchmix CLI commands"><code><span class="tok-prompt">$</span> <span class="tok-cmd">couchmix dev</span>
@@ -186,6 +186,7 @@
           <div class="byoh-legend" aria-label="Chart legend">
             <span class="legend-item"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</span>
             <span class="legend-item"><span class="legend-swatch legend-swatch--console"></span>Consoles</span>
+            <span class="legend-item"><img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="">Handheld</span>
             <span class="legend-item" id="split-legend"><span class="legend-swatch legend-swatch--split"></span><span id="split-legend-label">Undocked / Docked</span></span>
           </div>
         </div>
@@ -250,7 +251,7 @@
 
           <div class="bar-row bar-row--couchmix" data-gpu="3.38" data-gpu-label="3.38 TF" data-cpu="9800" data-cpu-label="9.8k GB6" data-ram="24" data-ram-base="8" data-ram-label="8–24 GB" data-bw="85" data-bw-label="85 GB/s" data-price="370" data-price-label="~$370">
             <div class="bar-row__meta">
-              <span class="bar-row__name">AYN Odin 3</span>
+              <span class="bar-row__name">AYN Odin 3&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag">Modern 3D</span>
             </div>
             <div class="bar-row__track">
@@ -262,7 +263,7 @@
 
           <div class="bar-row bar-row--console is-split" data-gpu="3.07" data-gpu-base="1.71" data-gpu-label="1.71–3.07 TF" data-cpu="2750" data-cpu-base="2500" data-cpu-label="~2.5–2.8k" data-ram="12" data-ram-label="12 GB" data-bw="102.4" data-bw-base="68" data-bw-label="68–102 GB/s" data-price="500" data-price-label="$500">
             <div class="bar-row__meta">
-              <span class="bar-row__name">Nintendo Switch 2</span>
+              <span class="bar-row__name">Nintendo Switch 2&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag tier-tag--muted">Modern 3D</span>
             </div>
             <div class="bar-row__track">
@@ -274,7 +275,7 @@
 
           <div class="bar-row bar-row--couchmix" data-gpu="2.09" data-gpu-label="2.09 TF" data-cpu="5400" data-cpu-label="5.4k GB6" data-ram="16" data-ram-base="8" data-ram-label="8–16 GB" data-bw="67" data-bw-label="67 GB/s" data-price="300" data-price-label="~$300">
             <div class="bar-row__meta">
-              <span class="bar-row__name">AYN Odin 2</span>
+              <span class="bar-row__name">AYN Odin 2&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag">Modern 3D</span>
             </div>
             <div class="bar-row__track">
@@ -296,9 +297,21 @@
             <span class="bar-row__val">~1.8 TF</span>
           </div>
 
+          <div class="bar-row bar-row--couchmix" data-gpu="1.28" data-gpu-label="1.28 TF" data-cpu="3300" data-cpu-label="3.3k GB6" data-ram="32" data-ram-base="8" data-ram-label="8–32 GB" data-bw="47" data-bw-base="25" data-bw-label="25–47 GB/s*" data-price="220" data-price-label="~$220">
+            <div class="bar-row__meta">
+              <span class="bar-row__name">wo-we H7</span>
+              <span class="tier-tag">2D &amp; Light 3D</span>
+            </div>
+            <div class="bar-row__track">
+              <span class="bar-row__fill" style="width: 7.7%"></span>
+              <span class="bar-row__base" style="width: 0%"></span>
+            </div>
+            <span class="bar-row__val">1.28 TF</span>
+          </div>
+
           <div class="bar-row bar-row--console is-split" data-gpu="0.39" data-gpu-base="0.16" data-gpu-label="0.16–0.39 TF" data-cpu="800" data-cpu-label="0.8k GB6" data-ram="4" data-ram-label="4 GB" data-bw="25.6" data-bw-base="21.3" data-bw-label="21–26 GB/s" data-price="300" data-price-label="$300">
             <div class="bar-row__meta">
-              <span class="bar-row__name">Nintendo Switch</span>
+              <span class="bar-row__name">Nintendo Switch&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag tier-tag--muted">2D &amp; Light 3D</span>
             </div>
             <div class="bar-row__track">
@@ -349,6 +362,16 @@
                   <td class="num">~$80</td>
                 </tr>
                 <tr class="is-couchmix">
+                  <th scope="row"><span class="row-dot"></span>wo-we H7</th>
+                  <td>2D &amp; Light 3D</td>
+                  <td class="num">1.28 TF</td>
+                  <td>4c Zen+ @ 4.0 GHz</td>
+                  <td class="arch">x86</td>
+                  <td class="num">8–32 GB</td>
+                  <td class="num">25–47 GB/s*</td>
+                  <td class="num">~$220</td>
+                </tr>
+                <tr class="is-couchmix">
                   <th scope="row"><span class="row-dot"></span>Orange Pi 6</th>
                   <td>Modern 3D</td>
                   <td class="num">~1.8 TF</td>
@@ -359,7 +382,7 @@
                   <td class="num">~$240</td>
                 </tr>
                 <tr class="is-couchmix">
-                  <th scope="row"><span class="row-dot"></span>AYN Odin 2</th>
+                  <th scope="row"><span class="row-dot"></span>AYN Odin 2 <img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>Modern 3D</td>
                   <td class="num">2.09 TF</td>
                   <td>8c X3/A715/A510 @ 3.2 GHz</td>
@@ -369,7 +392,7 @@
                   <td class="num">~$300</td>
                 </tr>
                 <tr class="is-couchmix">
-                  <th scope="row"><span class="row-dot"></span>AYN Odin 3</th>
+                  <th scope="row"><span class="row-dot"></span>AYN Odin 3 <img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>Modern 3D</td>
                   <td class="num">3.38 TF</td>
                   <td>8c Oryon @ 4.32 GHz</td>
@@ -389,7 +412,7 @@
                   <td class="num">~$530</td>
                 </tr>
                 <tr>
-                  <th scope="row">Nintendo Switch</th>
+                  <th scope="row">Nintendo Switch <img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>2D &amp; Light 3D</td>
                   <td class="num">0.16–0.39 TF</td>
                   <td>4c Cortex-A57 @ 1.0 GHz</td>
@@ -399,7 +422,7 @@
                   <td class="num">$300</td>
                 </tr>
                 <tr>
-                  <th scope="row">Nintendo Switch 2</th>
+                  <th scope="row">Nintendo Switch 2 <img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>Modern 3D</td>
                   <td class="num">1.71–3.07 TF</td>
                   <td>8c A78C @ 1.0–1.1 GHz</td>
@@ -453,7 +476,7 @@
           </div>
         </details>
 
-        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). Prices reflect typical 2026 US retail / MSRP.</p>
+        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). *The wo-we H7 ships with single-channel memory (~25 GB/s). A second DDR4 stick brings bandwidth to ~47 GB/s. Prices reflect typical 2026 US retail / MSRP.</p>
       </article>
 
       <!-- Row 5: Free & Open Source -->
