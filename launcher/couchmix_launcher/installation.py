@@ -11,6 +11,17 @@ class InstallationScreens:
         self.install_focus = 0
         self.install_submitted = False
         self.install_problem = ""
+        self.install_paired = False
+
+    def maybe_install_pairing(self):
+        if (self.install_paired or self.try_usb or not self.installer.get("available")
+                or self.installer.get("phase") != "ready" or self.install_submitted
+                or self.confirm is not None or not self.pads_seen or self.connected()
+                or not self.bt.up or self.pair_error or not self.state_known
+                or self.state != "idle" or self.powering or self.screen not in ("install", "home")):
+            return False
+        self.install_paired = True
+        return self.open_pairing("install")
 
     def install_busy(self):
         return self.install_submitted or self.installer.get("phase") == "installing"
@@ -33,16 +44,21 @@ class InstallationScreens:
             self.power_menu, self.power_ask = False, None
         self.check_sleep()
         if self.try_usb or (not status.get("available") and phase not in ("done", "installing", "error")):
+            if self.screen == "pairing" and self.pair_return == "install":
+                self.close_pairing("done")
             if self.screen == "install":
                 self.confirm = None
                 self.to_home()
                 self.sync_pairing()
                 self.check_setup()
             return
+        if self.screen == "pairing" and self.pair_return == "install" and phase == "ready":
+            return
         if self.screen != "install":
             self.close_screens()
-            self.set_screen("install")
-            self.sync_pairing()
+            if not self.maybe_install_pairing():
+                self.set_screen("install")
+                self.sync_pairing()
 
     def install_error(self, message):
         self.install_submitted = False
@@ -81,8 +97,19 @@ class InstallationScreens:
         message = self.install_problem or message
         buttons = self.install_buttons()
         self.install_focus = min(self.install_focus, max(0, len(buttons) - 1))
+        hint = ""
+        if phase == "ready" and not self.connected():
+            pairing = next((p for p in self.pair_pads.values() if p.get("state") in ("pairing", "connecting")), None)
+            if pairing:
+                verb = "Pairing" if pairing["state"] == "pairing" else "Connecting"
+                hint = f"{verb} {pairing['name']}…"
+            elif self.bt.up and not self.pair_error:
+                hint = "Put a controller in pairing mode, plug one in, or use a keyboard."
+            else:
+                hint = "Plug in a USB controller or use a keyboard."
         return {"title": "Couchmix is installed" if phase == "done" else "Install Couchmix",
                 "line": message or "Preparing the installer…", "drive": self.disk_label(disk),
+                "hint": hint,
                 "progress": self.installer.get("progress", 0) if phase == "installing" else -1,
                 "buttons": [label for _, label in buttons], "focus": self.install_focus}
 
@@ -110,7 +137,10 @@ class InstallationScreens:
             self.to_home()
             self.sync_pairing()
             if self.setup:
-                self.setup_show()
+                if self.setup["step"] == "pairing" and self.install_paired and self.connected():
+                    self.setup_go("tv")
+                else:
+                    self.setup_show()
             else:
                 self.check_setup()
         elif action == "confirm" and choice in ("install", "repair"):

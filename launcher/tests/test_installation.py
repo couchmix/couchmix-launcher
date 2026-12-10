@@ -1,6 +1,6 @@
 """Controller actions at the live installer."""
 
-from test_console_network import NetBase
+from test_console_network import NetBase, network
 
 
 SSD = {"path": "/dev/nvme0n1", "id": "nvme-1", "model": "System SSD", "size": 256_000_000_000}
@@ -128,3 +128,50 @@ class LiveInstaller(NetBase):
         self.assertEqual(c.sleep, "awake")
         self.status(phase="done", progress=100)
         self.assertTrue(c.idle_applies())
+
+    def test_starts_with_pairing_when_no_controller_is_connected(self):
+        c = self.c
+        c.on_sup_up()
+        c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": []})
+        c.on_input({"event": "pads", "pads": []})
+        self.bt.up = True
+        c.on_bt_up()
+        self.sys(network(in_use=None), setup=True, tv="lg-1080p")
+        self.status()
+        self.assertEqual(c.screen, "pairing")
+        self.assertEqual(c.pairing_view()["done"], "Next")
+        # Periodic installer polls must not pull the player off pairing.
+        self.status()
+        self.assertEqual(c.screen, "pairing")
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pro Controller"}]})
+        self.press("confirm")
+        self.assertEqual(c.screen, "install")
+        self.assertEqual(c.install_view()["hint"], "")
+        # Try from USB skips repeating the pairing screen when a pad was already paired.
+        self.press("down", "confirm")
+        self.assertEqual(c.screen, "setupwifi")
+
+    def test_install_screen_shows_pairing_hint_when_skipped_without_pad(self):
+        c = self.c
+        c.on_sup_up()
+        c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": []})
+        c.on_input({"event": "pads", "pads": []})
+        self.bt.up = True
+        c.on_bt_up()
+        self.status()
+        self.assertEqual(c.screen, "pairing")
+        self.press("confirm")
+        self.assertEqual(c.screen, "install")
+        self.assertIn("pairing mode", c.install_view()["hint"])
+
+    def test_live_usb_suppresses_low_storage_toast(self):
+        c = self.connect()
+        self.status()
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 600 << 20, "total": 3 << 30})
+        self.assertEqual(c.toasts_said, [])
+        self.press("down", "confirm")
+        c.on_sup({"event": "system_update", "update": {"eligible": False, "reason": "live_usb"}})
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 500 << 20, "total": 3 << 30})
+        self.assertEqual(c.toasts_said, [])

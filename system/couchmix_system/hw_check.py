@@ -56,6 +56,12 @@ def network_checks(sys_root, check, add):
             driver = hardware.driver_name(iface / "device") or "unknown driver"
             interfaces.append(f"{iface.name} ({'Wi-Fi' if wireless else 'Ethernet'}, {driver})")
     check("Ethernet or Wi-Fi interface", bool(interfaces), ", ".join(interfaces) or "Check the network controller firmware.")
+    for pci in sorted((sys_root / "bus/pci/devices").glob("*")):
+        if hardware.read(pci / "class").startswith("0x0280") and not hardware.driver_name(pci):
+            vendor = hardware.read(pci / "vendor").removeprefix("0x")
+            device = hardware.read(pci / "device").removeprefix("0x")
+            ids = f" ({vendor}:{device})" if vendor and device else ""
+            add("WARN", "Unbound Wi-Fi controller", f"pci {pci.name}{ids} has no kernel driver.")
     if interfaces and not wifi:
         add("INFO", "No Wi-Fi interface (Ethernet present)")
 

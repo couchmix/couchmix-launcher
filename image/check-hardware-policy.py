@@ -19,7 +19,12 @@ FIRMWARE = {
     "firmware-atheros": ["ath10k/QCA6174/hw3.0/board-2.bin"],
     "firmware-brcm80211": ["brcm/brcmfmac43143-sdio.bin"],
     "firmware-iwlwifi": ["iwlwifi-cc-a0-77.ucode", "intel/ibt-0040-0041.sfi"],
-    "firmware-mediatek": ["mediatek/WIFI_RAM_CODE_MT7922_1.bin", "mediatek/BT_RAM_CODE_MT7922_1_1_hdr.bin"],
+    "firmware-mediatek": [
+        "mediatek/WIFI_RAM_CODE_MT7922_1.bin",
+        "mediatek/BT_RAM_CODE_MT7922_1_1_hdr.bin",
+        "mediatek/WIFI_RAM_CODE_MT7902_1.bin",
+        "mediatek/BT_RAM_CODE_MT7902_1_1_hdr.bin",
+    ],
     "firmware-realtek": ["rtl_nic/rtl8168g-2.fw", "rtl_bt/rtl8761bu_fw.bin"],
 }
 REQUIRED = set(FIRMWARE) | {
