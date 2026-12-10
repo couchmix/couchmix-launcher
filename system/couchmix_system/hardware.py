@@ -13,6 +13,19 @@ import sys
 
 
 SUPPORTED = {"0x1002": {"amdgpu"}, "0x8086": {"i915", "xe"}}
+EFI_OS_INDICATIONS_SUPPORTED = (
+    "firmware/efi/efivars/OsIndicationsSupported-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+)
+EFI_OS_INDICATIONS_BOOT_TO_FW_UI = 1
+
+
+def can_firmware_setup(sys_root="/sys"):
+    """True when UEFI firmware advertises OsIndications reboot-to-setup support."""
+    try:
+        data = (Path(sys_root) / EFI_OS_INDICATIONS_SUPPORTED).read_bytes()
+    except OSError:
+        return False
+    return len(data) >= 12 and bool(int.from_bytes(data[4:12], "little") & EFI_OS_INDICATIONS_BOOT_TO_FW_UI)
 
 
 def runner_probe(console_dir, run=subprocess.run):
@@ -126,7 +139,8 @@ def snapshot(profile, model, has_throttle_sensor, *, sys_root="/sys", dev_root="
         "model": model, "install_method": profile["install"]["method"],
         "input": {"builtin_pad": profile["input"]["builtin_pad"]},
         "power": {**profile["power"],
-                  "power_button_names": profile["input"]["power_button_names"]},
+                  "power_button_names": profile["input"]["power_button_names"],
+                  "can_firmware_setup": can_firmware_setup(sys_root)},
         "diagnostics": {"has_throttle_sensor": has_throttle_sensor},
         "gpus": graphics["gpus"], "hardware_warnings": graphics["warnings"],
     }

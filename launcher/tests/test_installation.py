@@ -68,9 +68,10 @@ class LiveInstaller(NetBase):
         self.status(phase="installing", progress=52, message="Copying the operating system")
         self.assertEqual((c.install_view()["progress"], c.install_view()["buttons"]), (52, []))
         self.status([], phase="done")
-        self.assertIn("Unplug", c.install_view()["line"])
+        self.assertIn("shut down", c.install_view()["line"].lower())
+        self.assertEqual(c.install_view()["buttons"], ["Shut down"])
         self.press("confirm")
-        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "poweroff"})
 
     def test_disk_unavailable_dismisses_installer(self):
         c = self.connect()
@@ -165,6 +166,20 @@ class LiveInstaller(NetBase):
         self.press("confirm")
         self.assertEqual(c.screen, "install")
         self.assertIn("pairing mode", c.install_view()["hint"])
+
+    def test_setup_does_not_steal_pre_install_pairing(self):
+        c = self.c
+        c.on_sup_up()
+        c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": []})
+        c.on_input({"event": "pads", "pads": []})
+        self.bt.up = True
+        c.on_bt_up()
+        self.status()
+        self.assertEqual((c.screen, c.pair_return), ("pairing", "install"))
+        # First-time setup status arriving after pre-install pairing opens must not hijack it.
+        self.sys(network(in_use=None), setup=True, tv="lg-1080p")
+        self.assertEqual((c.screen, c.pair_return, c.setup), ("pairing", "install", None))
 
     def test_live_usb_suppresses_low_storage_toast(self):
         c = self.connect()

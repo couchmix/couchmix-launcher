@@ -898,7 +898,9 @@ class NetSetup:
     def check_setup(self):
         """Start it when couchmix-system wants it and nothing's in the
         way: no game, the screens up."""
-        if (self.screen != "install" and self.setup is None and self.setup_wanted and self.state_known and self.state == "idle"
+        if (self.screen != "install"
+                and not (self.screen == "pairing" and self.pair_return == "install")
+                and self.setup is None and self.setup_wanted and self.state_known and self.state == "idle"
                 and not self.powering and self.look() == "content"):
             self.start_setup()
 

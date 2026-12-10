@@ -769,6 +769,23 @@ class Restarting(SystemBase):
         self.assertIsNone(c.powering)
         self.assertEqual(c.toasts_said[-1], "The console couldn't restart right now.")
 
+    def test_firmware_setup_shown_only_when_supported_and_confirmed(self):
+        c = self.settings()
+        self.to("power")
+        rows = [r["label"] for g in c.settings_view()["groups"] for r in g["rows"]]
+        self.assertEqual(rows, ["Restart", "Shut down"])
+        c.on_system({**system_state(), "device": {"power": {"can_firmware_setup": True}}})
+        rows = [r["label"] for g in c.settings_view()["groups"] for r in g["rows"]]
+        self.assertEqual(rows, ["Restart", "Shut down", "Restart to BIOS / UEFI"])
+        self.to("power", "Restart to BIOS / UEFI")
+        self.press("confirm")
+        d = c.dialog_view()
+        self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]),
+                         ("Restart to BIOS / UEFI?", "Restart", "Cancel", "no"))
+        self.press("left", "confirm")
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "firmware_setup"})
+        self.assertEqual(c.power_view(), {"going": True, "title": "Restarting to BIOS / UEFI...", "detail": ""})
+
 
 class LowStorage(SystemBase):
     def test_a_toast_once_and_a_warning(self):

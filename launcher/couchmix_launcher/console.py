@@ -197,7 +197,11 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # Shut down too). Forget is one: the pad has to be paired again.
 DESTRUCTIVE = ("update_apply", "update_rollback", "remove", "clear_save", "clear_data", "forget", "delete_profile", "forget_net",
                "devmode_off", "install", "repair")
-POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
+POWER_WORDS = {
+    "reboot": ("Restart", "Restarting..."),
+    "poweroff": ("Shut down", "Shutting down..."),
+    "firmware_setup": ("Restart to BIOS / UEFI", "Restarting to BIOS / UEFI..."),
+}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
 # With nobody pressing anything, the screen dims, then goes
@@ -3767,6 +3771,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                                if string(w.get("summary"))]}
         if isinstance(names, list) and all(string(n) for n in names):
             device["power_button_names"] = names
+        if isinstance(power, dict) and isinstance(power.get("can_firmware_setup"), bool):
+            device["can_firmware_setup"] = power["can_firmware_setup"]
         if isinstance(diagnostics, dict) and isinstance(diagnostics.get("has_throttle_sensor"), bool):
             device["has_throttle_sensor"] = diagnostics["has_throttle_sensor"]
         return device
@@ -3951,6 +3957,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             if self.power_ask == "reboot":
                 return {"kind": "confirm", "title": "Restart the console?",
                         "body": game + "It comes back on by itself.", "yes": verb, "no": "Cancel"}
+            if self.power_ask == "firmware_setup":
+                return {"kind": "confirm", "title": "Restart to BIOS / UEFI?",
+                        "body": game + "The console restarts into its firmware setup screen. Use a wired keyboard there.",
+                        "yes": "Restart", "no": "Cancel"}
             return {"kind": "confirm", "title": "Shut down the console?",
                     "body": game + "To turn it on again, press its power button.", "yes": verb, "no": "Cancel"}
         mode = self.sys["display"]["trial"]["mode"]
@@ -4559,7 +4569,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def power_groups(self):
         R, G = self.setting_row, self.setting_group
-        return [G(rows=[R("action", POWER_WORDS[a][0], act=("power", a)) for a in ("reboot", "poweroff")])]
+        actions = ["reboot", "poweroff"]
+        if self.sys.get("device", {}).get("can_firmware_setup"):
+            actions.append("firmware_setup")
+        return [G(rows=[R("action", POWER_WORDS[a][0], act=("power", a)) for a in actions])]
 
     def settings_view(self):
         """Settings: the sections, the focused one, and its settings, the

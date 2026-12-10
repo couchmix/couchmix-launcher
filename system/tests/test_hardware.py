@@ -96,3 +96,16 @@ class Graphics(unittest.TestCase):
         checks = {row["check"]: row for row in report["checks"]}
         self.assertEqual(checks["Unbound Wi-Fi controller"]["level"], "WARN")
         self.assertIn("14c3:7902", checks["Unbound Wi-Fi controller"]["detail"])
+
+    def test_can_firmware_setup_reads_efi_os_indications(self):
+        efivar = self.root / hardware.EFI_OS_INDICATIONS_SUPPORTED
+        self.assertFalse(hardware.can_firmware_setup(self.root))
+        efivar.parent.mkdir(parents=True, exist_ok=True)
+        efivar.write_bytes(b"\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+        self.assertFalse(hardware.can_firmware_setup(self.root))
+        efivar.write_bytes(b"\x06\x00\x00\x00\x01\x00")
+        self.assertFalse(hardware.can_firmware_setup(self.root))
+        efivar.write_bytes(b"\x06\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00")
+        self.assertTrue(hardware.can_firmware_setup(self.root))
+        snap = hardware.snapshot(profile_for("x86_64"), "wo-we H7", False, sys_root=self.root, dev_root=self.root)
+        self.assertTrue(snap["power"]["can_firmware_setup"])

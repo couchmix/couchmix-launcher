@@ -869,6 +869,22 @@ class Power(Base):
         failed = c.state(lambda m: (m["power"] or {}).get("state") == "failed")
         self.assertEqual(failed["power"]["detail"], "Call to Reboot failed: Access denied")
 
+    def test_firmware_setup_dry_run(self):
+        self.replies["busctl"] = (0, 's "yes"\n', "")
+        c = self.start(dry_run=True)
+        self.assertTrue(c.call("power", action="firmware_setup")["ok"])
+        done = c.state(lambda m: (m["power"] or {}).get("state") == "dry_run")
+        self.assertEqual(done["power"], {"action": "firmware_setup", "state": "dry_run",
+                                         "detail": "logind answers yes to CanRebootToFirmwareSetup"})
+        self.assertEqual(self.systemctl(), [])
+
+    def test_firmware_setup_passes_flag(self):
+        c = self.start(dry_run=False)
+        self.assertTrue(c.call("power", action="firmware_setup")["ok"])
+        self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going"))
+        self.assertEqual(self.wait_for_power_call()[1],
+                         ["systemctl", "--no-ask-password", "reboot", "--firmware-setup"])
+
 
 class LogFile(unittest.TestCase):
     def test_system_jsonl_rotates_by_size(self):

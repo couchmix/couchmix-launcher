@@ -605,6 +605,15 @@ class FirstRun(CardState):
         self.assertNotIn("\x1b", self.out)
         self.assertFalse(os.path.exists(os.path.join(self.state, "cards.json")))
 
+    def test_explicit_use_defers_earlier_unwaited_cards(self):
+        self.remember("bbbbbbbbbbbb", addrs=["127.0.0.2"], default=False, name="Installed TV")
+        self.new_card(waited=False)
+        with mock.patch.object(cd, "find_project", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+            cd.cmd_use(argparse.Namespace(which="bbbbbbbbbbbb"))
+        self.assertTrue(card.pending()[0]["waited"])
+        t = self.target()
+        self.assertEqual(t.id, "bbbbbbbbbbbb")
+
     def test_conflict_falls_through_spoofed_ip_and_saves_only_verified_ip(self):
         secret, entry = self.new_card()
         real = self.fake(secret)

@@ -2835,6 +2835,15 @@ def pair_check(args, typed):
     return pair_allow(args, p)
 
 
+def defer_pending_cards():
+    """Mark earlier unwaited cards as waited once the user explicitly pairs or
+    selects a default console, so later runs don't block on stale USB cards."""
+    from kit import card
+    for entry in card.pending():
+        if not entry.get("waited"):
+            card.mark_waited(entry["card_id"])
+
+
 def pair_allow(args, p):
     """Waits for Allow on the TV, and remembers the console when it comes."""
     if not p.get("matched"):
@@ -2865,6 +2874,7 @@ def pair_allow(args, p):
         store["default"] = p["id"]
     save_consoles(store)
     drop_pairing()
+    defer_pending_cards()
     default = store["default"] == p["id"]
     if args.json:
         say(json.dumps({"status": "paired", "id": p["id"], "name": p["name"], "user": user, "addr": p["addr"],
@@ -2912,6 +2922,7 @@ def cmd_use(args):
         raise Fail(f"no paired console {args.which!r}: {COMMAND} find, then {COMMAND} pair")
     store["default"] = cid
     save_consoles(store)
+    defer_pending_cards()
     say(f"{store['consoles'][cid].get('name') or cid} ({cid}) is the default console now")
     project = find_project(".")
     if project:

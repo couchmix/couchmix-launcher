@@ -22,8 +22,12 @@ LOCK = Path("/run/couchmix-install.lock")
 MARKER = Path("/var/lib/couchmix/installed-to-disk")
 PAYLOAD = Path("/usr/share/couchmix/installer/rootfs.img.zst")
 CARD = Path("/boot/couchmix-card")
-PRESEED = Path("/run/couchmix-installer/preseed")
+PRESEED = Path("/var/lib/couchmix-installer/preseed")
 PRESEEDS = ("couchmix-wifi.json", "couchmix-dev.pub", "couchmix-dev.secret", "couchmix-system-dev")
+LIVE_BLUETOOTH = Path("/var/lib/bluetooth")
+LIVE_NM_CONNECTIONS = Path("/etc/NetworkManager/system-connections")
+LIVE_WIFI_COUNTRY = Path("/data/system/wifi-country")
+STATE_FILE_MAX = 65536
 ESP_SIZE = 512 << 20
 SLOT_SIZE = 4 << 30
 MIN_SIZE = (2 << 20) + ESP_SIZE + 2 * SLOT_SIZE + (256 << 20)
@@ -195,7 +199,8 @@ def partition(device):
 
 def cache_preseeds():
     # Developer-mode first boot consumes prepared Wi-Fi and pairing files.
-    # Keep the copy in root-only RAM until the live session ends.
+    # Keep a root-only copy on the live USB so preseeds survive Try-from-USB
+    # reboots before installing to internal storage.
     if not live_release():
         return
     if not any((CARD / name).exists() for name in PRESEEDS):
@@ -217,6 +222,72 @@ def cache_preseeds():
                     os.replace(dst.name, PRESEED / name)
                 finally:
                     Path(dst.name).unlink(missing_ok=True)
+
+
+def _copy_private_file(src, dst, mode):
+    if src.is_symlink() or not src.is_file():
+        return
+    st = src.stat()
+    if st.st_size > STATE_FILE_MAX:
+        return
+    dst.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as out:
+        try:
+            os.fchmod(out.fileno(), mode)
+            with src.open("rb") as f:
+                shutil.copyfileobj(f, out)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(out.name, dst)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def _copy_private_tree(src, dst, *, dir_mode=0o700, file_mode=0o600, max_depth=4):
+    if src.is_symlink() or not src.is_dir() or max_depth < 0:
+        return
+    dst.mkdir(parents=True, mode=dir_mode, exist_ok=True)
+    dst.chmod(dir_mode)
+    for entry in sorted(src.iterdir()):
+        if entry.is_symlink():
+            continue
+        target = dst / entry.name
+        if entry.is_dir():
+            _copy_private_tree(entry, target, dir_mode=dir_mode, file_mode=file_mode, max_depth=max_depth - 1)
+        elif entry.is_file():
+            _copy_private_file(entry, target, file_mode)
+
+
+def copy_live_state(data_root):
+    """Carry over controller pairings, saved Wi-Fi networks, and Wi-Fi country
+    configured during the live USB session into a freshly initialized DATA."""
+    system = data_root / "system"
+    if LIVE_BLUETOOTH.is_dir() and not LIVE_BLUETOOTH.is_symlink():
+        _copy_private_tree(LIVE_BLUETOOTH, system / "bluetooth", dir_mode=0o700, file_mode=0o600)
+    if LIVE_NM_CONNECTIONS.is_dir() and not LIVE_NM_CONNECTIONS.is_symlink():
+        nm_dst = system / "nm/system-connections"
+        nm_dst.mkdir(parents=True, mode=0o700, exist_ok=True)
+        nm_dst.chmod(0o700)
+        for entry in sorted(LIVE_NM_CONNECTIONS.iterdir()):
+            if entry.name.endswith(".nmconnection"):
+                _copy_private_file(entry, nm_dst / entry.name, 0o600)
+    if LIVE_WIFI_COUNTRY.is_file() and not LIVE_WIFI_COUNTRY.is_symlink():
+        try:
+            country = LIVE_WIFI_COUNTRY.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            country = ""
+        if re.fullmatch(r"[A-Z]{2}", country):
+            target = system / "wifi-country"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+                try:
+                    os.fchmod(out.fileno(), 0o644)
+                    out.write((country + "\n").encode("ascii"))
+                    out.flush()
+                    os.fsync(out.fileno())
+                    os.replace(out.name, target)
+                finally:
+                    Path(out.name).unlink(missing_ok=True)
 
 
 def copy_preseeds(esp):
@@ -311,6 +382,7 @@ def install(target, identity, repair=False):
                             run("chroot", root, "/usr/local/libexec/couchmix-data", "init")
                         finally:
                             run("umount", root / "dev")
+                        copy_live_state(root / "data")
                 run("sync", "-f", root)
                 with mounted_esp(devices[0], Path(tmp) / "esp", repair, parts[0].get("fstype")) as esp:
                     report(75, "Updating signed UEFI boot files")
@@ -328,7 +400,7 @@ def install(target, identity, repair=False):
             # boot files and the new selector have all reached stable storage.
             report(90, "Clearing the standby OS slot")
             run("dd", "if=/dev/zero", "of=" + devices[2], "bs=16M", "count=256", "conv=fsync", "status=none")
-        report(100, "Remove the USB drive and restart your console.")
+        report(100, "Shut down your console, unplug the USB drive, then turn it back on.")
 
 
 class Installer:
