@@ -228,10 +228,15 @@ jobs:
         if: matrix.board == 'x86_64'
         run: |
           sudo apt-get -q update
-          sudo apt-get -y install --no-install-recommends qemu-system-x86 qemu-utils ovmf mtools zstd fdisk acl
+          sudo apt-get -y install --no-install-recommends qemu-system-x86 qemu-utils ovmf mtools zstd fdisk
           [[ -c /dev/kvm ]] || { echo "::error::Secure Boot acceptance requires a KVM-capable runner"; exit 1; }
-          sudo setfacl -m "u:$USER:rw" /dev/kvm
-          [[ -r /dev/kvm && -w /dev/kvm ]] || { echo "::error::KVM device is inaccessible"; exit 1; }
+          # Persist /dev/kvm group access across udev re-triggers when QEMU exits between boots.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-couchmix-kvm.rules >/dev/null
+          sudo usermod -aG kvm "$USER"
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          sudo setpriv --reuid="$USER" --regid="$(id -g)" --init-groups -- test -r /dev/kvm -a -w /dev/kvm || { echo "::error::KVM device is inaccessible"; exit 1; }
           args=()
           if [[ -n "${COUCHMIX_AB_SIGNERS:-}" ]]; then
             update="$RUNNER_TEMP/pc-update"
@@ -245,7 +250,8 @@ jobs:
               "$RUNNER_TEMP/ota-test" --signers "$COUCHMIX_AB_SIGNERS"
             args+=(--ota-dir "$update")
           fi
-          image/test-install.sh "$IMG" "${args[@]}"
+          sudo setpriv --reuid="$USER" --regid="$(id -g)" --init-groups -- \
+            env HOME="$HOME" TMPDIR="$RUNNER_TEMP" image/test-install.sh "$IMG" "${args[@]}"
 
       - name: Write build and check summary
         if: always()
