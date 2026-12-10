@@ -417,6 +417,33 @@ class FlashCommand(unittest.TestCase):
             self.assertEqual(self.run_cli("--device", self.disk.path, "--board", "pi5", "--prerelease", "--no-prepare", "--yes"), 0)
         resolve.assert_called_once_with(None, "pi5", prerelease=True)
 
+    def test_choose_target_skips_usb_recovery_instructions_when_picking_card_reader(self):
+        image = self.make_image("rock5c")
+        self.replace(flash.sys.stdin, "isatty", lambda: True)
+        with mock.patch("builtins.input", side_effect=["1", "y"]):
+            self.assertEqual(self.run_cli("--board", "rock5c", "--image", image, "--no-prepare"), 0)
+        out = self.out.getvalue()
+        self.assertIn("Choose a card reader / enclosure", out)
+        self.assertNotIn("Orange Pi 5B", out)
+        self.assertNotIn("Pi 5:", out)
+        self.assertNotIn("MaskROM", out)
+
+    def test_choose_target_shows_only_selected_board_recovery_hint(self):
+        args = SimpleNamespace(device=None, board="rock5c", yes=True)
+        with self.assertRaisesRegex(Fail, "no recovery board found"):
+            flash.choose_target(args, timeout=0)
+        out = self.out.getvalue()
+        self.assertIn("ROCK 5C:", out)
+        self.assertNotIn("Pi 5:", out)
+        self.assertNotIn("Orange Pi 5B:", out)
+
+    def test_choose_target_x86_never_waits_for_arm_usb_recovery(self):
+        self.disks.return_value = []
+        args = SimpleNamespace(device=None, board="x86_64", yes=True)
+        with self.assertRaisesRegex(Fail, "no removable USB drive found"):
+            flash.choose_target(args, timeout=10)
+        self.assertEqual(self.out.getvalue(), "")
+
 
 class ReleasedImages(unittest.TestCase):
     def test_board_release_selection_pinned_hash_and_cache(self):

@@ -28,6 +28,8 @@ class Drm:
         self.capabilities, self.queries = [], []
         self.fail, self.cap_fail = None, False
         self.blob_length, self.blob_data = C.sizeof(s.Mode), True
+        self.connectors = [(35, 11, 1), (42, 10, 1)]  # (id, type=HDMI-A/DP, type_id)
+        self.connector_types = {11: b"HDMI-A", 10: b"DP"}
         self.mutate = lambda obj, kind, values: values
 
     def allocate(self, kind, value):
@@ -86,6 +88,29 @@ class Drm:
 
     def drmModeFreePropertyBlob(self, pointer):
         self.release("blob", pointer)
+
+    def drmModeGetResources(self, fd):
+        if self.fail == "resources":
+            return None
+        ids = (s.U32 * len(self.connectors))(*(cid for cid, _, _ in self.connectors))
+        return self.allocate("resources", s.Resources(count_connectors=len(self.connectors), connectors=ids))
+
+    def drmModeFreeResources(self, pointer):
+        self.release("resources", pointer)
+
+    def drmModeGetConnectorCurrent(self, fd, cid):
+        if self.fail == "connector":
+            return None
+        for entry in self.connectors:
+            if entry[0] == cid:
+                return self.allocate("connector", s.Connector(cid, 0, entry[1], entry[2]))
+        return None
+
+    def drmModeFreeConnector(self, pointer):
+        self.release("connector", pointer)
+
+    def drmModeGetConnectorTypeName(self, ctype):
+        return self.connector_types.get(ctype)
 
 
 class Scanout(unittest.TestCase):
@@ -204,6 +229,27 @@ class Scanout(unittest.TestCase):
         Path(self.reader.devices, "card1").unlink()
         self.assertIsNone(self.reader.read("HDMI-A-1"))
         self.assertTrue(self.reader.error)
+
+    def test_libdrm_fallback_when_sysfs_connector_id_is_absent(self):
+        Path(self.reader.root, "card1-HDMI-A-1/connector_id").unlink()
+        self.assertEqual(self.read(), {
+            "connector": 35, "crtc": 94, "plane": 83, "fb": 685,
+            "mode": [1920, 1080], "destination": [0, 0, 1920, 1080],
+            "source": [0, 0, 1920, 1080],
+        })
+        self.assertIsNone(self.reader.error)
+
+    def test_libdrm_fallback_errors_free_everything(self):
+        Path(self.reader.root, "card1-HDMI-A-1/connector_id").unlink()
+        for failure in ("resources", "connector"):
+            with self.subTest(failure=failure):
+                self.drm.fail = failure
+                self.assertIsNone(self.read())
+                self.assertTrue(self.reader.error)
+        self.drm.fail = None
+        self.drm.connectors = [(35, 11, 1), (36, 11, 1)]
+        self.assertIsNone(self.read())
+        self.assertIn("No unique DRM connector", self.reader.error)
 
     def test_mode_blob_matches_the_kernel_uapi_layout(self):
         self.assertEqual(C.sizeof(s.Mode), 68)

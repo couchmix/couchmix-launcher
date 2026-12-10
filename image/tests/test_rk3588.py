@@ -73,6 +73,12 @@ class SelectorUpdates(unittest.TestCase):
         for board in pack.BOARDS:
             self.assertEqual((BOARDS / board / "slot.py").resolve(), shared)
 
+    def test_boot_script_accepts_vendor_and_mainline_filesize_formats(self):
+        # Rockchip's vendor U-Boot 2017.09 formats env_set_hex as "0x%lx" ("0x4"),
+        # while mainline U-Boot (used in QEMU selector tests) formats "%lx" ("4").
+        script = (BOARDS / "rk3588/boot.cmd").read_text()
+        self.assertIn('test "${filesize}" = "4" -o "${filesize}" = "0x4"', script)
+
 
 class DiskPacking(unittest.TestCase):
     def setUp(self):

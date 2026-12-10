@@ -16,11 +16,33 @@ from . import card, fat, flash_host, flash_image, flash_tools
 
 CHUNK = 1024 * 1024
 PROGRESS_PREFLIGHT = 256 * CHUNK
-CONNECT = ("Pi 5: remove power, hold Power, and plug a USB-C data cable into the computer.\n"
-           "ROCK 5C: install the eMMC, remove microSD, short the MaskROM pins, connect the top blue "
-           "USB-A OTG port to the computer and apply USB-C power. Release the short after detection.\n"
+CONNECT_BOARD = {
+    "pi5": "Pi 5: remove power, hold Power, and plug a USB-C data cable into the computer.",
+    "rock5c": ("ROCK 5C: install the eMMC, remove microSD, short the MaskROM pins, connect the top blue "
+               "USB-A OTG port to the computer and apply USB-C power. Release the short after detection."),
+    "opi5b": "Orange Pi 5B: follow its MaskROM procedure, connect its USB OTG port to the computer and apply power.",
+}
+CONNECT = (CONNECT_BOARD["pi5"] + "\n" + CONNECT_BOARD["rock5c"] + "\n"
            "Orange Pi 5B: follow its MaskROM procedure and select --board opi5b.")
 EMMC = "Could not verify RK3588 eMMC. Check the onboard storage or use --device with a microSD reader."
+
+
+def connect_hint(board):
+    return CONNECT_BOARD.get(board, CONNECT)
+
+
+def show_progress(message):
+    if sys.stderr.isatty():
+        sys.stderr.write(f"\r{message}")
+        sys.stderr.flush()
+    else:
+        say(message, stream=sys.stderr)
+
+
+def finish_progress(shown):
+    if shown and sys.stderr.isatty():
+        sys.stderr.write("\n")
+        sys.stderr.flush()
 
 
 def private_windows_stage(path):
@@ -94,25 +116,33 @@ def poll_recovery():
         return None
 
 
-def choose_target(args, timeout=120):
+def choose_target(args, timeout=120, board=None):
     if args.device:
         return None, flash_host.get_disk(args.device)
-    say(CONNECT)
+    selected = board or args.board
     devices = poll_recovery()
     if devices == [] and not args.yes and sys.stdin.isatty():
         disks = flash_host.list_disks()
         if disks:
-            say("Press Enter to wait for a board over USB, or choose a card reader / enclosure:")
+            if selected == "x86_64":
+                say("Choose a USB drive:")
+            else:
+                say("Choose a card reader / enclosure, or press Enter to wait for a board over USB:")
             for i, disk in enumerate(disks, 1):
                 say(f"  {i}. {disk_label(disk)}")
+            prompt = "Drive number: " if selected == "x86_64" else "Drive number or Enter: "
             try:
-                answer = input("Drive number or Enter: ").strip()
+                answer = input(prompt).strip()
             except EOFError:
                 raise Fail("no target selected") from None
             if answer:
                 if not answer.isascii() or not answer.isdecimal() or not 1 <= int(answer) <= len(disks):
                     raise Fail("invalid drive selection")
                 return None, disks[int(answer) - 1]
+    if selected == "x86_64":
+        raise Fail("no removable USB drive found; plug in a USB drive and retry, or pass --device PATH")
+    if not devices:
+        say(connect_hint(selected))
     deadline = time.monotonic() + timeout
     while not devices:
         if time.monotonic() >= deadline:
@@ -292,8 +322,9 @@ def opened_image(path, raw_required, work, downloaded=False):
                     dest.write(chunk)
                     size += len(chunk)
                     if size - shown >= PROGRESS_PREFLIGHT:
-                        say(f"Decompressing {size // CHUNK} MiB …", stream=sys.stderr)
+                        show_progress(f"Decompressing {size // CHUNK} MiB …")
                         shown = size
+            finish_progress(shown)
             source = stack.enter_context(raw.open("rb"))
         else:
             raw = None
@@ -302,8 +333,9 @@ def opened_image(path, raw_required, work, downloaded=False):
                 while chunk := source.read(CHUNK):
                     size += len(chunk)
                     if size - shown >= PROGRESS_PREFLIGHT:
-                        say(f"Checking {size // CHUNK} MiB …", stream=sys.stderr)
+                        show_progress(f"Checking {size // CHUNK} MiB …")
                         shown = size
+                finish_progress(shown)
             else:
                 size = source.seek(0, os.SEEK_END)
         if size <= 0 or size % 512:
@@ -336,7 +368,7 @@ def run(args, command, pair_key):
     if image_board:
         require_board(args.board, image_board)
     wifi = card.requested_wifi(args)
-    recovery, disk = choose_target(args)
+    recovery, disk = choose_target(args, board=args.board or image_board)
     board = args.board or (recovery.board if recovery else None)
     if not args.image and board is None:
         if not args.yes and sys.stdin.isatty():
