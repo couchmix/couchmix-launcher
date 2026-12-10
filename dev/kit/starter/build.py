@@ -1,28 +1,14 @@
 #!/usr/bin/env python3
-"""Build src/*.c into bin/game, the console's Linux aarch64 program.
+"""Build src/*.c for a Couchmix console with SDL3.
 
-couchmix dev runs this on every save. It uses the first way it finds to
-build for aarch64 Linux with SDL3:
+couchmix dev sets COUCHMIX_ARCH from the paired console. Use --arch arm64 or
+--arch amd64 to select it yourself. The build tries a native Linux toolchain,
+a matching cross compiler, then Docker or Podman with ghcr.io/couchmix/sdk:v1.
+If the SDK is unavailable it can build a smaller Debian SDL3 image.
 
-  - on a Linux aarch64 computer (a Raspberry Pi, say): cc and SDL3's
-    development files (on Debian: apt install gcc libsdl3-dev pkg-config);
-  - on Linux: an aarch64 cross compiler and SDL3 for arm64 (on Debian:
-    dpkg --add-architecture arm64, then apt install gcc-aarch64-linux-gnu
-    libsdl3-dev:arm64 pkgconf);
-  - Docker or Podman: it compiles in the Couchmix SDK image
-    (ghcr.io/couchmix/sdk:v1, what the release workflow on GitHub
-    builds in), pulled the first time. When that can't be pulled
-    (offline, say), it makes a small Debian image with the compiler and
-    SDL3 instead (a minute or two, once).
-
-With none of them, the game still plays as it came: the starter has it built
-already, and .build-stamp says from which sources. A build only has to
-happen once src/ changes. Options: --force builds even then, and
---with native, cross or container picks the way.
-
---desktop builds the game for this computer instead, with its own C
-compiler and SDL3 (found by pkg-config), into build/desktop/, and plays it
-there: the keyboard and any controller play. The console build stays in bin/.
+bin/game includes an ARM64 build. A matching source and architecture stamp
+lets you play without installing a compiler. Use --force to rebuild it,
+--with to select a toolchain, or --desktop to build and play on this computer.
 """
 import argparse
 import hashlib
@@ -48,28 +34,30 @@ DESKTOP = ROOT / "build" / "desktop" / ("game.exe" if os.name == "nt" else "game
 # 16 KiB pages are what the Pi 5's kernel needs.
 CFLAGS = ["-O2", "-g", "-Wall", "-Wextra",
           "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-Isrc"]
-LDFLAGS = ["-Wl,-z,max-page-size=16384"]
+TRIPLE = {"arm64": "aarch64-linux-gnu", "amd64": "x86_64-linux-gnu"}
+ARCH_NAMES = {"arm64": "arm64", "aarch64": "arm64", "amd64": "amd64", "x86_64": "amd64", "x64": "amd64"}
+ALIGN = {"arm64": 16384, "amd64": 4096}
+MACHINE = {"arm64": 183, "amd64": 62}
 LIBS = ["-lm"]
 
 # The Couchmix SDK: the console's libraries and both toolchains, native
-# on an arm64 computer (an Apple Silicon Mac, say), cross anywhere else.
+# for the host CPU, with a cross compiler for the other console CPU.
 SDK_IMAGE = "ghcr.io/couchmix/sdk:v1"
 PULL_TIMEOUT = 1800  # seconds: it's big, and a stalled pull mustn't hang a build
 # A failed pull isn't tried again for a day while the small image is here.
-PULL_FAILED = ROOT / "build" / ".sdk-pull-failed"
 PULL_RETRY = 24 * 3600
 # The small image made when the SDK can't be pulled: the same choice of
 # compiler, SDL3 only. The APT option lets it build in rootless containers too.
-IMAGE = "couchmix-sdl3-build:1"
 DOCKERFILE = """\
 FROM docker.io/library/debian:trixie-slim
 RUN set -eu; apt="apt-get -o APT::Sandbox::User=root"; \\
-    if [ "$(dpkg --print-architecture)" = arm64 ]; then \\
-        pkgs="gcc libc6-dev libsdl3-dev pkgconf"; \\
-    else \\
-        dpkg --add-architecture arm64; \\
-        pkgs="gcc-aarch64-linux-gnu libc6-dev-arm64-cross libsdl3-dev:arm64 pkgconf:arm64 pkgconf"; \\
-    fi; \\
+    pkgs="gcc libc6-dev libsdl3-dev pkgconf"; \\
+    case "$(dpkg --print-architecture)" in \\
+        amd64) cross=arm64; cc=gcc-aarch64-linux-gnu ;; \\
+        arm64) cross=amd64; cc=gcc-x86-64-linux-gnu ;; \\
+        *) exit 1 ;; \\
+    esac; \\
+    dpkg --add-architecture "$cross"; pkgs="$pkgs $cc libsdl3-dev:$cross"; \\
     $apt update; $apt install -y --no-install-recommends $pkgs; rm -rf /var/lib/apt/lists/*
 """
 # In the container: the sources come in on stdin as a tar, the program goes
@@ -77,9 +65,18 @@ RUN set -eu; apt="apt-get -o APT::Sandbox::User=root"; \\
 CONTAINER_SCRIPT = """\
 set -e
 mkdir /tmp/w && cd /tmp/w && tar xf -
-if [ "$(dpkg --print-architecture)" = arm64 ]; then cc=gcc pc=pkg-config
-else cc=aarch64-linux-gnu-gcc pc=aarch64-linux-gnu-pkg-config; fi
-"$cc" "$@" $($pc --cflags --libs sdl3) >&2
+if [ "$(dpkg --print-architecture)" = "$COUCHMIX_ARCH" ]; then
+    cc=gcc
+else
+    case "$COUCHMIX_ARCH" in
+        arm64) triple=aarch64-linux-gnu ;;
+        amd64) triple=x86_64-linux-gnu ;;
+        *) exit 1 ;;
+    esac
+    cc=$triple-gcc
+    export PKG_CONFIG_LIBDIR=/usr/lib/$triple/pkgconfig:/usr/share/pkgconfig
+fi
+"$cc" "$@" $(pkg-config --cflags --libs sdl3) >&2
 cat /tmp/game
 """
 
@@ -94,10 +91,14 @@ def sources():
                   if p.suffix in (".c", ".h") and p.is_file() and not p.name.startswith("."))
 
 
-def fingerprint():
+def ldflags(arch):
+    return [f"-Wl,-z,max-page-size={ALIGN[arch]}"]
+
+
+def fingerprint(arch):
     """What the program is built from: the sources and the flags. Line
     endings don't count, so a checkout that changes them needn't rebuild."""
-    h = hashlib.sha256(repr((CFLAGS, LDFLAGS, LIBS)).encode())
+    h = hashlib.sha256(repr((arch, CFLAGS, ldflags(arch), LIBS)).encode())
     for name in sources():
         data = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
         h.update(f"{name}\0{len(data)}\0".encode())
@@ -105,7 +106,7 @@ def fingerprint():
     return h.hexdigest()
 
 
-def compile_args(output, ldflags=LDFLAGS):
+def compile_args(output, ldflags):
     c_files = [name for name in sources() if name.endswith(".c")]
     return [*CFLAGS, *ldflags, "-o", output, *c_files]
 
@@ -125,25 +126,34 @@ def pkg_config(command, env=None):
     return shlex.split(r.stdout) if r.returncode == 0 else None
 
 
-def native():
-    if platform.system() != "Linux" or platform.machine() not in ("aarch64", "arm64"):
+def host_arch():
+    return ARCH_NAMES.get(platform.machine().lower())
+
+
+def native(arch):
+    if platform.system() != "Linux" or host_arch() != arch:
         return None
     cc = os.environ.get("CC") or "cc"
     sdl = pkg_config(["pkg-config"])
-    return compiler([cc], sdl) if shutil.which(cc) and sdl is not None else None
+    return compiler([cc], sdl, ldflags(arch)) if shutil.which(cc) and sdl is not None else None
 
 
-def cross():
-    if platform.system() != "Linux" or not shutil.which("aarch64-linux-gnu-gcc"):
+def cross(arch):
+    triple = TRIPLE[arch]
+    cc = f"{triple}-gcc"
+    if not shutil.which(cc):
         return None
-    sdl = pkg_config(["aarch64-linux-gnu-pkg-config"])
+    sdl = pkg_config([f"{triple}-pkg-config"])
     if sdl is None:
-        env = dict(os.environ, PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig")
-        sdl = pkg_config(["pkg-config"], env)
-    return compiler(["aarch64-linux-gnu-gcc"], sdl) if sdl is not None else None
+        libdir = os.environ.get("PKG_CONFIG_LIBDIR")
+        if not libdir and platform.system() == "Linux":
+            libdir = f"/usr/lib/{triple}/pkgconfig:/usr/share/pkgconfig"
+        if libdir:
+            sdl = pkg_config(["pkg-config"], dict(os.environ, PKG_CONFIG_LIBDIR=libdir))
+    return compiler([cc], sdl, ldflags(arch)) if sdl is not None else None
 
 
-def compiler(cc, sdl, ldflags=LDFLAGS):
+def compiler(cc, sdl, ldflags):
     def build(out):
         command = [*cc, *compile_args(str(out), ldflags), *sdl, *LIBS]
         print(" ".join(command), flush=True)
@@ -165,62 +175,80 @@ def engine():
     return installed[0] if installed else None
 
 
-def have_image(tool, image):
-    return run([tool, "image", "inspect", image], capture_output=True).returncode == 0
+def have_image(tool, image, arch, *, cross_amd64=False):
+    fmt = "{{.Architecture}}"
+    expected = arch
+    if cross_amd64:
+        # Older arm64 SDKs cached under the same v1 tag lack this compiler.
+        fmt += ' {{index .Config.Labels "io.couchmix.sdk.cross-target"}}'
+        expected += " amd64"
+    result = run([tool, "image", "inspect", image, "--format", fmt],
+                 capture_output=True, text=True)
+    return result.returncode == 0 and result.stdout.strip() == expected
 
 
-def pull_sdk(tool):
+def pull_sdk(tool, arch, fallback, *, cross_amd64=False):
     """Pull the SDK image; False when it can't be had now (offline, say)."""
+    marker = ROOT / "build" / f".sdk-pull-failed-{arch}"
     try:
-        if time.time() - PULL_FAILED.stat().st_mtime < PULL_RETRY and have_image(tool, IMAGE):
+        if time.time() - marker.stat().st_mtime < PULL_RETRY and have_image(tool, fallback, arch):
             return False
     except OSError:
         pass
     print(f"Pulling {SDK_IMAGE} with {tool} (just once)", flush=True)
     try:
-        pulled = run([tool, "pull", SDK_IMAGE], timeout=PULL_TIMEOUT).returncode == 0
+        pulled = run([tool, "pull", "--platform", f"linux/{arch}", SDK_IMAGE], timeout=PULL_TIMEOUT).returncode == 0
     except subprocess.TimeoutExpired:
         pulled = False
-    if pulled:
-        PULL_FAILED.unlink(missing_ok=True)
+    if pulled and (not cross_amd64 or have_image(tool, SDK_IMAGE, arch, cross_amd64=True)):
+        marker.unlink(missing_ok=True)
         return True
-    print(f"Couldn't pull {SDK_IMAGE}; building in a small local image instead", flush=True)
+    print(f"Using the local SDL3 build image because {SDK_IMAGE} lacks a matching toolchain or is unavailable", flush=True)
     try:
-        PULL_FAILED.parent.mkdir(parents=True, exist_ok=True)
-        PULL_FAILED.touch()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
     except OSError:
         pass
     return False
 
 
-def build_image(tool):
+def build_image(tool, arch, *, cross_amd64=False):
     """The image to compile in: the SDK when it's here or can be pulled,
     else the small one, made from DOCKERFILE the first time."""
-    if have_image(tool, SDK_IMAGE) or pull_sdk(tool):
-        return SDK_IMAGE
-    if not have_image(tool, IMAGE):
-        print(f"Making the {IMAGE} build image with {tool} (just once: a minute or two)", flush=True)
+    sdk = f"couchmix-sdk:v1-{arch}"
+    fallback = f"couchmix-sdl3-build:3-{arch}"
+    if have_image(tool, sdk, arch, cross_amd64=cross_amd64):
+        return sdk
+    if (have_image(tool, SDK_IMAGE, arch, cross_amd64=cross_amd64)
+            or pull_sdk(tool, arch, fallback, cross_amd64=cross_amd64)):
+        if run([tool, "tag", SDK_IMAGE, sdk]).returncode != 0:
+            raise Failed(f"{tool} could not tag the SDK image for {arch}")
+        return sdk
+    if not have_image(tool, fallback, arch):
+        print(f"Making the {fallback} build image with {tool} (just once: a minute or two)", flush=True)
         with tempfile.TemporaryDirectory() as empty:
-            r = run([tool, "build", "-t", IMAGE, "-f", "-", empty], input=DOCKERFILE.encode())
+            r = run([tool, "build", "-t", fallback, "--platform", f"linux/{arch}", "-f", "-", empty], input=DOCKERFILE.encode())
         if r.returncode != 0:
             raise Failed(f"{tool} couldn't make the build image (is {tool} running?)")
-    return IMAGE
+    return fallback
 
 
-def container():
+def container(arch):
     tool = engine()
     if not tool:
         return None
 
     def build(out):
-        image = build_image(tool)
+        image_arch = host_arch() or arch
+        image = build_image(tool, image_arch, cross_amd64=(arch == "amd64" and image_arch == "arm64"))
         tar = io.BytesIO()
         with tarfile.open(fileobj=tar, mode="w") as archive:
             for name in sources():
                 archive.add(ROOT / name, name, recursive=False)
-        print(f"{tool} run {image}: cc {' '.join(compile_args('/tmp/game'))}", flush=True)
-        r = run([tool, "run", "--rm", "-i", image, "sh", "-c", CONTAINER_SCRIPT, "sh",
-                 *compile_args("/tmp/game"), *LIBS], input=tar.getvalue(), stdout=subprocess.PIPE)
+        args = compile_args("/tmp/game", ldflags(arch))
+        print(f"{tool} run {image}: {arch} {' '.join(args)}", flush=True)
+        r = run([tool, "run", "--rm", "-i", "--platform", f"linux/{image_arch}", "-e", f"COUCHMIX_ARCH={arch}",
+                 image, "sh", "-c", CONTAINER_SCRIPT, "sh", *args, *LIBS], input=tar.getvalue(), stdout=subprocess.PIPE)
         if r.returncode != 0 or not r.stdout.startswith(b"\x7fELF"):
             raise Failed(f"the build in {tool} failed (exit {r.returncode})")
         Path(out).write_bytes(r.stdout)
@@ -257,18 +285,28 @@ def desktop():
     return run([str(DESKTOP)]).returncode
 
 
-def toolchain(way=None):
+def toolchain(arch, way=None):
     """(its name, a function that builds the program at a path), or
     (None, None) when there's no way to build here."""
     for name in [way] if way else WAYS:
-        build = WAYS[name]()
+        build = WAYS[name](arch)
         if build is not None:
             return name, build
     return None, None
 
 
+def matches_arch(path, arch):
+    try:
+        with path.open("rb") as f:
+            header = f.read(20)
+    except OSError:
+        return False
+    return header.startswith(b"\x7fELF\x02\x01") and int.from_bytes(header[18:20], "little") == MACHINE[arch]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--arch", type=str.lower, choices=(*ARCH_NAMES, "auto"), help="target architecture (default: COUCHMIX_ARCH or arm64)")
     parser.add_argument("--force", action="store_true", help="build even if src/ hasn't changed")
     parser.add_argument("--with", dest="way", choices=list(WAYS),
                         help="build this way, not the first that works")
@@ -281,24 +319,32 @@ def main():
         except Failed as e:
             print(e, file=sys.stderr)
             return 1
-    want = fingerprint()
+    target = (args.arch or "auto").lower()
+    if target == "auto":
+        target = os.environ.get("COUCHMIX_ARCH", "auto").lower()
+    arch = "arm64" if target in ("auto", "") else ARCH_NAMES.get(target)
+    if arch is None:
+        parser.error(f"Unsupported COUCHMIX_ARCH: {target}")
+    want = fingerprint(arch)
     try:
         have = STAMP.read_text(encoding="ascii").strip()
     except (OSError, UnicodeError):
         have = None
-    if not args.force and have == want and PROGRAM.is_file():
-        print("bin/game is up to date with src/")
+    if not args.force and have == want and matches_arch(PROGRAM, arch):
+        print(f"bin/game is up to date for {arch}")
         return 0
-    temporary = PROGRAM.with_name(".game.new")
+    temporary = PROGRAM.with_name(f".game.{os.getpid()}.new")
     try:
-        name, build = toolchain(args.way)
+        name, build = toolchain(arch, args.way)
         if build is None:
-            raise Failed("Can't build for the console here: this needs Docker or Podman, or an aarch64\n"
+            raise Failed(f"Can't build for {arch} here: this needs Docker or Podman, or a matching\n"
                          "Linux compiler with SDL3 (README.md says how). bin/game stays as it\n"
                          "was last built; changes in src/ need one of those to reach the TV.")
-        print(f"Building bin/game ({name})", flush=True)
+        print(f"Building bin/game for {arch} ({name})", flush=True)
         PROGRAM.parent.mkdir(parents=True, exist_ok=True)
         build(temporary)
+        if not matches_arch(temporary, arch):
+            raise Failed(f"The compiler did not produce a 64-bit Linux {arch} executable")
         os.chmod(temporary, 0o755)
         os.replace(temporary, PROGRAM)
     except Failed as e:

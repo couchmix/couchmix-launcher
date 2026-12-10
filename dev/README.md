@@ -1,6 +1,6 @@
 # Developing games for Couchmix
 
-Build native Linux ARM64 games on your laptop, then sync their game folders over SSH to a Raspberry Pi 5 or ROCK 5C.
+Build native Linux ARM64 and AMD64 games on your laptop and sync them to a Couchmix console over SSH.
 
 ## Install and pair
 
@@ -28,13 +28,15 @@ couchmix flash --board rock5c --device /dev/sdX
 couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz
 ```
 
-`--image` accepts local `.img` and `.img.xz` files. Keep the matching `.sha256` beside the file for verification. Without `--image`, the CLI looks up the latest stable published image for the board (pass `--prerelease` to allow weekly snapshots or pre-releases). Pass `--no-prepare` for a stock image, or `--system` to grant the console user passwordless sudo. Scripts can pass `--yes` and read Wi-Fi credentials with `--wifi-psk-stdin`. Specify `--board rock5c` when scripting direct eMMC flashing.
+`--image` accepts local `.img` and `.img.xz` files. Keep the matching `.sha256` beside the file for verification. Without `--image`, the CLI looks up the latest stable published image for the board (pass `--prerelease` to allow weekly snapshots or pre-releases). Pass `--no-prepare` for a stock image, or `--system` to grant the console user passwordless sudo. Scripts can pass `--yes` and read Wi-Fi credentials with `--wifi-psk-stdin`. For direct RK3588 eMMC flashing, pass `--board rock5c` or `--board opi5b`. Both boards report USB ID `2207:350b` in MaskROM mode.
 
 The first flash downloads the USB tool and firmware for your board. The kit verifies their pinned SHA-256 on download and on cache reuse. macOS and Linux store them under `$XDG_CACHE_HOME/couchmix/flash-tools` (default `~/.cache/couchmix/flash-tools`). Windows uses `%LOCALAPPDATA%\couchmix\flash-tools`. After the first download, use `--image` with a local image for an offline flash.
 
-Raw disk writes use a scoped sudo or UAC prompt. On Windows, an unbound Pi recovery device uses Raspberry Pi’s signed WinUSB package. Windows can also ask you to trust Raspberry Pi as the package publisher. An unbound ROCK 5C uses the Microsoft WinUSB driver included with Windows. Linux may also request sudo for USB recovery access. ROCK 5C USB flashing needs temporary space for the **uncompressed image**. Pi and card-reader flashing stream the image and stage its FAT partition for provisioning.
+For a mini PC, write its live USB with `couchmix flash --board x86_64 --device /dev/sdX`. Boot the PC from that drive to try Couchmix, install to internal storage, or repair an existing installation while preserving games and saves. [Mini PC hardware and installation](../docs/HARDWARE.md)
 
-For an offline tool installation, point `COUCHMIX_FLASH_TOOLS_DIR` at a trusted directory with `rpiboot` and `mass-storage-gadget64/{boot.img,bootfiles.bin,config.txt}` for Pi 5, or `rkdeveloptool` and `rk3588_spl_loader_v1.22.114.bin` for ROCK 5C. Windows executable names end in `.exe`; a first-time driver bind also needs `rpiboot-winusb.inf` and its `.cat`, or `bind-rockusb.exe`, respectively. To use a compatible USB tool already installed on PATH with the kit’s verified firmware, set `COUCHMIX_FLASH_USE_PATH=1`.
+Raw disk writes use a scoped sudo or UAC prompt. On Windows, an unbound Pi recovery device uses Raspberry Pi’s signed WinUSB package. Windows can also ask you to trust Raspberry Pi as the package publisher. An unbound ROCK 5C uses the Microsoft WinUSB driver included with Windows. Linux may also request sudo for USB recovery access. RK3588 USB flashing needs temporary space for the **uncompressed image**. Pi and card-reader flashing stream the image and stage its FAT partition for provisioning.
+
+For an offline tool installation, point `COUCHMIX_FLASH_TOOLS_DIR` at a trusted directory with `rpiboot` and `mass-storage-gadget64/{boot.img,bootfiles.bin,config.txt}` for Pi 5, or `rkdeveloptool` and `rk3588_spl_loader_v1.22.114.bin` for either RK3588 board. Windows executable names end in `.exe`; a first-time driver bind also needs `rpiboot-winusb.inf` and its `.cat`, or `bind-rockusb.exe`, respectively. To use a compatible USB tool already installed on PATH with the kit’s verified firmware, set `COUCHMIX_FLASH_USE_PATH=1`.
 
 For board-specific photos and recovery instructions, see the [Raspberry Pi USB boot guide](https://github.com/raspberrypi/usbboot#raspberry-pi-5-pi-500-and-pi-500) and [Radxa’s ROCK 5C MaskROM guide](https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux#enter-to-maskrom).
 
@@ -68,9 +70,9 @@ couchmix check
 couchmix dev
 ```
 
-The starter includes a prebuilt ARM64 SDL3 game. Each player can move with the left stick or D-pad, hop with A, and change color with B. Editing `src/main.c` triggers a rebuild on the laptop. To publish it, push the project to a public GitHub repository and run `couchmix release v0.1.0`. The included workflow builds the game and publishes its `<repo>-linux-arm64.tar.gz` Release asset. Set the repository topic to `couchmix-game` for discovery on TV.
+The starter builds its SDL3 game for the connected console. `couchmix dev` passes the target to the build as `COUCHMIX_ARCH`. Each player can move with the left stick or D-pad, hop with A, and change color with B. Editing `src/main.c` triggers a rebuild on the laptop. To publish it, push the project to a public GitHub repository and run `couchmix release v0.1.0`. The included workflow builds the game and publishes `<repo>-linux-arm64.tar.gz` and `<repo>-linux-amd64.tar.gz` on the same release. Set the repository topic to `couchmix-game` for discovery on TV.
 
-For an existing game, put the ARM64 executable and its assets in a folder. A single executable or script under the root or `bin/` is detected automatically. With multiple programs, specify the game’s entry point and any arguments in `couchmix.json`.
+For an existing game, put the target console’s native executable and its assets in a folder. A single executable or script under the root or `bin/` is detected automatically. With multiple programs, specify the game’s entry point and any arguments in `couchmix.json`.
 
 ```json
 {
@@ -122,7 +124,7 @@ Use `couchmix use` to choose among paired TVs and `couchmix forget` to remove a 
 
 Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:v1`. `dev/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
 
-`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. Change the action's inputs or outputs in both places: `action.yml` in `couchmix/release-action`, then a new `v1.x.y` tag there with `v1` moved to it (`git tag -f v1 'v1.x.y^{}' && git push -f origin v1`). A change that breaks `v1` workflows or the console's runtime ABI needs `v2` (both `ghcr.io/couchmix/sdk:v2` and `couchmix/release-action@v2`).
+`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. The separate action repository needs an optional `arch` input with `default: auto`; GitHub exposes it as `INPUT_ARCH`. After the dual-architecture SDK is published on `main`, release the updated action and move its `v1` tag to that commit.
 
 ## Verify the kit
 

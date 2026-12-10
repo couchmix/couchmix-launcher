@@ -77,6 +77,9 @@ def first():
     except subprocess.TimeoutExpired:
         code = "still playing after 5 s"
     expect("pw-play played tick.wav on the sink", code, 0)
+    expect("switch to DisplayPort", s.sync("DP-1"), True)
+    expect("USB-C dock default", w.state()[1], "usb-c-dock")
+    expect("volume follows the TV", w.volume(s.sink.id), (60, False))
     p = w.monitor()
     os.set_blocking(p.stdout.fileno(), False)
     expect("monitor's first dump", drain(p, 2.0)[0] > 0, True)

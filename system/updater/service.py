@@ -13,6 +13,7 @@ import apply
 import board_slot
 import earlyboot
 from artifacts import semver_key
+from device import load_profile
 
 STATE = apply.CONTROL / "state.json"
 RELEASE = Path("/etc/couchmix-release")
@@ -50,7 +51,7 @@ def load():
 
 def release():
     result = apply.release_fields(RELEASE)
-    if (result.get("BOARD") not in ("pi5", "rock5c") or result.get("LAYOUT") != "ab" or
+    if (result.get("BOARD") != load_profile()["board"] or result.get("LAYOUT") != "ab" or
             semver_key(result.get("VERSION")) is None or result.get("SLOT") not in ("A", "B")):
         raise ValueError("console does not have the supported A/B layout")
     return result
@@ -82,6 +83,10 @@ def policy(state, info):
 
 
 def start_trial(state, current, other, version, revision, baseline, *, rollback):
+    # Older slots check every saved key. Store the display audio observation
+    # under its original name so those slots can still confirm a rollback.
+    if "display_audio_sink" in baseline:
+        baseline["hdmi_audio_sink"] = baseline.pop("display_audio_sink")
     save(state, state="pending_boot", target_version=version, target_revision=revision, target_slot=other,
          previous_version=current["VERSION"], previous_revision=current["REVISION"], previous_slot=current["SLOT"],
          rollback_target=None, pre_boot_hw=baseline, manual_rollback=rollback, commit_intent=False,
@@ -100,7 +105,10 @@ def start_trial(state, current, other, version, revision, baseline, *, rollback)
 def install(state, current, other):
     with apply.verified_bundle(current) as (manifest, bundle):
         baseline = json.loads(health("baseline", timeout=20))
-        devices = apply.inactive_devices(current["BOARD"], other)
+        profile = load_profile()
+        devices = apply.inactive_devices(profile, other)
+        if profile["boot"]["backend"] in ("uefi-grub", "rk-uboot"):
+            board_slot.prepare_update()
         save(state, state="installing", attempt=str(uuid.uuid4()), target_version=manifest["version"],
              target_slot=other, rollback_target=None, failed_version=None, reason=None, progress=0.0)
         def progress(frac):
@@ -108,7 +116,7 @@ def install(state, current, other):
                 save(state, progress=round(frac, 3))
 
         apply.write_devices(bundle, devices, other, progress)
-        apply.check_written(devices, current["BOARD"], other, manifest)
+        apply.check_written(devices, profile, other, manifest)
     # A signed, slot-specific root and boot were flushed and unmounted. If
     # power fails before this point the bootloader still selects the old root.
     for name in ("bundle.tar.zst", "manifest.json", "manifest.json.sig"):
@@ -121,7 +129,8 @@ def manual_rollback(state, current, other):
     if not target or target != state.get("previous_version") or state.get("previous_slot") != other:
         raise ValueError("no valid previous release")
     manifest = {"version": target, "revision": state["previous_revision"]}
-    apply.check_written(apply.inactive_devices(current["BOARD"], other), current["BOARD"], other, manifest)
+    profile = load_profile()
+    apply.check_written(apply.inactive_devices(profile, other), profile, other, manifest)
     baseline = json.loads(health("baseline", timeout=20))
     # Keep the committed journal in memory until the firmware accepts the
     # request. On refusal, dispatch can persist the failure and the complete
@@ -207,6 +216,10 @@ def dispatch(action):
             raise ValueError("no unconfirmed trial to confirm")
         if action in ("boot", "confirm"):
             try:
+                if action == "boot" and not info["trial"] and load_profile()["boot"]["backend"] in ("uefi-grub", "rk-uboot"):
+                    # A previous confirm can lose power between the primary and
+                    # backup writes, even though the firmware already committed.
+                    board_slot.heal_committed(info["default"])
                 reconcile(state, current, info)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 if not info["trial"]:

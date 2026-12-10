@@ -3,6 +3,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -26,6 +27,17 @@ class ReleaseGuard(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("placeholder", result.stderr.lower())
             self.assertFalse(Path(tmp, "out").exists())
+            # A tagged PC factory image can ship during the image-only rollout.
+            # A signed OTA release still takes the key gate above.
+            docker = Path(tmp, "docker")
+            docker.write_text("#!/bin/sh\necho testing-image-build >&2\nexit 42\n")
+            docker.chmod(0o755)
+            env.update(COUCHMIX_AB_UPDATES="0", COUCHMIX_AB_VERSION="1.2.3", COUCHMIX_AB_REVISION="a" * 40)
+            result = subprocess.run(["bash", ROOT / "image/build.sh", "--board", "x86_64",
+                                     "--out", f"{tmp}/out", "--cache", f"{tmp}/cache"],
+                                    cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 42, result.stderr)
+            self.assertIn("testing-image-build", result.stderr)
 
 
 class RepairCountry(unittest.TestCase):
@@ -33,7 +45,8 @@ class RepairCountry(unittest.TestCase):
         from unittest.mock import patch
 
         data = runpy.run_path(str(ROOT / "image/ab/data.py"))
-        wifi = runpy.run_path(str(ROOT / "system/root/couchmix-wifi-country"))
+        with patch.object(sys, "path", [str(ROOT / "system/couchmix_system"), *sys.path]):
+            wifi = runpy.run_path(str(ROOT / "system/root/couchmix-wifi-country"))
         restore = data["restore_country"]
         write_cmdline = wifi["write_cmdline"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -47,7 +60,8 @@ class RepairCountry(unittest.TestCase):
                     self.assertTrue(check)
                     self.assertEqual(command, ["/usr/local/libexec/couchmix-wifi-country", "CA"])
                     write_cmdline(command[1])
-                with patch.dict(write_cmdline.__globals__, {"CMDLINE": str(config) if pi else tmp + "/absent",
+                with patch.dict(write_cmdline.__globals__, {"PROFILE": tmp + "/absent-profile", "RELEASE": Path(tmp, "release"),
+                                                          "CMDLINE": str(config) if pi else tmp + "/absent",
                                                           "ARMBIAN_ENV": str(config), "failed": [], "did": []}):
                     restore(shared, run)
                     self.assertIn("cfg80211.ieee80211_regdom=CA", config.read_text())

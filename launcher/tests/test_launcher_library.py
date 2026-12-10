@@ -74,7 +74,10 @@ class NativeLibrary(Base, unittest.TestCase):
         repo = "studio/multi-bin"
         gid = "github:" + repo
         api_repo = "https://api.github.com/repos/" + repo
-        asset_url = f"https://github.com/{repo}/releases/download/v1/multi-bin-linux-arm64.zip"
+        from runner.architecture import host_arch
+
+        asset_name = f"multi-bin-linux-{host_arch()}.zip"
+        asset_url = f"https://github.com/{repo}/releases/download/v1/{asset_name}"
         bundle = io.BytesIO()
         with zipfile.ZipFile(bundle, "w") as archive:
             for rel in ("bin/editor", "bin/game"):
@@ -86,11 +89,20 @@ class NativeLibrary(Base, unittest.TestCase):
             api_repo: {"full_name": repo, "name": "multi-bin"},
             api_repo + "/releases?per_page=20": [{
                 "tag_name": "v1",
-                "assets": [{"id": "v1", "name": "multi-bin-linux-arm64.zip",
+                "assets": [{"id": "v1", "name": asset_name,
                             "browser_download_url": asset_url, "size": len(payload)}],
             }],
             asset_url: payload,
         }
+        other = "arm64" if host_arch() == "amd64" else "amd64"
+        foreign_repo = "studio/single-arch"
+        foreign_api = "https://api.github.com/repos/" + foreign_repo
+        foreign_name = f"game-linux-{other}.zip"
+        responses[foreign_api] = {"full_name": foreign_repo, "name": "single-arch"}
+        responses[foreign_api + "/releases?per_page=20"] = [{
+            "tag_name": "v1", "assets": [{"name": foreign_name, "size": 12,
+                "browser_download_url": f"https://github.com/{foreign_repo}/releases/download/v1/{foreign_name}"}],
+        }]
 
         def fake_open(request, timeout):
             url = request.full_url
@@ -141,6 +153,12 @@ class NativeLibrary(Base, unittest.TestCase):
 
         c = self.launcher()
         self.assertTrue(self.pump(lambda: c.has_library))
+        c.open_game("github:" + foreign_repo)
+        self.assertTrue(self.pump(lambda: c.page_rec.get("release_status") == "unsupported_arch"))
+        self.draw()
+        label = "ARM64" if other == "arm64" else "x86_64"
+        self.assertEqual(self.item("pageState").property("text"), f"Available for {label} consoles only.")
+        self.assertNotIn(("Install", "download"), c.page_actions())
         c.open_game(gid)
         self.assertTrue(self.pump(lambda: c.page == gid and c.page_rec.get("latest_tag") == "v1"))
         self.assertEqual(c.page_actions(), [("Install", "download")])

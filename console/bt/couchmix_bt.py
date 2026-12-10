@@ -164,7 +164,7 @@ that's how long a pad that goes quiet (put into pairing mode, turned off,
 out of range) would stay connected, and the pairing screen would wait for
 it. The 8BitDo's own stalls, up to 3.5 s, ride under 5 s. Writing it takes the
 link's handle and CAP_NET_RAW, which a user unit can't grant, so a small
-helper does it (--lsto-helper, couchmix_lsto.c, which console/pi/setup.sh
+helper does it (--lsto-helper, couchmix_lsto.c, which the image builder
 builds with that file capability); each is logged ("link_timeout", with
 the value before and after, or why not), and status lists them.
 

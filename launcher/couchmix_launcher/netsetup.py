@@ -34,8 +34,7 @@ network in use asks twice. No press on the password keyboard is logged
 by name, here or in couchmix-input.
 
 The first-time setup runs while couchmix-system says it's wanted (its
-marker file, which an image for a new household has and console/pi/setup.sh
-doesn't write). Steps run in order with dynamic "Step N of M" in the top
+marker file in the persistent home directory). Steps run in order with dynamic "Step N of M" in the top
 bar: the pairing screen; the TV check ("Does this look right?", Keep or
 the mode picker — skipped when the TV is already cleanly in its automatic
 1080p60/59.94 mode); Wi-Fi (skipped if the console is online already; its
@@ -899,7 +898,7 @@ class NetSetup:
     def check_setup(self):
         """Start it when couchmix-system wants it and nothing's in the
         way: no game, the screens up."""
-        if (self.setup is None and self.setup_wanted and self.state_known and self.state == "idle"
+        if (self.screen != "install" and self.setup is None and self.setup_wanted and self.state_known and self.state == "idle"
                 and not self.powering and self.look() == "content"):
             self.start_setup()
 

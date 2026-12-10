@@ -133,6 +133,34 @@ def game_memory(pid, proc="/proc", cgroot="/sys/fs/cgroup"):
     return {"source": "rss", "current": total["VmRSS"], "peak": total["VmHWM"]} if seen else None
 
 
+def console_arch(path=None, timeout=2.0):
+    """Read the console's target architecture during the SSH handshake."""
+    if path is None:
+        path = os.path.join(os.path.dirname(sock_path()), "couchmix-system.sock")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(path)
+            client.sendall(b'{"cmd":"info"}\n')
+            with client.makefile("rb") as stream:
+                for line in stream:
+                    reply = json.loads(line)
+                    if reply.get("reply_to") == "info":
+                        arch = (reply.get("device") or {}).get("arch")
+                        if arch in ("arm64", "amd64"):
+                            return arch
+                        break
+    except (OSError, ValueError, AttributeError):
+        pass
+    # Older console services predate device.json. This code runs on the console.
+    machine = os.uname().machine.lower()
+    if machine in ("x86_64", "amd64"):
+        return "amd64"
+    if machine in ("aarch64", "arm64"):
+        return "arm64"
+    raise ValueError(f"Unsupported console architecture {machine}")
+
+
 def screen_now(path=None, timeout=1.0):
     """The first output's mode and scale, as couchmix-system says them on
     connect: {"mode": "3840x2160", "scale": 2.0}, or None without it."""
@@ -430,7 +458,7 @@ def main():
             try:
                 result = {}
                 if op == "hello":
-                    pass
+                    result["arch"] = console_arch()
                 elif op == "sup":
                     sup.send(msg["msg"])
                 elif op == "stats":

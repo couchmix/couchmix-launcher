@@ -11,7 +11,7 @@ import re
 
 from cli_common import Fail
 
-INPUTS = ("dir", "asset-name", "tag", "prerelease", "generate-notes", "token")
+INPUTS = ("dir", "arch", "asset-name", "tag", "prerelease", "generate-notes", "token")
 OUTPUTS = ("tag", "prerelease", "url", "asset", "sha256")
 
 
@@ -26,18 +26,16 @@ def read_input(env, name):
     return value.strip()
 
 
-def default_asset(repository):
-    """The repository's name as an asset the console installs, like
-    moon-race-linux-arm64.tar.gz."""
-    from kit import pack
+def repository_slug(repository):
     name = (repository or "").rsplit("/", 1)[-1].lower()
-    name = re.sub(r"[^a-z0-9._-]+", "-", name).strip("-.") or "game"
-    return pack.asset_name(name)
+    return re.sub(r"[^a-z0-9._-]+", "-", name).strip("-.") or "game"
 
 
-def release_argv(env):
-    """The couchmix release flags for this run's inputs (after the command
-    name), or Fail with what's wrong."""
+def release_argv(env, arch=None):
+    """Translate the Docker action inputs into release arguments."""
+    arch = (arch or read_input(env, "arch") or "auto").lower()
+    if arch not in ("auto", "amd64", "arm64"):
+        raise Fail(f"arch must be auto, arm64 or amd64, got {arch!r}")
     tag = read_input(env, "tag")
     if not tag:
         ref, kind = env.get("GITHUB_REF_NAME", ""), env.get("GITHUB_REF_TYPE", "")
@@ -47,10 +45,12 @@ def release_argv(env):
         tag = ref
     from kit import publish
     publish.check_tag(tag)
-    asset = read_input(env, "asset-name") or default_asset(env.get("GITHUB_REPOSITORY"))
+    asset = read_input(env, "asset-name")
     # name=value, so a value that starts with a dash is never read as a flag.
-    argv = [tag, "--upload", "--no-build", f"--dir={read_input(env, 'dir') or '.'}", f"--asset-name={asset}",
+    argv = [tag, "--upload", "--no-build", f"--dir={read_input(env, 'dir') or '.'}", f"--arch={arch}",
             "--allow-dirty", "--yes", "--json"]
+    if asset:
+        argv.append(f"--asset-name={asset}")
     prerelease = read_input(env, "prerelease").lower() or "auto"
     if prerelease not in ("auto", "true", "false"):
         raise Fail(f"prerelease must be auto, true or false, not '{prerelease}'.")

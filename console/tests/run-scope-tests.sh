@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run the supervisor tests that need real systemd scopes (memory and task
 # limits) in the systemd sim: systemd as PID 1 and the couch user's manager, as
-# on the Pi; and test_boot, setup.sh's boot changes. From console/:
+# on the console. test_boot checks the image's getty and session. From console/:
 #
 #   tests/run-scope-tests.sh                                 memory/task limits and test_boot
 #   tests/run-scope-tests.sh test_library_supervisor.TasksMax.test_one_that_aborts_at_once
@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
   test_library_supervisor.TasksMaxJail test_boot
 NAME="${COUCHMIX_TEST_CONTAINER:-cmx-scope-tests}-$$"
 docker run -d --name "$NAME" --privileged --cgroupns=private --memory=2g \
-  -v "$PWD":/console:ro "${COUCHMIX_SD_IMAGE:-couchmix-sim-systemd}" > /dev/null
+  -v "$PWD":/console:ro -v "$PWD/../system":/system:ro "${COUCHMIX_SD_IMAGE:-couchmix-sim-systemd}" > /dev/null
 trap 'docker rm -f "$NAME" > /dev/null' EXIT
 UID_=$(docker exec "$NAME" id -u couch)
 for _ in $(seq 1 100); do

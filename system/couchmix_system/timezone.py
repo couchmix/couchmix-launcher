@@ -1,13 +1,10 @@
 """The time zone.
 
-A console from the image starts in Raspberry Pi OS's time zone,
-Europe/London, and the household's isn't known until the console is
-online. So, once:
+The image starts in Debian's default time zone. The household's zone can
+be selected automatically once the console is online.
 
-  - While the never-chosen marker is there (~/couchmix/time-zone-auto:
-    image/customize.sh writes it; console/pi/setup.sh doesn't, so a console
-    set up from a computer, the dev Pi, is never changed by itself) and the
-    console is online (NetworkManager's connectivity full, network.py),
+  - While the factory marker ~/couchmix/time-zone-auto exists and
+    NetworkManager reports full connectivity,
     the zone is looked up: one HTTPS GET of LOOKUP_URL, which answers with
     what it makes of the address the request comes from, its time zone
     among it. Nothing else is sent: no cookie, no identifier, no

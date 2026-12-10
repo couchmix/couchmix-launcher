@@ -5,91 +5,20 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 from unittest import mock
 
 from test_pack import cmdev, elf, members, run, write  # noqa: F401  (loads the CLI and dev/ modules)
-from kit import action, publish  # noqa: E402
+from kit import action, pack, publish  # noqa: E402
 from cli_common import Fail  # noqa: E402
 
 REPO_NAME = "studio/moon-race"
 
-# Answers gh's commands from a JSON state file and logs each call.
-FAKE_GH = textwrap.dedent('''\
-    #!/usr/bin/env python3
-    import hashlib, json, os, sys, urllib.parse
-    state_path = os.environ["FAKE_GH_STATE"]
-    with open(state_path) as f:
-        state = json.load(f)
-    argv = sys.argv[1:]
-    with open(os.environ["FAKE_GH_LOG"], "a") as f:
-        f.write(json.dumps(argv) + "\\n")
+def release_record(tag="v1.0.0", *, id=1, draft=False, prerelease=False, assets=()):
+    return {"id": id, "tag_name": tag, "draft": draft, "prerelease": prerelease,
+            "assets": [{"id": i, "state": "uploaded", "size": 432, **a} for i, a in enumerate(assets, 1)]}
 
-    def save():
-        with open(state_path, "w") as f:
-            json.dump(state, f)
 
-    def option(name):
-        return argv[argv.index(name) + 1] if name in argv else None
-
-    if argv[0] == "api":
-        path = argv[1]
-        if path == "repos/" + state["repo"]:
-            print(json.dumps({"private": state["private"], "visibility": "private" if state["private"] else "public",
-                              "topics": state["topics"]}))
-        elif path.startswith("repos/%s/git/ref/tags/" % state["repo"]):
-            tag = path.rsplit("/", 1)[1]
-            if tag not in state["remote_tags"]:
-                sys.exit("gh: Not Found (HTTP 404)")
-            print("{}")
-        elif path.startswith("repos/%s/releases/tags/" % state["repo"]):
-            rel = state["releases"].get(urllib.parse.unquote(path.rsplit("/", 1)[1]))
-            if rel is None:
-                sys.exit("gh: Not Found (HTTP 404)")
-            print(json.dumps({"assets": [{"name": a["name"], "digest": a.get("api_digest", a.get("digest"))}
-                                         for a in rel["assets"]]}))
-        elif path.startswith("repos/%s/commits/" % state["repo"]):
-            sha = path.rsplit("/", 1)[1]
-            if not state["pushed"]:
-                sys.exit("gh: No commit found for SHA (HTTP 422)")
-            print(sha)
-        else:
-            sys.exit("gh: unexpected api call")
-    elif argv[:2] == ["release", "view"]:
-        rel = state["releases"].get(argv[2])
-        if rel is None:
-            sys.exit("release not found")
-        print(json.dumps({"tagName": argv[2], **rel}))
-    elif argv[:2] == ["release", "create"]:
-        if "--verify-tag" in argv and argv[2] not in state["remote_tags"]:
-            sys.exit("tag %s doesn't exist in the repo, aborting due to --verify-tag flag" % argv[2])
-        state["releases"][argv[2]] = {"isDraft": "--draft" in argv, "isPrerelease": "--prerelease" in argv,
-                                      "assets": []}
-        save()
-    elif argv[:2] == ["release", "upload"]:
-        rel = state["releases"][argv[2]]
-        with open(argv[3], "rb") as f:
-            digest = "sha256:" + hashlib.sha256(f.read()).hexdigest()
-        name = os.path.basename(argv[3])
-        if any(a["name"] == name for a in rel["assets"]) and "--clobber" not in argv:
-            sys.exit("asset under the same name already exists")
-        rel["assets"] = [a for a in rel["assets"] if a["name"] != name] + [{"name": name, "digest": digest}]
-        save()
-    elif argv[:2] == ["release", "edit"]:
-        rel = state["releases"][argv[2]]
-        for a in argv:
-            if a.startswith("--draft="):
-                rel["isDraft"] = a.endswith("true")
-            if a.startswith("--prerelease="):
-                rel["isPrerelease"] = a.endswith("true")
-        save()
-    elif argv[:2] == ["repo", "edit"]:
-        state["topics"].append(option("--add-topic"))
-        save()
-    else:
-        sys.exit("gh: unexpected command")
-''')
 
 
 def git(*args, cwd):
@@ -106,7 +35,7 @@ class GitHubFake(unittest.TestCase):
         self.cwd = os.getcwd()
         self.addCleanup(os.chdir, self.cwd)
         bin_dir = self.temp / "bin"
-        write(bin_dir / "gh", FAKE_GH, 0o755)
+        write(bin_dir / "gh", Path(__file__).with_name("fake_release_gh.py").read_bytes(), 0o755)
         self.state_path = self.temp / "gh-state.json"
         self.log = self.temp / "gh-log.jsonl"
         self.log.touch()
@@ -137,7 +66,7 @@ class GitHubFake(unittest.TestCase):
 
     def set_state(self, **changes):
         state = {"repo": REPO_NAME, "private": False, "topics": ["couchmix-game"], "remote_tags": [],
-                 "pushed": True, "releases": {}}
+                 "pushed": True, "releases": []}
         state.update(changes)
         self.state_path.write_text(json.dumps(state))
 
@@ -148,9 +77,11 @@ class GitHubFake(unittest.TestCase):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def mutations(self):
-        return [c for c in self.calls() if c[:2] in (["release", "create"], ["release", "upload"],
-                                                      ["release", "edit"], ["repo", "edit"])]
+        return [c for c in self.calls() if "--method" in c or c[:2] == ["repo", "edit"]]
 
+    def published(self, tag="v1.0.0"):
+        release, = (r for r in self.state()["releases"] if r["tag_name"] == tag and not r["draft"])
+        return release
 
 
 class Release(GitHubFake):
@@ -204,18 +135,14 @@ class Release(GitHubFake):
         self.assertEqual(Path(report["asset_path"]), keep / report["asset"])
         sha = git("rev-parse", "HEAD", cwd=self.root)
         create, upload, edit = self.mutations()
-        self.assertEqual(create[:3], ["release", "create", "v1.0.0"])
-        self.assertIn("--draft", create)
-        self.assertNotIn("--prerelease", create)
-        self.assertIn("--generate-notes", create)
-        self.assertEqual(create[create.index("--target") + 1], sha)
-        self.assertEqual(upload[:3], ["release", "upload", "v1.0.0"])
-        self.assertIn("--clobber", upload)
-        self.assertEqual(edit[:3], ["release", "edit", "v1.0.0"])
-        self.assertIn("--draft=false", edit)
-        self.assertIn("--prerelease=false", edit)
-        published = self.state()["releases"]["v1.0.0"]
-        self.assertFalse(published["isDraft"])
+        self.assertEqual(create[1], f"repos/{REPO_NAME}/releases")
+        self.assertEqual(create[-1], {"tag_name": "v1.0.0", "name": "v1.0.0", "draft": True,
+                                     "prerelease": False, "generate_release_notes": True, "target_commitish": sha})
+        published = self.published()
+        endpoint = f"repos/{REPO_NAME}/releases/{published['id']}"
+        self.assertEqual(upload[1], f"https://uploads.github.com/{endpoint}/assets?name={report['asset']}")
+        self.assertEqual(edit[1], endpoint)
+        self.assertEqual(edit[-1], {"draft": False})
         self.assertEqual(published["assets"][0]["digest"], "sha256:" + report["sha256"])
         # Again: the same bytes are already there.
         self.log.write_text("")
@@ -224,13 +151,160 @@ class Release(GitHubFake):
         self.assertEqual(self.mutations(), [])
         self.assertIsNone(report["asset_path"])
 
-    def test_a_draft_left_by_a_failed_run_is_finished(self):
-        self.set_state(releases={"v1.0.0": {"isDraft": True, "isPrerelease": False,
-                                            "assets": [{"name": "moon-race-linux-arm64.tar.gz", "digest": None}]}})
+    def test_simultaneous_matrix_create_recovers_the_other_archs_release(self):
+        self.set_state(racing_create=True)
+        rc, report, err = self.release("v1.0.0", "--arch", "arm64")
+        self.assertEqual(rc, 0, err)
+        assets = self.published()["assets"]
+        self.assertEqual({a["name"] for a in assets}, {report["asset"], "moon-race-linux-amd64.tar.gz"})
+        self.assertEqual(assets[0]["digest"], "sha256:other")
+        self.assertNotIn("--clobber", self.mutations()[-1])
+
+    def test_same_arch_published_uploads_preserve_the_winners_digest(self):
+        for winner in ("same", "different"):
+            with self.subTest(winner=winner):
+                self.log.write_text("")
+                self.set_state(racing_upload=winner,
+                               releases=[release_record()])
+                rc, report, err = self.release("v1.0.0", "--arch", "arm64")
+                self.assertEqual(rc, 0, err)
+                asset, = self.published()["assets"]
+                self.assertEqual(asset["digest"], "sha256:" + report["sha256"])
+                self.assertEqual(asset["size"], report["size"])
+                self.assertEqual(bool(report["warnings"]), winner == "different")
+                upload, = self.mutations()
+                self.assertNotIn("--clobber", upload)
+
+    def test_publish_conflict_attaches_asset_to_winning_release(self):
+        foreign = release_record(id=10, draft=True, prerelease=True)
+        self.set_state(releases=[foreign], racing_publish=True)
+        rc, report, err = self.release("v1.0.0", "--arch", "arm64")
+        self.assertEqual(rc, 0, err)
+        released = self.published()
+        self.assertEqual({a["name"] for a in released["assets"]}, {report["asset"], "moon-race-linux-amd64.tar.gz"})
+        self.assertEqual(released["assets"][0]["digest"], "sha256:other")
+        self.assertTrue(report["prerelease"])
+        self.assertEqual(self.state()["releases"], [foreign, released])
+        # The owned draft lost publication; append to the winner and remove only our draft.
+        create, upload, edit, append, delete = self.mutations()
+        self.assertIn("/releases/11/assets?", upload[1])
+        self.assertEqual(edit[1], f"repos/{REPO_NAME}/releases/11")
+        self.assertIn(f"/releases/{released['id']}/assets?", append[1])
+        self.assertEqual(delete[1], edit[1])
+        self.assertIn("DELETE", delete)
+
+    def test_reused_draft_that_loses_publication_is_left_for_its_owner(self):
+        self.set_state(releases=[release_record(id=895, draft=True)], racing_publish=True)
         rc, report, err = self.release("v1.0.0")
         self.assertEqual(rc, 0, err)
-        self.assertEqual([c[:2] for c in self.mutations()], [["release", "upload"], ["release", "edit"]])
-        self.assertFalse(self.state()["releases"]["v1.0.0"]["isDraft"])
+        self.assertTrue(self.state()["releases"][0]["draft"])
+        self.assertEqual(self.state()["releases"][0]["id"], 895)
+        self.assertTrue(self.published()["prerelease"])
+        self.assertFalse(any("DELETE" in c for c in self.calls()))
+
+    def test_successful_upload_response_must_land_on_the_release(self):
+        for records in ([], [release_record()]):
+            with self.subTest(draft=not records), mock.patch.object(publish.time, "sleep"):
+                self.set_state(releases=records, drop_successful_upload=True)
+                self.log.write_text("")
+                rc, report, err = self.release("v1.0.0")
+                self.assertEqual(rc, 1, err)
+                self.assertIn("asset", report["error"])
+                self.assertFalse(any("PATCH" in c for c in self.calls()))
+
+    def test_release_notes_from_cli_file_and_generated_notes_override(self):
+        notes = "First line\nSecond \"line\"\n"
+        source = self.temp / "notes.txt"
+        source.write_text(notes)
+        for flags, expected in ((["--notes", notes], notes), (["--notes-file", str(source)], notes),
+                                (["--no-generate-notes"], "")):
+            with self.subTest(flags=flags):
+                self.set_state()
+                self.log.write_text("")
+                rc, report, err = self.release("v1.0.0", *flags)
+                self.assertEqual(rc, 0, err)
+                body = self.mutations()[0][-1]
+                self.assertEqual(body["body"], expected)
+                self.assertNotIn("generate_release_notes", body)
+
+    def test_a_draft_left_by_a_failed_run_is_finished(self):
+        self.set_state(releases=[release_record(id=12, draft=True)])
+        rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        upload, edit = self.mutations()
+        self.assertIn("/releases/12/assets?", upload[1])
+        self.assertEqual(edit[1], f"repos/{REPO_NAME}/releases/12")
+        self.assertEqual(self.published()["id"], 12)
+
+    def test_failed_upload_on_a_draft_recovers_without_deleting_someone_elses_asset(self):
+        name = "moon-race-linux-arm64.tar.gz"
+        stale = release_record(id=42, draft=True, assets=[{"name": name, "state": "starter", "digest": None}])
+        self.set_state(releases=[stale])
+        rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(stale, self.state()["releases"])
+        self.assertEqual(self.published()["assets"][0]["digest"], "sha256:" + report["sha256"])
+
+    def test_empty_starter_is_recovered_on_draft_and_published_release(self):
+        name = "moon-race-linux-arm64.tar.gz"
+        for draft in (False, True):
+            starter = {"id": 995, "name": name, "state": "starter", "size": 0, "digest": None,
+                       "updated_at": "2020-01-01T00:00:00Z"}
+            self.set_state(releases=[release_record(id=42, draft=draft, assets=[starter])])
+            self.log.write_text("")
+            with mock.patch.object(publish.time, "sleep"):
+                rc, report, err = self.release("v1.0.0")
+            self.assertEqual(rc, 0, err)
+            release = self.published()
+            self.assertEqual(release["id"], 42)
+            self.assertEqual(release["assets"][0]["digest"], "sha256:" + report["sha256"])
+            self.assertTrue(any("DELETE" in call and call[1].endswith("/assets/995") for call in self.calls()))
+
+    def test_starter_becomes_uploaded_before_cleanup(self):
+        name = "moon-race-linux-arm64.tar.gz"
+        starter = {"id": 995, "name": name, "state": "starter", "size": 0, "digest": None,
+                   "updated_at": "2020-01-01T00:00:00Z"}
+        self.set_state(releases=[release_record(assets=[starter])], complete_before_cleanup=True)
+        with mock.patch.object(publish.time, "sleep"):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(report["sha256"], "d" * 64)
+        self.assertEqual(self.mutations(), [])
+
+    def test_recent_starter_is_rechecked_before_recovering_an_abandoned_upload(self):
+        name = "moon-race-linux-arm64.tar.gz"
+        starter = {"id": 995, "name": name, "state": "starter", "size": 0, "digest": None,
+                   "updated_at": "2026-01-01T00:00:00Z"}
+        self.set_state(releases=[release_record(assets=[starter])])
+        with mock.patch.object(publish.time, "sleep") as sleep, mock.patch.object(
+                publish.time, "time", side_effect=[1767225660, 1767229200]):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        sleep.assert_any_call(5)
+        self.assertEqual([row[row.index("--method") + 1] for row in self.mutations()], ["DELETE", "POST"])
+
+    def test_upstream_502_with_an_empty_starter_is_retried(self):
+        self.set_state(releases=[release_record()], failed_upload_with_starter="2020-01-01T00:00:00Z")
+        with mock.patch.object(publish.time, "sleep"):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([row[row.index("--method") + 1] for row in self.mutations()], ["POST", "DELETE", "POST"])
+
+    def test_retries_if_conflicting_starter_disappeared(self):
+        self.set_state(releases=[release_record()], conflict_then_absent=True)
+        with mock.patch.object(publish.time, "sleep"):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([row[row.index("--method") + 1] for row in self.mutations()], ["POST", "POST"])
+
+    def test_502_does_not_delete_a_siblings_fresh_starter(self):
+        self.set_state(releases=[release_record()], failed_upload_with_starter="2026-01-01T00:00:00Z")
+        with (mock.patch.object(publish.time, "sleep"), mock.patch.object(publish.time, "time", return_value=1767225660),
+              mock.patch.object(publish.time, "monotonic", side_effect=[0, 31])):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("still pending", report["error"])
+        self.assertEqual([row[row.index("--method") + 1] for row in self.mutations()], ["POST"])
 
     def test_dashed_tags_are_prereleases_unless_told_otherwise(self):
         for tag, flags, expected in (("v0.2.0-beta.1", (), True), ("v0.2.0-alpha", ("--no-prerelease",), False),
@@ -240,19 +314,18 @@ class Release(GitHubFake):
                 rc, report, err = self.release(tag, "--upload", *flags)
                 self.assertEqual((rc, report["prerelease"]), (0, expected), err)
                 create = self.mutations()[0]
-                self.assertEqual("--prerelease" in create, expected)
-                self.assertEqual(self.state()["releases"][tag]["isPrerelease"], expected)
+                self.assertEqual(create[-1]["prerelease"], expected)
+                self.assertEqual(self.published(tag)["prerelease"], expected)
 
     def test_published_releases_keep_their_assets(self):
         name = "moon-race-linux-arm64.tar.gz"
-        self.set_state(releases={"v1.0.0": {"isDraft": False, "isPrerelease": False, "assets": []}})
+        self.set_state(releases=[release_record()])
         rc, report, err = self.release("v1.0.0")
         self.assertEqual(rc, 0, err)
         upload, = self.mutations()
         self.assertNotIn("--clobber", upload)
         self.log.write_text("")
-        self.set_state(releases={"v1.0.0": {"isDraft": False, "isPrerelease": False,
-                                            "assets": [{"name": name, "digest": "sha256:" + "0" * 64}]}})
+        self.set_state(releases=[release_record(assets=[{"name": name, "digest": "sha256:" + "0" * 64}])])
         rc, report, err = self.release("v1.0.0")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.mutations(), [])
@@ -260,8 +333,7 @@ class Release(GitHubFake):
         self.assertTrue(report["warnings"])
         # The report describes the published asset, not the build left out.
         self.assertEqual((report["sha256"], report["prerelease"]), ("0" * 64, False))
-        self.set_state(releases={"v1.0.0": {"isDraft": False, "isPrerelease": True,
-                                            "assets": [{"name": name, "digest": None}]}})
+        self.set_state(releases=[release_record(prerelease=True, assets=[{"name": name, "digest": None}])])
         rc, report, err = self.release("v1.0.0")
         self.assertEqual((rc, report["sha256"], report["prerelease"]), (0, None, True), err)
 
@@ -290,8 +362,8 @@ class Release(GitHubFake):
         lines = [line for line in err.splitlines() if line.startswith("::warning::")]
         self.assertEqual(len(lines), 3, err)
         create = self.mutations()[0]
-        self.assertIn("--verify-tag", create)
-        self.assertNotIn("--target", create)
+        self.assertNotIn("target_commitish", create[-1])
+        self.assertTrue(any("/git/ref/tags/" in c[1] for c in self.calls()))
 
     def test_dry_run_changes_nothing(self):
         rc, report, err = self.release("v1.0.0", "--upload", "--dry-run")
@@ -299,7 +371,7 @@ class Release(GitHubFake):
         self.assertTrue(report["dry_run"])
         self.assertIn("would create a draft release", err)
         self.assertEqual(self.mutations(), [])
-        self.assertEqual(self.state()["releases"], {})
+        self.assertEqual(self.state()["releases"], [])
         write(self.root / ".github/workflows/release.yml", "name: Release\n")
         self.commit()
         rc, report, err = self.release("v1.0.0", "--dry-run")
@@ -360,7 +432,7 @@ class Release(GitHubFake):
         self.assertEqual(rc, 0, err)
         self.assertEqual(Path(report["asset_path"]), kept)
         self.assertTrue(kept.is_file())
-        assets = self.state()["releases"]["v1.0.0"]["assets"]
+        assets = self.published()["assets"]
         self.assertEqual([a["name"] for a in assets], ["moon-race-linux-arm64.tar.gz"])
         self.assertEqual(assets[0]["digest"], "sha256:" + report["sha256"])
 
@@ -372,26 +444,18 @@ class Release(GitHubFake):
                            "--json", cwd=plain)
         self.assertEqual(rc, 0, err)
         create = self.mutations()[0]
-        self.assertNotIn("--target", create)
-        self.assertNotIn("--verify-tag", create)
+        self.assertNotIn("target_commitish", create[-1])
         self.assertIn("default branch", err)
 
-    def test_an_older_gh_without_digests_asks_the_api(self):
+    def test_asset_without_a_digest_is_reported_as_unverified(self):
         rc, report, err = self.release("v1.0.0")
         self.assertEqual(rc, 0, err)
         state = self.state()
-        asset = state["releases"]["v1.0.0"]["assets"][0]
-        asset.update(api_digest=asset["digest"], digest=None)
+        state["releases"][0]["assets"][0]["digest"] = None
         self.state_path.write_text(json.dumps(state))
         self.log.write_text("")
         rc, report, err = self.release("v1.0.0")
-        self.assertEqual(rc, 0, err)
-        self.assertEqual((self.mutations(), report["warnings"]), ([], []))
-        self.assertIn("already published with this", err)
-        asset.update(api_digest=None)
-        self.state_path.write_text(json.dumps(state))
-        rc, report, err = self.release("v1.0.0")
-        self.assertEqual((rc, report["warnings"]), (0, []), err)
+        self.assertEqual((rc, report["sha256"], self.mutations()), (0, None, []), err)
         self.assertIn("can't tell", err)
 
     def test_tags_are_escaped_in_urls(self):
@@ -438,24 +502,25 @@ class GitHubAction(GitHubFake):
             "url": f"https://github.com/{REPO_NAME}/releases/tag/v0.2.0-beta.1"})
         self.assertRegex(outputs["sha256"], r"^[0-9a-f]{64}$")
         create = self.mutations()[0]
-        self.assertIn("--verify-tag", create)
-        self.assertIn("--prerelease", create)
-        self.assertIn("--generate-notes", create)
-        self.assertTrue(self.state()["releases"]["v0.2.0-beta.1"]["isPrerelease"])
+        self.assertNotIn("target_commitish", create[-1])
+        self.assertTrue(any("/git/ref/tags/" in c[1] for c in self.calls()))
+        self.assertTrue(create[-1]["prerelease"])
+        self.assertTrue(create[-1]["generate_release_notes"])
+        self.assertTrue(self.published("v0.2.0-beta.1")["prerelease"])
         self.assertIn("pre-release **v0.2.0-beta.1**", (self.temp / "summary").read_text())
         self.assertIn("Released v0.2.0-beta.1 as a pre-release", out)
 
     def test_inputs_become_flags(self):
         write(self.root / "dist/bin/game", elf(), 0o755)
-        rc, out, err = self.action(**{"INPUT_TAG": "v1.0.0", "INPUT_PRERELEASE": "true", "INPUT_DIR": "dist",
+        rc, out, err = self.action(**{"INPUT_TAG": "v1.0.0", "INPUT_PRERELEASE": "true", "INPUT_DIR": "dist", "INPUT_ARCH": "ARM64",
                                       "INPUT_GENERATE-NOTES": "false",
                                       "INPUT_ASSET-NAME": "probe-aarch64.tar.gz"})
         self.assertEqual(rc, 0, out + err)
         create = self.mutations()[0]
-        self.assertIn("--prerelease", create)
-        self.assertNotIn("--generate-notes", create)
+        self.assertTrue(create[-1]["prerelease"])
+        self.assertNotIn("generate_release_notes", create[-1])
         self.assertEqual(self.outputs()["asset"], "probe-aarch64.tar.gz")
-        self.assertEqual([a["name"] for a in self.state()["releases"]["v1.0.0"]["assets"]], ["probe-aarch64.tar.gz"])
+        self.assertEqual([a["name"] for a in self.published()["assets"]], ["probe-aarch64.tar.gz"])
         # A shell can't name INPUT_ASSET-NAME: its underscore spelling works too.
         rc, out, err = self.action(**{"INPUT_TAG": "v1.0.1", "INPUT_ASSET-NAME": None,
                                       "INPUT_ASSET_NAME": "other-linux-arm64.tar.gz"})
@@ -466,6 +531,7 @@ class GitHubAction(GitHubFake):
                               ({"GITHUB_REF_TYPE": None, "GITHUB_REF_NAME": None}, "no tag"),
                               ({"INPUT_TAG": "v1 2"}, "Invalid release tag"),
                               ({"INPUT_TAG": "--help"}, "Invalid release tag"),
+                              ({"INPUT_ARCH": "../amd64"}, "arch must be"),
                               ({"INPUT_PRERELEASE": "maybe"}, "prerelease must be"),
                               ({"INPUT_GENERATE-NOTES": "yes"}, "generate-notes must be"),
                               ({"INPUT_ASSET-NAME": "../x-linux-arm64.tar.gz"}, "Invalid asset name"),
@@ -486,11 +552,10 @@ class GitHubAction(GitHubFake):
                                    GITHUB_SHA=sha)
         self.assertEqual((rc, self.outputs()["tag"]), (0, "v0.3.0"), out + err)
         create = self.mutations()[0]
-        self.assertNotIn("--verify-tag", create)
-        self.assertEqual(create[create.index("--target") + 1], sha)
+        self.assertEqual(create[-1]["target_commitish"], sha)
 
     def test_a_failed_release_fails_the_step(self):
-        self.set_state(releases={"v0.2.0-beta.1": {"isDraft": False, "isPrerelease": True, "assets": []}})
+        self.set_state(releases=[release_record("v0.2.0-beta.1", prerelease=True)])
         (self.root / "bin/game").write_bytes(elf(align=0x1000))
         rc, out, err = self.action()
         self.assertEqual(rc, 1)
@@ -501,7 +566,7 @@ class GitHubAction(GitHubFake):
         for repo, name in (("Studio/Moon-Race", "moon-race"), ("studio/My-Windows-Game", "my-game"),
                            ("owner/macOS", "game"), ("owner/.github", "github"), (None, "game")):
             with self.subTest(repo=repo):
-                self.assertEqual(action.default_asset(repo), f"{name}-linux-arm64.tar.gz")
+                self.assertEqual(pack.asset_name(action.repository_slug(repo), "arm64"), f"{name}-linux-arm64.tar.gz")
 
     def test_not_in_the_help_or_completions(self):
         rc, out, err = run("--help", cwd=self.root)

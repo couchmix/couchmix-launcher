@@ -1,9 +1,8 @@
 #!/bin/sh
 # The Wi-Fi country's root helper, installed for USER, the
-# console's user. Run as root, on the console (console/pi/setup.sh runs it
-# with sudo) or in the image's chroot:
+# console's user. The image builder runs this as root in the target chroot.
 #
-#   sh install.sh USER
+#   sh install.sh USER [BOARD]
 #
 #   /usr/local/libexec/couchmix-wifi-country       the helper, root's
 #   /etc/systemd/system/couchmix-wifi-country@.service
@@ -18,7 +17,11 @@
 #      /etc/systemd/system/couchmix-wifi-country@.service \
 #      /etc/polkit-1/rules.d/50-couchmix-wifi-country.rules
 set -eu
-U=${1:?usage: install.sh USER}
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  echo "usage: install.sh USER [BOARD]" >&2
+  exit 2
+fi
+U=$1
 HERE=$(cd "$(dirname "$0")" && pwd)
 # The name goes into the polkit rule's JavaScript: a user name, nothing else.
 if ! printf %s "$U" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' || ! getent passwd "$U" > /dev/null; then
@@ -34,6 +37,9 @@ put() {  # put SRC DEST OWNER GROUP MODE
   echo "installed $2"
 }
 
+shift
+sh "$HERE/install-platform.sh" "$@"
+
 put "$HERE/couchmix-wifi-country" /usr/local/libexec/couchmix-wifi-country root root 755 || true
 unit_changed=0
 put "$HERE/couchmix-wifi-country@.service" /etc/systemd/system/couchmix-wifi-country@.service root root 644 \
@@ -45,6 +51,14 @@ group=root
 getent group polkitd > /dev/null && group=polkitd
 mkdir -p /etc/polkit-1/rules.d
 put "$tmp" /etc/polkit-1/rules.d/50-couchmix-wifi-country.rules root "$group" 640 || true
+if [ "${1:-}" = x86_64 ]; then
+  put "$HERE/../couchmix_system/installer.py" /usr/local/libexec/couchmix-install-disk root root 755 || true
+  put "$HERE/io.couchmix.install.policy" /usr/share/polkit-1/actions/io.couchmix.install.policy root root 644 || true
+  sed "s/@USER@/$U/g" "$HERE/50-couchmix-install.rules.in" > "$tmp"
+  put "$tmp" /etc/polkit-1/rules.d/50-couchmix-install.rules root "$group" 640 || true
+  printf '%s\n' '[Service]' 'ExecStartPre=/usr/local/libexec/couchmix-install-disk --cache-preseed' > "$tmp"
+  put "$tmp" /etc/systemd/system/couchmix-devmode-boot.service.d/installer.conf root root 644 && unit_changed=1
+fi
 rm -f "$tmp"
 # Running systemd (not a chroot) reads the unit now.
 if [ "$unit_changed" = 1 ] && [ -d /run/systemd/system ]; then

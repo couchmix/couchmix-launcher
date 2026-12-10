@@ -4,7 +4,7 @@ The launcher only draws; this joins, forgets and reads. nmcli talks to
 NetworkManager over D-Bus, so this needs no library beyond Python's own,
 and it's allowed to as the console's user: polkit lets the user of the
 active local session change system connections (Debian's rule for the sudo
-and netdev groups) and control the network, and console/pi/setup.sh installs
+and netdev groups) and control the network, and the image builder installs
 a rule that lets the console's user do the same from its user services
 whatever the session (50-couchmix-network.rules).
 

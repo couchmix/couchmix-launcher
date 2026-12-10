@@ -31,10 +31,11 @@ def request(runtime, name, cmd):
 def hardware(runtime):
     bt = request(runtime, "couchmix-bt.sock", "status")
     system = request(runtime, "couchmix-system.sock", "status")
+    display_audio = bool(system["sound"]["output"])
     return {"bt_adapter": bool(bt.get("bluez") and (bt.get("adapter") or {}).get("address")),
             "wifi_iface": bool(system["network"]["wifi"]),
             "drm_connected": bool(system["display"]["outputs"]),
-            "hdmi_audio_sink": bool(system["sound"]["output"])}
+            "display_audio_sink": display_audio, "hdmi_audio_sink": display_audio}
 
 
 def user_units():

@@ -25,7 +25,7 @@ ConditionPathExists=|/boot/couchmix-card/couchmix-wifi.json
 ConditionPathExists=|!/var/lib/couchmix-devmode/state.json
 # Wait for local filesystems (/boot/firmware, /var; the ROCK 5C
 # image's /boot/couchmix-card, nofail, puts itself before this in its fstab
-# line, image/customize.sh) and the SSH host keys sshd will serve:
+# line, image/assemble.sh) and the SSH host keys sshd will serve:
 # Raspberry Pi OS makes them on a card's first boot
 # (regenerate_ssh_host_keys, which deletes any there first), and
 # couchmix-firstboot where it doesn't. Before NetworkManager, which reads

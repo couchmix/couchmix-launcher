@@ -1,10 +1,7 @@
 # Publishes this game for Couchmix when you push a version tag:
 #   couchmix release v0.1.0   (or: git tag v0.1.0 && git push origin v0.1.0)
-# It builds on GitHub's ARM64 runners in the Couchmix SDK container (the
-# console's own libraries), checks the game as the console would, and
-# publishes it on the tag's GitHub Release. A tag with a dash, like
-# v0.2.0-beta.1, publishes a pre-release, which players get only when
-# they opt in to pre-releases.
+# A tag with a dash, like v0.2.0-beta.1, publishes a pre-release, which
+# players get only when they opt in to pre-releases.
 name: Release
 on:
   push:
@@ -13,12 +10,23 @@ permissions:
   contents: write
 jobs:
   release:
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: ubuntu-24.04-arm, page_size: 16384}
+          - {arch: amd64, runner: ubuntu-24.04, page_size: 4096}
+    runs-on: ${{ matrix.runner }}
     container: ghcr.io/couchmix/sdk:v1
+    env:
+      COUCHMIX_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Build
-        run: python3 build.py --force --with native
+        run: |
+          python3 build.py --force --with native
       - uses: couchmix/release-action@v1
+        with:
+          arch: ${{ matrix.arch }}

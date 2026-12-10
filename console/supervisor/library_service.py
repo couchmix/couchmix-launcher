@@ -430,6 +430,8 @@ class LibraryService:
             result = {"ok": False, "error": "no_such_game", "detail": str(exc)}
         except ReleaseError as exc:
             result = {"ok": False, "error": exc.kind, "detail": str(exc)}
+            if exc.available_arches:
+                result["available_arches"] = exc.available_arches
         except ERRORS as exc:
             result = {"ok": False, "error": "library_error", "detail": str(exc)}
         except Exception as exc:
@@ -466,6 +468,8 @@ class LibraryService:
                          "state": "installed" if result["ok"] else "failed",
                          "error": None if result["ok"] else {"kind": result["error"], "detail": result["detail"]}}
                 if not result["ok"]:
+                    if "available_arches" in result:
+                        event["error"]["available_arches"] = result["available_arches"]
                     self.failed_downloads[gid] = event
                     if len(self.failed_downloads) > 64:
                         self.failed_downloads.popitem(last=False)

@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import tempfile
 import threading
@@ -16,6 +15,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from updater.artifacts import semver_key
+from runner.architecture import LINUX, asset_arch, host_arch, normalize_arch
 from runner.saves import available_space
 
 from .registry import repository
@@ -27,14 +27,6 @@ MAX_BACKOFF = 86400
 # One anonymous request lists this many recent releases for both channels.
 RELEASE_PAGE = 20
 CHANNELS = ("stable", "prerelease")
-ARM = re.compile(
-    r"(?:^|[^a-z0-9])(?:linux[-_.]?arm64|linux[-_.]?aarch64|aarch64(?:[-_.]linux)?|arm64[-_.]linux)(?:[^a-z0-9]|$)",
-    re.I,
-)
-OTHER_OS = re.compile(
-    r"(?:^|[^a-z0-9])(?:android|darwin|macos|osx|ios|win(?:32|64|dows)?|mingw(?:32|64)?|msvc|(?:free|open|net|dragonfly|midnight|ghost)?bsd)(?:[^a-z0-9]|$)",
-    re.I,
-)
 RESOURCE_HOSTS = {
     "github.com",
     "api.github.com",
@@ -48,10 +40,11 @@ RESOURCE_HOSTS = {
 class ReleaseError(ValueError):
     """A release or network error that can be presented and retried on the TV."""
 
-    def __init__(self, kind, detail):
+    def __init__(self, kind, detail, *, available_arches=()):
         super().__init__(detail)
         self.kind = kind
         self.detail = detail
+        self.available_arches = available_arches
 
 
 def raw_base(repo, ref):
@@ -90,43 +83,45 @@ def newer(a, b):
     return ka > kb
 
 
-def asset_for(release, repo, *, allow_prerelease=False):
-    if (
-        not isinstance(release, dict)
-        or release.get("draft")
-        or (release.get("prerelease") and not allow_prerelease)
-    ):
-        return None
-    listed = release.get("assets")
-    if not isinstance(listed, list):
-        return None
-    assets = []
-    for asset in listed:
+def assets_by_arch(release, repo, *, allow_prerelease=False):
+    """The preferred uploaded archive for each supported architecture."""
+    if (not isinstance(release, dict) or release.get("draft")
+            or (release.get("prerelease") and not allow_prerelease)
+            or not isinstance(release.get("assets"), list)):
+        return {}
+    assets = {}
+    for asset in release["assets"]:
         if not isinstance(asset, dict):
             continue
-        name = asset.get("name", "")
+        name = asset.get("name")
         url = asset.get("browser_download_url")
-        if (
-            not isinstance(name, str)
-            or not isinstance(url, str)
-            or asset.get("state", "uploaded") != "uploaded"
-            or not name.lower().endswith((".tar.gz", ".zip"))
-            or not ARM.search(name)
-            or OTHER_OS.search(name)
-        ):
+        if (not isinstance(name, str) or not isinstance(url, str)
+                or asset.get("state", "uploaded") != "uploaded"
+                or not name.lower().endswith((".tar.gz", ".zip"))
+                or type(asset.get("size")) is not int or asset["size"] <= 0):
             continue
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or parsed.netloc != "github.com"
-            or not parsed.path.lower().startswith("/" + repo.lower() + "/releases/download/")
-            or type(asset.get("size")) is not int
-            or asset["size"] <= 0
-        ):
+        arch = asset_arch(name)
+        if not arch:
             continue
-        assets.append(asset)
-    # Prefer the tarball when the same build is offered in both formats.
-    return min(assets, key=lambda a: (not a["name"].lower().endswith(".tar.gz"), a["name"])) if assets else None
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
+        if (parsed.scheme != "https" or parsed.netloc != "github.com"
+                or not parsed.path.lower().startswith("/" + repo.lower() + "/releases/download/")):
+            continue
+        assets.setdefault(arch, []).append(asset)
+    # Prefer explicit Linux builds to legacy bare aarch64, then prefer tarballs.
+    def preference(asset):
+        name = asset["name"]
+        return not LINUX.search(name), not name.lower().endswith(".tar.gz"), name
+
+    return {arch: min(items, key=preference) for arch, items in assets.items()}
+
+
+def asset_for(release, repo, arch=None, *, allow_prerelease=False):
+    arch = normalize_arch(arch) if arch is not None else host_arch()
+    return assets_by_arch(release, repo, allow_prerelease=allow_prerelease).get(arch)
 
 
 def _tag(release):
@@ -136,10 +131,10 @@ def _tag(release):
     return None
 
 
-def release_entry(release, repo, order=0):
+def release_entry(release, repo, order=0, *, arch=None):
     """An installable release: its tag, pre-release flag and native asset, or None."""
     tag = _tag(release)
-    asset = asset_for(release, repo, allow_prerelease=True) if tag else None
+    asset = asset_for(release, repo, arch, allow_prerelease=True) if tag else None
     if not asset:
         return None
     published = release.get("published_at") or release.get("created_at") or ""
@@ -215,7 +210,8 @@ def tile(repo):
 
 
 class GitHub:
-    def __init__(self, meta, opener=None):
+    def __init__(self, meta, opener=None, *, arch=None):
+        self.arch = normalize_arch(arch) if arch is not None else host_arch()
         self.meta = Path(meta)
         self.database = self.meta / "github-cache.sqlite3"
         self.covers = self.meta / "github-covers"
@@ -388,7 +384,7 @@ class GitHub:
             transform=compact_releases,
         )
         raw = raw if isinstance(raw, list) else []
-        entries = [e for i, r in enumerate(raw) for e in [release_entry(r, repo, i)] if e]
+        entries = [e for i, r in enumerate(raw) for e in [release_entry(r, repo, i, arch=self.arch)] if e]
         stables = [e for e in entries if not e["prerelease"]]
         listed = [r for r in raw if isinstance(r, dict) and not r.get("draft")]
         if (
@@ -399,7 +395,9 @@ class GitHub:
         ):
             # A busy pre-release stream can push every stable release off page one.
             latest = release_api(f"/repos/{repo}/releases/latest")
-            entry = release_entry(latest, repo, len(raw)) if isinstance(latest, dict) else None
+            if _tag(latest) and not latest.get("draft") and not latest.get("prerelease"):
+                listed.append(latest)
+            entry = release_entry(latest, repo, len(raw), arch=self.arch)
             if entry and not entry["prerelease"]:
                 entries.append(entry)
                 stables.append(entry)
@@ -415,16 +413,26 @@ class GitHub:
             # A listed release without a native build needs no second request.
             if selected is None and not any(_tag(r) == tag for r in listed):
                 release = release_api(f"/repos/{repo}/releases/tags/{quote(tag, safe='')}")
-                selected = release_entry(release, repo, len(raw)) if isinstance(release, dict) else None
-                if selected and selected["tag"] != tag:
-                    selected = None
+                if _tag(release) == tag and not release.get("draft"):
+                    listed.append(release)
+                    selected = release_entry(release, repo, len(raw), arch=self.arch)
         elif channel == "stable":
             selected = stable
         else:
             selected = prerelease if ahead else stable
         pending = prerelease["tag"] if channel == "stable" and ahead else None
         newest = next((t for r in listed for t in [_tag(r)] if t), None)
+        # Cache the API response by URL. Resolve compatibility per console,
+        # including for an explicitly requested older tag or a cached page.
+        available = set()
+        if selected is None:
+            for release in listed:
+                if _tag(release) and (tag is None or _tag(release) == tag):
+                    available.update(assets_by_arch(release, repo, allow_prerelease=True))
+        unsupported = bool(available and self.arch not in available)
         return {
+            "unsupported_arch": unsupported,
+            "available_arches": sorted(available) if unsupported else [],
             "checked_at": min(observations),
             "selected": selected,
             "entries": ordered,
@@ -464,6 +472,8 @@ class GitHub:
                 for e in found["entries"][:RELEASE_PAGE]
             ],
             installable=asset is not None,
+            release_status="unsupported_arch" if found["unsupported_arch"] else None,
+            available_arches=found["available_arches"],
             download_total=asset["size"] if asset else 0,
             asset_id=self.fingerprint(asset) if asset else None,
         )

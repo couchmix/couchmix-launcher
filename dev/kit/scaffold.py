@@ -19,12 +19,12 @@ LABELS = {
 WORKFLOW = Path(".github") / "workflows" / "release.yml"
 ACTION = "couchmix/release-action@v1"
 SDK = "ghcr.io/couchmix/sdk:v1"
-PAGES = "-Wl,-z,max-page-size=16384"
+PAGES = "-Wl,-z,max-page-size=${{ matrix.page_size }}"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")
 DEFAULT_GODOT = "4.4.1"
-GODOT_PRESET = "Linux ARM64"
+GODOT_PRESETS = {"arm64": "Linux ARM64", "amd64": "Linux x86_64"}
 EXEC_NOTE = ('Set "exec" in couchmix.json to the program that starts the game, '
-             'like ["bin/game"] (it must be a Linux ARM64 program or a #! script).')
+             'like ["bin/game"] (use a Linux executable for the target architecture or a #! script).')
 
 HEADER = """\
 # Publishes this game for Couchmix when you push a version tag:
@@ -171,8 +171,8 @@ def godot_project(root):
     return (name[1].strip() or None) if name else None, version
 
 
-def godot_preset(root):
-    """The name of an export preset for Linux on arm64, or None."""
+def godot_presets(root):
+    """Map each Linux target to its first matching export preset."""
     text = _read(root / "export_presets.cfg")
     sections, current = {}, None
     for line in text.splitlines():
@@ -183,11 +183,15 @@ def godot_preset(root):
         pair = re.fullmatch(r'\s*([A-Za-z0-9_/.]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*', line)
         if pair and current is not None:
             current[pair[1]] = pair[2]
+    found = {}
     for preset in sections.values():
-        if (preset.get("platform", "").startswith("Linux")
-                and preset.get("binary_format/architecture") in ("arm64", "aarch64") and preset.get("name")):
-            return preset["name"]
-    return None
+        if not preset.get("platform", "").startswith("Linux") or not preset.get("name"):
+            continue
+        arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64"}.get(
+            preset.get("binary_format/architecture", "x86_64"))
+        if arch:
+            found.setdefault(arch, preset["name"])
+    return found
 
 
 def godot_version(version):
@@ -226,23 +230,32 @@ def block(text, indent):
 
 def sdk_job(script, directory="dist", comment=None):
     """A build in the Couchmix SDK container: the console's own libraries,
-    and a toolchain that links for its 16 KiB pages."""
+    and a native toolchain for each console architecture."""
     return job(run_step("Build", script), container=SDK, directory=directory, comment=comment)
 
 
-def job(steps, *, runs_on="ubuntu-24.04-arm", container=None, env=None, directory="dist", comment=None):
+def job(steps, *, container=None, env=None, directory="dist", comment=None):
     out = HEADER + "jobs:\n  release:\n"
     if comment:
         out += block(comment, 4)
-    out += f"    runs-on: {runs_on}\n"
+    out += """    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: ubuntu-24.04-arm, page_size: 16384}
+          - {arch: amd64, runner: ubuntu-24.04, page_size: 4096}
+    runs-on: ${{ matrix.runner }}
+"""
+
     if container:
         out += f"    container: {container}\n"
-    if env:
-        out += "    env:\n" + "".join(f"      {k}: {yaml_quote(v)}\n" for k, v in env.items())
+    out += "    env:\n      COUCHMIX_ARCH: ${{ matrix.arch }}\n"
+    out += "".join(f"      {k}: {yaml_quote(v)}\n" for k, v in (env or {}).items())
     out += "    steps:\n" + CHECKOUT + steps
     out += f"      - uses: {ACTION}\n"
+    out += "        with:\n          arch: ${{ matrix.arch }}\n"
     if directory != ".":
-        out += f"        with:\n          dir: {directory}\n"
+        out += f"          dir: {directory}\n"
     return out
 
 
@@ -286,8 +299,8 @@ cmake --build build --parallel
         found = make_name(root)
         name = safe_name(found, slug)
         script = f"""\
-# 16 KiB pages for the Pi 5. A Makefile that sets LDFLAGS with = (not +=)
-# drops this; couchmix release then says the program isn't aligned.
+# The ARM64 release supports 16 KiB pages. A Makefile that resets LDFLAGS
+# can drop this flag; couchmix release checks every load segment.
 export LDFLAGS="{PAGES} ${{LDFLAGS:-}}"
 make -j"$(nproc)"
 """ + stage(name, ".", name)
@@ -323,10 +336,8 @@ if [ -d assets ]; then cp -R assets dist/; fi
         found = zig_name(root)
         name = safe_name(found, None)
         steps = "      - uses: mlugg/setup-zig@v2\n" + run_step("Build", """\
-# A generic aarch64 target, not this runner's CPU, so it runs on every board.
-# Zig's linker aligns aarch64 programs for 64 KiB pages, which also suits the
-# Pi 5's 16 KiB pages; the release step checks it.
-zig build -Dtarget=aarch64-linux-gnu -Doptimize=ReleaseFast --prefix dist
+# Specify a generic CPU for each native Linux runner.
+zig build -Dtarget="$(uname -m)-linux-gnu" -Doptimize=ReleaseFast --prefix dist
 if [ -d assets ] && [ ! -e dist/assets ]; then cp -R assets dist/; fi
 """)
         return Plan(template, job(steps, container=SDK), [f"bin/{name}"] if name else None, notes)
@@ -334,30 +345,38 @@ if [ -d assets ] && [ ! -e dist/assets ]; then cp -R assets dist/; fi
         from kit.new import slug as to_slug
         game, version = godot_project(root)
         name = safe_name(to_slug(game) if game else slug, slug)
-        preset = godot_preset(root)
-        if preset is None:
-            notes.append(f'In Godot, add an export preset for Linux with Architecture arm64, name it '
-                         f'"{GODOT_PRESET}" (Project > Export > Add > Linux), and commit export_presets.cfg.')
+        presets = godot_presets(root)
+        for arch, default in GODOT_PRESETS.items():
+            if arch not in presets:
+                name_hint = "arm64" if arch == "arm64" else "x86_64"
+                notes.append(f'In Godot, add a Linux export preset with Architecture {name_hint}, '
+                             f'name it "{default}", and commit export_presets.cfg.')
+                presets[arch] = default
         release = godot_version(version)
         steps = run_step("Install Godot and its export templates", """\
 base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-curl -fsSLo "$RUNNER_TEMP/godot.zip" "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+machine=$COUCHMIX_ARCH
+if [ "$machine" = amd64 ]; then machine=x86_64; fi
+editor="Godot_v${GODOT_VERSION}-stable_linux.$machine"
+curl -fsSLo "$RUNNER_TEMP/godot.zip" "$base/$editor.zip"
 curl -fsSLo "$RUNNER_TEMP/templates.tpz" "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
 unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
 unzip -q "$RUNNER_TEMP/templates.tpz" -d "$RUNNER_TEMP/templates"
 dest="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
 mkdir -p "$dest"
 mv "$RUNNER_TEMP"/templates/templates/* "$dest"/
-echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
-""") + run_step("Export for Linux ARM64", f"""\
+echo "GODOT=$RUNNER_TEMP/godot/$editor" >> "$GITHUB_ENV"
+""") + run_step("Export for the console", f"""\
 # Imports the project's resources first, as the editor does on opening it.
 timeout 600 "$GODOT" --headless --path . --editor --quit || true
 mkdir -p dist/bin
+EXPORT_PRESET=$PRESET_ARM64
+if [ "$COUCHMIX_ARCH" = amd64 ]; then EXPORT_PRESET=$PRESET_AMD64; fi
 "$GODOT" --headless --path . --export-release "$EXPORT_PRESET" dist/bin/{name}
 test -x dist/bin/{name}
 """)
-        env = {"GODOT_VERSION": release, "EXPORT_PRESET": preset or GODOT_PRESET}
-        workflow = job(steps, runs_on="ubuntu-24.04", env=env)
+        env = {"GODOT_VERSION": release, "PRESET_ARM64": presets["arm64"], "PRESET_AMD64": presets["amd64"]}
+        workflow = job(steps, env=env)
         return Plan(template, workflow, [f"bin/{name}"], notes, game)
     if template == "defold":
         steps = """\
@@ -365,18 +384,20 @@ test -x dist/bin/{name}
         with:
           distribution: temurin
           java-version: '21'
-""" + run_step("Bundle for Linux ARM64", """\
+""" + run_step("Bundle for the console", """\
 sha1=$(curl -fsSL https://d.defold.com/stable/info.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["sha1"])')
 curl -fsSLo "$RUNNER_TEMP/bob.jar" "https://d.defold.com/archive/stable/$sha1/bob/bob.jar"
-java -jar "$RUNNER_TEMP/bob.jar" --platform arm64-linux --variant release --archive \\
+machine=$COUCHMIX_ARCH
+if [ "$machine" = amd64 ]; then machine=x86_64; fi
+java -jar "$RUNNER_TEMP/bob.jar" --platform "$machine-linux" --variant release --archive \\
   --bundle-output "$RUNNER_TEMP/bundle" resolve distclean build bundle
 game=$(find "$RUNNER_TEMP/bundle" -name game.projectc -print -quit)
-if [ -z "$game" ]; then echo "::error::Defold made no Linux ARM64 bundle"; exit 1; fi
+if [ -z "$game" ]; then echo "::error::Defold made no $machine-linux bundle"; exit 1; fi
 mkdir -p dist
 cp -R "$(dirname "$game")"/. dist/
 """)
         # The bundle's one program is found by the console on its own.
-        return Plan(template, job(steps, runs_on="ubuntu-24.04"), None, notes, defold_title(root))
+        return Plan(template, job(steps), None, notes, defold_title(root))
     if template == "dotnet":
         project, found, sdk = dotnet_project(root)
         name = safe_name(found, slug)
@@ -386,8 +407,10 @@ cp -R "$(dirname "$game")"/. dist/
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '{sdk}'
-""" + run_step("Publish for Linux ARM64", f"""\
-dotnet publish{what} -c Release -r linux-arm64 --self-contained true -o dist/bin
+""" + run_step("Publish for the console", f"""\
+rid=linux-arm64
+if [ "$COUCHMIX_ARCH" = amd64 ]; then rid=linux-x64; fi
+dotnet publish{what} -c Release -r "$rid" --self-contained true -o dist/bin
 test -x dist/bin/{name}
 """)
         return Plan(template, job(steps), [f"bin/{name}"], notes)
@@ -397,7 +420,7 @@ test -x dist/bin/{name}
                                                "releases the project folder\n# as couchmix dev syncs it "
                                                "(files your .gitignore lists are left out).")
     else:
-        workflow = job("", runs_on="ubuntu-24.04", directory=".")
+        workflow = job("", directory=".")
     if not detected_program:
         notes.append(EXEC_NOTE)
     return Plan(template, workflow, None, notes)

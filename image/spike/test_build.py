@@ -8,10 +8,32 @@ import unittest
 from unittest import mock
 
 import build
-import firstboot
+with mock.patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "system/couchmix_system"), *sys.path]):
+    import firstboot
 
 
 class Build(unittest.TestCase):
+    def test_pi_growth_checks_firmware_provenance_before_touching_the_disk(self):
+        with (mock.patch.object(Path, "read_text", return_value="BOARD=pi5\nLAYOUT=ab\nSLOT=A"),
+              mock.patch.object(firstboot.bootdisk, "mounted_partition", return_value=Path("/sys/mmcblk0p4")),
+              mock.patch.object(firstboot.bootdisk, "verify_pi_root", side_effect=ValueError("ambiguous")) as guard,
+              mock.patch.object(firstboot, "partition_table") as partition_table):
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                firstboot.grow_data()
+        guard.assert_called_once_with(Path("/sys/mmcblk0p4"))
+        partition_table.assert_not_called()
+
+    def test_installed_pc_keeps_its_full_size_data_partition_mounted(self):
+        disk = Path("/sys/block/nvme0n1")
+        partitions = [disk / f"nvme0n1p{n}" for n in (2, 4, 1)]
+        with mock.patch.object(Path, "read_text", side_effect=("BOARD=x86_64\nLAYOUT=ab\n", "1", "4", "2")), \
+                mock.patch.object(firstboot.bootdisk, "mounted_partition", side_effect=partitions), \
+                mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run, \
+                mock.patch.object(firstboot, "finish") as finish:
+            firstboot.main("couchmix")
+        run.assert_called_once_with(["systemd-detect-virt", "--container", "--quiet"])
+        finish.assert_called_once_with("couchmix")
+
     @unittest.skipUnless(shutil.which("mkfs.ext4") or Path("/usr/sbin/mkfs.ext4").exists(), "requires e2fsprogs")
     def test_fs_shrinks_to_slot_capacity_despite_extra_bytes_in_container(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
@@ -79,6 +101,21 @@ class Build(unittest.TestCase):
 
 
 class DataGrowth(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("debugfs") or Path("/usr/sbin/debugfs").exists(), "requires e2fsprogs")
+    def test_grow_cleanly_unmounted_clone(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+                "PATH": os.environ["PATH"] + os.pathsep + "/usr/sbin"}):
+            disk = Path(tmp, "DATA")
+            build.sized_file(disk, 32 * build.MIB)
+            subprocess.run(["mkfs.ext4", "-q", disk], check=True)
+            subprocess.run(["debugfs", "-w", "-R", "set_super_value lastcheck 20100101000000", disk], check=True)
+            subprocess.run(["debugfs", "-w", "-R", "set_super_value mtime 20200101000000", disk], check=True)
+            target = 64 * build.MIB
+            with disk.open("rb+") as f:
+                f.truncate(target)
+            firstboot.grow_filesystem(disk, target)
+            self.assertEqual(build.ext4_bytes(disk), target)
+
     @unittest.skipUnless(shutil.which("sfdisk") or Path("/usr/sbin/sfdisk").exists(), "requires sfdisk")
     def test_grows_only_data_on_larger_disk_and_preserves_bytes_and_guids(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {

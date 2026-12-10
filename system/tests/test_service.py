@@ -343,6 +343,9 @@ class Basics(Base):
         self.assertEqual((out["name"], out["mode"]["id"], out["rule"]), ("HDMI-A-1", "1920x1080@60000", "1080p60"))
         self.assertEqual(first["sound"], {"volume": 80, "muted": False, "step": 5,
                                           "output": "Built-in Audio Digital Stereo (HDMI)", "error": None})
+        self.assertEqual(first["device"], c.call("info")["device"])
+        self.assertIn(first["device"]["arch"], ("amd64", "arm64"))
+        self.assertIn("power_button_names", first["device"]["power"])
         self.assertIsNone(first["power"])
         self.assertEqual(self.audio.default, HDMI0.name, "the HDMI port the TV is on")
         self.assertEqual(c.call("status")["display"], first["display"])
@@ -379,7 +382,7 @@ class Basics(Base):
         r = c.call("info")
         self.assertTrue(r["ok"])
         self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "model", "os", "kernel", "labwc"})
-        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
+        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"device", "uptime_s", "temperature_c", "throttled"})
 
     def test_send_from_the_command_line(self):
         import contextlib
@@ -951,16 +954,12 @@ class Hardening(Base):
         self.assertEqual(rc, 0, err)
         self.assertFalse(os.path.exists(sock_path), "close() finished and removed system.sock")
 
-    def test_deploy_sh_rejects_option_injection_and_passes_double_dash(self):
+    def test_deploy_sh_rejects_invalid_host_arguments(self):
         deploy = os.path.join(os.path.dirname(HERE), "deploy.sh")
         for bad in ("-oProxyCommand=id", "--help", "pi@-oProxyCommand=id", "-pi@host", "pi@host -oProxyCommand=id",
                     "pi@host\nid", "@host", "pi@", "a@b@c", "host..bad", ".bad", "foo:bar"):
             r = subprocess.run(["sh", deploy, bad], capture_output=True, text=True)
             self.assertEqual(r.returncode, 2, (bad, r.stderr))
-        with open(deploy) as f:
-            text = f.read()
-        self.assertIn('ssh -- "$HOST"', text)
-        self.assertEqual(text.count('ssh -- "$HOST"'), 2)
 
 
 if __name__ == "__main__":

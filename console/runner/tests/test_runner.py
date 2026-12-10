@@ -571,19 +571,17 @@ class Command(unittest.TestCase):
         )
         self.assertEqual(overridden_jail.env()["COUCHMIX_VRAM_BUDGET"], "1415577600")
 
-    def test_panfrost_and_v3d_env_prefixes_and_etc_vulkan_reach_the_jail(self):
-        j = jail.Jail(
-            "/games/x",
-            "/saves/x",
-            manifest.Manifest({"exec": ["bin/game"]}),
-            environ={"V3D_DEBUG": "perf", "PAN_MESA_DEBUG": "sync", "PANFROST_DEBUG": "1", "OTHER_DEBUG": "no"},
-            dri=["/dev/dri/card0", "/dev/dri/renderD128"],
-            shim="/opt/shim.so",
-        )
-        e = j.env()
-        self.assertEqual((e["V3D_DEBUG"], e["PAN_MESA_DEBUG"], e["PANFROST_DEBUG"]), ("perf", "sync", "1"))
-        self.assertNotIn("OTHER_DEBUG", e)
-        self.assertIn("--ro-bind-try /etc/vulkan /etc/vulkan", " ".join(j.argv(10, 11, 12, 13)))
+    def test_driver_environment_follows_device_profile(self):
+        settings = {"V3D_DEBUG": "perf", "PAN_MESA_DEBUG": "sync", "PANFROST_DEBUG": "1",
+                    "RADV_DEBUG": "info", "ANV_DEBUG": "sync", "UNRELATED": "no"}
+        for board, expected in (("pi5", {"V3D_DEBUG"}), ("rock5c", {"PAN_MESA_DEBUG", "PANFROST_DEBUG"}),
+                                ("x86_64", {"RADV_DEBUG", "ANV_DEBUG"})):
+            with self.subTest(board=board), mock.patch.object(
+                    jail.device_profile, "load_profile", return_value=jail.device_profile.profile_for(board)):
+                j = jail.Jail("/games/x", "/saves/x", manifest.Manifest({"exec": ["bin/game"]}),
+                              environ=settings, dri=["/dev/dri/card0", "/dev/dri/renderD128"])
+                self.assertEqual(j.env().keys() & settings.keys(), expected)
+                self.assertIn("--ro-bind-try /etc/vulkan /etc/vulkan", " ".join(j.argv(10, 11, 12, 13)))
 
     def test_argv(self):
         j = self.jail()

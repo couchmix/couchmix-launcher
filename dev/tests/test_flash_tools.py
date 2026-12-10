@@ -113,12 +113,12 @@ class FlashToolTests(unittest.TestCase):
         self.enterContext(mock.patch.object(ft.sys, "platform", "win32"))
         runner = self.enterContext(mock.patch.object(ft, "_install_windows_driver"))
         command = self.enterContext(mock.patch.object(ft, "_driver_command", return_value=["pinned-helper"]))
-        bound = flash_host.Recovery("rock5c", "usb-port", True, False)
-        unbound = flash_host.Recovery("rock5c", "usb-port", False, True)
+        bound = flash_host.Recovery("rk3588", "usb-port", True, False)
+        unbound = flash_host.Recovery("rk3588", "usb-port", False, True)
         with mock.patch.object(flash_host, "recovery_devices", return_value=[bound]):
             ft.ensure_windows_driver(unbound)
             with self.assertRaisesRegex(Fail, "original USB port"):
-                ft.ensure_windows_driver(flash_host.Recovery("rock5c", "other-port", False, True))
+                ft.ensure_windows_driver(flash_host.Recovery("rk3588", "other-port", False, True))
         command.assert_not_called()
         with mock.patch.object(flash_host, "recovery_devices", side_effect=[[unbound], [unbound], [bound]]):
             ft.ensure_windows_driver(unbound)

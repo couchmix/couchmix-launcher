@@ -78,6 +78,7 @@ class Helper(unittest.TestCase):
         cls.install = sh("sh", os.path.join(SYS, "root", "install.sh"), "couch")
 
     def setUp(self):
+        write("/etc/couchmix/device.json", read(SYS + "/couchmix_system/profiles/pi5.json"))
         write(CMDLINE, FRESH)
         write(WLAN, "1\n")
         write(BT, "1\n")
@@ -204,7 +205,8 @@ class Helper(unittest.TestCase):
         self.assertEqual(read(CMDLINE), FRESH[:-1] + " cfg80211.ieee80211_regdom=DE\n")
 
     def test_armbian_env_in_the_sandbox(self):
-        os.remove(CMDLINE)
+        write("/etc/couchmix/device.json", read(SYS + "/couchmix_system/profiles/rock5c.json"))
+        # A leftover Pi boot file must not select the wrong backend.
         write(ARMBIAN_ENV, "verbosity=1\nextraargs=cgroup_enable=memory quiet\n")
         r = self.start("couchmix-wifi-country@DE.service")
         self.assertEqual(r.returncode, 0, r.stderr)

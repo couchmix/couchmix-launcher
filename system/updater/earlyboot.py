@@ -9,13 +9,15 @@ TRIAL_FLAG = Path("/run/couchmix-update-trial")
 CONFIRMED = Path("/run/couchmix-update-confirmed")
 
 
-def early_trial():
+def early_trial(flag=Path("/proc/device-tree/chosen/bootloader/tryboot"), cmdline=Path("/proc/cmdline")):
     # Does not use /data, shared FAT, mount units or the user manager.
-    flag = Path("/proc/device-tree/chosen/bootloader/tryboot")
     try:
-        return flag.read_bytes() == b"\0\0\0\1"
+        if flag.read_bytes() == b"\0\0\0\1":
+            return True
     except FileNotFoundError:
-        return "couchmix.spike_trial=1" in Path("/proc/cmdline").read_text().split()
+        pass
+    return bool({"couchmix.trial=1", "couchmix.spike_trial=1"}.intersection(
+        cmdline.read_text().split()))
 
 
 def keep_journal():

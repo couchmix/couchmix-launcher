@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs at the end of customize.sh in the gated image's chroot.
+# Install the persistent A/B application layout in the target chroot.
 set -euo pipefail
 : "${CM_REPO:?}" "${BOARD:?}" "${COUCHMIX_AB_REVISION:?}"
 here=$CM_REPO/image/ab
@@ -7,12 +7,16 @@ home=/home/couchmix
 app=/opt/couchmix
 install -d -m 755 "$app/units" /usr/lib/systemd/user /etc/xdg/labwc
 for name in console launcher system; do
-    mv "$home/couchmix-$name" "$app/$name"
-    ln -s "/opt/couchmix/$name" "$home/couchmix-$name"
+    if [ ! -L "$home/couchmix-$name" ]; then
+        mv "$home/couchmix-$name" "$app/$name"
+        ln -s "/opt/couchmix/$name" "$home/couchmix-$name"
+    fi
     printf '%s\n' "$COUCHMIX_AB_REVISION" > "$app/$name/REVISION"
 done
-mv "$home/couchmix/lib" "$app/lib"
-ln -s "$app/lib" "$home/couchmix/lib"
+if [ ! -L "$home/couchmix/lib" ]; then
+    mv "$home/couchmix/lib" "$app/lib"
+    ln -s "$app/lib" "$home/couchmix/lib"
+fi
 chown -h couchmix:couchmix "$home"/couchmix-{console,system,launcher} "$home/couchmix/lib"
 mv "$home/.config/labwc/"* /etc/xdg/labwc/
 rmdir "$home/.config/labwc"
@@ -32,10 +36,16 @@ if [ "$(id -un)" = couchmix ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty 2>/de
     exec labwc -C /etc/xdg/labwc > "$HOME/couchmix/results/labwc.log" 2>&1
 fi
 EOF
-sed -i '/^# couchmix-labwc:/,$d' "$home/.bash_profile"
+install -D -m 755 "$here/systemd-fstab-generator" /etc/systemd/system-generators/systemd-fstab-generator
 install -m 755 "$here/data.py" /usr/local/libexec/couchmix-data
 install -m 755 "$here/dev-override" /usr/local/libexec/couchmix-dev-override
+install -m 755 "$here/deploy-inputs.py" /usr/local/libexec/couchmix-deploy-inputs
+install -d /usr/local/share/couchmix
+/usr/local/libexec/couchmix-deploy-inputs record console > /usr/local/share/couchmix/image-inputs.json
 install -m 644 "$here"/couchmix-{data.service,profile.path,profile.service,wifi-restore.service} /etc/systemd/system/
+if [[ $BOARD != x86_64 ]]; then
+    install -m 644 "$here/couchmix-grow-data.service" /etc/systemd/system/
+fi
 systemctl enable couchmix-profile.path couchmix-wifi-restore.service
 /usr/local/libexec/couchmix-data configure
 install -d /etc/systemd/system/couchmix-devmode-boot.service.d

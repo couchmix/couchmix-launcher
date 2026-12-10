@@ -8,6 +8,7 @@ thread. Needs PySide6: in the launcher test image
 
 import io
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -65,13 +66,21 @@ class PowerScanTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def add(self, node, name, keys=()):
+    def add(self, node, name, keys=(), bus="0019", phys="platform/input0"):
         path = "/dev/input/" + node
         self.devices[path] = (name, list(keys))
         d = os.path.join(self.tmp, "sys", node, "device")
         os.makedirs(d)
         with open(os.path.join(d, "name"), "w") as f:
             f.write(name + "\n")
+        Path(d, "id").mkdir()
+        Path(d, "id/bustype").write_text(bus)
+        Path(d, "phys").write_text(phys)
+        cap = Path(d, "capabilities")
+        cap.mkdir()
+        bits = sum(1 << k for k in keys)
+        words = [f"{bits >> i & ((1 << 64) - 1):x}" for i in range(0, bits.bit_length(), 64)]
+        (cap / "key").write_text(" ".join(reversed(words)))
         return path
 
     def watch(self, on_press=lambda: None):
@@ -115,6 +124,30 @@ class PowerScanTest(unittest.TestCase):
         self.assertEqual(list(pb.devs), [button])
         pb.close()
         self.assertEqual(self.closed, [button])
+
+    def test_acpi_and_dedicated_power_inputs_skip_keyboards_and_pads(self):
+        acpi = self.add("event0", "Power Button", [KEY_POWER])
+        dedicated = self.add("event1", "gpio-keys", [KEY_POWER])
+        self.add("event2", "USB Keyboard", [KEY_POWER, 30])
+        self.add("event3", "Gamepad", [KEY_POWER, 304])
+        self.add("event4", "TV Remote", [KEY_POWER], bus="001e")
+        self.add("event5", "Media Keys", [KEY_POWER], bus="0003")
+        self.add("event6", "Wireless Remote", [KEY_POWER], bus="0005")
+        self.add("event7", "vc4-hdmi-0", [KEY_POWER])
+        self.add("event8", "Media Receiver", [KEY_POWER], phys="platform/cec/input0")
+        watcher = self.watch()
+        self.assertEqual(set(watcher.devs), {acpi})
+        watcher.set_names([])
+        self.assertEqual(set(watcher.devs), {acpi, dedicated})
+        watcher.set_names(["Power Button"])
+        self.assertEqual(set(watcher.devs), {acpi})
+
+    def test_profile_name_from_service(self):
+        custom = self.add("event0", "Board button panel", [KEY_POWER, 30])
+        watcher = self.watch()
+        self.assertEqual(self.opened, [])
+        watcher.set_names(["Board button panel"])
+        self.assertEqual(list(watcher.devs), [custom])
 
     def test_missing_evdev_does_not_spawn_inhibitor(self):
         with mock.patch.object(power, "load_evdev", return_value=False), \

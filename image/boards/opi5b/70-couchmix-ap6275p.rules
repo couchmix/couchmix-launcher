@@ -1,0 +1,2 @@
+# Expose UART9 as a systemd device so its Bluetooth attach unit follows it.
+SUBSYSTEM=="tty", KERNEL=="ttyS9", TAG+="systemd"

@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from library import archives, github
 from library.registry import tree_size
 from runner.saves import DISK_RESERVE
+from runner.architecture import host_arch
 
 
 class Response(io.BytesIO):
@@ -66,7 +67,9 @@ def zip_game(body=b"#!/bin/sh\nexit 0\n", name="bin/game"):
     return out.getvalue()
 
 
-def asset(data, name="game-linux-arm64.zip", tag="v1"):
+def asset(data, name=None, tag="v1"):
+    if name is None:
+        name = f"game-linux-{host_arch()}.zip"
     return {
         "id": int(hashlib.sha256(f"{tag}/{name}".encode()).hexdigest()[:8], 16),
         "name": name,
@@ -184,7 +187,17 @@ class Discovery(unittest.TestCase):
                 "game-aarch64-openbsd.tar.gz",
             )
         ]
-        self.assertIsNone(github.asset_for({"assets": assets}, REPO))
+        self.assertIsNone(github.asset_for({"assets": assets}, REPO, arch="arm64"))
+
+    def test_explicit_linux_asset_precedes_legacy_arch_and_rejects_other_os(self):
+        native = asset(b"x", "game-linux-arm64.zip")
+        candidates = [asset(b"x", "aaa-aarch64.tar.gz"), native]
+        for platform in ("mac", "macosx", "apple", "win10", "win11", "windows11", "mswin", "msys2",
+                         "cygwin", "haiku", "sunos", "solaris"):
+            for cpu in ("aarch64", "linux-x86_64"):
+                candidates.append(asset(b"x", f"game-{platform}-{cpu}.zip"))
+        release = {"assets": candidates + [asset(b"x", "game-x86_64.zip")]}
+        self.assertEqual(github.assets_by_arch(release, REPO), {"arm64": native})
 
     def test_large_release_keeps_its_published_download_size(self):
         artifact = {**asset(b"x"), "size": (1 << 30) + 1}
@@ -194,6 +207,39 @@ class Discovery(unittest.TestCase):
         self.assertEqual(game["download_total"], artifact["size"])
         for invalid in (0, -1, True, "123"):
             self.assertIsNone(github.asset_for({"assets": [{**artifact, "size": invalid}]}, REPO))
+
+    def test_one_cached_release_page_serves_both_architectures(self):
+        arm = asset(b"arm", "game-linux-arm64.zip")
+        x86 = asset(b"x86", "game-linux-x86_64.tar.gz")
+        newer_arm = asset(b"new", "game-aarch64-linux.tar.gz", "v2")
+        self.network.routes[RELEASES] = [
+            {"tag_name": "v2", "assets": [newer_arm]},
+            {"tag_name": "v1", "assets": [arm, x86, asset(b"x", "game-linux-x64.zip")]},
+        ]
+        for arch, expected in (("arm64", newer_arm), ("amd64", x86)):
+            client = github.GitHub(self.tmp.name, self.network.open, arch=arch)
+            self.assertEqual(client.release(REPO)["asset"], expected)
+        self.assertEqual(self.network.calls.count(RELEASES), 1)
+
+        wrong_tag = client.releases(REPO, tag="v2")
+        self.assertEqual((wrong_tag["selected"], wrong_tag["unsupported_arch"], wrong_tag["available_arches"]),
+                         (None, True, ["arm64"]))
+        older_api = github.API + f"/repos/{REPO}/releases/tags/older"
+        self.network.routes[older_api] = {"tag_name": "older", "assets": [arm]}
+        self.assertEqual(client.releases(REPO, tag="older")["available_arches"], ["arm64"])
+
+    def test_unusable_assets_do_not_advertise_another_architecture(self):
+        other = asset(b"x", "game-linux-amd64.zip")
+        self.network.routes[RELEASES] = [
+            {"tag_name": "draft", "draft": True, "assets": [other]},
+            {"tag_name": "v1", "assets": [
+                {**other, "state": "open"}, {**other, "size": 0},
+                {**other, "browser_download_url": "https://example.com/file"},
+                asset(b"x", "game-x86_64-darwin.zip"), asset(b"x", "game-linux-x86_64-arm64.zip"),
+            ]},
+        ]
+        game = github.GitHub(self.tmp.name, self.network.open, arch="arm64").preview(REPO)
+        self.assertEqual((game["installable"], game["available_arches"], game["release_status"]), (False, [], None))
 
     def test_download_rechecks_space_after_the_first_chunk(self):
         chunk = 1 << 20

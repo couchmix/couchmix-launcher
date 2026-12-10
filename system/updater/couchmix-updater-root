@@ -3,7 +3,7 @@
 import sys
 
 # This directory is installed root:root and is outside the developer override.
-sys.path.insert(0, "/usr/local/lib/couchmix-updater")
+sys.path[:0] = ["/usr/local/lib/couchmix-updater", "/usr/local/lib/couchmix-platform"]
 if len(sys.argv) != 2:
     sys.exit("usage: couchmix-updater-root ACTION")
 try:

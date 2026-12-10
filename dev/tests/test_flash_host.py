@@ -13,11 +13,24 @@ DEV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEV))
 from cli_common import Fail
 from kit import flash_host as host
+from kit import flash
 from kit import flash_host_windows as windows
 
 
 class HostTests(unittest.TestCase):
     drive = host.Disk("/dev/sdb", 65536, "Pi storage", "attachment", "1-2", True)
+
+    def test_shared_maskrom_id_requires_explicit_board_before_using_loader(self):
+        family = host.BOOT_IDS[("2207", "350b")]
+        self.assertEqual(family, "rk3588")
+        target = host.Recovery(family, "1-2", True)
+        with mock.patch.object(flash, "poll_recovery", return_value=[target]), mock.patch.object(flash, "say"):
+            for yes in (True, False):
+                args = mock.Mock(board=None, device=None, yes=yes)
+                with self.assertRaisesRegex(Fail, "--board rock5c or --board opi5b"):
+                    flash.choose_target(args)
+                for args.board in ("rock5c", "opi5b"):
+                    self.assertEqual(flash.choose_target(args), (target, None))
 
     def test_requires_new_gadget_on_same_port(self):
         previous = dataclasses.replace(self.drive, path="/dev/sda")
@@ -116,7 +129,7 @@ class HostTests(unittest.TestCase):
                 {"idVendor": 0x2207, "idProduct": 0x350b, "locationID": 777}]
         with mock.patch.object(host, "_mac_plist", return_value=tree):
             recovery, disks = host._mac_usb_tree()
-        self.assertEqual(recovery, [host.Recovery("rock5c", "777", True)])
+        self.assertEqual(recovery, [host.Recovery("rk3588", "777", True)])
         self.assertEqual(disks["disk4"], ("888", host.GADGET, 45))
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows raw handle APIs")
@@ -158,9 +171,9 @@ class HostTests(unittest.TestCase):
     def test_windows_unbound_driver_and_gadget_ancestry(self):
         row = {"id": "USB\\VID_2207&PID_350B\\A", "location": "USBROOT(0)#USB(1)", "problem": 28, "service": None}
         with mock.patch.object(windows, "_powershell", return_value=[row]):
-            self.assertEqual(windows.recovery(), [host.Recovery("rock5c", row["location"], False, True)])
+            self.assertEqual(windows.recovery(), [host.Recovery("rk3588", row["location"], False, True)])
         with mock.patch.object(windows, "_powershell", return_value=[{**row, "problem": 0, "service": "WinUSB"}]):
-            self.assertEqual(windows.recovery(), [host.Recovery("rock5c", row["location"], True)])
+            self.assertEqual(windows.recovery(), [host.Recovery("rk3588", row["location"], True)])
         with mock.patch.object(windows, "_powershell", return_value=[{**row, "problem": 0, "service": "rockusb"}]), \
                 self.assertRaisesRegex(Fail, "rockusb"):
             windows.recovery()

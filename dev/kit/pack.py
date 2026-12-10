@@ -1,4 +1,4 @@
-"""Package a native game folder into a verified Linux ARM64 release archive.
+"""Package a native game folder into a verified native Linux release archive.
 
 The archive is what the console installs from a GitHub Release: the same
 checks the console runs on an installed tree (runner/manifest.py) and the
@@ -16,24 +16,14 @@ import tempfile
 
 from cli_common import Fail
 
-ASSET_SUFFIX = "-linux-arm64.tar.gz"
+from runner import architecture
+
 # The console's unpack limit (console/library/archives.py). The zipapp
 # carries only runner/manifest.py from the console, so it's mirrored; a
 # test keeps the two equal. The console sizes an install against its free
 # space, so the archive's own limit is GitHub's: assets under 2 GiB.
 MAX_FILES = 32_768
 MAX_ASSET = (2 << 30) - 1
-# The console's release asset filters (console/library/github.py), mirrored
-# for the same reason.
-ARM = re.compile(
-    r"(?:^|[^a-z0-9])(?:linux[-_.]?arm64|linux[-_.]?aarch64|aarch64(?:[-_.]linux)?|arm64[-_.]linux)(?:[^a-z0-9]|$)",
-    re.I,
-)
-OTHER_OS_WORD = re.compile(
-    r"android|darwin|macos|osx|ios|win(?:32|64|dows)?|mingw(?:32|64)?|msvc|(?:free|open|net|dragonfly|midnight|ghost)?bsd",
-    re.I,
-)
-OTHER_OS = re.compile(rf"(?:^|[^a-z0-9])(?:{OTHER_OS_WORD.pattern})(?:[^a-z0-9]|$)", re.I)
 COVERS = ("cover.png", "cover.jpg", "cover.jpeg")
 SKIP = ("__pycache__", ".DS_Store")
 # A fixed timestamp keeps archives identical from run to run; tar tools warn
@@ -43,25 +33,26 @@ NO_MANIFEST_TIP = ("Tip: there's no couchmix.json, so the console names the game
                    "Run couchmix init to add one with a title, description and player count.")
 
 
-def asset_name(slug):
-    """slug-linux-arm64.tar.gz, less any word of slug the console takes for
-    another platform (it skips an asset named for Windows, say)."""
-    if OTHER_OS.search(slug):
+def asset_name(slug, arch):
+    """Build a filename the store can unambiguously attribute to this architecture."""
+    if architecture.OTHER_OS.search(slug):
         words = re.split(r"[^A-Za-z0-9]+", slug)
-        slug = "-".join(w for w in words if w and not OTHER_OS_WORD.fullmatch(w)) or "game"
-    return f"{slug}{ASSET_SUFFIX}"
+        slug = "-".join(w for w in words if w and not architecture.OTHER_OS_WORD.fullmatch(w)) or "game"
+    name = f"{slug}-linux-{arch}.tar.gz"
+    if arch is not None and architecture.asset_arch(name) != arch:
+        # A repository name can itself contain a conflicting platform suffix.
+        name = f"game-linux-{arch}.tar.gz"
+    return name
 
 
-def check_asset_name(name):
-    """A .tar.gz filename the console recognizes as a Linux ARM64 build."""
+def check_asset_name(name, arch=None):
     if (not isinstance(name, str) or not name or len(name) > 255 or not name.isprintable()
             or any(c in name for c in "/\\:") or name.startswith((".", "-"))):
         raise Fail(f"Invalid asset name {name!r}")
     if not name.lower().endswith(".tar.gz"):
         raise Fail(f"The asset name {name!r} must end in .tar.gz")
-    if not ARM.search(name) or OTHER_OS.search(name):
-        raise Fail(f"The console only installs assets named for Linux ARM64, like {asset_name('game')}; "
-                   f"{name!r} isn't")
+    if arch is not None and architecture.asset_arch(name) != arch:
+        raise Fail(f"The asset name {name!r} must identify Linux {arch.upper()}, like {asset_name('game', arch)}")
     return name
 
 
@@ -182,7 +173,7 @@ def _explicit_exec(path):
         return None
 
 
-def validate(files, title, manifest):
+def validate(files, title, manifest, arch="auto"):
     """The checked manifest for these files, or Fail with the console's reason."""
     if not files:
         raise Fail("There's nothing to release: the folder is empty")
@@ -201,7 +192,7 @@ def validate(files, title, manifest):
     if anchor.is_file():
         anchor = anchor.parent
     try:
-        return manifest.load_tree(anchor, title=title, source_files=sources)
+        return manifest.load_tree(anchor, title=title, source_files=sources, arch=arch)
     except manifest.Refused as error:
         choices = getattr(error, "candidates", ())
         if error.reason != "bad_exec" or len(choices) < 2:
@@ -212,7 +203,7 @@ def validate(files, title, manifest):
     # Several launch programs and no exec: the console installs it and asks
     # the player which one starts the game, so the rest is checked as such.
     try:
-        return manifest.load_tree(anchor, title=title, source_files=sources, program=refused.candidates[0])
+        return manifest.load_tree(anchor, title=title, source_files=sources, arch=arch, program=refused.candidates[0])
     except (OSError, ValueError, manifest.Refused) as error:
         raise Fail(str(error)) from error
 
@@ -280,23 +271,26 @@ def write_archive(files, output):
     return size, digest.hexdigest(), len(names)
 
 
-def pack(project, manifest, *, directory=None, output=None, name=None, log=None):
+def pack(project, manifest, *, directory=None, output=None, name=None, log=None, arch="auto", slug=None):
     """Validate and archive the game. A dict for --json; log(msg) gets the tip
     about a missing couchmix.json."""
-    name = check_asset_name(name or asset_name(project.name))
-    # build/ is left out of a release, so an archive there is never packed
-    # into the next one.
-    output = Path(output) if output else project.root / "build" / name
-    if output.is_dir():
-        output = output / name
-    output = output.resolve()
+    if name is not None:
+        check_asset_name(name)
     files, _ = select(project, directory)
-    files = {rel: path for rel, path in files.items() if Path(path).resolve() != output}
-    game = validate(files, project.title, manifest)
+    directory_output = output is None or Path(output).is_dir()
+    output = Path(output) if output else project.root / "build"
+    # When validating a repack, exclude the previous archive from its own input.
+    previous_names = [name] if name else [asset_name(slug or project.name, a) for a in architecture.PROFILES]
+    previous = ({(output / n).resolve() for n in previous_names} if directory_output else {output.resolve()})
+    files = {rel: path for rel, path in files.items() if Path(path).resolve() not in previous}
+    game = validate(files, project.title, manifest, arch=arch)
+    name = check_asset_name(name or asset_name(slug or project.name, game.arch), game.arch)
+    if directory_output:
+        output = output / name
     if "couchmix.json" not in files and log:
         log(NO_MANIFEST_TIP)
     size, sha, count = write_archive(files, output)
     choices = program_choice(game)
-    return {"ok": True, "path": str(output.resolve()), "asset": name, "size": size, "sha256": sha,
+    return {"ok": True, "path": str(output.resolve()), "asset": name, "arch": game.arch, "size": size, "sha256": sha,
             "files": count, "exec": [] if choices else list(game.exec), "programs": list(choices),
             "title": game.name, "warnings": [choice_warning(choices)] if choices else []}

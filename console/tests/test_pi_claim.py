@@ -295,8 +295,7 @@ class Shell(Home):
             self.assertEqual(r.returncode, 0, r.stderr)
             calls = self.calls()
             self.assertEqual(sum(c.startswith("rsync ") for c in calls), 3, calls)
-            self.assertIn(calls[-1], ("ssh -t pi@host bash couchmix-console/pi/setup.sh",
-                                      "ssh -t -- pi@host bash couchmix-console/pi/setup.sh"))
+            self.assertEqual(calls[-1].strip(), "exec /usr/local/libexec/couchmix-dev-override refresh console")
 
     def test_deploy_usage(self):
         for args in ([], ["--who"], ["--bogus", "pi@host"], ["a@host", "b@host"]):
@@ -307,9 +306,9 @@ class Shell(Home):
     # The launcher's and couchmix-system's own deploys restart their
     # services, so they wait too.
     # (script, how its last call, the restart, ends)
-    OTHER_DEPLOYS = ((LAUNCHER_DEPLOY_SH, ("ssh -t pi@host bash couchmix-launcher/install-pi.sh",
-                                           "ssh -t -- pi@host bash couchmix-launcher/install-pi.sh")),
-                     (SYSTEM_DEPLOY_SH, ("systemctl --user restart couchmix-system.service",)))
+    OTHER_DEPLOYS = ((LAUNCHER_DEPLOY_SH, ("couchmix-dev-override refresh launcher",)),
+                     (SYSTEM_DEPLOY_SH, ("couchmix-dev-override refresh system",)))
+
 
     def test_the_other_deploys_wait_for_someone_elses_claim(self):
         for script, _ in self.OTHER_DEPLOYS:
@@ -346,16 +345,6 @@ class Shell(Home):
                 calls = self.calls()
                 self.assertEqual(sum(c.startswith("rsync ") for c in calls), 1, calls)
                 self.assertTrue(any("\n".join(calls).endswith(s) for s in last), calls)
-        # install-pi.sh's own arguments still go through.
-        open(self.log, "w").close()
-        r = self.sh(LAUNCHER_DEPLOY_SH, "pi@host", "--units-only")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(self.calls()[-1], (
-            "ssh -t pi@host bash couchmix-launcher/install-pi.sh --units-only",
-            "ssh -t -- pi@host bash couchmix-launcher/install-pi.sh --units-only",
-            "ssh -t pi@host bash couchmix-launcher/install-pi.sh '--units-only'",
-            "ssh -t -- pi@host bash couchmix-launcher/install-pi.sh '--units-only'",
-        ))
 
     def test_the_other_deploys_usage(self):
         for script, _ in self.OTHER_DEPLOYS:

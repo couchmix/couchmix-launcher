@@ -101,6 +101,12 @@ class FlashCommand(unittest.TestCase):
     def run_cli(self, *flags):
         return cd.main(["flash", *map(str, flags)])
 
+    def test_repair_rejects_wrong_local_bundle_before_recovery(self):
+        self.fail_cli("--repair", "--board", "opi5b", "--image",
+                      "couchmix-ota-rock5c-v1.2.3.tar.zst", "--yes", text="board mismatch")
+        self.attached.assert_not_called()
+        self.native.assert_not_called()
+
     def test_repair_cli_selects_local_candidate_and_scoped_writer(self):
         from kit import repair
         candidate = self.home / "couchmix-ota-pi5-v1.2.3.tar.zst"
@@ -210,8 +216,13 @@ class FlashCommand(unittest.TestCase):
         self.assertIn(self.disk.path, self.out.getvalue())
         self.check_no_secrets_disclosed()
 
+    def test_explicit_orange_pi_uses_shared_loader(self):
+        self.board("rk3588")
+        self.assertEqual(self.run_cli("--image", self.make_image("opi5b"), "--board", "opi5b", "--yes"), 0)
+        self.assertIn("wl", self.events)
+
     def test_rock_emmc_loader_reads_back_before_reboot(self):
-        self.board("rock5c")
+        self.board("rk3588")
         self.assertEqual(self.run_cli("--image", self.make_image("rock5c"), "--board", "rock5c", "--yes"), 0)
         self.assertEqual([e for e in self.events if e != "ld"],
                          ["preflight", "td", "db", "td", "cs", "rfi", "patch", "td", "cs", "wl",
@@ -224,7 +235,7 @@ class FlashCommand(unittest.TestCase):
         self.check_no_secrets_disclosed()
 
     def test_rock_reuses_running_loader_and_keeps_pairing_when_reset_loses_reply(self):
-        self.board("rock5c")
+        self.board("rk3588")
         self.loader = True
         self.rock_label = "Loader"
         self.reboot_error = True
@@ -237,7 +248,7 @@ class FlashCommand(unittest.TestCase):
         self.check_no_secrets_disclosed()
 
     def test_rock_waits_for_reenumeration_and_refuses_a_different_port(self):
-        self.board("rock5c")
+        self.board("rk3588")
         scans = iter([flash_host.DiscoveryPending("no port yet"), [], [replace(self.plugged, location="port-4")]])
 
         def recovery_devices():
@@ -257,7 +268,7 @@ class FlashCommand(unittest.TestCase):
         self.key.assert_not_called()
 
     def test_rock_empty_emmc_and_readback_mismatch(self):
-        self.board("rock5c")
+        self.board("rk3588")
         image = self.make_image("rock5c", compressed=False)
         flags = ["--image", image, "--board", "rock5c", "--yes"]
         self.flash_sectors = 0
@@ -300,16 +311,21 @@ class FlashCommand(unittest.TestCase):
         self.disk_writer.assert_not_called()
 
     def test_multiple_recovery_boards_and_rock_identity(self):
-        self.board("rock5c")
+        self.board("rk3588")
         self.attached.return_value += [replace(self.plugged, location="port-4")]
         self.fail_cli("--board", "rock5c", "--yes", text="one recovery board")
         self.attached.return_value.pop()
         self.fail_cli("--yes", text="--board rock5c")
         self.native.assert_not_called()
 
+    def test_local_filename_disagrees_with_board_marker_on_external_disk(self):
+        image = self.make_image("rock5c").rename(self.home / "couchmix-launcher-opi5b-test.img.xz")
+        self.fail_cli("--device", self.disk.path, "--image", image, "--yes", text="board mismatch")
+        self.disk_writer.assert_not_called()
+
     def test_board_mismatch_sector_size_and_storage_too_small(self):
         image = self.make_image()
-        self.board("rock5c")
+        self.board("rk3588")
         self.fail_cli("--image", image, "--board", "rock5c", "--yes", text="board mismatch")
         self.disks.return_value = [replace(self.disk, size=512)]
         self.fail_cli("--device", self.disk.path, "--image", image, "--yes", text="exceeds target capacity")

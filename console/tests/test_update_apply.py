@@ -25,7 +25,10 @@ def module(name, relative):
 
 artifacts = module("artifacts", "console/updater/artifacts.py")
 slots = module("slots", "console/updater/slots.py")
-with patch.dict(sys.modules, artifacts=artifacts, slots=slots):
+device = module("device", "system/couchmix_system/device.py")
+bootargs = module("bootargs", "system/couchmix_system/bootargs.py")
+bootdisk = module("bootdisk", "system/couchmix_system/bootdisk.py")
+with patch.dict(sys.modules, artifacts=artifacts, slots=slots, device=device, bootargs=bootargs, bootdisk=bootdisk):
     apply = module("apply", "system/updater/apply.py")
     early = module("earlyboot", "system/updater/earlyboot.py")
     with patch.dict(sys.modules, apply=apply, board_slot=Mock(), earlyboot=early):
@@ -50,6 +53,8 @@ class UpdateApply(unittest.TestCase):
                                  (service, "REPAIRED", self.work / "repaired")):
             self.stack.enter_context(patch.object(obj, name, value))
         self.current = {"LAYOUT": "ab", "BOARD": "rock5c", "VERSION": "1.0.0", "SLOT": "A", "REVISION": "1234567"}
+        self.profile = device.profile_for(self.current["BOARD"])
+        self.stack.enter_context(patch.object(service, "load_profile", return_value=self.profile))
         self.manifest = {"schema": 1, "tag": "v1.1.0", "version": "1.1.0", "revision": "abcdef0",
                          "board": "rock5c", "channel": "stable", "asset": "couchmix-ota-rock5c-v1.1.0.tar.zst",
                          "size": 5, "sha256": hashlib.sha256(b"bytes").hexdigest()}
@@ -67,6 +72,21 @@ class UpdateApply(unittest.TestCase):
         signature.unlink(missing_ok=True)
         manifest.write_text(json.dumps(self.manifest))
         subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-n", namespace, "-f", key, manifest], check=True)
+
+    def test_inactive_write_stays_on_the_running_disk(self):
+        for disk in ("mmcblk0", "mmcblk1"):
+            for number, label in ((2, "ROOT_A"), (3, "ROOT_B")):
+                part = self.work / disk / f"{disk}p{number}"
+                part.mkdir(parents=True)
+                (part / "partition").write_text(str(number))
+                (part / "uevent").write_text("PARTNAME=" + label)
+                (part / "size").write_text("8192")
+        root = self.work / "mmcblk1/mmcblk1p2"
+        with (patch.object(bootdisk, "mounted_partition", return_value=root),
+              patch.object(bootdisk, "device_node", side_effect=lambda p: Path("/dev") / p.name)):
+            self.assertEqual(apply.inactive_devices(self.profile, "B"), [(Path("/dev/mmcblk1p3"), 4194304)])
+            with self.assertRaisesRegex(ValueError, "active root"):
+                apply.inactive_devices(self.profile, "A")
 
     def test_only_verified_private_bytes_are_used(self):
         source = self.staging / "bundle.tar.zst"
@@ -175,7 +195,7 @@ class UpdateApply(unittest.TestCase):
         root, boot = self.work, self.work / "boot"
         boot.mkdir()
         (root / "etc").mkdir()
-        for board in ("rock5c", "pi5"):
+        for board in ("rock5c", "opi5b", "pi5", "x86_64"):
             for n in ("A", "B"):
                 (root / "etc/couchmix-release").write_text(
                     f"BOARD={board}\nLAYOUT=ab\nSLOT={n}\nVERSION=1.1.0\nREVISION=abcdef0\n")
@@ -185,16 +205,19 @@ class UpdateApply(unittest.TestCase):
                     fstab += f"PARTLABEL=BOOT_{n} /boot/firmware vfat defaults 0 2\n"
                     file = boot / "cmdline.txt"
                     file.write_text(f"root=PARTLABEL=ROOT_{n} rootwait cfg80211.ieee80211_regdom=US\n")
+                elif board == "x86_64":
+                    file = boot / "couchmix-slot.cfg"
+                    file.write_text(f"linux /vmlinuz root=PARTUUID=$couchmix_root_uuid couchmix.slot={n} ro cfg80211.ieee80211_regdom=US\n")
                 else:
                     file = boot / "armbianEnv.txt"
                     file.write_text(f"rootdev=PARTLABEL=ROOT_{n}\nextraargs=panic=10 cfg80211.ieee80211_regdom=US\n")
                 (root / "etc/fstab").write_text(fstab)
-                apply.validate_slot(root, boot, board, n, self.manifest, "CA")
+                apply.validate_slot(root, boot, device.profile_for(board), n, self.manifest, "CA")
                 self.assertIn("cfg80211.ieee80211_regdom=CA", file.read_text())
                 self.assertNotIn("=US", file.read_text())
                 file.write_text("root=UUID=wont-boot\n")
                 with self.assertRaisesRegex(ValueError, "wrong root"):
-                    apply.validate_slot(root, boot, board, n, self.manifest, None)
+                    apply.validate_slot(root, boot, device.profile_for(board), n, self.manifest, None)
 
     def test_reconcile_requires_trial_health_then_sets_rollback(self):
         pending = {"state": "pending_boot", "target_version": "1.1.0", "target_revision": "abcdef0", "target_slot": "B",
@@ -227,8 +250,8 @@ class UpdateApply(unittest.TestCase):
         @contextlib.contextmanager
         def verified(_current):
             yield self.manifest, io.BytesIO(b"signed artifact")
-        baseline = json.dumps({"bt_adapter": True, "wifi_iface": True,
-                               "drm_connected": True, "hdmi_audio_sink": False})
+        baseline = json.dumps({"bt_adapter": True, "wifi_iface": True, "drm_connected": True,
+                               "display_audio_sink": True, "hdmi_audio_sink": True})
         with (patch.object(service, "release", return_value=current),
               patch.object(service, "policy"),
               patch.object(Path, "is_mount", return_value=True),
@@ -243,6 +266,9 @@ class UpdateApply(unittest.TestCase):
             service.dispatch("install")
             writer.assert_called_once()
             self.assertEqual(service.load()["state"], "pending_boot")
+            saved = service.load()["pre_boot_hw"]
+            self.assertTrue(saved["hdmi_audio_sink"])
+            self.assertNotIn("display_audio_sink", saved)
             self.assertIsNone(service.load()["rollback_target"])
             current.update(SLOT="B", VERSION="1.1.0", REVISION="abcdef0")
             service.dispatch("boot")
@@ -334,6 +360,30 @@ class UpdateApply(unittest.TestCase):
         self.assertEqual(service.load()["state"], "idle")
         self.assertFalse(service.REPAIRED.exists())
 
+    def test_release_agrees_with_trusted_profile(self):
+        release = self.work / "release"
+        with patch.object(service, "RELEASE", release):
+            for board in ("rock5c", "pi5"):
+                fields = {**self.current, "BOARD": board}
+                release.write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
+                if board == "rock5c":
+                    self.assertEqual(service.release(), fields)
+                else:
+                    with self.assertRaises(ValueError):
+                        service.release()
+            service.load_profile.side_effect = ValueError("invalid configuration ownership")
+            with self.assertRaisesRegex(ValueError, "ownership"):
+                service.release()
+
+    def test_trial_markers_on_pi_and_kernel_command_line(self):
+        flag, cmdline = self.work / "tryboot", self.work / "cmdline"
+        for arg, trial in (("quiet", False), ("couchmix.trial=1", True),
+                           ("couchmix.spike_trial=1", True), ("couchmix.trial=11", False)):
+            cmdline.write_text("root=PARTLABEL=ROOT_B " + arg)
+            self.assertEqual(early.early_trial(flag, cmdline), trial)
+        flag.write_bytes(bytes([0, 0, 0, 1]))
+        self.assertTrue(early.early_trial(flag, cmdline))
+
     def test_deadline_uses_early_boot_flags_and_forces_fallback(self):
         with (patch.object(early, "early_trial", return_value=True), patch.object(early.time, "sleep"),
               patch.object(early, "keep_journal") as journal, patch.object(subprocess, "run") as reboot):
@@ -343,6 +393,14 @@ class UpdateApply(unittest.TestCase):
 
 
 class HealthTests(unittest.TestCase):
+    def test_display_audio_and_legacy_name_report_the_same_hardware(self):
+        for output in (None, "USB-C DisplayPort Audio"):
+            status = {"network": {"wifi": []}, "display": {"outputs": ["DP-1"]}, "sound": {"output": output}}
+            with patch.object(health, "request", side_effect=[{}, status]):
+                baseline = health.hardware(None)
+            self.assertEqual(baseline["display_audio_sink"], bool(output))
+            self.assertEqual(baseline["hdmi_audio_sink"], bool(output))
+
     def test_baseline_diff_and_gpu_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             runtime = Path(tmp)

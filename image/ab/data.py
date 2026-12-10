@@ -123,8 +123,14 @@ def host_keys(ssh, etc_ssh):
                 dest.chmod(0o644)
 
 
+def data_mounted():
+    # mountpoint reads the kernel's mount table, including the live USB's
+    # same-filesystem bind mount. A plain directory must never be seeded.
+    return subprocess.run(["mountpoint", "-q", "--", str(DATA)]).returncode == 0
+
+
 def initialize():
-    if not os.path.ismount(DATA):
+    if not data_mounted():
         raise ValueError("/data is not mounted")
     SYSTEM.mkdir(exist_ok=True)
     for rel, local in BIND.items():
@@ -171,5 +177,5 @@ if __name__ == "__main__":
         initialize()
     elif action == "restore-country":
         restore_country()
-    elif os.path.ismount(DATA):
+    elif data_mounted():
         save_profile()

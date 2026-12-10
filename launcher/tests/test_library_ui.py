@@ -264,7 +264,7 @@ class Channels(unittest.TestCase):
         self.assertEqual(lib.status(on)[1], "Not installed.")
         # Without the supervisor's channel fields it's as before.
         self.assertEqual(lib.status({"state": "not_installed", "installable": False})[1],
-                         "No compatible Linux ARM64 release.")
+                         "No compatible Linux release.")
 
     def test_switch_version_needs_another_release(self):
         one = [{"tag": "v1", "prerelease": False}]
@@ -274,6 +274,16 @@ class Channels(unittest.TestCase):
         self.assertTrue(lib.can_switch_version(self.rec(state="not_installed", installable=True,
                                                         releases=one + [{"tag": "v0"}])))
         self.assertFalse(lib.can_switch_version({"id": "dev:x", "state": "installed", "releases": one + one}))
+
+    def test_wrong_arch_has_a_specific_message_and_no_install_action(self):
+        for arch, label in (("amd64", "x86_64"), ("arm64", "ARM64")):
+            rec = self.rec(state="not_installed", installable=False,
+                           release_status="unsupported_arch", available_arches=[arch])
+            sentence = f"Available for {label} consoles only."
+            self.assertEqual(lib.status(rec)[1], sentence)
+            self.assertNotIn(("Install", "download"), lib.actions(rec))
+            error = {"kind": "unsupported_arch", "available_arches": [arch]}
+            self.assertEqual(lib.error_sentence(error), sentence)
         # Junk in the list is left out; each tag once.
         self.assertEqual([r["tag"] for r in lib.releases({"releases": [{"tag": "v2"}, {"tag": ""}, "v1", {"tag": 3},
                                                                        {"tag": "v2"}, {"tag": "v1", "size": True}]})],

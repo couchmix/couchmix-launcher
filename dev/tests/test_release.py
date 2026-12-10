@@ -162,15 +162,25 @@ class Release(unittest.TestCase):
             release.publish(TAG, self.dist)
         remote.assert_not_called()
 
+    def add_build_records(self, image):
+        directory = image.with_name(image.name.removesuffix(".img.xz") + ".records")
+        directory.mkdir()
+        for name in ("base.txt", "packages.tsv", "apt-sources.list", "apt-policy.txt",
+                     "bsp.tsv", "bsp-sources.txt", "apt-preferences.txt"):
+            (directory / name).write_text(name + "\n")
+        archive = directory.with_suffix(".records.zip")
+        self.asset_files[archive.name] = archive
+
     def make_board_images(self):
         images_dir = self.root / "images"
         images_dir.mkdir()
         expected_images = []
-        for board in ("pi5", "rock5c"):
+        for board in release._load_image_publish().PUBLIC_BOARDS:
             folder = images_dir / f"couchmix-image-{board}"
             folder.mkdir()
             img = folder / f"couchmix-launcher-{board}-20261208-{TAG}.img.xz"
             img.write_bytes(f"verified {board} image".encode())
+            self.add_build_records(img)
             digest = release.sha256(img)
             sidecar = folder / (img.name + ".sha256")
             sidecar.write_bytes(f"{digest}  {img.name}\n".encode())
@@ -204,7 +214,7 @@ class Release(unittest.TestCase):
         (self.root / "new.pyz").replace(cli)
         for name in release.INSTALLERS:
             (self.dist / name).write_bytes(release.installer_bytes(name, TAG, release.sha256(cli), self.repo))
-        for board in ("pi5", "rock5c"):
+        for board in release._load_image_publish().PUBLIC_BOARDS:
             folder = images_dir / ("couchmix-image-" + board)
             stem = f"couchmix-ota-{board}-{TAG}"
             bundle = folder / (stem + ".tar.zst")
@@ -245,6 +255,11 @@ class Release(unittest.TestCase):
         self.assertEqual(uploaded_names, {"couchmix.pyz", "install.sh", "install.ps1", *self.asset_files})
         for img_name in expected_images:
             self.assertIn(img_name, self.remote["body"])
+            archive = self.asset_files[img_name.removesuffix(".img.xz") + ".records.zip"]
+            with zipfile.ZipFile(archive) as contents:
+                self.assertEqual(contents.read("packages.tsv"), b"packages.tsv\n")
+                self.assertEqual("bsp-sources.txt" in contents.namelist(), "-x86_64-" not in img_name)
+
 
     def test_release_rejects_invalid_sha_or_incomplete_board_images(self):
         release.build(TAG, self.dist)
@@ -266,11 +281,12 @@ class Release(unittest.TestCase):
             images_dir = self.root / f"images-{marker}"
             images_dir.mkdir()
             self.asset_files.clear()
-            for board in ("pi5", "rock5c"):
+            for board in release._load_image_publish().PUBLIC_BOARDS:
                 folder = images_dir / f"couchmix-image-{board}"
                 folder.mkdir()
                 img = folder / f"couchmix-launcher-{board}-20261208-{TAG}.img.xz"
                 img.write_bytes(f"{marker} {board} image".encode())
+                self.add_build_records(img)
                 digest = release.sha256(img)
                 sidecar = folder / (img.name + ".sha256")
                 sidecar.write_bytes(f"{digest}  {img.name}\n".encode())

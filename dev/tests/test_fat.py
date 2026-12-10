@@ -67,12 +67,13 @@ class RealVolumes(unittest.TestCase):
             card.SYSTEM: b"",
         }
 
-    def make_disk(self, bits, marker=b"couchmix-boot 1\n", fill_root=False, ab_board=None):
+    def make_disk(self, bits, marker=b"couchmix-boot 1\n", fill_root=False, ab_board=None, live_usb=False):
         board = "pi5" if bits == 32 else "rock5c"
         size = (40 if bits == 32 else 32) * 1024 * 1024
         with self.vol.open("wb") as f:
             f.truncate(size)
-        run("mkfs.fat", "-F", str(bits), "-n", "bootfs" if bits == 32 else "COUCHMIX", self.vol)
+        label = "CMX_USB" if live_usb else ("bootfs" if bits == 32 else "COUCHMIX")
+        run("mkfs.fat", "-F", str(bits), "-n", label, self.vol)
         source = self.base / "data"
         source.write_bytes(b"preserved\n")
         run("mcopy", "-i", self.vol, source, "::config.txt")
@@ -91,6 +92,10 @@ class RealVolumes(unittest.TestCase):
                  f"2: start={start}, size={size // 512}, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=COUCHMIX\n"
                  if bits == 16 else f"label: dos\nstart={start},size={size // 512},type=c\n"
                                     f"start={start + size // 512},size=1024,type=83\n")
+        if live_usb:
+            table = (f"label: gpt\nstart={start},size={size // 512},type=U,name=COUCHMIX_USB\n"
+                     f"start={start + size // 512},size=1024,type=L,name=COUCHMIX_LIVE\n")
+            board = "x86_64"
         if ab_board:
             start = 2048 if ab_board == "pi5" else 32768
             labels = (["BOOT_A", "BOOT_B"] if ab_board == "pi5" else []) + ["ROOT_A", "ROOT_B", "DATA"]
@@ -126,6 +131,22 @@ class RealVolumes(unittest.TestCase):
         with self.vol.open("r+b") as vol:
             fat.patch(vol, part, self.files, slice_only=True)
         self.check_contents()
+
+    def test_live_pc_usb_provisions_the_esp_only(self):
+        expected = self.make_disk(32, live_usb=True)
+        with self.disk.open("r+b") as disk:
+            part = fat.locate(disk)
+            self.assertEqual(part, expected)
+            disk.seek(part.offset + part.size)
+            live_fs = disk.read()
+            fat.patch(disk, part, self.files)
+            disk.seek(part.offset)
+            self.vol.write_bytes(disk.read(part.size))
+            self.assertEqual(disk.read(), live_fs)
+        self.check_contents()
+        run("sfdisk", "--part-label", self.disk, "2", "ROOT_A")
+        with self.disk.open("rb") as disk, self.assertRaisesRegex(Fail, "live USB partition layout"):
+            fat.locate(disk)
 
     def test_ab_provisions_only_shared_fat(self):
         for board in ("pi5", "rock5c"):
@@ -166,11 +187,16 @@ class RealVolumes(unittest.TestCase):
 
     def test_repair_preserves_data_bootstrap_gpt_and_card_files(self):
         from kit import repair
-        for board in ("pi5", "rock5c"):
+        for board in ("pi5", "rock5c", "opi5b"):
             with self.subTest(board=board):
-                card_part = self.make_disk(16, ab_board=board)
+                marker = b"couchmix-boot 1\n" + (b"board=opi5b\n" if board == "opi5b" else b"")
+                card_part = self.make_disk(16, marker=marker, ab_board=board)
                 size = self.disk.stat().st_size
                 with self.disk.open("r+b") as disk:
+                    self.assertEqual(fat.locate(disk, size).board, board)
+                    if board == "opi5b":
+                        with self.assertRaisesRegex(Fail, "repair board mismatch"):
+                            fat.repair_layout(disk, size, "rock5c")
                     parts = fat.repair_layout(disk, size, board)
                     disk.seek(parts["DATA"].offset)
                     disk.write(b"saves" * 2048)
@@ -195,9 +221,9 @@ class RealVolumes(unittest.TestCase):
                     disk.seek(card_part.offset)
                     self.vol.write_bytes(disk.read(card_part.size))
                 for name, data in (("couchmix-repaired", b"2.3.4\n"), ("config.txt", b"preserved\n"),
-                                   (card.MARKER, b"couchmix-boot 1\n")):
+                                   (card.MARKER, marker)):
                     self.assertEqual(run("mtype", "-i", self.vol, "::" + name), data)
-                if board == "rock5c":
+                if board != "pi5":
                     self.assertEqual(run("mtype", "-i", self.vol, "::try.env"), b"CMX-")
                     self.assertEqual(run("mtype", "-i", self.vol, "::default.env"), b"CMXA")
                 else:
@@ -298,11 +324,14 @@ class RealVolumes(unittest.TestCase):
                     self.assertEqual(args, ["cs", "1"])
             with mock.patch.object(flash, "rock_device"), mock.patch.object(flash, "native", native):
                 repair.repair_rock(SimpleNamespace(executable="rkdeveloptool"), object(), self.base,
-                                   size, "1.2.3", images)
+                                   size, "rock5c", "1.2.3", images)
             for op in ("rl", "wl"):
                 self.assertIn(op, ops)
             self.assertEqual(ops.count("cs"), 1 + ops.count("wl"))
-            self.assertEqual(len(reads), 4)
+            # The two boards share their GPT geometry. Preflight reads the FAT
+            # marker in addition to the two GPT copies and final selector copy.
+            self.assertTrue(all(offset < parts["ROOT_A"].offset or offset >= size - 1024 * 1024
+                                for offset, _ in reads))
             self.assertEqual(reads[-1], (parts["COUCHMIX"].offset, parts["COUCHMIX"].size))
             for name, path in images.items():
                 disk.seek(parts[name].offset)

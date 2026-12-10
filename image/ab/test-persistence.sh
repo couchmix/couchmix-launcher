@@ -20,15 +20,15 @@ clean() {
 }
 trap clean EXIT
 docker volume create "$data" >/dev/null
-docker run --rm --privileged --platform linux/arm64 -v "$adir":/img:ro -v "$repo":/repo:ro \
-  couchmix-image-builder bash /repo/image/check/rootfs-tar.sh "$name" slot-b |
-    docker import --platform linux/arm64 - "$tag_b" >/dev/null
+docker run --rm --log-driver=none --privileged --platform "$IMAGE_PLATFORM" -v "$adir":/img:ro -v "$repo":/repo:ro \
+  "$BUILDER" bash /repo/image/check/rootfs-tar.sh "$name" slot-b |
+    docker import --platform "$IMAGE_PLATFORM" - "$tag_b" >/dev/null
 
 # Mask device management that would operate on the Docker VM or requires
 # hardware. PID 1 still starts the real DATA, SSH and developer mode units.
 boot() {
   docker run -d --name "$con" --hostname couchmix --privileged --network none \
-    --cgroupns=private --platform linux/arm64 --stop-signal SIGRTMIN+3 \
+    --cgroupns=private --platform "$IMAGE_PLATFORM" --stop-signal SIGRTMIN+3 \
     -v "$data":/data -v "$repo/image/ab/check-library.py":/check-library.py:ro --tmpfs /run --tmpfs /run/lock --tmpfs /boot/couchmix-card \
     "$1" bash -ec '
       # Expose the regular file from the slot so profile restoration can

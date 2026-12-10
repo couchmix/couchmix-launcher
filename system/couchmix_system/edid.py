@@ -1,6 +1,6 @@
 """A mode the kernel made up, told apart from the ones the TV lists.
 
-console/pi/setup.sh puts video=HDMI-A-1:1920x1080@60 on the Pi's kernel
+the image builder puts video=HDMI-A-1:1920x1080@60 on the Pi's kernel
 command line, for the boot console and the bare-KMS baseline. When the
 TV's EDID has no such mode, the kernel adds one anyway, from the GTF
 formula (drm_helper_probe_add_cmdline_mode), and wlroots lists it with the

@@ -17,8 +17,9 @@ rm -f "$DIR/$NAME.git-files.txt"
 # git's files at the image's revision (couchmix-launcher-<board>-<date>-<rev>), for the code
 # in it: when that revision is a commit here and the image wasn't -dirty.
 rev=
-for b in "$REPO"/image/boards/*.conf; do
-  prefix="couchmix-launcher-$(basename "$b" .conf)-"
+for profile in "$REPO"/image/boards/*/device.json; do
+  board=$(basename "$(dirname "$profile")")
+  prefix="couchmix-launcher-$board-"
   if [[ $NAME == "$prefix"* ]]; then
     rest=${NAME#"$prefix"}
     if [[ $rest =~ ^[0-9]{8}-(.+)$ ]]; then
@@ -32,10 +33,11 @@ if [ -n "$rev" ] && [[ $rev != *-dirty ]] && git cat-file -e "$rev^{commit}" 2> 
 else
   echo "== $NAME isn't a commit here (or was -dirty): its code isn't compared with git's"
 fi
-docker build -q --platform linux/arm64 -t couchmix-image-builder image/builder > /dev/null
+. image/check/platform.sh
+docker build -q --platform "$IMAGE_PLATFORM" -t "$BUILDER" image/builder > /dev/null
 VOL=couchmix-image-check-$$
 docker volume create "$VOL" > /dev/null
 trap 'docker volume rm -f "$VOL" > /dev/null 2>&1 || true' EXIT
-docker run --rm --privileged --platform linux/arm64 --name "$VOL" \
+docker run --rm --privileged --platform "$IMAGE_PLATFORM" --name "$VOL" \
   -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
-  couchmix-image-builder bash /repo/image/check/inside-check.sh "$NAME" 2>&1 | tee "$DIR/$NAME.check.txt"
+  "$BUILDER" bash /repo/image/check/inside-check.sh "$NAME" 2>&1 | tee "$DIR/$NAME.check.txt"

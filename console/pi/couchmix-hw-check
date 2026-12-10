@@ -1,0 +1,13 @@
+#!/bin/bash
+# Join the console user's graphical session when the check is run over SSH.
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+  display=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^WAYLAND_DISPLAY=//p')
+  if [[ -n $display ]]; then export WAYLAND_DISPLAY="$display"; else unset WAYLAND_DISPLAY; fi
+fi
+if [[ -d /opt/couchmix/system ]]; then
+  export PYTHONPATH=/opt/couchmix/system
+else
+  export PYTHONPATH="$HOME/couchmix-system"
+fi
+exec /usr/bin/python3 -P -m couchmix_system.hw_check "$@"

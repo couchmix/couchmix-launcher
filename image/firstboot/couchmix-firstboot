@@ -1,61 +1,162 @@
-#!/bin/sh
-# couchmix-firstboot USER: the first boot of a console made from the
-# Couchmix image (image/build.sh). It does what setup.sh does on a running
-# console and the image's chroot couldn't, then disables its unit
-# (couchmix-firstboot.service). A first boot cut short runs it again.
-#
-# systemd initializes /etc/machine-id. On Raspberry Pi OS, rpi-resize and
-# regenerate_ssh_host_keys grow the root filesystem and make SSH host keys;
-# on ROCK 5C / Armbian (where rpi-resize is absent and armbian-firstrun is
-# disabled), this script ensures SSH host keys exist, expands a shrunk
-# GPT/MBR root partition across mmcblk1, mmcblk0 or nvme0n1.
-set -eu
-user=${1:?usage: couchmix-firstboot USER}
-log=/var/log/couchmix-firstboot.log
-say() { echo "$(date -Is) $*" | tee -a "$log"; }
+#!/usr/bin/python3 -I
+"""Grow removable A/B media before DATA mounts, then finish first-boot setup."""
+import ctypes
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
-say "first boot of $(cat /etc/couchmix-release 2> /dev/null | sed -n 's/^IMAGE=//p'), for $user"
-if ! systemd-detect-virt --container --quiet 2> /dev/null \
-    && ! [ -e /usr/lib/systemd/system/rpi-resize.service ] \
-    && ! [ -e /lib/systemd/system/rpi-resize.service ]; then
-  root_dev=$(findmnt -no SOURCE / 2> /dev/null || true)
-  case $root_dev in
-    /dev/*)
-      if [ -b "$root_dev" ]; then
-        pkname=$(lsblk -no PKNAME "$root_dev" 2> /dev/null | head -n 1 || true)
-        partnum=$(cat "/sys/class/block/${root_dev#/dev/}/partition" 2> /dev/null || true)
-        if [ -n "$pkname" ] && [ -n "$partnum" ] && [ -b "/dev/$pkname" ]; then
-          pttype=$(blkid -p -s PTTYPE -o value "/dev/$pkname" 2> /dev/null || true)
-          if [ "$pttype" = gpt ] && command -v sgdisk > /dev/null 2>&1; then
-            sgdisk -e "/dev/$pkname" > /dev/null 2>&1 || true
-          fi
-          if command -v growpart > /dev/null 2>&1; then
-            if out=$(growpart "/dev/$pkname" "$partnum" 2>&1); then
-              say "grown $root_dev: $out"
-            else
-              say "growpart $root_dev: $out"
-            fi
-          fi
-          if command -v resize2fs > /dev/null 2>&1; then
-            resize2fs "$root_dev" > /dev/null 2>&1 && say "resized filesystem on $root_dev" || true
-          fi
-        fi
-      fi
-      ;;
-  esac
-fi
-if ! ls /etc/ssh/ssh_host_*_key > /dev/null 2>&1 && command -v ssh-keygen > /dev/null 2>&1; then
-  ssh-keygen -A > /dev/null 2>&1
-  say "SSH host keys generated"
-fi
-# Keep the user manager up when the console session stops, as setup.sh's
-# step_user_units does: runs started with systemd-run --user survive it.
-loginctl enable-linger "$user"
-say "linger on for $user"
-if grep -qw memory /sys/fs/cgroup/cgroup.controllers; then
-  say "memory controller on"
-else
-  say "WARNING: no memory controller: is cgroup_enable=memory on the kernel command line?"
-fi
-systemctl disable couchmix-firstboot.service
-say "done: couchmix-firstboot.service disabled"
+
+sys.path.insert(0, "/usr/local/lib/couchmix-platform")
+import bootdisk
+
+
+def partition_table(disk, labels):
+    table = json.loads(subprocess.check_output(["sfdisk", "--json", disk]))["partitiontable"]
+    parts = table["partitions"]
+    basic = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+    linux = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+    if (table["label"] != "gpt" or table["unit"] != "sectors" or [p.get("name") for p in parts] != labels
+            or any(p["type"].lower() != (basic if label == "COUCHMIX" or label.startswith("BOOT_") else linux)
+                   for label, p in zip(labels, parts))
+            or any(p["size"] <= 0 for p in parts)
+            or any(a["start"] + a["size"] > b["start"] for a, b in zip(parts, parts[1:]))):
+        raise ValueError("unexpected A/B partition layout; refusing to grow DATA")
+    return table
+
+
+def grow_table(disk, labels):
+    """Limit the sfdisk writes to the existing, last DATA partition and GPT headers."""
+    parts = partition_table(disk, labels)["partitions"]
+    args = ["sfdisk", "--no-reread", "--no-tell-kernel", "--quiet"]
+    subprocess.run([*args, "--relocate", "gpt-bak-std", disk], check=True)
+    subprocess.run([*args, "-N", str(len(parts)), disk], input=b", +\n", check=True)
+
+
+def layout(release):
+    if not {"LAYOUT=ab-spike", "LAYOUT=ab"}.intersection(release):
+        raise ValueError("requires a Couchmix A/B image")
+    if "BOARD=pi5" in release:
+        return ["COUCHMIX", "BOOT_A", "BOOT_B", "ROOT_A", "ROOT_B", "DATA"]
+    if {"BOARD=rock5c", "BOARD=opi5b", "BOARD=x86_64"}.intersection(release):
+        return ["COUCHMIX", "ROOT_A", "ROOT_B", "DATA"]
+    raise ValueError("unrecognized A/B board")
+
+
+def resize_kernel_partition(disk, number, start, length):
+    """BLKPG_RESIZE_PARTITION changes the existing device in place, with byte units.
+
+    partx --update can remove and recreate an unmounted partition. That changes
+    its device number and stops systemd mount jobs waiting for the original.
+    """
+    class Partition(ctypes.Structure):
+        _fields_ = [("start", ctypes.c_longlong), ("length", ctypes.c_longlong), ("number", ctypes.c_int),
+                    ("devname", ctypes.c_char * 64), ("volname", ctypes.c_char * 64)]
+
+    class BlockPartitionRequest(ctypes.Structure):
+        _fields_ = [("op", ctypes.c_int), ("flags", ctypes.c_int), ("size", ctypes.c_int),
+                    ("data", ctypes.c_void_p)]
+
+    part = Partition(start=start, length=length, number=number)
+    request = BlockPartitionRequest(op=3, size=ctypes.sizeof(part), data=ctypes.addressof(part))
+    with disk.open("rb") as dev:
+        fcntl.ioctl(dev, 0x1269, bytes(request))  # linux/blkpg.h, BLKPG
+
+
+def grow_data():
+    release = Path("/etc/couchmix-release").read_text().splitlines()
+    labels = layout(release)
+    if "BOARD=x86_64" in release:
+        raise ValueError("an installed PC disk already uses its full capacity")
+    root = bootdisk.mounted_partition("/")
+    if "BOARD=pi5" in release:
+        bootdisk.verify_pi_root(root)
+    disk = root.parent
+    number = int((root / "partition").read_text())
+    if number not in (len(labels) - 2, len(labels) - 1) or "SLOT=" + labels[number - 1][-1] not in release:
+        raise ValueError("the running root is not the expected A/B partition")
+    disk_device = bootdisk.device_node(disk)
+    table = partition_table(disk_device, labels)
+    sysfs = bootdisk.partition(bootdisk.partitions(root), "DATA")
+    data_dev = bootdisk.device_node(sysfs)
+    devnum = (sysfs / "dev").read_text().strip()
+    if int((sysfs / "partition").read_text()) != len(labels):
+        raise ValueError("DATA is not the last partition of the running console disk")
+    if any(line.split()[2] == devnum for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+        raise ValueError("DATA is already mounted; refusing to change its partition table")
+    probe = subprocess.check_output(["blkid", "-p", "-o", "export", data_dev], text=True)
+    if not {"TYPE=ext4", "LABEL=DATA"}.issubset(probe.splitlines()):
+        raise ValueError("DATA must contain the existing Couchmix ext4 filesystem")
+    last = table["partitions"][-1]
+    sector = table["sectorsize"]
+    # sysfs size is always in 512-byte units, even for 4K physical sectors.
+    disk_bytes = int((disk / "size").read_text()) * 512
+    if disk_bytes - (last["start"] + last["size"]) * sector > 1024 * 1024:
+        grow_table(disk_device, labels)
+
+    # The kernel may still expose the old size after an interrupted resize.
+    # Never mount until the kernel, current on-disk GPT and filesystem agree.
+    last = partition_table(disk_device, labels)["partitions"][-1]
+    target = last["size"] * sector
+    if int((sysfs / "size").read_text()) * 512 != target:
+        resize_kernel_partition(disk_device, len(labels), last["start"] * sector, target)
+    if int((sysfs / "size").read_text()) * 512 != target:
+        raise ValueError("kernel did not accept the new DATA partition size")
+    grow_filesystem(data_dev, target)
+
+
+def grow_filesystem(data_dev, target):
+    check = subprocess.run(["e2fsck", "-p", data_dev]).returncode
+    if check not in (0, 1):
+        raise ValueError(f"DATA requires offline repair (e2fsck exit {check})")
+    output = subprocess.check_output(["dumpe2fs", "-h", data_dev], text=True,
+                                     env={**os.environ, "LC_ALL": "C"})
+    stats = dict(line.split(":", 1) for line in output.splitlines() if ":" in line)
+    block = int(stats["Block size"])
+    used_size = int(stats["Block count"]) * block
+    if used_size > target:
+        raise ValueError("the existing DATA filesystem exceeds its partition")
+    # ext4 can leave a few blocks at the end for alignment.
+    if target - used_size >= 1024 * 1024:
+        # A cleanly unmounted clone can still have a mount time newer than
+        # its last full check. Offline resize2fs requires the full check.
+        check = subprocess.run(["e2fsck", "-f", "-p", data_dev]).returncode
+        if check not in (0, 1):
+            raise ValueError(f"DATA requires offline repair before resize (e2fsck exit {check})")
+        subprocess.run(["resize2fs", data_dev], check=True)
+
+
+def main(user):
+    release_lines = Path("/etc/couchmix-release").read_text().splitlines()
+    if "LAYOUT=live_usb" in release_lines and "BOARD=x86_64" in release_lines:
+        # A live stick has no separate DATA partition to expand.
+        finish(user)
+        return
+    labels = layout(release_lines)
+    if subprocess.run(["systemd-detect-virt", "--container", "--quiet"]).returncode == 0:
+        # The image first-boot harness imports a rootfs tar without disks.
+        finish(user)
+        return
+    root, data, card = (bootdisk.mounted_partition(path) for path in ("/", "/data", "/boot/couchmix-card"))
+    if (root.parent != data.parent or root.parent != card.parent or
+            int((card / "partition").read_text()) != 1 or int((data / "partition").read_text()) != len(labels)
+            or int((root / "partition").read_text()) not in (len(labels) - 2, len(labels) - 1)):
+        sys.exit("root, DATA and COUCHMIX must be the expected partitions of the same disk")
+
+    finish(user)
+
+
+def finish(user):
+    subprocess.run(["ssh-keygen", "-A"], check=True)
+    subprocess.run(["loginctl", "enable-linger", user], check=True)
+    subprocess.run(["systemctl", "disable", "couchmix-firstboot.service"], check=True)
+    Path("/var/log/couchmix-firstboot.log").write_text("Persistent DATA ready; first boot complete.\n")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--grow-data"]:
+        grow_data()
+    else:
+        main(sys.argv[1])

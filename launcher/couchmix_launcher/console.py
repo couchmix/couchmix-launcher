@@ -83,6 +83,7 @@ from . import netsetup
 from . import osk
 from . import profiles as prof
 from . import updates
+from .installation import InstallationScreens
 from . import timezone
 from .theme import room_theme
 
@@ -195,7 +196,7 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # taken back: then on Cancel, and A takes a move left first (Restart and
 # Shut down too). Forget is one: the pad has to be paired again.
 DESTRUCTIVE = ("update_apply", "update_rollback", "remove", "clear_save", "clear_data", "forget", "delete_profile", "forget_net",
-               "devmode_off")
+               "devmode_off", "install", "repair")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
@@ -448,7 +449,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens):
+class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, InstallationScreens):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -636,6 +637,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.boot_path = boot_path
         self.boot_checked = False
         self.places = {}  # profile -> home's place, for the profiles not in use
+        self.init_installation()
         self.init_netsetup()
         self.init_devmode()
         self.init_tz()
@@ -829,7 +831,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
-                   "setuptv": self.press_setuptv, "devmode": self.press_devmode}.get(self.screen, self.press_home)
+                   "install": self.press_install, "setuptv": self.press_setuptv, "devmode": self.press_devmode}.get(self.screen, self.press_home)
         handler(action)
 
     # ── dialogs ──
@@ -923,6 +925,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.start_switch()
         if cmd == "forget_net":
             return self.forget_net_answered(c)
+        if cmd in ("install", "repair"):
+            return self.start_install(c)
         if cmd == "devmode_off":
             return self.devmode_off_answered()
         self.confirm = None
@@ -1132,7 +1136,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         focused. Not over the system's own questions (a BlueZ prompt, the
         power menu, a display mode on trial), which want an answer."""
         if (self.powering or self.look() not in SCREENS or self.prompt or self.power_menu or self.power_ask
-                or self.trial_shown() or self.devpair_shown() or self.setup):
+                or self.trial_shown() or self.devpair_shown() or self.setup or self.screen == "install"):
             return
         self.log("go_home", source=source, screen=self.screen)
         self.to_home()
@@ -1838,7 +1842,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def check_boot(self):
         """Who's playing, once a boot, when the profiles first come in with
         two or more of them and nothing is in front."""
-        if self.boot_checked or not self.has_profiles or not self.state_known:
+        if self.screen == "install" or self.boot_checked or not self.has_profiles or not self.state_known:
             return
         self.boot_checked = True
         if self.boot_path:
@@ -2187,7 +2191,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         Controllers, or else home (with the game suspended, if one is)."""
         if self.state in GAME_FRONT or self.powering or not self.state_known:
             return False
-        if self.screen == "pairing" and self.at_screens():
+        if self.screen in ("pairing", "install") and self.at_screens():
             return True
         if self.setup:
             self.pair_return = "setup"  # back to the step it came over (the first step is this screen)
@@ -2268,7 +2272,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def pair_wanted(self):
         """A session runs while the pairing screen is up, and only then:
         scanning disturbs a connected pad."""
-        return (self.screen == "pairing" and self.at_screens() and bool(self.bt.up) and not self.powering)
+        return (self.screen in ("pairing", "install") and self.at_screens() and bool(self.bt.up) and not self.powering)
 
     def sync_pairing(self):
         """Start or stop our session to match the screen."""
@@ -2715,7 +2719,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 or self.clock() < self.no_pad_at or not self.bt.up
                 or not self.state_known or self.powering):
             return
-        if self.screen == "pairing" and self.at_screens():
+        if self.screen in ("pairing", "install") and self.at_screens():
             self.no_pad_armed = False  # it's up already
             return
         if self.state == "running" and self.game_pad_lost and not self.pad_pause_sent:
@@ -2839,7 +2843,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.check_no_pad()
         self.check_sleep()
         if state == "idle" and old != "idle" and self.setup and self.screen not in (
-                "pairing", "setupwifi", "setuptv", "profile", "wifipass", "wifijoin"):
+                "install", "pairing", "setupwifi", "setuptv", "profile", "wifipass", "wifijoin"):
             self.setup_show()  # a game from elsewhere took the screen meanwhile
         self.check_setup()
 
@@ -3420,6 +3424,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.system_dialog()
         if self.confirm and self.at_screens() and self.confirm["cmd"] in ("update_apply", "update_rollback"):
             return self.update_dialog(self.confirm["cmd"])
+        if self.confirm and self.at_screens() and self.confirm["cmd"] in ("install", "repair"):
+            return self.install_dialog(self.confirm)
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "switch":
             c = self.confirm
             return {"kind": "confirm", "title": safe(f"Close {c['paused']} and start {c['name']}?", 300),
@@ -3520,7 +3526,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         """The screens are up (a suspended game counts) with nothing
         starting or going: the only time the screen dims."""
         return (self.state_known and self.at_screens() and self.look() in SCREENS and not self.powering
-                and not self.update_blocking()
+                and not self.update_blocking() and not self.install_busy()
                 and not self.cancelling)
 
     def check_sleep(self):
@@ -3670,6 +3676,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.system.send(cmd="info")
 
     def on_system_down(self):
+        if self.install_busy():
+            self.install_error("Connection to the installer was interrupted. Check the selected drive before retrying.")
         self.sys = {}
         self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
         self.devpair_answered = None
@@ -3686,9 +3694,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def on_system(self, msg):
         """A message from couchmix-system."""
         ev, rt = msg.get("event"), msg.get("reply_to")
+        if isinstance(msg.get("installer"), dict):
+            self.update_installer(msg["installer"])
+        if rt == "install_start" and not msg.get("ok"):
+            self.install_error(msg.get("error") or "Installation could not start.")
         if ev == "system":
             power = msg.get("power")
-            self.sys = {"display": self.clean_display(msg.get("display")),
+            self.sys = {"device": self.clean_device(msg.get("device")),
+                        "display": self.clean_display(msg.get("display")),
                         "sound": self.clean_sound(msg.get("sound")),
                         "power": power if isinstance(power, dict) else None}
             now_displays = {(o["name"], o["display"]) for o in self.sys["display"]["outputs"]}
@@ -3731,6 +3744,22 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.say(f"The console couldn't {verb} right now.")
             else:
                 self.say(safe(msg.get("error") or "That didn't work.", 200))
+
+    @staticmethod
+    def clean_device(value):
+        if not isinstance(value, dict):
+            return {}
+        power = value.get("power")
+        diagnostics = value.get("diagnostics")
+        names = power.get("power_button_names") if isinstance(power, dict) else None
+        device = {"model": string(value.get("model")),
+                  "warnings": [safe(w["summary"], 200) for w in dicts(value.get("hardware_warnings"))
+                               if string(w.get("summary"))]}
+        if isinstance(names, list) and all(string(n) for n in names):
+            device["power_button_names"] = names
+        if isinstance(diagnostics, dict) and isinstance(diagnostics.get("has_throttle_sensor"), bool):
+            device["has_throttle_sensor"] = diagnostics["has_throttle_sensor"]
+        return device
 
     @staticmethod
     def clean_display(d):
@@ -3805,7 +3834,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.log("power_button_echo", via=via, first=last[1], after_ms=round((now - last[0]) * 1000, 1))
             return
         self.log("power_button", state=self.state, via=via)
-        if self.woken_by("power", None, False) or self.powering or self.update_blocking():
+        if self.install_busy() or self.woken_by("power", None, False) or self.powering or self.update_blocking():
             return
         if self.state in GAME_FRONT:
             self.power_wait_until = self.clock() + POWER_PAUSE_S
@@ -3830,7 +3859,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def open_power_menu(self, why):
         """It stays until it's answered or cancelled, from any pad or the
         keyboard. A BlueZ prompt shows over it (power_view)."""
-        if self.powering or self.state not in ("idle", "paused") or self.look() not in SCREENS:
+        if self.powering or self.install_busy() or self.state not in ("idle", "paused") or self.look() not in SCREENS:
             return
         if not self.power_menu:
             self.power_menu, self.power_sel = True, POWER_CANCEL
@@ -4492,7 +4521,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         i = self.sys_info or {}
         v = i.get("versions") if isinstance(i.get("versions"), dict) else {}
         temp = number(i.get("temperature_c"))
-        model = v.get("model").strip() if isinstance(v.get("model"), str) else ""
+        device = self.sys.get("device", {})
+        model = device.get("model") or string(v.get("model"))
         throttled = self.throttle_text(i.get("throttled"))
         facts = [("Launcher", v.get("launcher")), ("System", v.get("system")), ("Runner", v.get("runner")),
                  ("Console", v.get("console"))]
@@ -4504,8 +4534,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         facts += [("OS", v.get("os")), ("Kernel", v.get("kernel")),
                   ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
                   ("Temperature", None if temp is None else f"{temp:.0f} °C")]
-        if throttled is not None or not self.sys_info:
+        if device.get("has_throttle_sensor", throttled is not None or not self.sys_info):
             facts.append(("Throttled", throttled))
+        facts.extend(("Hardware", warning) for warning in device.get("warnings", []))
         # Developer mode: its screen, from the row above
         # the facts, which take no focus. The facts start with how a
         # computer finds the console (couchmix find): its name, address

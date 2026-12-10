@@ -1,6 +1,6 @@
 # Couchmix console services
 
-The supervisor launches a native aarch64 game from its installed folder in
+The supervisor launches a native ARM64 or AMD64 game from its installed folder in
 a systemd scope using bubblewrap, seccomp, and a dedicated Wayland proxy. The
 library manages public GitHub releases and developer builds. Input and
 Bluetooth services route controllers and handle the Home button.
@@ -48,47 +48,31 @@ Stale, missing, truncated, unverified, and wrapper-only evidence remains marked.
 Such evidence cannot establish a passing diagnostic capture. Sampling records
 save-worker progress when that service provides a nonblocking snapshot.
 
-## On a Pi 5
+## Deploying to a development console
 
-1. Flash 64-bit Raspberry Pi OS Lite with Raspberry Pi Imager (under
-   "Raspberry Pi OS (other)"). Set the hostname, user, Wi-Fi, and SSH key in
-   Imager's settings. Ethernet is better than Wi-Fi for measurements.
-2. Boot it on the TV with a controller attached. On Trixie, Imager doesn't
-   give the user passwordless sudo, which setup needs;
-   for a dedicated test Pi:
+Boot the Couchmix A/B image for your Raspberry Pi 5, ROCK 5C, Orange Pi 5B or
+x86_64 PC. On x86_64, install to the internal drive first. Prepare developer
+system access with `couchmix prepare-card --system` and pair the computer.
+From the repository root, run:
 
-   ```sh
-   ssh -t couchmix@couchmix.local 'echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/010-$USER-nopasswd'
-   ```
+```sh
+console/pi/deploy.sh --who "<who>" couchmix@couchmix.local
+```
 
-3. From the Mac, in `console/`:
-
-   ```sh
-   pi/deploy.sh couchmix@couchmix.local
-   ```
-
-   That copies the repo's `launcher/` too, and setup installs it: the Pi
-   boots straight into labwc and the Qt launcher. Reboot if setup says so.
-4. Pair a Bluetooth controller: press the pad's pair button. The launcher's
-   pairing screen opens by itself while no controller is connected.
-
-The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run`
-exists: setup.sh makes it on the dev Pi. A console from the image has none,
-so a launcher or supervisor that keeps failing reboots it; developer mode's
-system access (from the card's `couchmix-system-dev`) puts the file there
-while it's on.
-
-Setup also trims the boot for a console: cloud-init off
-after the Imager's first boot, the autologin no longer waits for idle jobs
-or for NetworkManager, and `quiet` on the kernel command line. The
-launcher's first frame comes about 8 s after the kernel starts.
+This deploys the console, launcher and system into `/data/dev-override/` and
+refreshes the user services. `launcher/deploy.sh` and `system/deploy.sh` each
+refresh just that component. Deploy lists changed files that are installed
+when the OS image is built, including compositor settings, udev rules and
+root helpers. Rebuild the image to apply those changes.
+Developer mode with system access also makes
+the reboot fallback log while you test. Turning developer mode off restores
+the factory application. See [the development guide](../docs/DEVELOPING.md).
 
 ## On a Radxa ROCK 5C
 
 Couchmix supports the standard **Radxa ROCK 5C** (`RK3588S2`, Mali-G610 MC4 GPU,
 2 GB – 32 GB RAM). The cost-down **ROCK 5C Lite** (`RK3582`) fuses off the Mali
-GPU and has no hardware 3D acceleration; `pi/steps/devices.sh` and runner
-diagnostics require `/dev/dri/renderD*` and reject GPU-less boards.
+GPU and has no hardware 3D acceleration; runner diagnostics require `/dev/dri/renderD*` and reject GPU-less boards.
 
 Hardware setup before booting a ROCK 5C:
 - **External IPEX antenna (mandatory)**: ROCK 5C has no PCB trace antenna for
@@ -99,32 +83,11 @@ Hardware setup before booting a ROCK 5C:
 - **Cooling**: Attach a heatsink (and PWM fan on the 2-pin header for sustained
   3D play).
 
-To provision a development ROCK 5C (or another of these boards):
-1. Flash **Armbian Debian 13 (Trixie) Minimal** (`vendor` 6.1 LTS kernel) for
-   the board (or build a ready-to-boot image with
-   `image/build.sh --board rock5c`, or the board's own profile).
-   Create your console user (`couchmix`) with SSH key access and passwordless sudo:
+The ROCK 5C image enables the Panthor overlay, includes the Mali-G610 CSF
+firmware and uses the Debian Mesa graphics drivers. It disables USB
+autosuspend for the onboard AIC8800D80 wireless module.
 
-   ```sh
-   ssh -t couchmix@<host> 'echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/010-$USER-nopasswd'
-   ```
-
-2. From the Mac, in `console/`:
-
-   ```sh
-   pi/deploy.sh couchmix@<host>
-   ```
-
-   `pi/setup.sh` finds the board, and with it the `armbian-rk3588` family,
-   from `/etc/couchmix-release` or `/proc/device-tree/compatible`, enables
-   `overlays=panthor-gpu` in `/boot/armbianEnv.txt`, ensures Mali-G610 CSF
-   firmware (`mali_csffw.bin` from `armbian-firmware` or
-   `firmware-misc-nonfree`) and upstream Debian Trixie Mesa (`panfrost` +
-   `panvk`, without proprietary `libmali`), disables USB autosuspend for the
-   ROCK 5C's AIC8800D80 wireless module, and sets up `labwc` and the Qt launcher. Reboot
-   when `setup.sh` asks so the `panthor-gpu` overlay and kernel args take
-   effect.
-3. The supervisor automatically scales each game scope's `MemoryMax` from
+The supervisor automatically scales each game scope's `MemoryMax` from
    `/proc/meminfo` by reserving 512 MiB for the console and assigning the
    remaining whole MiB to the game. The limit includes the game's
    GPU buffers: the kernel charges them to the game's scope. The supervisor

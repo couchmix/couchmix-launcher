@@ -16,7 +16,9 @@ whenever something in them changes:
                "error": null | why there's no list of outputs,
                "screen": {"off_s": 900, "power": "on" | "off"}},
    "sound": {"volume": 80, "muted": false, "step": 5, "output": sink description | null,
-             "error": null | "No HDMI sound output." | "PipeWire isn't answering."},
+             "error": null | "No TV audio output." | "PipeWire isn't answering."},
+   "device": {board, family, arch, form_factor, model, install_method, power, audio, display,
+              input, diagnostics, gpus, hardware_warnings},
    "power": null | {"action": "reboot|poweroff",
                     "state": "quitting|going|failed|dry_run", "detail": ...},
    "network": {"available": bool, "error": str | null,
@@ -111,7 +113,7 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                            setup, time_zone, devmode)
   {"cmd": "info"}                       -> versions {runner, launcher, console, system,
                                            model, os, kernel, labwc}, uptime_s,
-                                           temperature_c, throttled {raw, now, since_boot}
+                                           temperature_c, throttled {raw, now, since_boot}, device
   {"cmd": "set_mode", "mode": id | "auto", "output": name}
                                         output defaults to the first; a mode is a
                                         trial, back by itself in 15 s, unless kept
@@ -173,9 +175,8 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   A password is never logged, nor a pairing code.
 
 The first-time setup runs on a console with the marker
-file (--setup-marker, ~/couchmix/first-setup). An image made for a new
-household has it; console/pi/setup.sh doesn't write it, so a console set up
-from a computer never sees the setup.
+file (--setup-marker, ~/couchmix/first-setup). A new factory installation supplies this marker.
+Completing setup removes it from the persistent home directory.
 
 From the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
 then its state events, to know whether a game is in front.
@@ -205,7 +206,8 @@ import threading
 import time
 import traceback
 
-from . import announce, devhelper, devmode, display, edid, info, network, timezone, wificountry
+from . import announce, devhelper, devmode, display, edid, hardware, info, installer, network, timezone, wificountry
+from .device import load_profile
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -398,7 +400,9 @@ class Service:
                                invented=lambda name: edid.invented(name, cmdline, args.drm),
                                scanout=display.Scanout(root=args.drm))
         self.audio = audio or Wpctl(run)
-        self.sound = Sound(self.audio, self.settings, self.log)
+        self.profile = load_profile()
+        self.sound = Sound(self.audio, self.settings, self.log, policy=self.profile["audio"]["policy"])
+        self.device = {}
         self.wlopm = Wlopm(args.wlopm, run)
         self.screen_power = "on"  # until wlopm says otherwise at start
         self.sel = selectors.DefaultSelector()
@@ -426,6 +430,7 @@ class Service:
         self.network = network.Network(network.Nmcli(getattr(args, "nmcli", None) or "nmcli", run), self.log,
                                        self.net_changed, back_file=getattr(args, "way_back", None),
                                        scanned=lambda: self.country.after_scan())
+        self.installer = installer.Installer(self.net_changed)
         # The Wi-Fi country: a thread of its own too.
         self.country = wificountry.WifiCountry(
             run, self.log, self.net_changed, nm=self.network.nm, net_state=self.network.wire,
@@ -510,15 +515,20 @@ class Service:
                 "addresses": list(self.network.wire().get("addresses") or [])}
 
     # ── what goes out ──
+    def device_state(self):
+        return {**self.device,
+                "audio": {**self.profile["audio"], "output": self.sound.wire()["output"]},
+                "display": {**self.profile["display"], "outputs": [o.name for o in self.display.outputs if o.enabled]}}
+
     def state(self):
         p = self.power
         d = self.settings.data["display"]
         screen = {"off_s": d["screen_off_s"], "power": self.screen_power}
-        return {"display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
+        return {"device": self.device_state(), "display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
                 "network": self.network.wire(), "wifi_country": self.country.wire(),
                 "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
-                "devmode": self.devmode.wire(), "identity": self.identity()}
+                "devmode": self.devmode.wire(), "identity": self.identity(), "installer": self.installer.wire()}
 
     def publish(self):
         self.sync_devmode()
@@ -538,6 +548,9 @@ class Service:
 
     # ── the display ──
     def refresh_display(self, why):
+        if why == "hotplug":
+            self.device = hardware.snapshot(self.profile, self.versions["model"],
+                                            self.device["diagnostics"]["has_throttle_sensor"])
         first = self.display.first()
         if self.display.refresh(why):
             self.log("display", why=why, **self.display.wire())
@@ -756,6 +769,8 @@ class Service:
 
     # ── power ──
     def power_start(self, action):
+        if self.installer.wire()["phase"] == "installing":
+            return {"ok": False, "error": "Disk installation is in progress."}
         if action not in ("reboot", "poweroff"):
             return {"ok": False, "error": "action is reboot or poweroff"}
         if self.power and self.power["state"] in ("quitting", "going"):
@@ -910,10 +925,17 @@ class Service:
     # ── clients ──
     def command(self, msg):
         cmd = msg.get("cmd")
+        if cmd == "install_status":
+            self.installer.refresh()
+            return {"ok": True, "installer": self.installer.wire()}
+        if cmd == "install_start":
+            if self.power:
+                return {"ok": False, "error": "The console is already powering down."}
+            return self.installer.start(msg)
         if cmd == "status":
             return {"ok": True, **self.state()}
         if cmd == "info":
-            return {"ok": True, "versions": self.versions, **info.facts(self.run)}
+            return {"ok": True, "versions": self.versions, "device": self.device_state(), **info.facts(self.run)}
         if cmd == "set_mode":
             mode = msg.get("mode")
             err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None)
@@ -1078,6 +1100,7 @@ class Service:
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.versions = info.versions({"launcher": self.args.launcher_dir, "console": self.args.console_dir,
                                        "system": here}, self.args.runner_stamp, self.run)
+        self.device = hardware.snapshot(self.profile, self.versions["model"], info.throttled(self.run) is not None)
         self.log("system_start", pid=os.getpid(), versions=self.versions, settings=self.settings.data,
                  dry_run=self.args.power_dry_run)
         # The mode first: the launcher's unit waits for READY (Before=), so
@@ -1099,7 +1122,14 @@ class Service:
         self.time_zone_poll()
         self.after(NETWORK_EVERY_S, self.network_poll)
         self.start_nm_monitor()
+        if installer.live_release():
+            self.after(5, self.poll_installer)
         self.sup_connect()
+
+    def poll_installer(self):
+        self.installer.refresh()
+        self.publish()
+        self.after(5, self.poll_installer)
 
     def step(self, max_wait=None):
         now = time.monotonic()
@@ -1250,7 +1280,7 @@ def main(argv=None):
                    help="the boot config (cmdline.txt, with fallback to /boot/armbianEnv.txt) where the Wi-Fi country is kept")
     p.add_argument("--time-zone-marker", default=os.path.join(home, "couchmix", "time-zone-auto"),
                    help="while this file is there the time zone was never chosen, and it's looked up once "
-                        "the console is online (timezone.py); the image writes it, setup.sh doesn't")
+                        "the console is online (timezone.py)")
     p.add_argument("--time-zone-how", default=os.path.join(home, "couchmix", "time-zone.json"),
                    help="how the time zone in use was set (looked up or chosen), kept for Settings")
     p.add_argument("--timedatectl", default=timezone.TIMEDATECTL, help="the timedatectl command")
@@ -1273,7 +1303,7 @@ def main(argv=None):
     p.add_argument("--launcher-dir", default=code_dir("launcher"))
     p.add_argument("--console-dir", default=code_dir("console"))
     p.add_argument("--runner-stamp", default=os.path.join(native, "couchmix-shim.stamp"),
-                   help="the runner's revision for About: its native helpers' source hash, which setup.sh writes")
+                   help="source hash recorded when building the native runner helpers, shown in About")
     p.add_argument("--send", metavar="JSON", help="send one command to a running service and print the reply")
     p.add_argument("--follow", type=float, default=0.0, help="with --send: print events for this long too")
     args = p.parse_args(argv)

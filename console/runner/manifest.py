@@ -1,7 +1,7 @@
 """Read a native game directory for the console or the developer CLI.
 
 An optional couchmix.json describes the game. Without an explicit exec,
-look for a single ARM64 executable or executable script in the root and bin/.
+look for a single native executable or executable script in the root and bin/.
 Paths in manifests and launch commands always use forward slashes.
 """
 
@@ -13,6 +13,8 @@ import re
 import stat
 import struct
 
+from . import architecture
+
 MAX_ARGS = 32
 MAX_ENV = 32
 MAX_ARG_LEN = 4096
@@ -21,11 +23,9 @@ MANIFEST_MAX = 64 * 1024
 COVERS = ("cover.png", "cover.jpg", "cover.jpeg")
 HARDWARE_TIERS = ("light", "standard", "high")
 
-# Both supported boards use little-endian aarch64.
-EM_AARCH64 = 183
-MACHINE = EM_AARCH64
-# Both boards use the same glibc dynamic loader.
-INTERP = "/lib/ld-linux-aarch64.so.1"
+# Public constants used by v1 developer/diagnostic fixtures.
+EM_AARCH64 = architecture.PROFILES["arm64"].machine
+INTERP = architecture.PROFILES["arm64"].interp
 
 # What the runner sets itself, which a manifest's "env" may not. Mesa's
 # cache is the console's to place and size (the jail's /var/cache/mesa),
@@ -171,6 +171,7 @@ class Manifest:
         if type(self.players) is not int or not 1 <= self.players <= 8:
             raise Refused("manifest_damaged", '"players" must be an integer from 1 to 8')
         self.cover = cover
+        self.arch = None  # Filled by load_tree once native files have been checked.
         self.hardware = parse_hardware(obj["hardware"]) if "hardware" in obj else None
         self.internet = obj.get("internet", False)
         if type(self.internet) is not bool:
@@ -226,7 +227,6 @@ DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
 ELF_HEAD = 64
 MAX_PHDRS = 256
 MAX_DYNAMIC = 64 * 1024
-MIN_PAGE_ALIGN = 16 * 1024  # 16 KiB: Pi 5's kernel_2712 page size, so a game runs on every board
 
 
 def is_bundled_lib(rel):
@@ -237,8 +237,8 @@ def is_bundled_lib(rel):
     return base.endswith(".so") or ".so." in base
 
 
-def elf_info(read, size, what="the program", *, library=False):
-    """Read the ELF loader and dependencies, checking the ARM64 ABI and 16 KiB page alignment."""
+def elf_info(read, size, what="the program", *, library=False, arch=None):
+    """Check a native ELF against the target ABI; auto detects the ELF's architecture."""
     head = read(0, ELF_HEAD)
     if len(head) < ELF_HEAD or head[:4] != b"\x7fELF":
         raise Refused("bad_elf", f"{what} isn't an ELF program")
@@ -246,9 +246,17 @@ def elf_info(read, size, what="the program", *, library=False):
         raise Refused("bad_elf", f"{what} isn't a 64-bit little-endian program")
     (e_type, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum) = struct.unpack_from(
         "<HHIQQQIHHH", head, 16)
-    if e_machine != MACHINE:
-        raise Refused("bad_elf", f"{what} is built for another machine (ELF machine {e_machine}, "
-                                 f"this console is {MACHINE}, aarch64)")
+    detected = next((name for name, abi in architecture.PROFILES.items() if abi.machine == e_machine), None)
+    target = architecture.host_arch() if arch is None else arch
+    if target != "auto":
+        target = architecture.normalize_arch(target)
+        if target != detected:
+            expected = architecture.PROFILES[target]
+            raise Refused("bad_elf", f"{what} is built for another machine (ELF machine {e_machine}, "
+                                     f"target is {expected.machine}, {expected.aliases[0]})")
+    if detected is None:
+        raise Refused("bad_elf", f"{what} is built for an unsupported ELF machine ({e_machine})")
+    page = architecture.PROFILES[detected].page_size
     if e_type not in ((3,) if library else (2, 3)):
         raise Refused("bad_elf", f"{what} isn't a shared library" if library else f"{what} isn't an executable")
     if e_phentsize != 56 or not 0 < e_phnum <= MAX_PHDRS or e_phoff + e_phnum * 56 > size:
@@ -263,13 +271,13 @@ def elf_info(read, size, what="the program", *, library=False):
             if p_filesz > p_memsz or (p_filesz and p_offset + p_filesz > size):
                 raise Refused("bad_elf", f"{what} has a damaged loadable segment")
             if (p_filesz > 0 or p_memsz > 0) and (
-                p_align < MIN_PAGE_ALIGN or (p_vaddr - p_offset) % MIN_PAGE_ALIGN != 0
+                p_align < page or p_align & (p_align - 1) or (p_vaddr - p_offset) % page != 0
             ):
                 raise Refused(
                     "bad_elf",
-                    f"{what} isn't aligned for 16 KiB pages (PT_LOAD p_align=0x{p_align:x}, "
-                    f"(p_vaddr - p_offset) mod {MIN_PAGE_ALIGN} = {(p_vaddr - p_offset) % MIN_PAGE_ALIGN}; "
-                    "link with -Wl,-z,max-page-size=16384)",
+                    f"{what} isn't aligned for {page // 1024} KiB pages (PT_LOAD p_align=0x{p_align:x}, "
+                    f"(p_vaddr - p_offset) mod {page} = {(p_vaddr - p_offset) % page}; "
+                    f"link with -Wl,-z,max-page-size={page})",
                 )
             loads.append((p_vaddr, p_offset, p_filesz))
         elif p_type == PT_INTERP:
@@ -305,21 +313,24 @@ def elf_info(read, size, what="the program", *, library=False):
                     end = table.find(b"\0", o)
                     if 0 <= o < len(table) and end > o:
                         needed.append(table[o:end].decode("utf-8", "replace"))
-    return {"machine": e_machine, "interp": interp, "needed": needed}
+    return {"arch": detected, "machine": e_machine, "interp": interp, "needed": needed}
 
 
-def check_shared_lib(read, size, what="the library"):
-    """Validate an ELF shared library in lib/ for architecture and 16 KiB page
-    alignment. Non-ELF files (linker scripts or tiny test fixtures) are ignored."""
+def check_shared_lib(read, size, what="the library", *, arch=None):
+    """Check ELF DSOs in lib/. A linker script may also have a .so filename."""
     if read(0, 4) != b"\x7fELF":
         return None
-    return elf_info(read, size, what, library=True)
+    info = elf_info(read, size, what, library=True, arch=arch)
+    if info["interp"] is not None:
+        check_interp(info, what)
+    return info
 
 
 def check_interp(info, what="the program"):
-    """Refused unless the program asks for the runtime's loader."""
-    if info["interp"] != INTERP:
-        raise Refused("bad_elf", f"{what} asks for the loader {info['interp'][:100]}; this console's is {INTERP}")
+    """Refused unless the program asks for its architecture's runtime loader."""
+    expected = architecture.PROFILES[info["arch"]].interp
+    if info["interp"] != expected:
+        raise Refused("bad_elf", f"{what} asks for the loader {str(info['interp'])[:100]}; expected {expected}")
 
 
 def _files(root):
@@ -356,7 +367,16 @@ def _elf_reader(stream):
     return read
 
 
-def _program_kind(path, rel, *, detect):
+def _elf_kind(stream, rel, arch):
+    what = f"the program {rel}"
+    info = elf_info(_elf_reader(stream), os.fstat(stream.fileno()).st_size, what, arch=arch)
+    if info["interp"] is not None:
+        check_interp(info, what)
+        return "dynamic", info["arch"]
+    return "static", info["arch"]
+
+
+def _program_kind(path, rel, *, detect, arch):
     """Classify a launch entry or return None for unrelated files during discovery."""
     with _regular_file(path) as stream:
         head = stream.read(4)
@@ -367,18 +387,13 @@ def _program_kind(path, rel, *, detect):
             if (not interpreter or not interpreter[0].startswith(b"/") or b"\x00" in line
                     or b"\r" in line or (len(line) == 256 and not line.endswith(b"\n"))):
                 raise Refused("bad_exec", f"{rel} needs an absolute #! interpreter and a short Unix-style first line")
-            return "script"
+            return "script", None
         elif head == b"\x7fELF":
-            what = f"the program {rel}"
-            info = elf_info(_elf_reader(stream), os.fstat(stream.fileno()).st_size, what)
-            if info["interp"] is not None:
-                check_interp(info, what)
-                return "dynamic"
-            return "static"
+            return _elf_kind(stream, rel, arch)
         elif detect:
             return None
         else:
-            raise Refused("bad_exec", f"{rel} must be an aarch64 ELF executable or a script starting with #!")
+            raise Refused("bad_exec", f"{rel} must be a native ELF executable or a script starting with #!")
 
 
 def _executable(mode):
@@ -399,7 +414,7 @@ def _source_files(root, selection):
     return files
 
 
-def _discover(files):
+def _discover(files, arch):
     found = {}
     first_error = None
     for rel, (path, executable) in sorted(files.items()):
@@ -407,7 +422,7 @@ def _discover(files):
         if parent not in ("", "bin") or not executable or name.endswith(".so") or ".so." in name:
             continue
         try:
-            kind = _program_kind(path, rel, detect=True)
+            kind = _program_kind(path, rel, detect=True, arch=arch)
             if kind is not None:
                 if not path_inside(rel) or not _valid_text(rel, MAX_ARG_LEN):
                     raise Refused("bad_exec", f"the program {rel[:200]!r} must be a relative path inside the game directory")
@@ -419,14 +434,37 @@ def _discover(files):
     return found, first_error
 
 
-def _validate_bundled_libs(files, skip_program=None):
+def _script_helpers(files, program, arch):
+    # The wrapper may launch executables anywhere in the installed tree.
+    # lib/ DSOs are checked separately, including files without execute bits.
+    for rel, (path, executable) in files.items():
+        if rel == program or not executable or is_bundled_lib(rel):
+            continue
+        with _regular_file(path) as stream:
+            if stream.read(4) == b"\x7fELF":
+                yield _elf_kind(stream, rel, arch)
+
+
+def _resolve_arch(files, arch, programs, skip_program=None):
+    """Require one ABI for the entry point and bundled libraries, including script wrappers."""
+    targets = {detected for _, detected in programs if detected}
+    if len(targets) > 1:
+        raise Refused("bad_elf", "multiple game architectures in the launch programs; select a target with --arch")
+    target = next(iter(targets), arch)
     for rel, (entry, _) in files.items():
         if rel != skip_program and is_bundled_lib(rel):
             with _regular_file(entry) as stream:
-                check_shared_lib(_elf_reader(stream), os.fstat(stream.fileno()).st_size, f"the library {rel}")
+                info = check_shared_lib(_elf_reader(stream), os.fstat(stream.fileno()).st_size,
+                                        f"the library {rel}", arch=target)
+                if info:
+                    target = info["arch"]
+    if target == "auto":
+        hint = os.environ.get("COUCHMIX_ARCH")
+        return architecture.normalize_arch(hint) if hint and hint != "auto" else architecture.host_arch()
+    return target
 
 
-def load_tree(path, *, title=None, source_files=None, program=None) -> Manifest:
+def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -> Manifest:
     """Validate an unpacked game and resolve its launch command without executing it.
 
     The manifest title takes precedence over the caller's repo/title fallback and
@@ -434,10 +472,13 @@ def load_tree(path, *, title=None, source_files=None, program=None) -> Manifest:
     The developer CLI can pass a filtered mapping of game filenames to source paths.
     The console always inventories the installed directory and verifies its file modes.
     When couchmix.json omits exec and program is supplied, that relative path must be
-    one of the discovered ARM64 launch programs.
+    one of the discovered native launch programs. arch=None uses the host ABI.
+    A packager may pass "auto" to infer a target from the entry point and its libraries.
     """
     root = Path(os.path.abspath(path))
     try:
+        if arch != "auto":
+            arch = architecture.host_arch() if arch is None else architecture.normalize_arch(arch)
         files = _files(root) if source_files is None else _source_files(root, source_files)
         obj = {}
         if "couchmix.json" in files:
@@ -453,14 +494,19 @@ def load_tree(path, *, title=None, source_files=None, program=None) -> Manifest:
             entry, executable = files[man.program]
             if not executable:
                 raise Refused("bad_exec", f"mark {man.program!r} executable (chmod +x)")
-            kind = _program_kind(entry, man.program, detect=False)
-            man.static_elf = kind == "static"
+            kind = _program_kind(entry, man.program, detect=False, arch=arch)
+            man.static_elf = kind[0] == "static"
             man.explicit_exec = True
             man.candidates = ()
-            _validate_bundled_libs(files, skip_program=man.program)
+            # A shebang has no architecture. Inspect the native programs it ships.
+            programs = [kind]
+            if kind[0] == "script":
+                programs.extend(_script_helpers(files, man.program, arch))
+            man.arch = _resolve_arch(files, arch, programs, skip_program=man.program)
             return man
 
-        found, first_error = _discover(files)
+        found, first_error = _discover(files, arch)
+        programs = list(found.values())
         if program is not None:
             if not isinstance(program, str) or not path_inside(program):
                 raise Refused("bad_exec", "the selected launch program must be a relative path inside the game directory")
@@ -474,12 +520,16 @@ def load_tree(path, *, title=None, source_files=None, program=None) -> Manifest:
         elif not found:
             if first_error is not None:
                 raise first_error
-            raise Refused("bad_exec", "place one executable aarch64 program or #! script in the root or bin/, "
+            label = "native" if arch == "auto" else architecture.PROFILES[arch].aliases[0]
+            raise Refused("bad_exec", f"place one executable {label} program or #! script in the root or bin/, "
                                       "mark it executable, or set exec in couchmix.json")
         elif len(found) > 1:
             # Verify manifest metadata and bundled libraries before offering a program picker.
             Manifest({**obj, "exec": [next(iter(found))]}, title=fallback_title, cover=cover)
-            _validate_bundled_libs(files)
+            scripts = [rel for rel, (kind, _) in found.items() if kind == "script"]
+            if scripts and (len(scripts) == len(found) or source_files is not None):
+                programs.extend(_script_helpers(files, scripts[0], arch))
+            _resolve_arch(files, arch, programs)
             if len(found) > MAX_CANDIDATES:
                 raise Refused(
                     "bad_exec",
@@ -496,10 +546,12 @@ def load_tree(path, *, title=None, source_files=None, program=None) -> Manifest:
 
         obj["exec"] = [chosen]
         man = Manifest(obj, title=fallback_title, cover=cover)
-        man.static_elf = kind == "static"
+        man.static_elf = kind[0] == "static"
         man.explicit_exec = False
         man.candidates = tuple(found) if len(found) <= MAX_CANDIDATES else ()
-        _validate_bundled_libs(files, skip_program=man.program)
+        if kind[0] == "script":
+            programs.extend(_script_helpers(files, chosen, arch))
+        man.arch = _resolve_arch(files, arch, programs, skip_program=man.program)
         return man
     except OSError as error:
         raise Refused("bad_tree", f"cannot read {error.filename or root}: {error.strerror}") from error

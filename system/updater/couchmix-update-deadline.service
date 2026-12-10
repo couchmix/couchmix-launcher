@@ -1,5 +1,6 @@
 [Unit]
 Description=Enforce the deadline for an unconfirmed Couchmix boot
+ConditionKernelCommandLine=!couchmix.live=1
 DefaultDependencies=no
 After=systemd-remount-fs.service
 Before=basic.target shutdown.target

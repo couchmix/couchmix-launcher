@@ -1,5 +1,6 @@
 [Unit]
 Description=Check the running Couchmix slot and confirm a healthy trial
+ConditionKernelCommandLine=!couchmix.live=1
 RequiresMountsFor=/data /boot/couchmix-card
 After=couchmix-update-deadline.service systemd-user-sessions.service couchmix-firstboot.service
 Wants=couchmix-update-deadline.service

@@ -63,6 +63,8 @@ jobs:
               make -C console/runner all
               /usr/bin/python3 ./test --sanitize
               bash image/spike/rock5c/test-selector.sh
+              bash image/boards/rk3588/test-selector.sh rock5c
+              bash image/boards/rk3588/test-selector.sh opi5b
             '
       - name: Check Linux USB flash host discovery, CLI zipapp, and PowerShell completion
         run: |

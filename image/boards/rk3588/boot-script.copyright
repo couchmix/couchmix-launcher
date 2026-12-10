@@ -1,0 +1,4 @@
+The RK3588 boot script and board setup files originate from the Armbian build
+framework, distributed under the GNU General Public License version 2.
+Source: https://github.com/armbian/build/tree/bb94f01e6
+The complete license text is installed at /usr/share/common-licenses/GPL-2.

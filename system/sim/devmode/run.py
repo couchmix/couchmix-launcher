@@ -43,7 +43,7 @@ It checks, in order:
     written out on its own): another card's secret gets no_card, a wrong
     ack is refused and the secret stays, and the right one pairs, both
     ways proved, the secret spent and the TV given its toast to say;
-  - a console set up by setup.sh (install.sh --setup-sh): off is refused by
+  - a legacy console with its setup.sh marker: off is refused by
     couchmix-system, and by the helper's own unit when started directly,
     and SSH, sudo and the keys stay.
 
@@ -490,7 +490,7 @@ def run(keys):
           and d["pair"]["last"]["name"] == "e2e computer" and not d["pair"]["pending"], json.dumps(d["pair"]))
 
     # ── a console set up by setup.sh: it stays on ──
-    dx("sh /repo/system/devmode/install.sh couchmix --setup-sh")
+    dx("touch /etc/couchmix/devmode-setup-sh")
     d = dev_state()
     check("setup.sh: locked", d["on"] and d["locked"] == "setup.sh", json.dumps(d))
     r = ask({"cmd": "devmode", "on": False})
