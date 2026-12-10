@@ -30,7 +30,7 @@ whenever something in them changes:
                "job": null | {"n", "kind": "join|forget", "ssid",
                               "state": "starting|connecting|checking|falling_back|forgetting|done",
                               "result": null | "joined|fell_back|fallback_failed|failed|forgotten",
-                              "error": null | "wrong_password|out_of_range|no_internet|portal|needs_password|
+                              "error": null | "wrong_password|timed_out|out_of_range|no_internet|portal|needs_password|
                                                unsupported|no_wifi|failed", "back_to": ssid | null,
                               "following": bool, "slow": bool, "long": bool, "in_range": bool | null,
                               "instead": bool},

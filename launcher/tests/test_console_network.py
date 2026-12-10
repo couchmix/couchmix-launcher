@@ -142,6 +142,8 @@ class Words(unittest.TestCase):
         self.assertEqual(w(result="joined", error="no_internet"), ("Connected to Upstairs", "It has no internet, though."))
         self.assertEqual(w(result="fell_back", error="wrong_password"),
                          ("Couldn't join Upstairs", "That password didn't work. Back on Home."))
+        self.assertEqual(w(result="fell_back", error="timed_out"),
+                         ("Couldn't join Upstairs", "Upstairs didn't respond in time. Back on Home."))
         self.assertEqual(w(result="fell_back", error="out_of_range"),
                          ("Couldn't join Upstairs", "Upstairs is out of range. Back on Home."))
         self.assertEqual(w(result="fell_back", error="no_internet"),
@@ -294,6 +296,27 @@ class NetworkSection(NetBase):
         self.press("back")
         self.assertEqual((c.screen, c.wifi), ("settings", None))
         self.secret_free("not it at all")
+
+    def test_association_timeout_offers_immediate_retry_without_retyping(self):
+        c = self.to_network()
+        self.press("confirm", "down", "confirm")
+        c.type_text("up the stairs")
+        self.press("start")
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 6})
+        self.sys(network(job=self.job(6, result="fell_back", error="timed_out", back_to=HOME)))
+        v = c.wifijoin_view()
+        self.assertEqual((v["title"], v["line"], v["button"]),
+                         ("Couldn't join Upstairs", "Upstairs didn't respond in time. Back on Couchmix Home.",
+                          "Try again"))
+        # Confirm retries immediately with the same password instead of bouncing
+        # through the keyboard or saying the password was wrong.
+        self.press("confirm")
+        self.assertEqual(c.screen, "wifijoin")
+        self.assertEqual(self.system.last("wifi_join"), {"cmd": "wifi_join", "ssid": UP, "password": "up the stairs"})
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 7})
+        self.sys(network(in_use=UP, saved=(HOME, UP), job=self.job(7, result="joined")))
+        self.assertEqual(c.wifijoin_view()["title"], "Connected to Upstairs")
+        self.secret_free("up the stairs")
 
     def test_too_short(self):
         c = self.to_network()

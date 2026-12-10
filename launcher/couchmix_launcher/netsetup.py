@@ -126,6 +126,7 @@ def signal_bars(signal):
 def why(error, ssid):
     """The plain sentence for why a join didn't work."""
     return {"wrong_password": "That password didn't work.",
+            "timed_out": f"{ssid} didn't respond in time.",
             "busy": "The console is busy with another network. Try again in a moment.",
             "out_of_range": f"{ssid} is out of range.",
             "no_internet": f"{ssid} has no internet.",
@@ -836,9 +837,10 @@ class NetSetup:
 
     def press_wifijoin(self, action):
         """While it joins B leaves (the toast says how it went); once it's
-        done A is Done (Next in the setup), or Try again after a wrong
-        password (Enter password, for a network joined without one), and B
-        is Done."""
+        done A is Done (Next in the setup), Try again after a wrong password
+        (back to the keyboard) or timeout (retry immediately with the same
+        password), or Enter password for a saved network whose password
+        failed, and B is Done."""
         job = self.join_job()
         w = self.wifi or {}
         if job.get("state") != "done":
@@ -850,6 +852,10 @@ class NetSetup:
         if action == "confirm" and self.join_again(job):
             self.net_job = None
             return self.open_wifipass(w["ssid"], w["from"], keep=w["kb"])
+        if action == "confirm" and self.retry_join(job):
+            self.net_job = None
+            pw = w["kb"].value() if w.get("kb") else None
+            return self.start_join(w["ssid"], pw, w["from"], kb=w.get("kb"))
         if action == "confirm" and self.password_again(job):
             self.net_job = None
             return self.open_wifipass(w["ssid"], w["from"])
@@ -862,6 +868,11 @@ class NetSetup:
     def join_again(self, job):
         """Try again: back to the keyboard, with what was typed."""
         return self.wrong_password(job) and bool((self.wifi or {}).get("kb"))
+
+    def retry_join(self, job):
+        """Try again: association timed out (weak signal / AP busy), retry
+        immediately without making the user re-type their password."""
+        return job.get("error") == "timed_out" and job.get("result") != "joined"
 
     def password_again(self, job):
         """A saved network joined as it was, whose password didn't work
@@ -889,8 +900,9 @@ class NetSetup:
         title, line, tone = join_words(job, b=self.glyph("B"))
         done = job.get("state") == "done"
         setup = (self.wifi or {}).get("from") == "setup" and self.setup
-        button = "" if not done else "Try again" if self.join_again(job) else "Enter password" \
-            if self.password_again(job) else "Next" if setup and job.get("result") == "joined" else "Done"
+        button = "" if not done else "Try again" if (self.join_again(job) or self.retry_join(job)) \
+            else "Enter password" if self.password_again(job) else "Next" if setup and job.get("result") == "joined" \
+            else "Done"
         return {"title": self.safe_text(title, 120), "line": self.safe_text(line, 300), "tone": tone,
                 "done": done, "button": button}
 
