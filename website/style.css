@@ -140,9 +140,18 @@ a:focus-visible {
 
 .brand img {
   display: block;
-  width: clamp(156px, 24vw, 184px);
+  width: calc(clamp(146px, 22.5vw, 184px) * 0.926);
   height: auto;
   margin-block: -4px;
+}
+
+/* Optical offsets align the artwork with the x-height of the Couchmix wordmark. */
+.topbar .brand {
+  min-width: 0;
+}
+
+.topbar .brand img {
+  transform: translateY(-7.5%);
 }
 
 .topnav {
@@ -151,6 +160,11 @@ a:focus-visible {
   gap: clamp(14px, 2.5vw, 24px);
   font-size: 0.92rem;
   color: #3d414c;
+}
+
+.topnav > a {
+  position: relative;
+  top: -0.04em;
 }
 
 .topnav > a:not(.btn):not(.icon-link):hover {
@@ -172,12 +186,19 @@ a:focus-visible {
   height: 38px;
   border-radius: 50%;
   color: var(--ink);
-  transition: background-color 0.14s ease, transform 0.14s ease;
+  transition: background-color 0.14s ease;
 }
 
 .icon-link:hover {
   background: var(--surface);
-  transform: translateY(-1px);
+}
+
+.icon-link svg {
+  transform: translateY(0.5px);
+}
+
+.icon-link--github svg {
+  transform: translateY(1.5px);
 }
 
 .btn {
@@ -1174,12 +1195,6 @@ a:focus-visible {
 
 @media (max-width: 350px) {
   .topbar__inner {
-    grid-template-columns: 1fr;
     gap: 4px;
-    padding-block: 12px 4px;
-  }
-
-  .topnav__icons {
-    margin-inline-start: auto;
   }
 }

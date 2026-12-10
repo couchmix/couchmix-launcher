@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Couchmix logo colors</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 600 16px Figtree, system-ui, sans-serif; }
+main { max-width: 900px; margin: auto; }
+h1 { margin: 0 0 16px; font-size: clamp(24px,4vw,36px); letter-spacing: -.04em; }
+.controls { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; color: var(--foreground, #151518); }
+input { accent-color: #1d5bff; }
+table { border-spacing: 0; width: 100%; table-layout: fixed; }
+th { text-align: left; }
+thead th { padding: 8px 4px; font-size: 13px; }
+thead th:first-child { width: 21%; }
+thead th:nth-child(2) { width: 37%; }
+tbody th { padding: 6px; font-size: 15px; }
+small, code { display: block; margin-top: 3px; font-size: 11px; font-weight: 500; }
+td { text-align: center; padding: 8px 4px; background: white; --word: black; }
+main:has(#dark:checked) td { background: #0a0a0c; --word: white; }
+th,td { border-bottom: 1px solid var(--border, #d9dde2); }
+.horizontal,.stacked { display: block; margin: auto; }
+.horizontal { width: min(92%,196px); aspect-ratio: 926 / 117; background: linear-gradient(to right,var(--sofa) 30%,var(--word) 30%); mask: url("../../../assets/couchmix-horizontal.webp?v=0a3bae7a") center / contain no-repeat; }
+.stacked,.badge { width: min(90%,90px); aspect-ratio: 1; }
+.stacked { background: linear-gradient(var(--sofa) 61%,var(--word) 61%); mask: url("stacked-mask.png") center / contain no-repeat; }
+.badge { display: inline-block; vertical-align: middle; height: auto; }
+@media(max-width:500px){ tbody th,thead th{font-size:12px} small,code{font-size:10px} }
+body {padding:clamp(10px,4vw,48px);color:#151518;}</style></head><body><main><h1>Couchmix logo colors</h1><div class="controls"><label><input id="dark" type="checkbox"> Dark background</label></div><table aria-label="Sofa colors and logo formats"><thead><tr><th>Color</th><th>Horizontal</th><th>Stacked</th><th>Cutout</th></tr></thead><tbody>
+<tr style="--sofa:#1D5BFF"><th scope="row">Cobalt<small>Controllers</small><code>#1D5BFF</code></th><td><span class="horizontal" aria-label="Horizontal logo"></span></td><td><span class="stacked" aria-label="Stacked logo"></span></td><td><a href="cobalt-cutout.png" download="couchmix-cobalt-cutout.png" aria-label="Download cobalt cutout PNG"><img class="badge" src="cobalt-cutout.png" alt="" width="512" height="512"></a></td></tr>
+<tr style="--sofa:#FF5596"><th scope="row">Pink<small>Setup</small><code>#FF5596</code></th><td><span class="horizontal" aria-label="Horizontal logo"></span></td><td><span class="stacked" aria-label="Stacked logo"></span></td><td><a href="pink-cutout.png" download="couchmix-pink-cutout.png" aria-label="Download pink cutout PNG"><img class="badge" src="pink-cutout.png" alt="" width="512" height="512"></a></td></tr>
+<tr style="--sofa:#13B872"><th scope="row">Emerald<small>GitHub</small><code>#13B872</code></th><td><span class="horizontal" aria-label="Horizontal logo"></span></td><td><span class="stacked" aria-label="Stacked logo"></span></td><td><a href="emerald-cutout.png" download="couchmix-emerald-cutout.png" aria-label="Download emerald cutout PNG"><img class="badge" src="emerald-cutout.png" alt="" width="512" height="512"></a></td></tr>
+<tr style="--sofa:#FFD12E"><th scope="row">Yellow<small>Sharing</small><code>#FFD12E</code></th><td><span class="horizontal" aria-label="Horizontal logo"></span></td><td><span class="stacked" aria-label="Stacked logo"></span></td><td><a href="yellow-cutout.png" download="couchmix-yellow-cutout.png" aria-label="Download yellow cutout PNG"><img class="badge" src="yellow-cutout.png" alt="" width="512" height="512"></a></td></tr>
+<tr style="--sofa:#FF4F17"><th scope="row">Tangerine<small>Hardware chart</small><code>#FF4F17</code></th><td><span class="horizontal" aria-label="Horizontal logo"></span></td><td><span class="stacked" aria-label="Stacked logo"></span></td><td><a href="tangerine-cutout.png" download="couchmix-tangerine-cutout.png" aria-label="Download tangerine cutout PNG"><img class="badge" src="tangerine-cutout.png" alt="" width="512" height="512"></a></td></tr>
+<tr style="--sofa:#3E4552"><th scope="row">Graphite<small>Console port</small><code>#3E4552</code></th><td><span class="horizontal" aria-label="Horizontal logo"></span></td><td><span class="stacked" aria-label="Stacked logo"></span></td><td><a href="graphite-cutout.png" download="couchmix-graphite-cutout.png" aria-label="Download graphite cutout PNG"><img class="badge" src="graphite-cutout.png" alt="" width="512" height="512"></a></td></tr>
+<tr style="--sofa:#828B99"><th scope="row">Steel<small>Port outline</small><code>#828B99</code></th><td><span class="horizontal" aria-label="Horizontal logo"></span></td><td><span class="stacked" aria-label="Stacked logo"></span></td><td><a href="steel-cutout.png" download="couchmix-steel-cutout.png" aria-label="Download steel cutout PNG"><img class="badge" src="steel-cutout.png" alt="" width="512" height="512"></a></td></tr>
+<tr style="--sofa:#B5BDCA"><th scope="row">Silver<small>Port detail</small><code>#B5BDCA</code></th><td><span class="horizontal" aria-label="Horizontal logo"></span></td><td><span class="stacked" aria-label="Stacked logo"></span></td><td><a href="silver-cutout.png" download="couchmix-silver-cutout.png" aria-label="Download silver cutout PNG"><img class="badge" src="silver-cutout.png" alt="" width="512" height="512"></a></td></tr>
+</tbody></table></main></body></html>
