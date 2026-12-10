@@ -7,10 +7,29 @@ root=/work/rootfs
 source "$repo/image/boards/${BOARD:?}/board.conf"
 export ARCH BOARD BOARD_FAMILY
 umask 022
+out_owner=$(stat -c '%u:%g' /out)
+cache_owner=$(stat -c '%u:%g' /cache)
+base_dir=
+restore_ownership() {
+    local p
+    if [[ $out_owner != 0:0 && $out_owner != 65534:* ]]; then
+        for p in "/out/$OUT_NAME.records" "/out/$OUT_NAME.slots" \
+                 "/out/$OUT_NAME.img.xz" "/out/$OUT_NAME.img.xz.part" "/out/$OUT_NAME.img.xz.sha256"; do
+            if [[ -e $p ]]; then chown -Rh "$out_owner" "$p" || true; fi
+        done
+    fi
+    if [[ $cache_owner != 0:0 && $cache_owner != 65534:* ]]; then
+        for p in "$base_dir" /cache/bsp; do
+            if [[ -n $p && -e $p ]]; then chown -Rh "$cache_owner" "$p" || true; fi
+        done
+    fi
+}
+trap restore_ownership EXIT
 args=(--arch "$ARCH")
 [[ -z ${SNAPSHOT:-} ]] || args+=(--snapshot "$SNAPSHOT")
 [[ ${REFRESH_BASE:-0} != 1 ]] || args+=(--refresh)
 archive=$("$repo/image/base.sh" "${args[@]}")
+base_dir=$(dirname "$archive")
 record=/out/$OUT_NAME.records
 mkdir -p "$root" "$record"
 tar --use-compress-program=unzstd --xattrs --xattrs-include='*' --acls --numeric-owner -xpf "$archive" -C "$root"

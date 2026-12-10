@@ -209,6 +209,7 @@ jobs:
           slots="${IMG%.img.xz}.slots"
           python3 image/ota.py pack "$BOARD" "$tag" "$GITHUB_SHA" "$slots" image/out \
             --notes "$(git log -1 --format=%s)"
+          rm -rf -- "$slots"
           if [[ -n "${COUCHMIX_AB_SIGNERS:-}" ]]; then
             python3 image/ota.py sign "image/out/couchmix-ota-$BOARD-$tag-manifest.json" \
               "$RUNNER_TEMP/ota-test" --signers "$COUCHMIX_AB_SIGNERS"
