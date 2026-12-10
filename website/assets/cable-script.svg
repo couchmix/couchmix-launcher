@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1004" height="180" viewBox="0 0 1004 180" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-labelledby="title">
+  <title id="title">Couchmix</title>
+  <defs>
+    <!-- Cable centerlines. The lowercase bowls run from y=66 to y=158. -->
+    <path id="c" d="M88 75C81 69 73 66 64 66C38 66 18 86 18 112S38 158 64 158C84 158 99 149 116 128"/>
+    <path id="o-bowl" d="M207 119V112C207 86 187 66 162 66S117 86 117 112S137 158 162 158"/>
+    <path id="o-into-u" d="M162 158C183 158 194 148 206 134C217 121 222 115 232 115C239 115 242 118 242 123C242 145 255 158 277 158S312 145 312 123V66"/>
+    <path id="x-tail" d="M791 66L852 142C862 155 871 152 888 152H911"/>
+    <path id="i-stem" d="M753 66V135Q753 158 771 158C783 158 790 150 798 140L858 66"/>
+    <g id="letters">
+      <use href="#c"/>
+      <use href="#o-bowl"/>
+      <path d="M242 66v57"/>
+      <use href="#o-into-u"/>
+      <use href="#c" x="322"/>
+      <path d="M438 128Q445 119.4 445 100M445 19V158
+               M445 103C445 81 459 66 482 66S519 81 519 103V134
+               C519 150 528 158 542 158H550C564 158 573 150 573 134"/>
+      <path d="M573 134V101C573 80 586 66 606 66S639 80 639 101V158
+               M639 101C639 80 652 66 672 66S705 80 705 101V135
+               C705 150 714 158 729 158S753 150 753 135"/>
+      <use href="#i-stem"/>
+      <use href="#x-tail"/>
+    </g>
+    <!-- Reveal the front strand at each crossover. Elsewhere the joins are seamless. -->
+    <clipPath id="left-of-o"><rect width="148" height="180"/></clipPath>
+    <mask id="crossings" maskUnits="userSpaceOnUse" x="80" y="80" width="780" height="90" fill="white">
+      <rect x="89" y="100" width="49" height="65"/>
+      <rect x="184" y="88" width="85" height="71"/>
+      <rect x="798" y="85" width="54" height="57"/>
+    </mask>
+    <g id="upper-strands">
+      <use href="#o-bowl" clip-path="url(#left-of-o)"/>
+      <use href="#o-into-u"/>
+      <use href="#i-stem"/>
+    </g>
+  </defs>
+  <g>
+    <use href="#letters" stroke="#15171D" stroke-width="33"/>
+    <use href="#letters" stroke="#2867FA" stroke-width="23"/>
+    <g mask="url(#crossings)">
+      <use href="#upper-strands" stroke="#15171D" stroke-width="33"/>
+      <use href="#upper-strands" stroke="#2867FA" stroke-width="23"/>
+    </g>
+    <path d="M109 116Q109.5 125 114 133
+             M207 123C216 113 223 108 232 108
+             M805 119l20-24.7" stroke="#82A8F7" stroke-width="3"/>
+  </g>
+  <circle cx="753" cy="17" r="11.5" fill="#2867FA" stroke="#15171D" stroke-width="5"/>
+  <!-- USB-C plug centered on the outgoing cable at y=152. -->
+  <g transform="translate(902 152)" stroke="#15171D" stroke-width="4.6">
+    <rect y="-13" width="25" height="26" rx="6" fill="#5692FF"/>
+    <path d="M9 -13v26" stroke-width="3"/>
+    <rect x="17" y="-23" width="57" height="46" rx="8" fill="#2867FA"/>
+    <path d="M22 -14q0-4 4-4h40" stroke="#82A8F7" stroke-width="3"/>
+    <rect x="62" y="-17" width="37" height="34" rx="5" fill="#E1E5EC"/>
+    <rect x="85" y="-11" width="7" height="22" rx="3" fill="#343946" stroke="none"/>
+  </g>
+</svg>

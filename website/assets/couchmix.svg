@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 1752 334" width="1752" height="334" role="img" aria-labelledby="title">
+  <title id="title">Couchmix</title>
+  <defs>
+    <path id="c" d="M214 88H159C154 60 137 46 111 46C78 46 57 76 57 125
+      C57 174 77 205 110 205C136 205 152 191 160 162H215
+      C204 217 169 251 109 251C44 251 0 200 0 125C0 51 45 0 110 0C171 0 207 34 214 88Z"/>
+    <g id="o">
+      <path d="M107 0V46C75 50 56 77 56 125C56 171 74 199 107 205V251
+        C41 248 0 199 0 125C0 51 42 4 107 0Z"/>
+      <path d="M120 0C184 4 227 51 227 125C227 199 185 247 120 251V205
+        C151 200 171 173 171 125C171 78 152 50 120 46Z"/>
+    </g>
+    <g id="u">
+      <path d="M0 4H56V152Q56 198 91 205V251C34 247 0 212 0 154Z"/>
+      <path d="M139 4H195V154C195 211 162 247 104 251V205Q139 198 139 152Z"/>
+    </g>
+    <g id="h">
+      <path d="M0 4H55V247H0ZM67 100H141V4H196V247H141V146H67Z"/>
+      <!-- The wet edge pools into one tapering run. -->
+      <path d="M157 245C168 245 170 250 170 260L171 285Q171 295 175 294
+        Q179 294 177 284L176 260C176 250 179 247 187 245Z"/>
+    </g>
+    <g id="m">
+      <path d="M0 11L51 143V246H0ZM13 2H68L146 224L140 246H102Z"/>
+      <path d="M177 2H247V246H196V83L153 205L132 141Z"/>
+    </g>
+    <path id="i" d="M0 2H55V246H0Z"/>
+    <g id="x">
+      <path d="M3 2H63L210 246H152L106 165L58 246H0L76 122Z"/>
+      <path d="M151 2H209L142 111L116 65Z"/>
+      <path d="M170 244C180 245 183 249 183 258L184 275Q184 282 188 282
+        Q191 282 190 275L189 258C189 248 194 246 201 244Z"/>
+    </g>
+  </defs>
+  <g fill="#181818">
+    <g id="couch" transform="translate(18 18)">
+      <use xlink:href="#c"/>
+      <use xlink:href="#o" x="229"/>
+      <use xlink:href="#u" x="477"/>
+      <use xlink:href="#c" x="693"/>
+      <use xlink:href="#h" x="931"/>
+    </g>
+    <g id="mix" transform="translate(1178 18)">
+      <use xlink:href="#m"/>
+      <use xlink:href="#i" x="280"/>
+      <use xlink:href="#x" x="353"/>
+    </g>
+  </g>
+</svg>
