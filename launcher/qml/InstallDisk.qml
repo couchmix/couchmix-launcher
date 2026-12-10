@@ -100,5 +100,21 @@ Fader {
                 }
             }
         }
+        Item { visible: hint.visible; width: 1; height: 24 * tv.u }
+        Text {
+            id: hint
+            objectName: tv.elementName + "Hint"
+            visible: text !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.min(implicitWidth, 920 * tv.u)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: tv.info.hint || ""
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.medium
+            font.pixelSize: 26 * tv.u
+        }
     }
 }

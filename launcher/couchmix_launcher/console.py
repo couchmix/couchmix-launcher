@@ -1054,6 +1054,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.log("power_ask_dropped", action=self.power_ask, key=self.power_ask_key)
             self.power_ask = self.power_ask_key = None
         self.note_no_pad()
+        self.maybe_install_pairing()
         if self.screen == "order":
             self.order_changed()
         if self.screen == "padtest" and self.test and self.test["key"] not in {p["key"] for p in self.pads}:
@@ -2191,9 +2192,13 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         Controllers, or else home (with the game suspended, if one is)."""
         if self.state in GAME_FRONT or self.powering or not self.state_known:
             return False
-        if self.screen in ("pairing", "install") and self.at_screens():
+        if self.screen == "pairing" and self.at_screens():
             return True
-        if self.setup:
+        if self.screen == "install" and why != "install" and self.at_screens():
+            return True
+        if why == "install":
+            self.pair_return = "install"
+        elif self.setup:
             self.pair_return = "setup"  # back to the step it came over (the first step is this screen)
         elif self.screen == "settings" and self.section() == "controllers" and self.at_screens():
             self.pair_return = "settings"
@@ -2237,7 +2242,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         back = self.pair_return
         self.pair_pads = {}
         self.pair_error = None
-        if back == "setup" and self.setup and why not in ("game", "home"):
+        if back == "install" and why not in ("game", "home") and self.installer.get("available") and not self.try_usb:
+            self.set_screen("install")
+        elif back == "setup" and self.setup and why not in ("game", "home"):
             if self.setup["step"] == "pairing":
                 self.setup_go("tv")  # Next
             else:
@@ -2389,6 +2396,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.bt.send(cmd="list")
         self.bt.send(cmd="status")
         self.sync_pairing()
+        self.maybe_install_pairing()
         self.check_no_pad()
 
     def on_bt_down(self):
@@ -2841,6 +2849,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if self.pads_seen:
             self.note_no_pad()  # a silent pad counts in the library, not mid-game
         self.check_no_pad()
+        self.maybe_install_pairing()
         self.check_sleep()
         if state == "idle" and old != "idle" and self.setup and self.screen not in (
                 "install", "pairing", "setupwifi", "setuptv", "profile", "wifipass", "wifijoin"):
@@ -3401,7 +3410,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         else:
             status, tone = "Looking for controllers", "busy"
         return {"title": PAIR_TITLE, "line": PAIR_LINE, "pads": rows[:PAIR_ROWS], "status": status, "tone": tone,
-                "active": self.pair_session is not None, "done": "Next" if self.setup_first_step() else "Done"}
+                "active": self.pair_session is not None,
+                "done": "Next" if self.setup_first_step() or self.pair_return == "install" else "Done"}
 
     def dialog_view(self):
         """The dialog on screen: its question, a line on what it means,
@@ -4604,6 +4614,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def check_storage(self):
         """A toast once when free space drops under LOW_STORAGE, and again
         only after there's been a quarter more than that."""
+        if self.installer.get("available") or self.system_update.get("reason") == "live_usb":
+            return
         free = number(self.storage.get("free"))
         if free is None:
             return

@@ -1470,6 +1470,18 @@ class Country(NetBase):
         self.assertNotIn("ountry", text)
         self.assertIsNone(self.system.last("wifi_country"), "the list is the setup's alone")
 
+    def test_no_wifi_adapter_reported_clearly(self):
+        c = self.connect()
+        c.on_sup(profiles_msg(ONE))
+        no_wifi = {"available": True, "error": None, "ethernet": None, "wifi": None,
+                   "connectivity": "none", "networks": [], "saved": [], "scanning": False, "scanned": True,
+                   "job": None}
+        self.sys(no_wifi, setup=True, country=country("unknown"))
+        self.press("confirm")
+        view = c.setupwifi_view()
+        self.assertEqual((view["title"], view["tone"]), ("Connect to Wi-Fi", "bad"))
+        self.assertIn("No Wi-Fi adapter", view["status"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -907,7 +907,10 @@ class NetSetup:
         self.log("setup_start")
         self.close_screens()
         self.whos = None
-        self.setup_show()
+        if self.install_paired and self.connected():
+            self.setup_go("tv")
+        else:
+            self.setup_show()
 
     def setup_tv_clean(self):
         """True when couchmix-system is up and the TV is cleanly in its
@@ -1204,6 +1207,8 @@ class NetSetup:
             status, tone = NO_NM, "bad"
         elif n == 0 and self.wcountry.get("state") == "failed":
             status, tone = COUNTRY_FAILED, "bad"  # Wi-Fi may well be blocked: no networks to wait for
+        elif n == 0 and net.get("wifi") is None and self.wcountry.get("state") == "unknown":
+            status, tone = "No Wi-Fi adapter found. Connect Ethernet or set up Wi-Fi later.", "bad"
         elif n == 0:
             status, tone = "Looking for networks...", "busy"
         else:

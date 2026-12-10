@@ -85,3 +85,14 @@ class Graphics(unittest.TestCase):
         self.assertEqual(checks["TV audio sink"]["level"], "PASS")
         self.assertEqual(checks["Runner graphics probe unavailable"]["level"], "WARN")
         self.assertIn("firmware-amd-graphics", checks["Missing firmware"]["detail"])
+
+    def test_diagnostics_warns_on_unbound_pci_wifi_controller(self):
+        wifi = self.root / "bus/pci/devices/0000:03:00.0"
+        wifi.mkdir(parents=True)
+        for key, value in (("class", "0x028000"), ("vendor", "0x14c3"), ("device", "0x7902")):
+            (wifi / key).write_text(value)
+        report = hw_check.collect(sys_root=self.root, dev_root=self.root,
+                                  console_dir=self.root / "missing", run=lambda args: (True, "[]"))
+        checks = {row["check"]: row for row in report["checks"]}
+        self.assertEqual(checks["Unbound Wi-Fi controller"]["level"], "WARN")
+        self.assertIn("14c3:7902", checks["Unbound Wi-Fi controller"]["detail"])
