@@ -1082,6 +1082,10 @@ a:focus-visible {
 
 /* Responsive */
 @media (max-width: 720px) {
+  .topnav .icon-link--github {
+    display: none;
+  }
+
   .hero-stage {
     margin-top: 14px;
     margin-bottom: 18px;
