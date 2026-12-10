@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="275" height="60" viewBox="0 0 275 60" role="img" aria-labelledby="title desc">
+  <title id="title">Couchmix · Open Case</title>
+  <desc id="desc">An open C seen in three dimensions, paired with geometric uppercase lettering.</desc>
+  <defs>
+    <path id="letter-C" d="M18.4 4.3C16.5 1.3 14.1 0 10.1 0H8.2C3.1 0 0 3.7 0 9.3v7.3c0 5.7 3.2 9.4 8.3 9.4H10c4 0 6.5-1.3 8.5-4.4"/>
+    <path id="letter-O" d="M9.5 0h1.3c5.5 0 9 3.8 9 9.7v6.6c0 5.9-3.5 9.7-9 9.7H9c-5.5 0-9-3.8-9-9.7V9.7C0 3.8 3.5 0 9.5 0Z"/>
+    <path id="letter-U" d="M0 0v16.7c0 5.8 3.5 9.3 9.2 9.3h1.1c5.6 0 9.1-3.5 9.1-9.3V0"/>
+    <path id="letter-H" d="M0 0v26m19.5-26v26M0 13h19.5"/>
+    <path id="letter-M" d="M0 26V0l11.4 15L22.8 0v26"/>
+    <path id="letter-I" d="M0 0v26"/>
+    <path id="letter-X" d="M0 0l19.5 26m0-26L0 26"/>
+  </defs>
+  <g id="mark" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M17 17 30 4h30v14H36l-5 5v8l4 4h25v14H27L17 39Z" fill="#CED4DF" stroke="#14151A" stroke-width="3"/>
+    <path d="m9 22 8-5L30 4h30l-8 5H22Z" fill="#EDF0F6" stroke="#14151A" stroke-width="3"/>
+    <path d="m52 9 8-5v14l-8 5Z" fill="#5887FF" stroke="#14151A" stroke-width="3"/>
+    <path d="m23 36 8-5 4 4h25l-8 5H27Z" fill="#E4E7EE" stroke="#14151A" stroke-width="3"/>
+    <path d="m52 40 8-5v14l-8 5Z" fill="#C4CCDA" stroke="#14151A" stroke-width="3"/>
+    <path d="M52 9H22L9 22v22l10 10h33V40H27l-4-4v-8l5-5h24Z" fill="white" stroke="#14151A" stroke-width="3.2"/>
+  </g>
+  <g id="wordmark" fill="none" stroke="#14151A" stroke-width="4.7" stroke-linecap="butt" stroke-linejoin="round">
+    <use href="#letter-C" x="78" y="17"/>
+    <use href="#letter-O" x="104.1" y="17"/>
+    <use href="#letter-U" x="131.5" y="17"/>
+    <use href="#letter-C" x="158.5" y="17"/>
+    <use href="#letter-H" x="184.6" y="17"/>
+    <use href="#letter-M" x="211.7" y="17"/>
+    <use href="#letter-I" x="242.1" y="17"/>
+    <use href="#letter-X" x="249.7" y="17"/>
+  </g>
+</svg>

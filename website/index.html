@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="A modern, open console for players and creators. Install games straight from GitHub, build with your favorite engine, and play on your TV.">
+  <meta name="description" content="A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV.">
   <title>Couchmix — Open Console</title>
-  <link rel="stylesheet" href="style.css?v=57f693ec">
+  <link rel="stylesheet" href="style.css?v=6fe5885d">
 </head>
 <body>
   <a class="skip" href="#features">Skip to features</a>
@@ -14,7 +14,7 @@
   <header class="topbar">
     <div class="container topbar__inner">
       <a class="brand" href="#" aria-label="Couchmix">
-        <img src="assets/logo.webp?v=f1e2a5f9" alt="Couchmix" width="880" height="200">
+        <img src="assets/cutback.webp?v=3cdae507" alt="Couchmix" width="1000" height="293">
       </a>
       <nav class="topnav" aria-label="Primary">
         <a href="https://github.com/couchmix/couchmix-launcher/tree/main/image">Players</a>
@@ -35,66 +35,67 @@
     </div>
   </header>
 
-  <main class="container" id="features" tabindex="-1">
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="hero__art">
-        <h1 class="sr-only" id="hero-title">Couchmix</h1>
-        <img
-          src="assets/hero.webp?v=548b2613"
-          alt="COUCHMIX sprayed in black stencil graffiti behind a translucent frosted-polycarbonate Orange Pi 6 mini console"
-          width="1233"
-          height="736"
-          fetchpriority="high"
-        >
-      </div>
-      <p class="hero__lead">A modern, open console for players and creators.</p>
+  <div class="hero-stage">
+    <img
+      class="hero-stage__img"
+      src="assets/hero-console.svg?v=0c5ee7ad#homepage"
+      alt="Couchmix console with a blue USB-C power cable"
+      width="1280"
+      height="568"
+      fetchpriority="high"
+    >
+
+    <section class="container hero" aria-labelledby="hero-title">
+      <h1 class="hero__title" id="hero-title">A modern, open console for players and builders.</h1>
     </section>
+  </div>
+
+  <main class="container" id="features" tabindex="-1">
 
     <section class="bento" aria-label="Couchmix features">
-      <!-- Row 1: Controllers (Tangerine) + Sandbox (Silver) -->
+      <!-- Row 1: Set up + Install -->
       <div class="bento__row bento__row--r1">
-        <article class="card card--tangerine">
-          <div class="card__visual card__visual--controllers">
+        <article class="card card--pink">
+          <div class="card__visual card__visual--hardware">
             <img
-              class="controllers-img"
-              src="assets/controllers.webp?v=9522fa47"
-              alt="Matte white Switch Pro, Xbox, and PlayStation DualSense controllers"
-              width="1040"
-              height="317"
+              class="hardware-img"
+              src="assets/setup-accessories.svg?v=68af2774"
+              alt="A USB flash drive, a full-size SD card, and a blue USB-C plug"
+              width="520"
+              height="204"
             >
           </div>
-          <h2 class="card__title">Play with Switch, Xbox, and PlayStation controllers.</h2>
+          <h2 class="card__title">Set up your couchmix console in minutes.</h2>
         </article>
 
-        <article class="card card--silver">
-          <div class="card__visual card__visual--cube">
-            <img
-              src="assets/sandbox-cube.webp?v=5401ae25"
-              alt="A fiery explosion safely contained inside a thick glass cube"
-              width="640"
-              height="640"
-              loading="lazy"
-            >
-          </div>
-          <h2 class="card__title">Games are isolated to protect your console.</h2>
-        </article>
-      </div>
-
-      <!-- Row 2: GitHub Install (Cobalt) + Languages & Engines (White bordered) -->
-      <div class="bento__row bento__row--r2">
-        <article class="card card--cobalt">
+        <article class="card card--emerald">
           <div class="card__visual card__visual--octocat" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="52" height="52" fill="currentColor">
+            <svg viewBox="0 0 16 16" width="56" height="56" fill="currentColor">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
             </svg>
           </div>
           <h2 class="card__title">Install games straight from GitHub.</h2>
         </article>
+      </div>
+
+      <!-- Row 2: Play (Cobalt) + Build (White bordered) -->
+      <div class="bento__row bento__row--r2">
+        <article class="card card--cobalt">
+          <div class="card__visual card__visual--controllers">
+            <img
+              class="controllers-img"
+              src="assets/controllers.webp?v=6c5425c2"
+              alt="Matte white Switch Pro, Xbox, and PlayStation DualSense controllers"
+              width="1040"
+              height="314"
+            >
+          </div>
+          <h2 class="card__title">Play with Switch Pro, Xbox, and PlayStation controllers.</h2>
+        </article>
 
         <article class="card card--outlined">
           <div class="card__visual card__visual--engines" aria-label="Supported game engines">
             <div class="pill-cloud">
-              <span class="dot dot--tangerine" aria-hidden="true"></span>
               <div class="pill-cloud__grid">
                 <span class="pill">Godot</span>
                 <span class="pill">Unity</span>
@@ -107,8 +108,6 @@
                 <span class="pill">Defold</span>
                 <span class="pill">Bevy</span>
               </div>
-              <span class="dot dot--muted" aria-hidden="true"></span>
-              <span class="dot dot--cobalt" aria-hidden="true"></span>
             </div>
           </div>
           <h2 class="card__title">Build games with the engines you love.</h2>
@@ -125,7 +124,7 @@
           <h2 class="card__title">Publish games to GitHub with one command.</h2>
         </article>
 
-        <article class="card card--silver">
+        <article class="card card--yellow" id="share-games">
           <div class="card__visual card__visual--share">
             <div class="share-diagram">
               <svg
@@ -136,48 +135,27 @@
                 aria-label="Console connected through GitHub to a friend's console"
               >
                 <defs>
+                  <image id="share-console" href="assets/hero-console.svg?v=0c5ee7ad#share" width="90" height="70"/>
                   <filter id="node-shadow" x="-20%" y="-20%" width="140%" height="150%">
-                    <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#0A0A0C" flood-opacity="0.08"/>
+                    <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#5C4400" flood-opacity="0.16"/>
                   </filter>
                 </defs>
 
                 <!-- Left <-> Center bidirectional link -->
-                <line x1="106" y1="60" x2="152" y2="60" stroke="#9BA1AE" stroke-width="1.8" stroke-dasharray="3 4" stroke-linecap="round"/>
-                <path d="M111 54.5L105 60l6 5.5" stroke="#FF4F17" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M147 54.5L153 60l-6 5.5" stroke="#FF4F17" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <line x1="106" y1="60" x2="152" y2="60" stroke="#14151A" stroke-opacity="0.45" stroke-width="1.9" stroke-dasharray="3 4" stroke-linecap="round"/>
+                <path d="M111 54.5L105 60l6 5.5" stroke="#14151A" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M147 54.5L153 60l-6 5.5" stroke="#14151A" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
 
                 <!-- Center <-> Right bidirectional link -->
-                <line x1="228" y1="60" x2="274" y2="60" stroke="#9BA1AE" stroke-width="1.8" stroke-dasharray="3 4" stroke-linecap="round"/>
-                <path d="M233 54.5L227 60l6 5.5" stroke="#1D5BFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M269 54.5L275 60l-6 5.5" stroke="#1D5BFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <line x1="228" y1="60" x2="274" y2="60" stroke="#14151A" stroke-opacity="0.45" stroke-width="1.9" stroke-dasharray="3 4" stroke-linecap="round"/>
+                <path d="M233 54.5L227 60l6 5.5" stroke="#14151A" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M269 54.5L275 60l-6 5.5" stroke="#14151A" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
 
                 <!-- Stem from GitHub hub down to URL pill -->
-                <line x1="190" y1="90" x2="190" y2="122" stroke="#C5CAD4" stroke-width="1.6" stroke-dasharray="3 3" stroke-linecap="round"/>
+                <line x1="190" y1="90" x2="190" y2="122" stroke="#14151A" stroke-opacity="0.35" stroke-width="1.7" stroke-dasharray="3 3" stroke-linecap="round"/>
 
-                <!-- Left Console (isometric vector mini-console, tangerine LED) -->
-                <g filter="url(#node-shadow)" transform="translate(12, 24)">
-                  <!-- Base body / shaded front-right & front-left walls -->
-                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c2.3-1.3 3.7-3.7 3.7-6.3V31H8Z" fill="#E4E7EE"/>
-                  <!-- Front-left facet subtle tint -->
-                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c1.4.8 3 1.2 4.5 1.2V49L8 31Z" fill="#F0F2F6"/>
-                  <!-- Center vertical edge highlight -->
-                  <line x1="44" y1="49" x2="44" y2="67" stroke="#C5CAD4" stroke-width="1.4"/>
-                  <!-- Crisp base outline above both facets -->
-                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c2.3-1.3 3.7-3.7 3.7-6.3V31" fill="none" stroke="#14151A" stroke-width="2" stroke-linejoin="round"/>
-                  <!-- Top shell -->
-                  <path d="M39.5 6.4 11.7 22c-4.9 2.8-4.9 9.8 0 12.6l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c4.9-2.8 4.9-9.8 0-12.6L48.5 6.4c-2.8-1.6-6.2-1.6-9 0Z" fill="#FFFFFF" stroke="#14151A" stroke-width="2" stroke-linejoin="round"/>
-                  <!-- Inner subtle chip / board silhouette -->
-                  <path d="M44 17.5 29 26l15 8.5L59 26l-15-8.5Z" fill="#EDF0F6" stroke="#BCC3D0" stroke-width="1.2" stroke-linejoin="round"/>
-                  <!-- Subtle vent ticks on upper right edge -->
-                  <line x1="56" y1="16" x2="62" y2="19.4" stroke="#B6BDCB" stroke-width="1.4" stroke-linecap="round"/>
-                  <line x1="52.5" y1="18" x2="58.5" y2="21.4" stroke="#B6BDCB" stroke-width="1.4" stroke-linecap="round"/>
-                  <!-- Front-left ports -->
-                  <rect x="20" y="45" width="7" height="3.2" rx="1.6" transform="rotate(29 20 45)" fill="#14151A"/>
-                  <rect x="29.5" y="50.3" width="5.5" height="3" rx="1.5" transform="rotate(29 29.5 50.3)" fill="#14151A"/>
-                  <!-- Glowing Tangerine LED -->
-                  <circle cx="54.5" cy="52" r="4.2" fill="#FF4F17" opacity="0.22"/>
-                  <circle cx="54.5" cy="52" r="2.2" fill="#FF4F17"/>
-                </g>
+                <use href="#share-console" x="11" y="25"/>
+                <use href="#share-console" x="279" y="25"/>
 
                 <!-- Center GitHub Hub -->
                 <g filter="url(#node-shadow)">
@@ -187,30 +165,14 @@
                   </g>
                 </g>
 
-                <!-- Right Console (isometric vector mini-console, cobalt LED) -->
-                <g filter="url(#node-shadow)" transform="translate(280, 24)">
-                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c2.3-1.3 3.7-3.7 3.7-6.3V31H8Z" fill="#E4E7EE"/>
-                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c1.4.8 3 1.2 4.5 1.2V49L8 31Z" fill="#F0F2F6"/>
-                  <line x1="44" y1="49" x2="44" y2="67" stroke="#C5CAD4" stroke-width="1.4"/>
-                  <path d="M8 31v13c0 2.6 1.4 5 3.7 6.3l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c2.3-1.3 3.7-3.7 3.7-6.3V31" fill="none" stroke="#14151A" stroke-width="2" stroke-linejoin="round"/>
-                  <path d="M39.5 6.4 11.7 22c-4.9 2.8-4.9 9.8 0 12.6l27.8 15.6c2.8 1.6 6.2 1.6 9 0l27.8-15.6c4.9-2.8 4.9-9.8 0-12.6L48.5 6.4c-2.8-1.6-6.2-1.6-9 0Z" fill="#FFFFFF" stroke="#14151A" stroke-width="2" stroke-linejoin="round"/>
-                  <path d="M44 17.5 29 26l15 8.5L59 26l-15-8.5Z" fill="#EDF0F6" stroke="#BCC3D0" stroke-width="1.2" stroke-linejoin="round"/>
-                  <line x1="56" y1="16" x2="62" y2="19.4" stroke="#B6BDCB" stroke-width="1.4" stroke-linecap="round"/>
-                  <line x1="52.5" y1="18" x2="58.5" y2="21.4" stroke="#B6BDCB" stroke-width="1.4" stroke-linecap="round"/>
-                  <rect x="20" y="45" width="7" height="3.2" rx="1.6" transform="rotate(29 20 45)" fill="#14151A"/>
-                  <rect x="29.5" y="50.3" width="5.5" height="3" rx="1.5" transform="rotate(29 29.5 50.3)" fill="#14151A"/>
-                  <!-- Glowing Cobalt LED -->
-                  <circle cx="54.5" cy="52" r="4.2" fill="#1D5BFF" opacity="0.22"/>
-                  <circle cx="54.5" cy="52" r="2.2" fill="#1D5BFF"/>
-                </g>
               </svg>
 
               <div class="repo-pill">
-                <span class="repo-pill__url"><span class="repo-pill__host">github.com/</span>you/game</span>
+                <span class="repo-pill__url"><span class="repo-pill__host">github.com/</span>your/game</span>
               </div>
             </div>
           </div>
-          <h2 class="card__title">Share your games with friends.</h2>
+          <h2 class="card__title">Share with friends and followers.</h2>
         </article>
       </div>
 
@@ -219,7 +181,7 @@
         <div class="byoh-card__head">
           <div class="byoh-card__intro">
             <h2 class="byoh-card__title" id="byoh-title">Bring your own hardware.</h2>
-            <p class="byoh-card__desc">Start with an $80 board for 2D and retro, or step up to a mini PC that rivals modern consoles.</p>
+            <p class="byoh-card__desc">From budget retro boards to powerful mini PCs.</p>
           </div>
           <div class="byoh-legend" aria-label="Chart legend">
             <span class="legend-item"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</span>
@@ -469,14 +431,14 @@
           </div>
         </details>
 
-        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. Shaded Switch / Switch 2 bars show undocked (darker) and docked (lighter) modes. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). *wo-we H7 ships single-channel (~25 GB/s); a second DDR4 stick unlocks ~47 GB/s. Prices reflect typical 2026 US retail / MSRP.</p>
+        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). *wo-we H7 ships single-channel (~25 GB/s); a second DDR4 stick unlocks ~47 GB/s. Prices reflect typical 2026 US retail / MSRP.</p>
       </article>
 
       <!-- Row 5: Free & Open Source -->
       <article class="oss-card" aria-labelledby="oss-title">
         <div class="oss-card__copy">
           <h2 class="oss-card__title" id="oss-title">Free and open source.</h2>
-          <p class="oss-card__desc">Couchmix is built on Debian Linux and released under the MIT license. Read the code, hack on the launcher, or build your own image for x86 and ARM64.</p>
+          <p class="oss-card__desc">Built on Debian for x86 and ARM64. MIT-licensed and yours to modify.</p>
           <div class="oss-card__actions">
             <a class="btn btn--dark oss-card__cta" href="https://github.com/couchmix/couchmix-launcher">
               <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
@@ -485,7 +447,6 @@
               Source on GitHub
               <span class="arrow" aria-hidden="true">&#8599;</span>
             </a>
-            <a class="oss-card__link" href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE">MIT License</a>
           </div>
         </div>
 
@@ -526,25 +487,13 @@
     </section>
   </main>
 
-  <footer class="container site-footer">
+  <footer class="container site-footer" id="footer">
     <div class="footer-card">
       <div class="footer-brand">
-        <a class="brand brand--footer" href="#" aria-label="Couchmix">
-          <img src="assets/logo-white.webp?v=5ac6e89e" alt="Couchmix" width="880" height="200" loading="lazy">
+        <a class="brand" href="#" aria-label="Couchmix">
+          <img src="assets/cutback.webp?v=3cdae507" alt="Couchmix" width="1000" height="293" loading="lazy">
         </a>
-        <p class="footer-brand__copy">An open living-room console you can build, hack, and share.</p>
-        <div class="footer-brand__social">
-          <a class="footer-social-btn" href="https://discord.gg/couchmix" aria-label="Couchmix on Discord">
-            <svg aria-hidden="true" viewBox="0 0 127.14 96.36" width="19" height="15" fill="currentColor">
-              <path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/>
-            </svg>
-          </a>
-          <a class="footer-social-btn" href="https://github.com/couchmix/couchmix-launcher" aria-label="Couchmix on GitHub">
-            <svg aria-hidden="true" viewBox="0 0 16 16" width="18" height="18" fill="currentColor">
-              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-            </svg>
-          </a>
-        </div>
+        <p class="footer-brand__copy">A modern, open console for players and builders.</p>
       </div>
 
       <nav class="footer-cols" aria-label="Footer navigation">
@@ -561,7 +510,7 @@
           <ul class="footer-col__list">
             <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Developer guide</a></li>
             <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/dev">Dev kit &amp; CLI</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#github-releases">Publish a game</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#publish-on-github">Publish a game</a></li>
           </ul>
         </div>
         <div class="footer-col">

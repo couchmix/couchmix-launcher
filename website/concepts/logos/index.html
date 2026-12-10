@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Couchmix logo studies</title>
+  <style>
+    @font-face { font-family: Figtree; src: url("../../assets/figtree-semibold.woff") format("woff"); font-weight: 600; }
+    @font-face { font-family: Figtree; src: url("../../assets/figtree-bold.woff") format("woff"); font-weight: 700; }
+    :root { font-family: Figtree, system-ui, sans-serif; color: #14151a; color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: white; }
+    main { width: min(94%, 920px); margin: 0 auto; padding: clamp(20px, 4vw, 48px) 0 28px; }
+    h1 { margin: 0; font-size: clamp(26px, 3.5vw, 40px); line-height: 1.08; letter-spacing: -.045em; }
+    .intro { margin: 8px 0 18px; font-size: 15px; color: #565d69; }
+    .preview { position: sticky; top: 0; z-index: 1; padding: 10px 0 12px; background: white; }
+    .nav-sample { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      min-height: 60px; padding: 10px clamp(10px, 2.8vw, 24px); border: 1px solid #dbe0e7; border-radius: 12px; }
+    #header-logo { display: block; width: auto; height: clamp(26px, 3.6vw, 34px); }
+    .nav-items { display: flex; align-items: center; gap: clamp(9px, 2vw, 19px); color: #3d414c; font-size: clamp(11px, 1.5vw, 15px); }
+    .nav-items svg { width: 19px; height: 19px; fill: #14151a; }
+    fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0; border: 0; margin: 4px 0 16px; }
+    .choice { display: grid; grid-template-rows: auto 1fr; position: relative; cursor: pointer;
+      border: 1px solid #dbe0e7; border-radius: 14px; padding: 16px 18px 18px; }
+    .choice:has(input:checked) { border-color: #1d5bff; box-shadow: inset 0 0 0 1px #1d5bff; }
+    .choice:has(input:focus-visible) { outline: 3px solid #1d5bff; outline-offset: 3px; }
+    input[type="radio"] { position: absolute; top: 13px; right: 13px; width: 16px; height: 16px; margin: 0; accent-color: #1d5bff; cursor: pointer; }
+    .art { display: grid; place-items: center; min-height: clamp(84px, 13vw, 126px); padding: 8px 4px 12px; }
+    .art img { display: block; max-width: 92%; width: auto; height: clamp(39px, 6.2vw, 57px); }
+    .name { display: block; margin-bottom: 3px; font-size: 17px; font-weight: 700; letter-spacing: -.025em; }
+    .description { display: block; font-size: 14px; line-height: 1.4; color: #575e6a; }
+    .download { display: inline-block; padding: 5px 0; color: #184dc9; text-underline-offset: 3px; font-size: 14px; }
+    .download:focus-visible { outline: 2px solid #1d5bff; outline-offset: 3px; }
+    @media (max-width: 550px) {
+      fieldset { grid-template-columns: 1fr; gap: 9px; }
+      .choice { padding: 12px 16px; }
+      .art { min-height: 68px; }
+      .nav-items { gap: 10px; }
+    }
+    @media (max-width: 360px) {
+      .nav-sample { gap: 10px; padding-inline: 7px; }
+      .nav-items { gap: 7px; }
+      .nav-items svg { width: 16px; height: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Couchmix logo studies</h1>
+    <p class="intro">Select a logo to try it at navbar size.</p>
+    <div class="preview" aria-label="Navbar preview" role="region">
+      <div class="nav-sample">
+        <img id="header-logo" src="loveseat.svg" alt="Couchmix · Loveseat">
+        <div class="nav-items" aria-hidden="true">
+          <span>Players</span><span>Creators</span>
+          <svg viewBox="0 0 127.14 96.36"><path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/></svg>
+          <svg viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        </div>
+      </div>
+    </div>
+    <fieldset aria-label="Logo directions">
+      <label class="choice">
+        <input type="radio" name="logo" value="loveseat" checked>
+        <span class="art"><img src="loveseat.svg" alt=""></span>
+        <span><span class="name">Loveseat</span><span class="description">Two blue cushions on one frame.</span></span>
+      </label>
+      <label class="choice">
+        <input type="radio" name="logo" value="crossover">
+        <span class="art"><img src="crossover.svg" alt=""></span>
+        <span><span class="name">Crossover</span><span class="description">Two cables cross in the final x.</span></span>
+      </label>
+      <label class="choice">
+        <input type="radio" name="logo" value="game-card">
+        <span class="art"><img src="game-card.svg" alt=""></span>
+        <span><span class="name">Game Card</span><span class="description">An orange play label on a game cartridge.</span></span>
+      </label>
+      <label class="choice">
+        <input type="radio" name="logo" value="player-two">
+        <span class="art"><img src="player-two.svg" alt=""></span>
+        <span><span class="name">Player Two</span><span class="description">A D-pad and two buttons turn the cushions of a sofa into a gamepad.</span></span>
+      </label>
+      <label class="choice">
+        <input type="radio" name="logo" value="open-case">
+        <span class="art"><img src="open-case.svg" alt=""></span>
+        <span><span class="name">Open Case</span><span class="description">A C with the white shell and shaded edges of the hero console.</span></span>
+      </label>
+      <label class="choice">
+        <input type="radio" name="logo" value="cable-c">
+        <span class="art"><img src="cable-c.svg" alt=""></span>
+        <span><span class="name">Cable C</span><span class="description">The blue USB-C lead becomes the first letter of Couchmix.</span></span>
+      </label>
+      <label class="choice">
+        <input type="radio" name="logo" value="cm-monogram">
+        <span class="art"><img src="cm-monogram.svg" alt=""></span>
+        <span><span class="name">CM Monogram</span><span class="description">One white stroke joins the initials in a cobalt launcher icon.</span></span>
+      </label>
+    </fieldset>
+    <a id="source" class="download" href="loveseat.svg">Open Loveseat SVG</a>
+  </main>
+  <script>
+    const options = document.querySelector('fieldset');
+    const headerLogo = document.getElementById('header-logo');
+    const source = document.getElementById('source');
+    function previewSelection() {
+      const selected = options.querySelector('input:checked');
+      const card = selected.closest('label');
+      const name = card.querySelector('.name').textContent;
+      const file = card.querySelector('img').getAttribute('src');
+      headerLogo.src = file;
+      headerLogo.alt = 'Couchmix · ' + name;
+      source.href = file;
+      source.textContent = 'Open ' + name + ' SVG';
+    }
+    options.addEventListener('change', previewSelection);
+    window.addEventListener('pageshow', previewSelection);
+  </script>
+</body>
+</html>

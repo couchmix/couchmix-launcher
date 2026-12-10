@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="204" viewBox="0 0 520 204"
+     fill="none" stroke="#14151A" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+  <title>USB flash drive, SD card, and USB-C plug</title>
+
+  <!-- USB-A flash drive, with an open keyring slot and two retention holes. -->
+  <g transform="translate(74 100.5)">
+    <rect x="-23" y="27" width="46" height="54" rx="3" fill="#D8DDE6"/>
+    <g fill="#343A47" stroke="none">
+      <rect x="-15" y="58" width="10" height="9" rx="1"/>
+      <rect x="5" y="58" width="10" height="9" rx="1"/>
+    </g>
+    <path fill="#FBFCFE" fill-rule="evenodd" d="
+      M-18-78H18Q34-78 34-62V28Q34 39 23 39H-23Q-34 39-34 28V-62Q-34-78-18-78Z
+      M-12-65a4 4 0 0 0 0 8h24a4 4 0 0 0 0-8Z"/>
+    <path d="M-32 23H32" stroke="#ADB6C4" stroke-width="2"/>
+  </g>
+
+  <!-- Full-size SD card, with its clipped corner and write-protect slider. -->
+  <g transform="translate(244 102) scale(1.23)">
+    <path d="M-40-64H21L47-38V58Q47 64 41 64H-41Q-47 64-47 58V-13H-43V-36H-47V-58Q-47-64-40-64Z"
+          fill="#303642"/>
+    <path d="M-46-34h4v13h-4Z" fill="#D8DDE6" stroke="none"/>
+    <path d="M-33-47H16L35-28V43H-33Z" fill="#FBFCFE" stroke-width="2.4"/>
+    <path d="M-32-46H15L31-30H-32Z" fill="#4275FF" stroke="none"/>
+    <path d="M-21 54H21" stroke="#697381" stroke-width="2.5"/>
+  </g>
+
+  <!-- The return of the cable is tucked behind the plug; the lead exits on its centerline. -->
+  <g transform="translate(406 108.5) scale(1.05)">
+    <defs>
+      <path id="cable" d="M13 26C47 27 66 7 66-25S47-77 23-77C5-77 0-62 0-45V-16"/>
+    </defs>
+    <use href="#cable" stroke="#202438" stroke-width="13"/>
+    <use href="#cable" stroke="#4275FF" stroke-width="7.5"/>
+    <path d="M-8-12v-14q8-4 16 0v14Z" fill="#648DFF" stroke-width="3"/>
+    <path d="M-7-20H7" stroke="#284DC3" stroke-width="2"/>
+    <rect x="-18" y="32" width="36" height="37.5" rx="2" fill="#D8DDE6"/>
+    <rect x="-25" y="-14" width="50" height="58" rx="10" fill="#4275FF"/>
+    <path d="M-18 33H18" stroke="#284DC3" stroke-width="2.5"/>
+  </g>
+</svg>
