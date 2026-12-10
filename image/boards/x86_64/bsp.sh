@@ -3,10 +3,10 @@
 # EFI binaries follow Debian's security updates on every fresh release build.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-# Track Debian trixie-backports for the signed PC kernel, firmware and ALSA UCM
-# so newer x86_64 Wi-Fi/BT cards (e.g. MediaTek MT7902) and GPUs work out of the box.
+# Track Debian trixie-backports for the signed PC kernel and firmware so newer
+# x86_64 Wi-Fi/BT cards (e.g. MediaTek MT7902) and GPUs work out of the box.
 cat >/etc/apt/preferences.d/55-couchmix-x86-hardware <<'PIN'
-Package: src:linux:any src:linux-signed-amd64:any src:linux-base:any src:firmware-nonfree:any src:alsa-ucm-conf:any
+Package: src:linux:any src:linux-signed-amd64:any src:linux-base:any src:firmware-nonfree:any
 Pin: release o=Debian Backports,n=trixie-backports
 Pin-Priority: 990
 PIN
