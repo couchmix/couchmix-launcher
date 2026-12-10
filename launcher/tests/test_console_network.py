@@ -318,6 +318,74 @@ class NetworkSection(NetBase):
         self.assertEqual(c.wifijoin_view()["title"], "Connected to Upstairs")
         self.secret_free("up the stairs")
 
+    def test_second_consecutive_timeout_reopens_keyboard_and_mentions_password(self):
+        c = self.to_network()
+        self.press("confirm", "down", "confirm")
+        c.type_text("maybe wrong")
+        self.press("start")
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 10})
+        self.sys(network(job=self.job(10, result="fell_back", error="timed_out", back_to=HOME)))
+        # First timeout: retries immediately without reopening the keyboard.
+        self.press("confirm")
+        self.assertEqual(c.screen, "wifijoin")
+        self.assertEqual(self.system.last("wifi_join"), {"cmd": "wifi_join", "ssid": UP, "password": "maybe wrong"})
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 11})
+        self.sys(network(in_use=None, job=self.job(11, state="falling_back", error="timed_out", back_to=HOME,
+                                                   following=True)))
+        self.assertEqual(c.wifijoin_view()["line"],
+                         "Upstairs still didn't respond in time. Check the password. Going back to Couchmix Home...")
+        self.sys(network(job=self.job(11, result="fell_back", error="timed_out", back_to=HOME)))
+        v = c.wifijoin_view()
+        self.assertEqual((v["title"], v["line"], v["button"]),
+                         ("Couldn't join Upstairs",
+                          "Upstairs still didn't respond in time. Check the password. Back on Couchmix Home.",
+                          "Try again"))
+        # Confirm now reopens the keyboard with the typed password intact.
+        self.press("confirm")
+        self.assertEqual((c.screen, c.wifi["kb"].text), ("wifipass", "maybe wrong"))
+        # Re-submitting resets the timeout counter so a first timeout on the new try retries directly again.
+        self.press("start")
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 12})
+        self.sys(network(job=self.job(12, result="fell_back", error="timed_out", back_to=HOME)))
+        self.assertEqual(c.wifijoin_view()["line"], "Upstairs didn't respond in time. Back on Couchmix Home.")
+        self.secret_free("maybe wrong")
+
+    def test_second_consecutive_timeout_on_saved_and_open_networks(self):
+        # Saved secured network: second timeout prompts "Enter password" and opens empty keyboard.
+        c = self.to_network(network(saved=(HOME, NEIGH)))
+        self.press("confirm", "down", "down", "confirm", "confirm")  # Neighbours 5G: Join
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 20})
+        self.sys(network(saved=(HOME, NEIGH), job=self.job(20, ssid=NEIGH, result="fell_back",
+                                                           error="timed_out", back_to=HOME)))
+        self.assertEqual(c.wifijoin_view()["button"], "Try again")
+        self.press("confirm")
+        self.assertEqual(c.screen, "wifijoin")
+        self.assertEqual(self.system.last("wifi_join"), {"cmd": "wifi_join", "ssid": NEIGH})
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 21})
+        self.sys(network(saved=(HOME, NEIGH), job=self.job(21, ssid=NEIGH, result="fell_back",
+                                                           error="timed_out", back_to=HOME)))
+        v = c.wifijoin_view()
+        self.assertEqual((v["line"], v["button"]),
+                         ("Neighbours 5G still didn't respond in time. Check the password. Back on Couchmix Home.",
+                          "Enter password"))
+        self.press("confirm")
+        self.assertEqual((c.screen, c.wifipass_view()["title"], c.wifipass_view()["text"]), ("wifipass", NEIGH, ""))
+
+        # Open network: never mentions checking a password and keeps retrying directly.
+        self.press("back")
+        self.on_row(CAFE)
+        self.press("confirm")
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 22})
+        self.sys(network(job=self.job(22, ssid=CAFE, result="fell_back", error="timed_out", back_to=HOME)))
+        self.press("confirm")
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 23})
+        self.sys(network(job=self.job(23, ssid=CAFE, result="fell_back", error="timed_out", back_to=HOME)))
+        v = c.wifijoin_view()
+        self.assertEqual((v["line"], v["button"]),
+                         ("Cafe Guest didn't respond in time. Back on Couchmix Home.", "Try again"))
+        self.press("confirm")
+        self.assertEqual(c.screen, "wifijoin")
+
     def test_too_short(self):
         c = self.to_network()
         self.press("confirm", "down", "confirm")
