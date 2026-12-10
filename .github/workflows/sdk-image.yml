@@ -2,7 +2,7 @@ name: Couchmix SDK image
 
 # ghcr.io/couchmix/sdk:v1, the container game release workflows build
 # games in and the couchmix/release-action Docker action runs: linux/arm64
-# and linux/amd64 with native toolchains plus optional amd64 → arm64 cross. Each architecture
+# and linux/amd64 with native toolchains plus cross toolchains for the other ABI. Each architecture
 # is built on its own runner (no emulation) and smoke-tested; main
 # publishes both under one tag.
 
@@ -86,8 +86,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=sdk-${{ matrix.arch }}
       - name: Build, check and pack the starter game in it
         run: docker run --rm -v "$PWD":/src:ro couchmix-sdk:smoke bash /src/dev/sdk/smoke.sh native
-      - name: Check the opt-in ARM64 cross toolchain on AMD64
-        if: matrix.arch == 'amd64'
+      - name: Build, check and pack for the other console architecture
         run: docker run --rm -v "$PWD":/src:ro couchmix-sdk:smoke bash /src/dev/sdk/smoke.sh cross
       - name: Sign in to GitHub Packages
         if: env.PUBLISH == 'true'

@@ -9,8 +9,8 @@ install_rk3588_kernel() {
     apt-get update -qq
     apt-get install -y --no-install-recommends initramfs-tools busybox u-boot-tools firmware-misc-nonfree \
         "$(realpath "$bsp/$kernel")" "$(realpath "$bsp/$dtbs")" "$(realpath "$bsp/$uboot")"
-    # Defer enabling the vendor source until all apt operations are complete.
-    # Pruning the remote package or index must not strand verified local builds.
+    # Install from the verified files before adding the vendor index. APT can
+    # retain a locked version even after the vendor prunes it from that index.
     install -D -m 644 "$CM_REPO/image/keys/armbian.gpg" /usr/share/keyrings/couchmix-armbian.gpg
     echo 'deb [signed-by=/usr/share/keyrings/couchmix-armbian.gpg] https://apt.armbian.com trixie main' \
         >/etc/apt/sources.list.d/armbian.list

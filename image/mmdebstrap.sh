@@ -58,7 +58,9 @@ mount -o remount,bind,ro "$root/tmp/couchmix-repo"
 if [[ -n ${BSP_LOCK:-} ]]; then
     board_dir=$repo/image/boards/$BOARD
     bsp=/work/bsp
-    python3 "$repo/image/bsp.py" "$board_dir/$BSP_LOCK" /cache/bsp "$bsp" "$record/bsp.tsv" "${BSP_MIRROR:?}"
+    bsp_args=()
+    [[ ${REQUIRE_BSP_MIRROR:-0} != 1 ]] || bsp_args+=(--require-mirror)
+    python3 "$repo/image/bsp.py" "$board_dir/$BSP_LOCK" /cache/bsp "$bsp" "$record/bsp.tsv" "${BSP_MIRROR:?}" "${bsp_args[@]}"
     if [[ -n ${BSP_PREPARE:-} ]]; then
         "$board_dir/$BSP_PREPARE" "$bsp"
     fi
@@ -77,7 +79,7 @@ if [[ -n ${COUCHMIX_AB_SIGNERS:-} ]]; then
 fi
 chroot "$root" "$CM_REPO/image/assemble.sh"
 chroot "$root" "$CM_REPO/image/boards/$BOARD/bsp.sh"
-chroot "$root" apt-cache policy libegl-mesa0 libgbm1 libgl1-mesa-dri mesa-vulkan-drivers labwc pipewire bluez network-manager libc6 > "$record/apt-policy.txt"
+chroot "$root" python3 "$CM_REPO/image/apt_policy.py" "$BOARD" >"$record/apt-policy.txt"
 chroot "$root" dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n' \
     | awk -F'\t' '$1 ~ /^[hi]i/ {print $2 "\t" $3 "\t" $4}' >"$record/packages.tsv"
 shopt -s nullglob
@@ -87,8 +89,6 @@ if [[ -n ${BSP_LOCK:-} ]]; then
     if [[ -f "$root/usr/share/doc/couchmix-bsp/sources" ]]; then
         cp "$root/usr/share/doc/couchmix-bsp/sources" "$record/bsp-sources.txt"
     fi
-    mapfile -t vendor_pkgs < <(awk -F '\t' 'NR > 1 && $3 != "source" {print $1}' "$record/bsp.tsv")
-    chroot "$root" apt-cache policy "${vendor_pkgs[@]}" >>"$record/apt-policy.txt"
 fi
 find "$app" -type f -printf '%P\n' | sort >"$record/couchmix-files.txt"
 chroot "$root" apt-get clean

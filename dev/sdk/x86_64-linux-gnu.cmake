@@ -1,0 +1,17 @@
+if(NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(amd64|x86_64)$")
+  set(CMAKE_SYSTEM_NAME Linux)
+  set(CMAKE_SYSTEM_PROCESSOR x86_64)
+  set(CMAKE_LIBRARY_ARCHITECTURE x86_64-linux-gnu)
+  set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+  # CMake appends the environment's LDFLAGS after the target's initial flags.
+  # Drop the ARM SDK's page size while preserving the caller's other flags.
+  string(REGEX REPLACE "(^|[ \t]+)-Wl,-z,max-page-size=16384([ \t]+|$)" " " target_ldflags "$ENV{LDFLAGS}")
+  string(STRIP "${target_ldflags}" target_ldflags)
+  set(ENV{LDFLAGS} "${target_ldflags}")
+endif()
+set(CMAKE_C_COMPILER x86_64-linux-gnu-gcc)
+set(CMAKE_CXX_COMPILER x86_64-linux-gnu-g++)
+set(PKG_CONFIG_EXECUTABLE /usr/local/bin/x86_64-linux-gnu-pkg-config)
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-Wl,-z,max-page-size=4096")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "-Wl,-z,max-page-size=4096")
+set(CMAKE_MODULE_LINKER_FLAGS_INIT "-Wl,-z,max-page-size=4096")

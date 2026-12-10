@@ -15,15 +15,17 @@ import glob
 import json
 import os
 import re
+import runpy
 import stat
 import struct
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from apt_policy import MESA, USERSPACE, debian_candidate, vendor_pins, vendor_policy
 from board_matrix import profiles as load_boards
+from bsp import mirror_url
 
 
 USER = "couchmix"
@@ -504,6 +506,8 @@ def check_system(img, repo, family):
         cmdline = open(os.path.join(img.boot, "cmdline.txt")).read().split()
         for want in ("cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet", "root=PARTLABEL=ROOT_A", "console=tty1"):
             check(f"cmdline.txt {want}", want in cmdline)
+        check("Pi initially mounts ext4 read-only for root fsck", "ro" in cmdline and "rw" not in cmdline
+              and "rootfstype=ext4" in cmdline)
         check("cmdline.txt: no Wi-Fi country, no systemd.run", not any(
             w.startswith("cfg80211.ieee80211_regdom=") or w.startswith("systemd.run") for w in cmdline),
             " ".join(cmdline))
@@ -619,40 +623,19 @@ def check_game_network(img):
     check("game networking kernel modules", result.returncode == 0, result.stderr.strip())
 
 
-def debian_candidate(policy, package, version, mesa):
-    """Verify the selected version and every archive advertising that version."""
-    if not version:
-        return False
-    block = re.search(rf"^{re.escape(package)}:\n((?:[ \t].*\n?)+)", policy, re.M)
-    if not block or f"  Candidate: {version}\n" not in block[1]:
-        return False
-    selected = re.search(rf"^ \*\*\* {re.escape(version)} -?\d+\n((?: {{8}}.*\n?)+)", block[1], re.M)
-    if not selected:
-        return False
-    sources = [line.split() for line in selected[1].splitlines() if "/var/lib/dpkg/status" not in line]
-    suite = r"trixie-backports" if mesa else r"trixie(?:-security|-updates)?"
-    archive = r"https?://(?:deb\.debian\.org/debian(?:-security)?|snapshot\.debian\.org/archive/debian(?:-security)?/\d{8}T\d{6}Z)/?"
-    return bool(sources) and all(len(row) == 5 and re.fullmatch(archive, row[1])
-                                 and re.fullmatch(suite + "/main", row[2]) and row[4] == "Packages" for row in sources)
-
-
-def check_vendor_inputs(img, repo, board, records, vendor, hostname, packages=None):
+def check_vendor_inputs(img, repo, board, records):
     meta = load_boards(repo)[board]
-    with Path(repo, "image/boards", board, meta["BSP_LOCK"]).open() as stream:
-        locked = list(csv.DictReader(stream, delimiter="\t"))
-    versions = {row["package"]: row["version"] for row in locked}
-    if packages is None:
-        # Pi extracts the Bluetooth UART glue, avoiding the vendor OS provisioning dependencies.
-        packages = versions.keys() - {"pi-bluetooth"}
+    vendor, hostname, locked, pins = vendor_pins(Path(repo), board)
+    packages = pins.keys()
     have = dpkg_status(img)
-    check(f"{vendor} package versions", all(pkg in versions and have.get(pkg) == versions[pkg] for pkg in packages))
+    check(f"{vendor} package versions", all(have.get(pkg) == version for pkg, version in pins.items()))
     key = f"/usr/share/keyrings/couchmix-{vendor}.gpg"
     check_root_files(img, repo, [(key, f"image/keys/{vendor}.gpg", 0o644)])
     source = img.read(f"/etc/apt/sources.list.d/{vendor}.list", "")
     check(f"{vendor} repository authenticated", f"[signed-by={key}] https://{hostname}" in source)
     prefs = img.read(f"/etc/apt/preferences.d/60-couchmix-{vendor}", "")
-    expected = {f"Package: {pkg}\nPin: version {versions[pkg]}\nPin-Priority: 990"
-                for pkg in packages if pkg in versions}
+    expected = {f"Package: {pkg}\nPin: version {pins[pkg]}\nPin-Priority: 990"
+                for pkg in packages}
     expected.add(f"Package: *\nPin: origin {hostname}\nPin-Priority: -1")
     check(f"{vendor} repository default-deny and exact exceptions", set(prefs.strip().split("\n\n")) == expected)
     if records:
@@ -663,14 +646,33 @@ def check_vendor_inputs(img, repo, board, records, vendor, hostname, packages=No
                 rows = list(csv.DictReader(stream, delimiter="\t"))
         check("BSP input hashes and provenance", len(rows) == len(locked) and all(
             all(row.get(k) == v for k, v in lock.items())
-            and row.get("mirror") == meta["BSP_MIRROR"].rstrip("/") + "/" + quote(lock["filename"])
-            and row.get("obtained_from") in ("cache", lock["upstream"], row["mirror"])
+            and (row.get("mirror"), row.get("obtained_from")) in (
+                ("", "cache"), ("", lock["upstream"]), (mirror_url(lock, meta["BSP_MIRROR"]),) * 2)
             for row, lock in zip(rows, locked)))
+        policy = Path(records, "apt-policy.txt")
+        check("APT exercised the vendor index and locked candidates", policy.is_file()
+              and vendor_policy(policy.read_text(), hostname, pins))
         pref_file = Path(records, "apt-preferences.txt")
         sources = Path(records, "apt-sources.list")
         check("vendor APT configuration recorded", bool(source and prefs)
               and pref_file.is_file() and prefs in pref_file.read_text()
               and sources.is_file() and source in sources.read_text())
+
+
+def check_pi_bluetooth(img):
+    node = "/soc@107c000000/serial@7d50c000/bluetooth"
+    dtbs = sorted(Path(img.boot).glob("bcm2712*.dtb"))
+    check("Pi Bluetooth board device trees present", bool(dtbs))
+    for dtb in dtbs:
+        def prop(path, name, default=""):
+            return subprocess.check_output(["fdtget", "-d", default, dtb, path, name], text=True).strip()
+        check(f"{dtb.name} enables the Broadcom serdev controller",
+              "brcm,bcm43438-bt" in prop(node, "compatible").split()
+              and all(prop(path, "status", "okay") in ("ok", "okay") for path in (node, node.rsplit("/", 1)[0])))
+    abis = list(Path(img.p("/usr/lib/modules")).iterdir())
+    check("Pi kernel resolves the controller's device-tree modalias", len(abis) == 1
+          and img.run("modprobe", "--set-version", abis[0].name, "--resolve-alias",
+                      "of:NbluetoothT(null)Cbrcm,bcm43438-bt").stdout.strip() == "hci_uart")
 
 
 def check_unified(img, repo, board, records):
@@ -692,21 +694,20 @@ def check_unified(img, repo, board, records):
         check("package version record", all(recorded.get(pkg) == ver for pkg, ver in have.items()))
         apt_policy = Path(records, "apt-policy.txt")
         policy = apt_policy.read_text() if apt_policy.is_file() else ""
-        mesa = ("libegl-mesa0", "libgbm1", "libgl1-mesa-dri", "mesa-vulkan-drivers")
-        for pkg in (*mesa, "labwc", "pipewire", "bluez", "network-manager", "libc6"):
-            check(f"{pkg} candidate from Debian", debian_candidate(policy, pkg, have.get(pkg), pkg in mesa))
+        for pkg in USERSPACE:
+            check(f"{pkg} candidate from Debian", debian_candidate(policy, pkg, have.get(pkg), pkg in MESA))
+    if board != "x86_64":
+        check_vendor_inputs(img, repo, board, records)
     if board == "pi5":
-        check_vendor_inputs(img, repo, board, records, "raspberrypi", "archive.raspberrypi.com")
         check_root_files(img, repo, [
             ("/etc/udev/rules.d/70-couchmix-vcio.rules", "image/boards/pi5/70-couchmix-vcio.rules", 0o644),
             ("/usr/share/doc/couchmix-bsp/sources", "image/boards/pi5/sources", 0o644),
             ("/usr/share/doc/pi-bluetooth/copyright", None, 0o644),
-            ("/usr/bin/btuart", None, 0o755), ("/usr/bin/bthelper", None, 0o755),
-            ("/usr/lib/systemd/system/hciuart.service", None, 0o644),
-            ("/usr/lib/systemd/system/bthelper@.service", None, 0o644),
-            ("/usr/lib/udev/rules.d/90-pi-bluetooth.rules", None, 0o644),
+            ("/usr/bin/bthelper", None, 0o755),
+            ("/usr/lib/systemd/system/bthelper@.service", "image/boards/pi5/bthelper@.service", 0o644),
+            ("/usr/lib/udev/rules.d/90-pi-bluetooth.rules", "image/boards/pi5/90-pi-bluetooth.rules", 0o644),
         ])
-        check("Pi Bluetooth UART enabled", bool(img.wanted("hciuart.service")))
+        check_pi_bluetooth(img)
         boot = Path(img.boot)
         for name in ("LICENCE.broadcom", "kernel_2712.img", "initramfs_2712", "bcm2712-rpi-5-b.dtb",
                      "overlays/vc4-kms-v3d-pi5.dtbo"):
@@ -717,10 +718,6 @@ def check_unified(img, repo, board, records):
         check("active firmware readable by the console user and writable only by root",
               any(row[:3] == ["PARTLABEL=BOOT_A", "/boot/firmware", "vfat"]
                   and {"fmask=0133", "dmask=0022"} <= set(row[3].split(",")) for row in mounts if len(row) >= 4))
-    if board in ("rock5c", "opi5b"):
-        uboot = "linux-u-boot-" + {"rock5c": "rock-5c", "opi5b": "orangepi5b"}[board] + "-vendor"
-        check_vendor_inputs(img, repo, board, records, "armbian", "apt.armbian.com",
-                            ("linux-image-vendor-rk35xx", "linux-dtb-vendor-rk35xx", uboot))
     if board != "x86_64":
         marker = Path(img.card, "couchmix-boot.txt")
         check("recovery media identifies the board", marker.is_file()
@@ -768,8 +765,12 @@ def check_ab(img, repo, board):
     lib = "/usr/local/lib/couchmix-updater"
     files = [
         ("/usr/local/libexec/couchmix-updater-root", "system/updater/couchmix-updater-root", 0o755),
+        ("/etc/systemd/system-generators/systemd-fstab-generator", "image/ab/systemd-fstab-generator", 0o755),
+        ("/usr/local/lib/couchmix-platform/bootdisk.py", "system/couchmix_system/bootdisk.py", 0o644),
         ("/usr/local/libexec/couchmix-data", "image/ab/data.py", 0o755),
         ("/usr/local/libexec/couchmix-dev-override", "image/ab/dev-override", 0o755),
+        ("/usr/local/libexec/couchmix-deploy-inputs", "image/ab/deploy-inputs.py", 0o755),
+        ("/usr/local/share/couchmix/image-inputs.json", None, 0o644),
         ("/usr/local/libexec/couchmix-firstboot", "image/firstboot/couchmix-firstboot", 0o755),
         (lib + "/board_slot.py", f"image/boards/{board}/slot.py", 0o644),
         *platform_files(board),
@@ -797,6 +798,10 @@ def check_ab(img, repo, board):
     # directory is replaceable by the console user.
     protected = {Path(img.p(str(parent))) for path, _, _ in files for parent in Path(path).parents}
     app = Path(img.p("/opt/couchmix"))
+    inputs = runpy.run_path(str(Path(repo, "image/ab/deploy-inputs.py")))["snapshot"]
+    expected = inputs(app, "console")
+    check("deploy baseline matches the shipped OS inputs", bool(expected) and
+          img.read("/usr/local/share/couchmix/image-inputs.json", "").strip() == json.dumps(expected, sort_keys=True))
     protected.update((app, app.parent))
     protected.update(app.rglob("*"))
     insecure = []

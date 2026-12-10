@@ -8,14 +8,26 @@ import unittest
 from unittest import mock
 
 import build
-import firstboot
+with mock.patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "system/couchmix_system"), *sys.path]):
+    import firstboot
 
 
 class Build(unittest.TestCase):
+    def test_pi_growth_checks_firmware_provenance_before_touching_the_disk(self):
+        with (mock.patch.object(Path, "read_text", return_value="BOARD=pi5\nLAYOUT=ab\nSLOT=A"),
+              mock.patch.object(firstboot.bootdisk, "mounted_partition", return_value=Path("/sys/mmcblk0p4")),
+              mock.patch.object(firstboot.bootdisk, "verify_pi_root", side_effect=ValueError("ambiguous")) as guard,
+              mock.patch.object(firstboot, "partition_table") as partition_table):
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                firstboot.grow_data()
+        guard.assert_called_once_with(Path("/sys/mmcblk0p4"))
+        partition_table.assert_not_called()
+
     def test_installed_pc_keeps_its_full_size_data_partition_mounted(self):
         disk = Path("/sys/block/nvme0n1")
-        with mock.patch.object(Path, "read_text", return_value="BOARD=x86_64\nLAYOUT=ab\n"), \
-                mock.patch.object(firstboot, "mounted_partition", side_effect=[(disk, 2), (disk, 4), (disk, 1)]), \
+        partitions = [disk / f"nvme0n1p{n}" for n in (2, 4, 1)]
+        with mock.patch.object(Path, "read_text", side_effect=("BOARD=x86_64\nLAYOUT=ab\n", "1", "4", "2")), \
+                mock.patch.object(firstboot.bootdisk, "mounted_partition", side_effect=partitions), \
                 mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run, \
                 mock.patch.object(firstboot, "finish") as finish:
             firstboot.main("couchmix")

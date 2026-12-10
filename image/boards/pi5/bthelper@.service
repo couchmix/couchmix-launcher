@@ -1,0 +1,9 @@
+[Unit]
+Description=Configure Raspberry Pi onboard Bluetooth controller %I
+Requires=bluetooth.service
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bthelper %I
+RemainAfterExit=yes

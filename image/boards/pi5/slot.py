@@ -11,6 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, "/usr/local/lib/couchmix-platform")
 
 CARD = Path("/boot/couchmix-card")
 FIRMWARE = Path("/boot/firmware")
@@ -83,31 +84,24 @@ def mounted_partition(mountpoint, label, number):
     fields = (block / "uevent").read_text().splitlines()
     if f"PARTNAME={label}" not in fields or (block / "partition").read_text().strip() != str(number):
         raise ValueError(f"{mountpoint} is not GPT partition {number} ({label})")
-    return block.parent
+    return block
 
 
 def boot_status():
+    # The offline configure-boot and init-card subcommands also run on the builder.
+    from bootdisk import verify_pi_root
+
     partition, = struct.unpack(">I", (BOOTLOADER / "partition").read_bytes())
     tryboot, = struct.unpack(">I", (BOOTLOADER / "tryboot").read_bytes())
     running = next((slot for slot, number in BOOT_PARTITIONS.items() if number == partition), None)
     if running is None or tryboot not in (0, 1):
         raise ValueError(f"unexpected EEPROM boot state (partition {partition}, tryboot {tryboot})")
-    disk = mounted_partition(CARD, "COUCHMIX", 1)
-    boot_disk = mounted_partition(FIRMWARE, f"BOOT_{running}", partition)
-    root_disk = mounted_partition(Path("/"), f"ROOT_{running}", partition + 2)
-    if not disk == boot_disk == root_disk:
+    card = mounted_partition(CARD, "COUCHMIX", 1)
+    boot = mounted_partition(FIRMWARE, f"BOOT_{running}", partition)
+    root = mounted_partition(Path("/"), f"ROOT_{running}", partition + 2)
+    if not card.parent == boot.parent == root.parent:
         raise ValueError("the shared selector, boot files, and running root must be on one disk")
-    # Factory and signed OTA cmdlines are portable between cards. The
-    # EEPROM reports a partition number, so a second card with identical
-    # GPT labels makes that number insufficient to identify the boot medium.
-    label = f"ROOT_{running}"
-    roots = [arg for arg in CMDLINE.read_text().split() if arg.startswith("root=")]
-    if roots != ["root=PARTLABEL=" + label]:
-        raise ValueError("kernel root argument disagrees with the firmware boot slot")
-    candidates = [part for part in BLOCK.iterdir() if (part / "partition").is_file()
-                  and f"PARTNAME={label}" in (part / "uevent").read_text().splitlines()]
-    if len(candidates) != 1 or candidates[0].resolve().parent != disk:
-        raise ValueError(f"cannot identify the Pi boot medium uniquely; remove other media carrying {label}")
+    verify_pi_root(root, BOOTLOADER, CMDLINE, BLOCK)
     default = read_default(CARD)
     trial = running != default
     if trial and not tryboot:

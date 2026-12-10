@@ -38,6 +38,15 @@ cleanup() {
 trap cleanup EXIT
 xz -dc "$image" | dd of=live.raw bs=4M conv=sparse status=none
 qemu-img create -q -f qcow2 nvme.qcow2 32G
+truncate -s 160M other.raw
+sfdisk --quiet other.raw <<'GPT'
+label: gpt
+size=32MiB,type=U,name=COUCHMIX
+size=32MiB,type=L,name=ROOT_A
+size=32MiB,type=L,name=ROOT_B
+type=L,name=DATA
+GPT
+sha256sum other.raw > other.sha256
 ovmf=${OVMF_DIR:-/usr/share/OVMF}
 firmware="$ovmf/OVMF_CODE_4M.secboot.fd"
 test -r "$firmware"
@@ -69,7 +78,7 @@ boot() {
   # the live stick (or a lost NVRAM boot entry for the fallback-path test).
   if [[ "$mode" == live || "$mode" == fallback ]]; then cp "$ovmf/OVMF_VARS_4M.ms.fd" vars.fd; fi
   ((++cycle))
-  echo "Boot $cycle ($mode, Secure Boot, both media attached)"
+  echo "Boot $cycle ($mode, Secure Boot, live USB and two disks attached)"
   rm -f known
   qemu-system-x86_64 -enable-kvm -machine q35,smm=on -cpu host -smp 4 -m 4096 \
     -global driver=cfi.pflash01,property=secure,value=on \
@@ -77,6 +86,7 @@ boot() {
     -drive file=live.raw,format=raw,if=none,id=usb -device qemu-xhci \
     -device "usb-storage,drive=usb,removable=on,bootindex=$usb" \
     -drive file=nvme.qcow2,format=qcow2,if=none,id=ssd -device "nvme,drive=ssd,serial=CMXTEST,bootindex=$nvme" \
+    -drive file=other.raw,format=raw,if=none,id=other -device virtio-blk-pci,drive=other,serial=CMXDECOY \
     -device virtio-vga -device usb-kbd -netdev "user,id=net,restrict=on,hostfwd=tcp:127.0.0.1:$port-:22" \
     -device virtio-net-pci,netdev=net -display none -monitor none -serial "file:boot-$cycle.serial" -no-reboot </dev/null &
   pid=$!
@@ -88,12 +98,23 @@ boot() {
   rootsh <<'VERIFY'
 mokutil --sb-state | grep -F 'SecureBoot enabled'
 test "$(lsblk -ndo SERIAL /dev/nvme0n1 | xargs)" = CMXTEST
+test "$(lsblk -ndo SERIAL /dev/vda | xargs)" = CMXDECOY
 test "$(lsblk -no PARTLABEL /dev/sda1 | xargs)" = COUCHMIX_USB
 VERIFY
   if [[ "$mode" == live ]]; then
     guest 'test "$(findmnt -nro SOURCE /)" = /dev/sda2'
   else
-    guest 'test "$(findmnt -nro SOURCE /boot/couchmix-card)" = /dev/nvme0n1p1; test "$(findmnt -nro SOURCE /data)" = /dev/nvme0n1p4'
+    rootsh <<'MOUNTS'
+test "$(findmnt -nro SOURCE /boot/couchmix-card)" = /dev/nvme0n1p1
+test "$(findmnt -nro SOURCE /data)" = /dev/nvme0n1p4
+# Force the ambiguous global aliases to the other disk, including on reload.
+for spec in COUCHMIX:1 ROOT_A:2 ROOT_B:3 DATA:4; do
+  ln -sfn "/dev/vda${spec#*:}" "/dev/disk/by-partlabel/${spec%:*}"
+done
+systemctl daemon-reload
+test "$(systemctl show -p What --value data.mount)" = /dev/nvme0n1p4
+test "$(systemctl show -p What --value "$(systemd-escape --path --suffix=mount /boot/couchmix-card)")" = /dev/nvme0n1p1
+MOUNTS
   fi
 }
 
@@ -172,6 +193,7 @@ FAULT
   rootsh <<'EFI'
 cd /boot/couchmix-card
 rm EFI/debian/mmx64.efi
+for dir in EFI/debian EFI/BOOT; do echo '# older menu' >> "$dir/grub.cfg"; done
 python3 - <<'PY'
 import json,pathlib
 p=pathlib.Path("EFI/couchmix/efi-versions.json")
@@ -191,6 +213,7 @@ cd /boot/couchmix-card
 cmp EFI/BOOT/BOOTX64.EFI /usr/lib/shim/shimx64.efi.signed
 cmp EFI/debian/shimx64.efi EFI/BOOT/BOOTX64.EFI
 for dir in EFI/debian EFI/BOOT; do
+  cmp "$dir/grub.cfg" /usr/local/lib/couchmix-updater/grub.cfg.in
   cmp "$dir/mmx64.efi" /usr/lib/shim/mmx64.efi.signed
   cmp "$dir/grubx64.efi" /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed
 done
@@ -220,6 +243,18 @@ sync
 STALE
 stop_guest
 boot live
+rootsh <<'DAMAGE'
+# This is the disposable test NVMe's unmounted ESP. Destroy its FAT headers
+# while retaining the GPT, installed roots, and the user's DATA partition.
+device=/dev/nvme0n1p1
+test "$(lsblk -ndo SERIAL /dev/nvme0n1 | xargs)" = CMXTEST
+test "$(lsblk -ndo PARTLABEL "$device" | xargs)" = COUCHMIX
+test -z "$(findmnt -rn -S "$device" || true)"
+dd if=/dev/zero of="$device" bs=1M count=1 conv=fsync status=none
+udevadm trigger --action=change /sys/class/block/nvme0n1p1
+udevadm settle
+test -z "$(lsblk -ndro FSTYPE "$device")"
+DAMAGE
 install_disk repair
 stop_guest
 boot installed
@@ -229,4 +264,5 @@ guest 'grep -Fx "keep across all boots and repair" /data/ovmf-install-test
        sudo -n cmp -n 4096 /dev/nvme0n1p3 /dev/zero'
 [[ "$(guest 'sudo -n blkid -s PARTUUID -o value /dev/nvme0n1p4')" == "$data_uuid" ]]
 stop_guest
+sha256sum -c other.sha256
 echo 'Secure Boot installation and repair passed.'

@@ -42,7 +42,10 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(i.eligible_disks([live(), dict(internal(), **change)]))
 
     def test_repair_requires_exact_types_positions_sizes_and_data(self):
-        self.assertTrue(i.repair_layout(internal()))
+        disk = internal()
+        self.assertTrue(i.repair_layout(disk))
+        disk["children"][0]["fstype"] = None
+        self.assertTrue(i.repair_layout(disk))
         for index, change in ((3, {"fstype": "xfs"}), (0, {"parttype": i.LINUX_TYPE}), (1, {"size": 1024}),
                               (3, {"partn": 5}), (1, {"partuuid": str(UUID(int=3))}), (3, {"start": 9439232}), (3, {"partlabel": "Other"})):
             disk = internal()
@@ -140,6 +143,7 @@ class InstallerTests(unittest.TestCase):
                                             write_slot=lambda _: calls.append("write A"),
                                             boot_entry=lambda *_: calls.append("boot entry"), report=lambda *_: None).items():
                         stack.enter_context(patch.object(i, name, value))
+                    stack.enter_context(patch.object(i.subprocess, "run"))
                     if failure:
                         with self.assertRaisesRegex(OSError, failure):
                             i.install(disk["path"], "identity", repair=True)
@@ -148,6 +152,22 @@ class InstallerTests(unittest.TestCase):
                         i.install(disk["path"], "identity", repair=True)
                         self.assertEqual((work / "ROOT_B").read_bytes(), b"zero")
                     self.assertEqual((work / "DATA").read_bytes(), b"DATA")
+
+    def test_repair_formats_only_an_unusable_esp_and_does_not_retry_body_errors(self):
+        mount_failure = i.subprocess.CalledProcessError(32, ["mount", "-t", "vfat"])
+        for kind, attempts, formats in (("vfat", [nullcontext("kept")], 0),
+                                        ("vfat", [mount_failure, nullcontext("rebuilt")], 1),
+                                        (None, [nullcontext("rebuilt")], 1)):
+            with (self.subTest(kind=kind, formats=formats), patch.object(i.subprocess, "run") as fsck,
+                  patch.object(i, "run") as run, patch.object(i, "mounted", side_effect=attempts)):
+                with self.assertRaisesRegex(ValueError, "EFI history"):
+                    with i.mounted_esp("/pinned/esp", Path("/mnt"), True, kind) as esp:
+                        self.assertEqual(esp, "rebuilt" if formats else "kept")
+                        raise ValueError("EFI history")
+                self.assertEqual(fsck.call_count, int(kind == "vfat"))
+                self.assertEqual(run.call_count, formats)
+                if formats:
+                    run.assert_called_once_with("mkfs.vfat", "-F32", "-n", "COUCHMIX", "/pinned/esp")
 
     def test_helper_failure_includes_bounded_diagnostics_and_exit(self):
         with patch.object(i, "live_release", return_value=False):

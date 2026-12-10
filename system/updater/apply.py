@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 
 import bootargs
+import bootdisk
 from artifacts import semver_key, verify_manifest
 from slots import patch_stream
 
@@ -68,23 +69,16 @@ def verified_bundle(installed):
 
 
 def inactive_devices(profile, slot):
-    root_id = Path("/").stat().st_dev
-    disk = (Path("/sys/dev/block") / f"{os.major(root_id)}:{os.minor(root_id)}").resolve(strict=True).parent
-    labels = [component + "_" + slot for component in profile["boot"]["slots"]]
+    if slot not in ("A", "B"):
+        raise ValueError("unknown inactive slot")
+    root = bootdisk.mounted_partition("/")
+    parts = bootdisk.partitions(root)
     devices = []
-    for label in labels:
-        path = Path("/dev/disk/by-partlabel") / label
-        device = path.stat()
-        if not stat.S_ISBLK(device.st_mode):
-            raise ValueError(f"{label} must be a block device")
-        num = f"{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}"
-        sysfs = (Path("/sys/dev/block") / num).resolve(strict=True)
-        if (sysfs.parent != disk or device.st_rdev == root_id or
-                f"PARTNAME={label}" not in (sysfs / "uevent").read_text().splitlines()):
-            raise ValueError(f"{label} does not identify an inactive partition on this console")
-        # The by-partlabel symlink can be retargeted when a second card is
-        # inserted. Pin the verified kernel device number for every later open.
-        devices.append((Path("/dev/block") / num, int((sysfs / "size").read_text()) * 512))
+    for component in profile["boot"]["slots"]:
+        part = bootdisk.partition(parts, f"{component}_{slot}")
+        if part == root:
+            raise ValueError(f"{part.name} is the active root partition")
+        devices.append((bootdisk.device_node(part), int((part / "size").read_text()) * 512))
     return devices
 
 

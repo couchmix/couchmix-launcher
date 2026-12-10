@@ -39,6 +39,9 @@ ssh -- "$host" '
     echo "Deploy requires an installed Couchmix A/B image with developer mode and system access." >&2
     exit 1
   fi
+  if ! test -r /usr/local/share/couchmix/image-inputs.json; then
+    echo "This OS predates per-file deploy reporting. Changes to compositor configuration, device rules, root helpers and other OS inputs require an image rebuild." >&2
+  fi
   exec sudo -n /usr/local/libexec/couchmix-dev-override enable'
 
 # Every write goes to the user-owned override. A disconnect or a concurrent

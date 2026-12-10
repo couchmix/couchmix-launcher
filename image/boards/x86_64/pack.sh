@@ -8,7 +8,7 @@ cp "$base_release" "$root/etc/couchmix-release"
 printf 'LAYOUT=live_usb\n' >>"$root/etc/couchmix-release"
 {
     echo 'PARTLABEL=COUCHMIX_LIVE / ext4 defaults,noatime 0 1'
-    echo 'PARTLABEL=COUCHMIX_USB /boot/couchmix-card vfat defaults,noatime,umask=0077 0 2'
+    echo 'PARTLABEL=COUCHMIX_USB /boot/couchmix-card vfat noauto,defaults,noatime,umask=0077 0 2'
     echo '/var/lib/couchmix/live-data /data none bind 0 0'
     cat "$work/binds"
 } > "$root/etc/fstab"

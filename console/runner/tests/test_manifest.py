@@ -354,6 +354,22 @@ class DirectoryGame(unittest.TestCase):
             with self.assertRaisesRegex(manifest.Refused, "bin/game.*ELF"):
                 manifest.load_tree(self.root, arch="auto", source_files=sources)
 
+    def test_wrappers_check_nested_elf_for_each_launch_path(self):
+        self.file("launch", b"#!/bin/sh\nexec /app/usr/bin/game\n", 0o755)
+        foreign = self.file("usr/bin/game", elf(machine=62, interp=architecture.PROFILES["amd64"].interp), 0o755)
+        for selected in ({}, {"program": "launch"}):
+            self.assertEqual(manifest.load_tree(self.root, arch="auto", **selected).arch, "amd64")
+            with self.assertRaisesRegex(manifest.Refused, "usr/bin/game.*another machine"):
+                manifest.load_tree(self.root, arch="arm64", **selected)
+        self.file("bin/native", elf(), 0o755)
+        with self.assertRaisesRegex(manifest.Refused, "usr/bin/game.*another machine"):
+            manifest.load_tree(self.root, arch="arm64", program="launch")
+        self.configure(exec=["launch"])
+        with self.assertRaisesRegex(manifest.Refused, "usr/bin/game.*another machine"):
+            manifest.load_tree(self.root, arch="arm64")
+        foreign.chmod(0o644)
+        self.assertEqual(manifest.load_tree(self.root, arch="arm64").arch, "arm64")
+
     def test_auto_with_mixed_discovery_needs_a_target(self):
         self.file("a", elf(), 0o755)
         self.file("b", elf(machine=62, interp=architecture.PROFILES["amd64"].interp), 0o755)
@@ -391,7 +407,7 @@ class DirectoryGame(unittest.TestCase):
 class Architecture(unittest.TestCase):
     def test_platform_tokens_and_both_arches(self):
         for name, expected in (("linux-arm64", "arm64"), ("aarch64", "arm64"), ("arm64-linux", "arm64"),
-                               ("linux-X64", "amd64"), ("x86_64", "amd64"), ("amd64-linux", "amd64"),
+                               ("linux-X64", "amd64"), ("x86_64", None), ("amd64-linux", "amd64"),
                                ("linux_arm64-x86_64", None), ("linux-amd64.arm64", None),
                                ("macos-linux-arm64", None), ("msvc-x86_64", None),
                                ("linux-arm64be", None), ("win64-amd64", None), ("x64", None)):

@@ -41,7 +41,7 @@ MACHINE = {"arm64": 183, "amd64": 62}
 LIBS = ["-lm"]
 
 # The Couchmix SDK: the console's libraries and both toolchains, native
-# on an arm64 computer (an Apple Silicon Mac, say), cross anywhere else.
+# for the host CPU, with a cross compiler for the other console CPU.
 SDK_IMAGE = "ghcr.io/couchmix/sdk:v1"
 PULL_TIMEOUT = 1800  # seconds: it's big, and a stalled pull mustn't hang a build
 # A failed pull isn't tried again for a day while the small image is here.
@@ -52,10 +52,12 @@ DOCKERFILE = """\
 FROM docker.io/library/debian:trixie-slim
 RUN set -eu; apt="apt-get -o APT::Sandbox::User=root"; \\
     pkgs="gcc libc6-dev libsdl3-dev pkgconf"; \\
-    if [ "$(dpkg --print-architecture)" = amd64 ]; then \\
-        dpkg --add-architecture arm64; \\
-        pkgs="$pkgs gcc-aarch64-linux-gnu libsdl3-dev:arm64"; \\
-    fi; \\
+    case "$(dpkg --print-architecture)" in \\
+        amd64) cross=arm64; cc=gcc-aarch64-linux-gnu ;; \\
+        arm64) cross=amd64; cc=gcc-x86-64-linux-gnu ;; \\
+        *) exit 1 ;; \\
+    esac; \\
+    dpkg --add-architecture "$cross"; pkgs="$pkgs $cc libsdl3-dev:$cross"; \\
     $apt update; $apt install -y --no-install-recommends $pkgs; rm -rf /var/lib/apt/lists/*
 """
 # In the container: the sources come in on stdin as a tar, the program goes
@@ -66,8 +68,13 @@ mkdir /tmp/w && cd /tmp/w && tar xf -
 if [ "$(dpkg --print-architecture)" = "$COUCHMIX_ARCH" ]; then
     cc=gcc
 else
-    cc=aarch64-linux-gnu-gcc
-    export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+    case "$COUCHMIX_ARCH" in
+        arm64) triple=aarch64-linux-gnu ;;
+        amd64) triple=x86_64-linux-gnu ;;
+        *) exit 1 ;;
+    esac
+    cc=$triple-gcc
+    export PKG_CONFIG_LIBDIR=/usr/lib/$triple/pkgconfig:/usr/share/pkgconfig
 fi
 "$cc" "$@" $(pkg-config --cflags --libs sdl3) >&2
 cat /tmp/game
@@ -134,12 +141,15 @@ def native(arch):
 def cross(arch):
     triple = TRIPLE[arch]
     cc = f"{triple}-gcc"
-    if platform.system() != "Linux" or not shutil.which(cc):
+    if not shutil.which(cc):
         return None
     sdl = pkg_config([f"{triple}-pkg-config"])
     if sdl is None:
-        env = dict(os.environ, PKG_CONFIG_LIBDIR=f"/usr/lib/{triple}/pkgconfig:/usr/share/pkgconfig")
-        sdl = pkg_config(["pkg-config"], env)
+        libdir = os.environ.get("PKG_CONFIG_LIBDIR")
+        if not libdir and platform.system() == "Linux":
+            libdir = f"/usr/lib/{triple}/pkgconfig:/usr/share/pkgconfig"
+        if libdir:
+            sdl = pkg_config(["pkg-config"], dict(os.environ, PKG_CONFIG_LIBDIR=libdir))
     return compiler([cc], sdl, ldflags(arch)) if sdl is not None else None
 
 
@@ -165,13 +175,19 @@ def engine():
     return installed[0] if installed else None
 
 
-def have_image(tool, image, arch):
-    result = run([tool, "image", "inspect", image, "--format", "{{.Architecture}}"],
+def have_image(tool, image, arch, *, cross_amd64=False):
+    fmt = "{{.Architecture}}"
+    expected = arch
+    if cross_amd64:
+        # Older arm64 SDKs cached under the same v1 tag lack this compiler.
+        fmt += ' {{index .Config.Labels "io.couchmix.sdk.cross-target"}}'
+        expected += " amd64"
+    result = run([tool, "image", "inspect", image, "--format", fmt],
                  capture_output=True, text=True)
-    return result.returncode == 0 and result.stdout.strip() == arch
+    return result.returncode == 0 and result.stdout.strip() == expected
 
 
-def pull_sdk(tool, arch, fallback):
+def pull_sdk(tool, arch, fallback, *, cross_amd64=False):
     """Pull the SDK image; False when it can't be had now (offline, say)."""
     marker = ROOT / "build" / f".sdk-pull-failed-{arch}"
     try:
@@ -184,10 +200,10 @@ def pull_sdk(tool, arch, fallback):
         pulled = run([tool, "pull", "--platform", f"linux/{arch}", SDK_IMAGE], timeout=PULL_TIMEOUT).returncode == 0
     except subprocess.TimeoutExpired:
         pulled = False
-    if pulled:
+    if pulled and (not cross_amd64 or have_image(tool, SDK_IMAGE, arch, cross_amd64=True)):
         marker.unlink(missing_ok=True)
         return True
-    print(f"Couldn't pull {SDK_IMAGE}; building in a small local image instead", flush=True)
+    print(f"Using the local SDL3 build image because {SDK_IMAGE} lacks a matching toolchain or is unavailable", flush=True)
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
@@ -196,14 +212,15 @@ def pull_sdk(tool, arch, fallback):
     return False
 
 
-def build_image(tool, arch):
+def build_image(tool, arch, *, cross_amd64=False):
     """The image to compile in: the SDK when it's here or can be pulled,
     else the small one, made from DOCKERFILE the first time."""
     sdk = f"couchmix-sdk:v1-{arch}"
-    fallback = f"couchmix-sdl3-build:2-{arch}"
-    if have_image(tool, sdk, arch):
+    fallback = f"couchmix-sdl3-build:3-{arch}"
+    if have_image(tool, sdk, arch, cross_amd64=cross_amd64):
         return sdk
-    if have_image(tool, SDK_IMAGE, arch) or pull_sdk(tool, arch, fallback):
+    if (have_image(tool, SDK_IMAGE, arch, cross_amd64=cross_amd64)
+            or pull_sdk(tool, arch, fallback, cross_amd64=cross_amd64)):
         if run([tool, "tag", SDK_IMAGE, sdk]).returncode != 0:
             raise Failed(f"{tool} could not tag the SDK image for {arch}")
         return sdk
@@ -222,10 +239,8 @@ def container(arch):
         return None
 
     def build(out):
-        # For ARM games on an x86 laptop, use the SDK's cross compiler. Apple
-        # Silicon can run the amd64 SDK with its container engine's emulation.
-        image_arch = "amd64" if arch == "amd64" or host_arch() == "amd64" else "arm64"
-        image = build_image(tool, image_arch)
+        image_arch = host_arch() or arch
+        image = build_image(tool, image_arch, cross_amd64=(arch == "amd64" and image_arch == "arm64"))
         tar = io.BytesIO()
         with tarfile.open(fileobj=tar, mode="w") as archive:
             for name in sources():

@@ -187,6 +187,10 @@ def root_slot(board, slot, work, root, slot_size, version=None):
     install(root, "/etc/couchmix-release", config, work, 0o100644)
     if not version:
         install(root, "/usr/local/libexec/couchmix-spike-slot", HERE / board / "slot.py", work, 0o100755)
+    if debug(root, "stat /usr/local/lib/couchmix-platform", work, missing_ok=True) is None:
+        debug(root, "mkdir /usr/local/lib/couchmix-platform", work)
+    install(root, "/usr/local/lib/couchmix-platform/bootdisk.py",
+            HERE.parents[1] / "system/couchmix_system/bootdisk.py", work, 0o100644)
     install(root, "/usr/local/libexec/couchmix-firstboot", HERE / "firstboot.py", work, 0o100755)
     install(root, "/etc/systemd/system/couchmix-grow-data.service",
             HERE.parent / "ab/couchmix-grow-data.service", work, 0o100644)

@@ -189,6 +189,16 @@ class Discovery(unittest.TestCase):
         ]
         self.assertIsNone(github.asset_for({"assets": assets}, REPO, arch="arm64"))
 
+    def test_explicit_linux_asset_precedes_legacy_arch_and_rejects_other_os(self):
+        native = asset(b"x", "game-linux-arm64.zip")
+        candidates = [asset(b"x", "aaa-aarch64.tar.gz"), native]
+        for platform in ("mac", "macosx", "apple", "win10", "win11", "windows11", "mswin", "msys2",
+                         "cygwin", "haiku", "sunos", "solaris"):
+            for cpu in ("aarch64", "linux-x86_64"):
+                candidates.append(asset(b"x", f"game-{platform}-{cpu}.zip"))
+        release = {"assets": candidates + [asset(b"x", "game-x86_64.zip")]}
+        self.assertEqual(github.assets_by_arch(release, REPO), {"arm64": native})
+
     def test_large_release_keeps_its_published_download_size(self):
         artifact = {**asset(b"x"), "size": (1 << 30) + 1}
         self.network.routes[RELEASES] = [{"tag_name": "v1", "assets": [artifact]}]

@@ -61,7 +61,10 @@ console/pi/deploy.sh --who "<who>" couchmix@couchmix.local
 
 This deploys the console, launcher and system into `/data/dev-override/` and
 refreshes the user services. `launcher/deploy.sh` and `system/deploy.sh` each
-refresh just that component. Developer mode with system access also makes
+refresh just that component. Deploy lists changed files that are installed
+when the OS image is built, including compositor settings, udev rules and
+root helpers. Rebuild the image to apply those changes.
+Developer mode with system access also makes
 the reboot fallback log while you test. Turning developer mode off restores
 the factory application. See [the development guide](../docs/DEVELOPING.md).
 

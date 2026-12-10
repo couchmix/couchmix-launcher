@@ -45,7 +45,7 @@ if [[ $refresh = 1 || ! -s $dest/rootfs.tar.zst ]]; then
     pref=$work/50-couchmix-mesa
     cat > "$pref" <<'PIN'
 Package: src:mesa:any
-Pin: version 26.1.*
+Pin: release o=Debian Backports,n=trixie-backports
 Pin-Priority: 990
 PIN
     mmdebstrap --mode=root --variant=minbase --architectures="$arch" --format=directory \

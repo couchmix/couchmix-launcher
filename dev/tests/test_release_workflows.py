@@ -131,7 +131,7 @@ class WorkflowShapes(unittest.TestCase):
                          {("linux/arm64", "ubuntu-24.04-arm"), ("linux/amd64", "ubuntu-24.04")})
         smoke = [s for s in workflow["jobs"]["build"]["steps"] if "smoke.sh" in s.get("run", "")]
         self.assertTrue(any(s["run"].endswith(" native") and "if" not in s for s in smoke))
-        self.assertTrue(any(s["run"].endswith(" cross") and s.get("if") == "matrix.arch == 'amd64'" for s in smoke))
+        self.assertTrue(any(s["run"].endswith(" cross") and "if" not in s for s in smoke))
         publish = workflow["jobs"]["publish"]
         self.assertIn("github.ref == 'refs/heads/main'", publish["if"])
         self.assertIn("github.event_name != 'pull_request'", publish["if"])
@@ -286,10 +286,10 @@ class StarterContainerImage(unittest.TestCase):
         self.assertEqual(self.verbs(), [])
 
     def test_offline_falls_back_to_the_small_image_and_waits_a_day_to_pull_again(self):
-        self.assertEqual(self.image(), "couchmix-sdl3-build:2-amd64")
+        self.assertEqual(self.image(), "couchmix-sdl3-build:3-amd64")
         self.assertEqual(self.verbs(), ["pull", "build"])
         self.assertTrue(self.marker.exists())
-        self.assertEqual(self.image(), "couchmix-sdl3-build:2-amd64")
+        self.assertEqual(self.image(), "couchmix-sdl3-build:3-amd64")
         self.assertEqual(self.verbs(), [])
         day_ago = time.time() - self.build.PULL_RETRY - 60
         os.utime(self.marker, (day_ago, day_ago))
@@ -299,13 +299,46 @@ class StarterContainerImage(unittest.TestCase):
 
     def test_switching_platforms_reuses_both_fallback_images(self):
         for arch in ("amd64", "arm64", "amd64", "arm64"):
-            self.assertEqual(self.image(arch), f"couchmix-sdl3-build:2-{arch}")
+            self.assertEqual(self.image(arch), f"couchmix-sdl3-build:3-{arch}")
         self.assertEqual(self.verbs(), [])
         self.assertEqual(len(self.images), 2)
 
+    def test_arm_host_builds_an_amd64_game_in_native_container(self):
+        self.build.ROOT = self.build.SRC.parent
+        with (patch.object(self.build, "engine", return_value="docker"),
+              patch.object(self.build, "host_arch", return_value="arm64"),
+              patch.object(self.build, "build_image", return_value="host-sdk") as choose,
+              patch.object(self.build, "run", return_value=SimpleNamespace(returncode=0, stdout=b"\x7fELF")) as run,
+              patch("builtins.print")):
+            self.build.container("amd64")(self.marker.parent.parent / "game")
+        choose.assert_called_once_with("docker", "arm64", cross_amd64=True)
+        command, = run.call_args.args
+        self.assertEqual(command[command.index("--platform") + 1], "linux/arm64")
+        self.assertIn("COUCHMIX_ARCH=amd64", command)
+
+    def test_non_linux_cross_toolchain_uses_target_sdl_flags(self):
+        with (patch.object(self.build.platform, "system", return_value="Darwin"),
+              patch.object(self.build.shutil, "which", side_effect=lambda command: command),
+              patch.object(self.build, "pkg_config", side_effect=[None, ["-L/target", "-lSDL3"]]) as pkg,
+              patch.dict(os.environ, {"PKG_CONFIG_LIBDIR": "/target/pkgconfig"}),
+              patch.object(self.build, "compiler") as compiler):
+            self.build.cross("amd64")
+        self.assertEqual(pkg.call_args_list[0].args, (["x86_64-linux-gnu-pkg-config"],))
+        self.assertEqual(pkg.call_args.args[1]["PKG_CONFIG_LIBDIR"], "/target/pkgconfig")
+        compiler.assert_called_once_with(["x86_64-linux-gnu-gcc"], ["-L/target", "-lSDL3"], self.build.ldflags("amd64"))
+
+    def test_arm64_sdk_cached_before_amd64_cross_compiler_uses_fallback(self):
+        self.images["couchmix-sdk:v1-arm64"] = "arm64"
+        self.images[self.build.SDK_IMAGE] = "arm64"
+        self.pull = 0
+        with patch.object(self.build, "run", side_effect=self.run_fake):
+            image = self.build.build_image("docker", "arm64", cross_amd64=True)
+        self.assertEqual(image, "couchmix-sdl3-build:3-arm64")
+        self.assertEqual(self.verbs(), ["pull", "build"])
+
     def test_a_stalled_pull_is_given_up(self):
         self.pull = "timeout"
-        self.assertEqual(self.image(), "couchmix-sdl3-build:2-amd64")
+        self.assertEqual(self.image(), "couchmix-sdl3-build:3-amd64")
         self.assertEqual(self.verbs(), ["pull", "build"])
         pull = next(c for c in self.commands if c[1] == "pull")
         self.assertEqual(pull[2:], ["--platform", "linux/amd64", "ghcr.io/couchmix/sdk:v1"])

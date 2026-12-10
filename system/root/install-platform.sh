@@ -10,7 +10,7 @@ fi
 
 lib=/usr/local/lib/couchmix-platform
 install -d -o root -g root -m 0755 "$lib" "$lib/profiles"
-install -o root -g root -m 0644 "$src/device.py" "$src/bootargs.py" "$lib/"
+install -o root -g root -m 0644 "$src/device.py" "$src/bootargs.py" "$src/bootdisk.py" "$lib/"
 install -o root -g root -m 0644 "$src"/profiles/*.json "$lib/profiles/"
 if [ "$#" -eq 1 ]; then
     install -d -o root -g root -m 0755 /etc/couchmix

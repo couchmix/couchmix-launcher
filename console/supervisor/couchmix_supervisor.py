@@ -255,34 +255,57 @@ def set_oom_score_adj(pid, score=300, proc_root="/proc"):
 FDINFO_UNITS = {"": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
 
 
-def panthor_kernel_bytes(pid, proc_root="/proc"):
-    """The panthor driver's own buffers for pid's GPU contexts (tiler heaps,
-    ring buffers), from fdinfo's panthor-resident-memory; 0 on other GPUs.
-    Panthor grows tiler heaps from a kernel thread, so the kernel charges
-    those pages to no game's scope and MemoryMax doesn't hold them. The
-    game's other GPU buffers are in its scope's memory.current already."""
-    try:
-        fds = os.listdir(f"{proc_root}/{int(pid)}/fdinfo")
-    except OSError:
+def fdinfo_bytes(value):
+    fields = value.split()
+    if not fields or len(fields) > 2 or not fields[0].isascii() or not fields[0].isdigit():
         return 0
-    total, seen = 0, set()
-    for fd in fds:
-        try:
-            with open(f"{proc_root}/{int(pid)}/fdinfo/{fd}") as f:
-                info = dict(line.rstrip("\n").split(":", 1) for line in f if ":" in line)
-        except (OSError, ValueError):
-            continue
-        size, client = info.get("panthor-resident-memory"), info.get("drm-client-id")
-        if size is None or client in seen:
-            continue  # not a GPU context, or a dup() of one already counted
-        seen.add(client)
-        num, _, unit = size.strip().partition(" ")
-        try:
-            total += int(num) * FDINFO_UNITS[unit]
-        except (ValueError, KeyError):
-            pass
-    return total
+    return int(fields[0]) * FDINFO_UNITS.get(fields[1] if len(fields) == 2 else "", 0)
 
+
+def drm_driver_bytes(pid, accounting, proc_root="/proc", cgroup=None):
+    """Count driver allocations once per DRM client across the game's processes."""
+    pids = {str(pid)}
+    if cgroup:
+        try:
+            with open(os.path.join(cgroup, "cgroup.procs")) as f:
+                pids.update(line.strip() for line in f if line.strip().isdigit())
+        except OSError:
+            pass
+    total, seen = 0, set()
+    for process in pids:
+        directory = os.path.join(proc_root, process, "fdinfo")
+        try:
+            fds = os.listdir(directory)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                with open(os.path.join(directory, fd)) as f:
+                    info = {}
+                    for line in f:
+                        if line.startswith(("drm-", "panthor-")):
+                            field, _, value = line.partition(":")
+                            info[field] = value.strip()
+            except (OSError, UnicodeError):
+                continue
+            client = info.get("drm-client-id", "")
+            driver = info.get("drm-driver")
+            key = (driver, info.get("drm-pdev"), client)
+            if not client.isdigit() or key in seen:
+                continue
+            seen.add(key)
+            if accounting == "panthor-fdinfo" and driver == "panthor":
+                # User buffers are charged to the cgroup. Only add Panthor's
+                # kernel-thread allocations (tiler heaps, ring buffers).
+                total += fdinfo_bytes(info.get("panthor-resident-memory", ""))
+            elif accounting == "drm-fdinfo" and driver == "amdgpu":
+                for region in ("vram", "gtt"):
+                    # Older amdgpu exports drm-memory as the resident alias.
+                    resident = info.get("drm-resident-" + region, info.get("drm-memory-" + region, ""))
+                    # Shared/imported BOs can appear in multiple clients.
+                    shared = info.get("drm-shared-" + region, "")
+                    total += max(0, fdinfo_bytes(resident) - fdinfo_bytes(shared))
+    return total
 
 
 def later(seconds, fn, *args):
@@ -2401,10 +2424,11 @@ class Supervisor:
         t = time.monotonic() if now is None else now
         if g and g.proc is not None and not g.exited.is_set():
             self.check_log(g, t)
+        accounting = self.device["gpu"]["memory_accounting"]
         if (g and g.unit and g.game_pid and t >= g.gpu_check_at
-                and self.device["gpu"]["memory_accounting"] == "panthor-fdinfo"):
+                and accounting in ("panthor-fdinfo", "drm-fdinfo")):
             g.gpu_check_at = t + 1.0
-            kernel_gpu = panthor_kernel_bytes(g.game_pid, self.proc_root)
+            kernel_gpu = drm_driver_bytes(g.game_pid, accounting, self.proc_root, g.cgroup)
         with self.lock:
             t0 = time.monotonic() if now is None else now
             game = self.game

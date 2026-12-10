@@ -21,6 +21,8 @@ For offline recovery, boot the installer again and select **Repair Couchmix** fo
 
 Use **Settings → About** to read the device model and active renderer. A paired computer can retrieve boot diagnostics with `ssh couchmix@couchmix.local couchmix-hw-check --json`. The report includes connected outputs, kernel drivers, missing firmware messages, PipeWire sinks and the controller service. For a silent TV, select its HDMI or DisplayPort input and check the sink list with `wpctl status` on the console.
 
+On AMD PCs, the game supervisor reads the kernel’s per-client GPU memory counters once a second. It adds private resident VRAM and GTT to the game’s cgroup memory use when enforcing the game’s memory limit. The OOM event records how much GPU memory contributed.
+
 ## Hardware verification
 
 On each physical PC, record the firmware version, Secure Boot status, connector, active renderer and screen mode. Run a native game, check sound on HDMI and DisplayPort, pair a Bluetooth pad while using Wi-Fi, and test the power button. Verify a failed slot trial, a successful update, manual rollback and live USB repair with a known save on DATA. Virtual-machine coverage exercises the installation and boot sequence. Display scanout, wireless coexistence and watchdog recovery require the physical device.
@@ -37,5 +39,11 @@ git worktree add --detach ../couchmix-legacy 24b37cc6
 ```
 
 On spare media, flash the new factory image with `--system`. Check V3D on the Pi and Panthor on the ROCK. Repeat the soak and scanout measurements, check HDMI audio during gameplay and pair controllers while Wi-Fi is busy. Test a failed trial, a healthy trial, confirmation, rollback and repair while retaining a known save. Capture serial or firmware boot evidence for Pi EEPROM tryboot and the RK U-Boot selector. Exercise all three deploy scripts, reboot, and disable the override to verify return to the factory application. [Physical slot and recovery procedure](../image/spike/README.md#bootloader-fault-tests)
+
+On Pi 5, capture `/proc/cmdline` and `/run/initramfs/fsck.log` for each booted slot. Confirm the kernel command line includes `ro` and the log identifies the active ext4 root. Run `bluetoothctl list` and use the onboard controller's HCI name in `udevadm info --attribute-walk /sys/class/bluetooth/hci0` and `journalctl -b -u bthelper@hci0`. Capture the `hci_uart_bcm` parent driver, completed helper and successful controller pairing.
+
+Boot the Pi 5 with only one disk carrying the active `ROOT_A` or `ROOT_B` partition label. The EEPROM reports a partition number and the kernel finds the root by label. With duplicate labels, the initramfs can select and check either root. After the initramfs hands off, Couchmix refuses to check or mount companion partitions, grow DATA, or change the boot selector while the boot medium is ambiguous. Remove the second disk and reboot.
+
+RK3588 and installed x86 consoles select the root by GPT partition UUID. Byte-for-byte copies of a disk share those UUIDs, so disconnect the clone before booting to ensure the kernel selects the intended root.
 
 Before switching the shared development consoles, complete the Pi graphics comparison and reflash the Pi and ROCK 5C with system access. Qualify the Orange Pi 5B's integrated eMMC and radio on the physical board when available.

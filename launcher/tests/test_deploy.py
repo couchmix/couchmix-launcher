@@ -1,6 +1,8 @@
 """Run the three deployment entry points against a disposable console."""
+import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -8,6 +10,32 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = {"console": "console/pi/deploy.sh", "launcher": "launcher/deploy.sh", "system": "system/deploy.sh"}
+
+
+class ImageInputsTest(unittest.TestCase):
+    def test_reports_installed_inputs_changed_since_image_build(self):
+        helper = runpy.run_path(str(REPO / "image/ab/deploy-inputs.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            labwc = "console/pi/labwc/rc.xml"
+            rule = "system/devmode/50-couchmix-devmode.rules.in"
+            udev = "console/pi/udev/new.rules"
+            runner = "console/pi/steps/runner.sh"
+            service = "system/systemd/couchmix-system.service"
+            for name in (labwc, rule, runner, service):
+                (app / name).parent.mkdir(parents=True, exist_ok=True)
+                (app / name).write_text("factory")
+            baseline = app / "baseline.json"
+            baseline.write_text(json.dumps(helper["snapshot"](app, "console")))
+            self.assertEqual(helper["changed"](app, baseline, "console"), [])
+            (app / labwc).unlink()
+            (app / udev).parent.mkdir()
+            (app / udev).write_text("added")
+            for name in (rule, runner, service):
+                (app / name).write_text("updated")
+            self.assertEqual(helper["changed"](app, baseline, "console"), sorted((labwc, udev, rule)))
+            self.assertEqual(helper["changed"](app, baseline, "system"), [rule])
+            self.assertEqual(helper["changed"](app, baseline, "launcher"), [])
 
 
 class DeployTest(unittest.TestCase):

@@ -8,9 +8,10 @@ host=$(dpkg --print-architecture)
 [[ "$COUCHMIX_ARCH" == "$host" ]] || { echo "Wrong SDK default: $COUCHMIX_ARCH on $host" >&2; exit 1; }
 case "$way" in
   native) arch=$host; cc=gcc; cxx=g++; pc=pkg-config ;;
-  cross) [[ "$host" == amd64 ]]; arch=arm64; cc=aarch64-linux-gnu-gcc; cxx=aarch64-linux-gnu-g++
-         pc=aarch64-linux-gnu-pkg-config
-         export CMAKE_TOOLCHAIN_FILE=/usr/local/share/couchmix/aarch64-linux-gnu.cmake ;;
+  cross) if [[ "$host" == amd64 ]]; then arch=arm64; triple=aarch64-linux-gnu
+         else arch=amd64; triple=x86_64-linux-gnu; fi
+         cc=$triple-gcc; cxx=$triple-g++; pc=$triple-pkg-config
+         export CMAKE_TOOLCHAIN_FILE=/usr/local/share/couchmix/$triple.cmake ;;
   *) echo "Expected native or cross" >&2; exit 2 ;;
 esac
 export COUCHMIX_ARCH=$arch
@@ -37,19 +38,18 @@ say "the couchmix-1 runtime's development files"
   egl glesv2 glesv1_cm gl opengl glu gbm vulkan openal libpipewire-0.3 libpulse alsa \
   wayland-client wayland-egl libdecor-0 xkbcommon x11 xext xi
 
-if [[ "$arch" == arm64 ]]; then
-  wrapper=aarch64-linux-gnu-pkg-config
-  if [[ "$host" == arm64 ]]; then
-    local_pc=/usr/local/lib/pkgconfig
-  else
-    local_pc=/usr/local/lib/aarch64-linux-gnu/pkgconfig
-  fi
-  mkdir -p "$work/pc" "$local_pc"
-  printf 'Name: probe\nDescription: SDK smoke\nVersion: 1\n' > "$work/pc/couchmix-override.pc"
-  PKG_CONFIG_LIBDIR="$work/pc" "$wrapper" --exists couchmix-override
-  cp "$work/pc/couchmix-override.pc" "$local_pc/couchmix-local.pc"
-  "$wrapper" --exists couchmix-local
+if [[ "$arch" == arm64 ]]; then triple=aarch64-linux-gnu; else triple=x86_64-linux-gnu; fi
+wrapper=$triple-pkg-config
+if [[ "$arch" == "$host" ]]; then
+  local_pc=/usr/local/lib/pkgconfig
+else
+  local_pc=/usr/local/lib/$triple/pkgconfig
 fi
+mkdir -p "$work/pc" "$local_pc"
+printf 'Name: probe\nDescription: SDK smoke\nVersion: 1\n' > "$work/pc/couchmix-override.pc"
+PKG_CONFIG_LIBDIR="$work/pc" "$wrapper" --exists couchmix-override
+cp "$work/pc/couchmix-override.pc" "$local_pc/couchmix-local.pc"
+"$wrapper" --exists couchmix-local
 
 say "the starter game ($way)"
 cp -R "$src/dev/kit/starter" "$work/game"

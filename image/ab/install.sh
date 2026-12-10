@@ -36,8 +36,12 @@ if [ "$(id -un)" = couchmix ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty 2>/de
     exec labwc -C /etc/xdg/labwc > "$HOME/couchmix/results/labwc.log" 2>&1
 fi
 EOF
+install -D -m 755 "$here/systemd-fstab-generator" /etc/systemd/system-generators/systemd-fstab-generator
 install -m 755 "$here/data.py" /usr/local/libexec/couchmix-data
 install -m 755 "$here/dev-override" /usr/local/libexec/couchmix-dev-override
+install -m 755 "$here/deploy-inputs.py" /usr/local/libexec/couchmix-deploy-inputs
+install -d /usr/local/share/couchmix
+/usr/local/libexec/couchmix-deploy-inputs record console > /usr/local/share/couchmix/image-inputs.json
 install -m 644 "$here"/couchmix-{data.service,profile.path,profile.service,wifi-restore.service} /etc/systemd/system/
 if [[ $BOARD != x86_64 ]]; then
     install -m 644 "$here/couchmix-grow-data.service" /etc/systemd/system/

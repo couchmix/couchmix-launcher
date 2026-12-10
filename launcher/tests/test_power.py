@@ -66,13 +66,16 @@ class PowerScanTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def add(self, node, name, keys=()):
+    def add(self, node, name, keys=(), bus="0019", phys="platform/input0"):
         path = "/dev/input/" + node
         self.devices[path] = (name, list(keys))
         d = os.path.join(self.tmp, "sys", node, "device")
         os.makedirs(d)
         with open(os.path.join(d, "name"), "w") as f:
             f.write(name + "\n")
+        Path(d, "id").mkdir()
+        Path(d, "id/bustype").write_text(bus)
+        Path(d, "phys").write_text(phys)
         cap = Path(d, "capabilities")
         cap.mkdir()
         bits = sum(1 << k for k in keys)
@@ -127,7 +130,17 @@ class PowerScanTest(unittest.TestCase):
         dedicated = self.add("event1", "gpio-keys", [KEY_POWER])
         self.add("event2", "USB Keyboard", [KEY_POWER, 30])
         self.add("event3", "Gamepad", [KEY_POWER, 304])
-        self.assertEqual(set(self.watch().devs), {acpi, dedicated})
+        self.add("event4", "TV Remote", [KEY_POWER], bus="001e")
+        self.add("event5", "Media Keys", [KEY_POWER], bus="0003")
+        self.add("event6", "Wireless Remote", [KEY_POWER], bus="0005")
+        self.add("event7", "vc4-hdmi-0", [KEY_POWER])
+        self.add("event8", "Media Receiver", [KEY_POWER], phys="platform/cec/input0")
+        watcher = self.watch()
+        self.assertEqual(set(watcher.devs), {acpi})
+        watcher.set_names([])
+        self.assertEqual(set(watcher.devs), {acpi, dedicated})
+        watcher.set_names(["Power Button"])
+        self.assertEqual(set(watcher.devs), {acpi})
 
     def test_profile_name_from_service(self):
         custom = self.add("event0", "Board button panel", [KEY_POWER, 30])

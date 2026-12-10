@@ -156,9 +156,15 @@ def init_card(card, root_a, root_b, root):
     write_env(state / "slots.cfg", root_a_uuid=root_a, root_b_uuid=root_b)
     write_env(state / "backup.env", backup_record="CMXA")
     write_env(state / "grubenv", committed_slot="A", trial_slot="")
+    refresh_menu(card)
+
+
+def refresh_menu(card):
     config = Path(__file__).with_name("grub.cfg.in").read_bytes()
     for folder in ("BOOT", "debian"):
-        durable_write(card / "EFI" / folder / "grub.cfg", config)
+        path = card / "EFI" / folder / "grub.cfg"
+        if not path.exists() or path.read_bytes() != config:
+            durable_write(path, config)
 
 
 def configure_boot(boot, slot):
@@ -276,6 +282,7 @@ def run(action):
             raise ValueError("only a consumed, running trial can be confirmed")
         heal_committed(info["default"])
         refresh_efi(CARD, Path("/"))
+        refresh_menu(CARD)
         write_env(state / "grubenv", committed_slot=info["running"], trial_slot="")
         write_env(state / "backup.env", backup_record="CMX" + info["running"])
 

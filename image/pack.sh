@@ -32,13 +32,13 @@ for slot in A B; do
     {
         echo "PARTLABEL=ROOT_$slot / ext4 defaults,noatime 0 1"
         if [[ $BOARD == pi5 ]]; then
-            echo "PARTLABEL=BOOT_$slot /boot/firmware vfat defaults,noatime,fmask=0133,dmask=0022 0 2"
+            echo "PARTLABEL=BOOT_$slot /boot/firmware vfat noauto,defaults,noatime,fmask=0133,dmask=0022 0 2"
         fi
-        echo 'PARTLABEL=COUCHMIX /boot/couchmix-card vfat defaults,noatime,umask=0077 0 2'
+        echo 'PARTLABEL=COUCHMIX /boot/couchmix-card vfat noauto,defaults,noatime,umask=0077 0 2'
         if [[ $BOARD == x86_64 ]]; then
-            echo 'PARTLABEL=DATA /data ext4 defaults,noatime 0 2'
+            echo 'PARTLABEL=DATA /data ext4 noauto,defaults,noatime 0 2'
         else
-            echo 'PARTLABEL=DATA /data ext4 defaults,noatime,x-systemd.requires=couchmix-grow-data.service 0 0'
+            echo 'PARTLABEL=DATA /data ext4 noauto,defaults,noatime,x-systemd.requires=couchmix-grow-data.service 0 0'
         fi
         cat "$work/binds"
     } > "$root/etc/fstab"

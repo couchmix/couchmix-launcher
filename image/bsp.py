@@ -22,7 +22,12 @@ def checked(path, row):
                 and hashlib.file_digest(stream, "sha256").hexdigest() == row["sha256"])
 
 
-def acquire(row, cache, mirror):
+def mirror_url(row, mirror):
+    # GitHub Release uploads replace '~' with '.' in the downloadable name.
+    return mirror.rstrip("/") + "/" + quote(row["filename"].replace("~", "."))
+
+
+def acquire(row, cache, mirror, *, require_mirror=False):
     name = row["filename"]
     digest = row["sha256"]
     if (name != Path(name).name or not re.fullmatch(r"[a-zA-Z0-9_+.~%-]+", name)
@@ -34,10 +39,14 @@ def acquire(row, cache, mirror):
     dest = cache / name
     with (cache / (name + ".lock")).open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if dest.is_file() and checked(dest, row):
+        # A release verifies the publicly retrievable bytes even on a warm runner.
+        if not require_mirror and dest.is_file() and checked(dest, row):
             return dest, "cache"
         errors = []
-        for url in (row["upstream"], mirror.rstrip("/") + "/" + quote(name)):
+        urls = [mirror_url(row, mirror)]
+        if not require_mirror:
+            urls.append(row["upstream"])
+        for url in urls:
             if urlsplit(url).scheme != "https":
                 raise ValueError(f"expected HTTPS: {url}")
             with tempfile.NamedTemporaryFile(dir=cache, prefix=".bsp-", delete=False) as out:
@@ -68,7 +77,7 @@ def acquire(row, cache, mirror):
         raise ValueError(f"could not fetch verified {name}: " + ", ".join(errors))
 
 
-def stage(lock, cache, dest, mirror, records):
+def stage(lock, cache, dest, mirror, records, *, require_mirror=False):
     files = dest / "files"
     files.mkdir(parents=True)
     with lock.open() as source, records.open("w") as report:
@@ -76,8 +85,11 @@ def stage(lock, cache, dest, mirror, records):
         writer = csv.DictWriter(report, fieldnames=[*reader.fieldnames, "mirror", "obtained_from"],
                                 delimiter="\t", lineterminator="\n")
         writer.writeheader()
-        for row in reader:
-            path, origin = acquire(row, cache, mirror)
+        rows = list(reader)
+        if len({mirror_url(row, mirror) for row in rows}) != len(rows):
+            raise ValueError(f"duplicate GitHub mirror asset name in {lock}")
+        for row in rows:
+            path, origin = acquire(row, cache, mirror, require_mirror=require_mirror)
             target = files / row["filename"]
             shutil.copyfile(path, target)
             if not checked(target, row):
@@ -90,7 +102,7 @@ def stage(lock, cache, dest, mirror, records):
                 if control.split("\t") != [row[key] for key in ("package", "version", "arch")]:
                     raise ValueError(f"package control fields disagree with lock: {target.name}")
             (dest / row["package"]).symlink_to(Path("files") / target.name)
-            writer.writerow({**row, "mirror": mirror.rstrip("/") + "/" + quote(target.name),
+            writer.writerow({**row, "mirror": origin if origin == mirror_url(row, mirror) else "",
                              "obtained_from": origin})
 
 
@@ -99,5 +111,7 @@ if __name__ == "__main__":
     for arg in ("lock", "cache", "dest", "records"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("mirror")
+    parser.add_argument("--require-mirror", action="store_true",
+                        help="download and verify every input from its public mirror")
     args = parser.parse_args()
-    stage(args.lock, args.cache, args.dest, args.mirror, args.records)
+    stage(args.lock, args.cache, args.dest, args.mirror, args.records, require_mirror=args.require_mirror)

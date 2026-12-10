@@ -27,7 +27,8 @@ artifacts = module("artifacts", "console/updater/artifacts.py")
 slots = module("slots", "console/updater/slots.py")
 device = module("device", "system/couchmix_system/device.py")
 bootargs = module("bootargs", "system/couchmix_system/bootargs.py")
-with patch.dict(sys.modules, artifacts=artifacts, slots=slots, device=device, bootargs=bootargs):
+bootdisk = module("bootdisk", "system/couchmix_system/bootdisk.py")
+with patch.dict(sys.modules, artifacts=artifacts, slots=slots, device=device, bootargs=bootargs, bootdisk=bootdisk):
     apply = module("apply", "system/updater/apply.py")
     early = module("earlyboot", "system/updater/earlyboot.py")
     with patch.dict(sys.modules, apply=apply, board_slot=Mock(), earlyboot=early):
@@ -71,6 +72,21 @@ class UpdateApply(unittest.TestCase):
         signature.unlink(missing_ok=True)
         manifest.write_text(json.dumps(self.manifest))
         subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-n", namespace, "-f", key, manifest], check=True)
+
+    def test_inactive_write_stays_on_the_running_disk(self):
+        for disk in ("mmcblk0", "mmcblk1"):
+            for number, label in ((2, "ROOT_A"), (3, "ROOT_B")):
+                part = self.work / disk / f"{disk}p{number}"
+                part.mkdir(parents=True)
+                (part / "partition").write_text(str(number))
+                (part / "uevent").write_text("PARTNAME=" + label)
+                (part / "size").write_text("8192")
+        root = self.work / "mmcblk1/mmcblk1p2"
+        with (patch.object(bootdisk, "mounted_partition", return_value=root),
+              patch.object(bootdisk, "device_node", side_effect=lambda p: Path("/dev") / p.name)):
+            self.assertEqual(apply.inactive_devices(self.profile, "B"), [(Path("/dev/mmcblk1p3"), 4194304)])
+            with self.assertRaisesRegex(ValueError, "active root"):
+                apply.inactive_devices(self.profile, "A")
 
     def test_only_verified_private_bytes_are_used(self):
         source = self.staging / "bundle.tar.zst"

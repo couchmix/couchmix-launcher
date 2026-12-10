@@ -8,12 +8,14 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dev"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from board_matrix import profiles
 from distribution import _gh, _sha, _verified_assets
 from kit.flash_image import BOARDS
 
 # Orange Pi board calibration/config redistribution terms are recorded in
 # image/boards/opi5b/provenance. Local builds and signed candidate tests cover it.
-PUBLIC_BOARDS = tuple(board for board in BOARDS if board != "opi5b")
+PUBLIC_BOARDS = tuple(profiles(Path(__file__).resolve().parents[1], release=True))
 THIRD_PARTY_NOTICE = ("Third-party software and firmware retain their upstream licenses. See "
                       "/usr/share/doc/<package>/copyright on the console for notices. To request corresponding "
                       "source for GPL-covered software in this release, open a repository issue with the tag and package name.")

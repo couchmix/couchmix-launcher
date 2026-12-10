@@ -70,6 +70,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_IMAGES: ${{ (github.ref_type == 'tag' || github.event_name == 'schedule' || inputs.publish) && '1' || '0' }}
+
 concurrency:
   group: images-${{ github.event_name }}-${{ github.ref }}-${{ inputs.board || 'all' }}-${{ inputs.publish || false }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
@@ -87,7 +90,9 @@ jobs:
         env:
           REQUESTED_BOARD: ${{ inputs.board || 'all' }}
         run: |
-          matrix=$(python3 image/board_matrix.py "$REQUESTED_BOARD")
+          args=()
+          if [[ $RELEASE_IMAGES == 1 ]]; then args+=(--release); fi
+          matrix=$(python3 image/board_matrix.py "$REQUESTED_BOARD" "${args[@]}")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build-and-verify:
@@ -176,7 +181,10 @@ jobs:
           fi
 
       - name: Build ${{ matrix.board }} image
-        run: image/build.sh --board "$BOARD"
+        run: |
+          args=()
+          if [[ $RELEASE_IMAGES == 1 ]]; then args+=(--require-mirror); fi
+          image/build.sh --board "$BOARD" "${args[@]}"
 
       - name: Verify image rootfs
         run: |

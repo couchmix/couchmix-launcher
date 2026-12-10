@@ -220,6 +220,22 @@ class SupervisorTests(unittest.TestCase):
         for pid in (7100, 7101, 7102):
             self.assertFalse(os.path.exists(os.path.join(self.proc_root, str(pid), "oom_score_adj")))
 
+    def test_amdgpu_resident_memory_per_device_and_client(self):
+        for pid, fd, pci, client, values in (
+                (7202, 3, "0000:02:00.0", 1, "drm-resident-vram: 60 MiB\ndrm-memory-vram: 60 MiB\ndrm-resident-gtt: 8 MiB\ndrm-shared-gtt: 1 MiB"),
+                (7203, 4, "0000:02:00.0", 1, "drm-resident-vram: 60 MiB\ndrm-memory-gtt: 7 MiB"),
+                (7203, 5, "0000:03:00.0", 1, "drm-memory-vram: 2048 KiB\ndrm-resident-gtt: 0 KiB\ndrm-memory-gtt: 99 MiB"),
+                (7203, 6, "0000:02:00.0", 2, "drm-resident-vram: 12 bad-units")):
+            directory = os.path.join(self.proc_root, str(pid), "fdinfo")
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, str(fd)), "w") as f:
+                f.write(f"drm-driver: amdgpu\ndrm-client-id: {client}\ndrm-pdev: {pci}\n{values}\n")
+        with open(os.path.join(self.cgroup_dir, "cgroup.procs"), "w") as f:
+            f.write("7202\n7203\n")
+        mode = sup_mod.device_profile.profile_for("x86_64")["gpu"]["memory_accounting"]
+        self.assertEqual(sup_mod.drm_driver_bytes(7202, mode, self.proc_root, self.cgroup_dir), 69 << 20)
+        self.assertEqual(sup_mod.drm_driver_bytes(7202, "panthor-fdinfo", self.proc_root), 0)
+        self.check_watchdog("x86_64", scope_mib=970, driver_mib=69)
 
     def test_panthor_driver_memory_outside_the_scope_counts_once(self):
         # Two dup()'d fds of one GPU context and a second context: 100 + 40 MiB.
@@ -231,11 +247,13 @@ class SupervisorTests(unittest.TestCase):
                 if client:
                     f.write(f"drm-driver:\tpanthor\ndrm-client-id:\t{client}\n"
                             f"drm-resident-memory:\t400 MiB\npanthor-resident-memory:\t{size}\n")
-        self.assertEqual(sup_mod.panthor_kernel_bytes(7202, self.proc_root), 140 << 20)
-        self.assertEqual(sup_mod.panthor_kernel_bytes(7203, self.proc_root), 0)
+        self.assertEqual(sup_mod.drm_driver_bytes(7202, "panthor-fdinfo", self.proc_root), 140 << 20)
+        self.assertEqual(sup_mod.drm_driver_bytes(7203, "panthor-fdinfo", self.proc_root), 0)
+        self.check_watchdog("rock5c", scope_mib=900, driver_mib=140)
 
+    def check_watchdog(self, board, scope_mib, driver_mib):
         sup = self.make_supervisor()
-        sup.device = sup_mod.device_profile.profile_for("rock5c")
+        sup.device = sup_mod.device_profile.profile_for(board)
         sup.kill_game = lambda reason, detail: setattr(sup, "killed", (reason, detail))
         g = types.SimpleNamespace(unit="couchmix-game-1.scope", game_pid=7202, gpu_check_at=0.0, cgroup=self.cgroup_dir,
                                   preparing=False, proc=object(), exited=threading.Event(), network_starting=False,
@@ -243,14 +261,14 @@ class SupervisorTests(unittest.TestCase):
         sup.game = g
         sup.read_oom_kills = sup.read_mem_peak = sup.read_tasks = lambda game: None
         with open(os.path.join(self.cgroup_dir, "memory.current"), "w") as f:
-            f.write(f"{900 << 20}\n")  # 900 + 140 MiB is over 1024
-        with mock.patch.object(sup, "device", sup_mod.device_profile.profile_for("x86_64")), \
-             mock.patch.object(sup_mod, "panthor_kernel_bytes") as read_fdinfo:
+            f.write(f"{scope_mib << 20}\n")
+        with mock.patch.object(sup, "device", sup_mod.device_profile.profile_for("pi5")), \
+             mock.patch.object(sup_mod, "drm_driver_bytes") as read_fdinfo:
             sup.watchdog_tick(now=9.0)
             read_fdinfo.assert_not_called()
         sup.watchdog_tick(now=10.0)
-        self.assertEqual(sup.killed, ("oom", "1040 MiB with 140 MiB of GPU driver memory outside the scope, "
-                                             "over MemoryMax=1024 MiB"))
+        self.assertEqual(sup.killed, ("oom", f"{scope_mib + driver_mib} MiB with {driver_mib} MiB of GPU "
+                                            "driver memory outside the scope, over MemoryMax=1024 MiB"))
 
 
 if __name__ == "__main__":

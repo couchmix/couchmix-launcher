@@ -435,14 +435,10 @@ def _discover(files, arch):
 
 
 def _script_helpers(files, program, arch):
-    # Wrappers often exec a native binary beside the script or in bin/. Unlike
-    # program discovery, a malformed helper cannot silently become a pure-script
-    # release, or a release tagged with the build computer's architecture.
-    dirs = {"", "bin", program.rpartition("/")[0]}
+    # The wrapper may launch executables anywhere in the installed tree.
+    # lib/ DSOs are checked separately, including files without execute bits.
     for rel, (path, executable) in files.items():
-        parent, _, name = rel.rpartition("/")
-        if (rel == program or parent not in dirs or not executable
-                or name.endswith(".so") or ".so." in name):
+        if rel == program or not executable or is_bundled_lib(rel):
             continue
         with _regular_file(path) as stream:
             if stream.read(4) == b"\x7fELF":
@@ -502,8 +498,7 @@ def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -
             man.static_elf = kind[0] == "static"
             man.explicit_exec = True
             man.candidates = ()
-            # A shebang has no architecture. Pack a wrapper and its adjacent
-            # native executables for the ABI of those binaries.
+            # A shebang has no architecture. Inspect the native programs it ships.
             programs = [kind]
             if kind[0] == "script":
                 programs.extend(_script_helpers(files, man.program, arch))
@@ -512,9 +507,6 @@ def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -
 
         found, first_error = _discover(files, arch)
         programs = list(found.values())
-        if found and all(kind == "script" for kind, _ in programs):
-            # Check ELF companions that discovery skipped as incompatible candidates.
-            programs.extend(_script_helpers(files, next(iter(found)), arch))
         if program is not None:
             if not isinstance(program, str) or not path_inside(program):
                 raise Refused("bad_exec", "the selected launch program must be a relative path inside the game directory")
@@ -534,6 +526,9 @@ def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -
         elif len(found) > 1:
             # Verify manifest metadata and bundled libraries before offering a program picker.
             Manifest({**obj, "exec": [next(iter(found))]}, title=fallback_title, cover=cover)
+            scripts = [rel for rel, (kind, _) in found.items() if kind == "script"]
+            if scripts and (len(scripts) == len(found) or source_files is not None):
+                programs.extend(_script_helpers(files, scripts[0], arch))
             _resolve_arch(files, arch, programs)
             if len(found) > MAX_CANDIDATES:
                 raise Refused(
@@ -554,6 +549,8 @@ def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -
         man.static_elf = kind[0] == "static"
         man.explicit_exec = False
         man.candidates = tuple(found) if len(found) <= MAX_CANDIDATES else ()
+        if kind[0] == "script":
+            programs.extend(_script_helpers(files, chosen, arch))
         man.arch = _resolve_arch(files, arch, programs, skip_program=man.program)
         return man
     except OSError as error:

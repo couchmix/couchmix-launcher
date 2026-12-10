@@ -107,10 +107,32 @@ if path.startswith("https://uploads.github.com/" + releases + "/"):
         conflict()
     if any(a["name"] == name for a in rel["assets"]):
         conflict()
+    failed_at = state.pop("failed_upload_with_starter", None)
+    if failed_at:
+        rel["assets"].append({"id": 995, "name": name, "state": "starter", "size": 0,
+                              "digest": None, "updated_at": failed_at})
+        state_path.write_text(json.dumps(state))
+        sys.exit("gh: upstream error (HTTP 502)")
+    if state.pop("conflict_then_absent", False):
+        conflict()
     if state.pop("drop_successful_upload", False):
         done(asset(name, digest, len(data)))
     rel["assets"].append(asset(name, digest, len(data)))
     done(rel["assets"][-1])
+if path.startswith(releases + "/assets/"):
+    ident = int(path.rsplit("/", 1)[1])
+    for rel in state["releases"]:
+        found = next((a for a in rel["assets"] if a["id"] == ident), None)
+        if found:
+            if method == "GET":
+                if state.pop("complete_before_cleanup", False):
+                    found.update(state="uploaded", size=456, digest="sha256:" + "d" * 64)
+                done(found)
+            if method == "DELETE":
+                assert found["state"] == "starter" and found["size"] == 0
+                rel["assets"].remove(found)
+                done()
+    missing()
 if path.startswith(releases + "/"):
     release_id = int(path.rsplit("/", 1)[1])
     rel = next((r for r in state["releases"] if r["id"] == release_id), None)

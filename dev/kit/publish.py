@@ -1,5 +1,6 @@
 """Publish a game release on GitHub: push a version tag for the release
 workflow, or pack and upload the build with the GitHub CLI (gh)."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -327,34 +328,97 @@ class Release:
         return self.gh("api", endpoint, "--method", "POST", "--header", "Content-Type: application/gzip",
                        "--header", f"Content-Length: {path.stat().st_size}", "--input", str(path), check=False)
 
-    def published(self, repo, tag, *, name=None):
-        """Wait briefly for publication or a concurrent asset upload to become visible."""
+    def published(self, repo, tag):
+        """Wait briefly for the published release to become visible."""
         for delay in (0, 0.2, 0.6, 1):
             if delay:
                 time.sleep(delay)
             releases = self.release_for_tag(repo, tag)
             if releases:
-                release = releases[0]
-                same = self.asset(release, name)
-                if name is None or (same and same["state"] == "uploaded"):
-                    return release
+                return releases[0]
         return None
+
+    @staticmethod
+    def empty_starter(asset):
+        return (asset and asset.get("state") == "starter" and asset.get("size") == 0
+                and type(asset.get("id")) is int and not asset.get("digest"))
+
+    def ensure_asset(self, repo, release, name, path):
+        """Append by release ID. A failed upload may leave an empty GitHub starter."""
+        endpoint = f"repos/{repo}/releases/{release['id']}"
+        error = ""
+        for attempt in range(2):
+            same = self.asset(release, name)
+            if same is None:
+                upload = self.upload_asset(repo, release["id"], name, path)
+                error = upload.stderr.strip()
+            elif same["state"] == "uploaded":
+                return release
+
+            # A 422 can mean a sibling is currently uploading the same name.
+            for delay in (0, 0.2, 0.6, 1):
+                if delay:
+                    time.sleep(delay)
+                release = json.loads(self.gh("api", endpoint).stdout)
+                same = self.asset(release, name)
+                if same and same["state"] == "uploaded":
+                    return release
+            if attempt:
+                break
+            if same is None and ("HTTP 422" in error or "HTTP 502" in error):
+                continue
+            if not self.empty_starter(same):
+                break
+
+            self.clear_starter(repo, same)
+            release = json.loads(self.gh("api", endpoint).stdout)
+        raise Fail(f"Couldn't confirm release asset {name}: {error or 'asset missing or incomplete'}")
+
+    def clear_starter(self, repo, starter):
+        # A failed upload may leave this name occupied. Even a 502 provides
+        # no asset ID: a later GET could already be seeing a sibling's upload.
+        # Allow an hour since the last update before removing an empty starter.
+        endpoint = f"repos/{repo}/releases/assets/{starter['id']}"
+        deadline = time.monotonic() + 30
+        announced = False
+        while True:
+            probe = self.gh("api", endpoint, check=False)
+            if probe.returncode:
+                if "HTTP 404" in probe.stderr:
+                    return
+                raise Fail(f"Couldn't inspect incomplete {starter['name']}: {probe.stderr.strip()}")
+            current = json.loads(probe.stdout)
+            if (not self.empty_starter(current) or current["id"] != starter["id"]
+                    or current["name"] != starter["name"]):
+                return
+            try:
+                updated = datetime.fromisoformat(current["updated_at"].replace("Z", "+00:00")).timestamp()
+            except (KeyError, TypeError, ValueError):
+                raise Fail(f"Can't tell when incomplete asset {current['name']} last changed")
+            remaining = updated + 3600 - time.time()
+            if remaining <= 0:
+                break
+            wait = deadline - time.monotonic()
+            if wait <= 0:
+                raise Fail(f"Upload of {current['name']} is still pending. Retry when it completes, "
+                           "or an hour after its last update to recover an interrupted upload.")
+            if not announced:
+                self.say(f"Waiting for an upload of {current['name']} already in progress.")
+                announced = True
+            time.sleep(min(remaining, wait, 5))
+        removed = self.gh("api", endpoint, "--method", "DELETE", check=False)
+        if removed.returncode and "HTTP 404" not in removed.stderr:
+            raise Fail(f"Couldn't clear incomplete {starter['name']}: {removed.stderr.strip()}")
 
     def finish_draft(self, repo, draft, name, path):
         """Upload to this exact draft, verify receipt and only then publish it."""
+        try:
+            release = self.ensure_asset(repo, draft, name, path)
+        except Fail as error:
+            return str(error)
+        if release["draft"] is False:
+            return ""
         endpoint = f"repos/{repo}/releases/{draft['id']}"
-        if self.asset(draft, name) is None:
-            upload = self.upload_asset(repo, draft["id"], name, path)
-            current = self.gh("api", endpoint, check=False)
-            if current.returncode:
-                return current.stderr.strip() or f"couldn't verify draft {draft['id']}"
-            release = json.loads(current.stdout)
-            same = self.asset(release, name)
-            # A failed upload can mean another writer supplied the same name.
-            if same is None or same["state"] != "uploaded":
-                return upload.stderr.strip() or f"incomplete draft asset {name}"
-            if release["draft"] is False:
-                return ""
         edit = self.change_release(endpoint, "PATCH", {"draft": False})
         return edit.stderr.strip() if edit.returncode else ""
 
@@ -383,8 +447,8 @@ class Release:
             # Replacing bytes or changing flags on a shared draft could mutate an
             # already published release if another writer publishes it first.
             if (candidate["prerelease"] == prerelease
-                    and all(a["state"] == "uploaded" for a in candidate["assets"])
-                    and (same is None or same.get("digest") == digest)):
+                    and all(a["state"] == "uploaded" for a in candidate["assets"] if a is not same)
+                    and (same is None or same.get("digest") == digest or self.empty_starter(same))):
                 draft = candidate
                 break
 
@@ -407,18 +471,8 @@ class Release:
             if published is None:
                 raise Fail(f"Couldn't publish {tag}: {error or 'published release not found'}")
 
+        published = self.ensure_asset(repo, published, name, path)
         same = self.asset(published, name)
-        if same is None or same["state"] != "uploaded":
-            # Append only. A concurrent writer can already be uploading the name.
-            error = ""
-            if same is None:
-                upload = self.upload_asset(repo, published["id"], name, path)
-                error = upload.stderr.strip()
-            confirmed = self.published(repo, tag, name=name)
-            if confirmed is None or confirmed["id"] != published["id"]:
-                raise Fail(f"Couldn't confirm {name} on the published {tag}: {error or 'asset missing or incomplete'}")
-            published = confirmed
-            same = self.asset(published, name)
 
         if owned is not None and owned != published["id"]:
             self.remove_redundant_draft(repo, owned)

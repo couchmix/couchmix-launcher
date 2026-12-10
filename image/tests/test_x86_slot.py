@@ -183,6 +183,33 @@ class Selector(unittest.TestCase):
 
 
 class CommittedSlotRecovery(unittest.TestCase):
+    def test_confirm_refreshes_each_grub_menu_before_committing_and_can_retry(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(slot, "CARD", Path(tmp)), patch.object(slot, "refresh_efi"):
+            state = slot.CARD / slot.STATE_DIR
+            slot.write_env(state / "grubenv", committed_slot="A", trial_slot="")
+            slot.write_env(state / "backup.env", backup_record="CMXA")
+            paths = [slot.CARD / "EFI" / folder / "grub.cfg" for folder in ("BOOT", "debian")]
+            for path in paths:
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"old installer menu")
+            trial = {"running": "B", "default": "A", "trial": True, "pending": "clear"}
+            expected = TOOL.with_name("grub.cfg.in").read_bytes()
+            write = slot.durable_write
+            def interrupted(path, data):
+                if path == paths[1]:
+                    raise OSError("interrupted")
+                write(path, data)
+            with patch.object(slot, "boot_status", return_value=trial):
+                with patch.object(slot, "durable_write", side_effect=interrupted), self.assertRaises(OSError):
+                    slot.run("confirm")
+                self.assertEqual(paths[0].read_bytes(), expected)
+                self.assertEqual(paths[1].read_bytes(), b"old installer menu")
+                self.assertEqual(slot.read_env(state / "grubenv")["committed_slot"], "A")
+                with patch.object(slot, "durable_write", wraps=write) as writes:
+                    slot.run("confirm")
+                    self.assertNotIn(paths[0], [c.args[0] for c in writes.call_args_list])
+            self.assertEqual(paths[1].read_bytes(), expected)
+
     def test_second_update_and_torn_primary_keep_only_the_confirmed_slot(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(slot, "CARD", Path(directory)), \
              patch.object(slot, "refresh_efi"), patch.object(slot.subprocess, "run"):

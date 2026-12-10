@@ -116,6 +116,13 @@ class Picking(unittest.TestCase):
         self.assertEqual(pick_sink([HDMI0, dp1, dp2], "HDMI-A-1", default=dp1.name), HDMI0)
         self.assertEqual(pick_sink([dp1, dp2], None, default=dp2.name), dp2)
 
+    def test_unknown_connector_prefers_hdmi_and_dac_model_is_not_a_port(self):
+        dp = Sink(2, "alsa_output.pci-card.DP-1")
+        dac = Sink(1, "alsa_output.usb-DP-100.analog-stereo", "DAC DP-100", "USB DP-100")
+        self.assertEqual(pick_sink([dp, HDMI1], None, default=dp.name), HDMI1)
+        self.assertIsNone(pick_sink([dac], "DP-1"))
+        self.assertIsNone(pick_sink([Sink(3, "bluez_output.remote", "DisplayPort Headset")]))
+
     def test_usb_c_display_without_known_port_and_bluetooth_a2dp(self):
         dock = Sink(15, "alsa_output.usb-dock", "USB-C DisplayPort Audio")
         bt = Sink(1, "bluez_output.a2dp-sink", "Headphones")

@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -I
+"""Let systemd generate its normal mount, fsck and device dependencies on the boot disk."""
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "/usr/local/lib/couchmix-platform")
+from bootdisk import mounted_partition, resolved_fstab, verify_pi_root
+
+GENERATOR = "/usr/lib/systemd/system-generators/systemd-fstab-generator"
+
+
+def main():
+    source = Path("/etc/fstab")
+    release = Path("/etc/couchmix-release")
+    fields = set(release.read_text().splitlines()) if release.is_file() else set()
+    if source.is_file() and fields & {"LAYOUT=ab", "LAYOUT=live_usb"}:
+        fstab = source.read_text()
+        if any(line.lstrip().startswith("PARTLABEL=") for line in fstab.splitlines()):
+            out = Path(sys.argv[1])
+            try:
+                root = mounted_partition("/")
+                if "BOARD=pi5" in fields:
+                    verify_pi_root(root)
+                resolved = resolved_fstab(fstab, root)
+            except (ValueError, OSError) as error:
+                # Never fall back to a second console's disks on a damaged GPT.
+                print(f"Couchmix boot disk: {error}", file=sys.stderr)
+                (out / "local-fs.target.requires").mkdir(exist_ok=True)
+                (out / "local-fs.target.requires/couchmix-boot-disk.service").symlink_to(
+                    "../couchmix-boot-disk.service")
+                (out / "couchmix-boot-disk.service").write_text(
+                    "[Unit]\nDescription=Invalid Couchmix boot disk\nDefaultDependencies=no\n"
+                    "Before=local-fs.target\n[Service]\nType=oneshot\nExecStart=/usr/bin/false\n")
+                resolved = ""
+            runtime = out / "couchmix.fstab"
+            runtime.write_text(resolved)
+            os.environ["SYSTEMD_FSTAB"] = str(runtime)
+    os.execv(GENERATOR, [GENERATOR, *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    main()

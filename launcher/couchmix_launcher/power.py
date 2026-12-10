@@ -71,10 +71,20 @@ def dedicated_keys(keys):
 
 
 def sys_power_keys(path):
-    """sysfs prints high words first, without leading zeros in each word."""
-    bitmap = os.path.join(SYS_INPUT, os.path.basename(path), "device/capabilities/key")
+    """Recognize an unlisted chassis switch on a profile without named buttons."""
+    device = os.path.join(SYS_INPUT, os.path.basename(path), "device")
     try:
-        with open(bitmap) as f:
+        with open(os.path.join(device, "id/bustype")) as f:
+            # Linux input BUS_ISAPNP, ISA, I2C, HOST, SPI. Excludes USB/BT
+            # consumer controls, virtual devices and CEC TV remotes.
+            if int(f.read(), 16) not in (0x02, 0x10, 0x18, 0x19, 0x1c):
+                return False
+        with open(os.path.join(device, "phys")) as f:
+            identity = (f.read() + " " + (sys_name(path) or "")).lower()
+        if "cec" in identity or "hdmi" in identity:
+            return False
+        # sysfs prints high words first without leading zeros in each word.
+        with open(os.path.join(device, "capabilities/key")) as f:
             words = [int(word, 16) for word in f.read().split()]
     except (OSError, ValueError):
         return False
@@ -121,18 +131,8 @@ class PowerButton(QObject):
                 self.watcher.removePaths(dirs)
             self.watcher.deleteLater()
             self.watcher = None
-        for _path, (d, n) in list(self.devs.items()):
-            n.setEnabled(False)
-            try:
-                n.activated.disconnect()
-            except (RuntimeError, TypeError):
-                pass
-            n.deleteLater()
-            try:
-                d.close()
-            except OSError:
-                pass
-        self.devs.clear()
+        for path in list(self.devs):
+            self.unwatch(path)
         if self.inhibitor is not None:
             inh, self.inhibitor = self.inhibitor, None
             if inh.stdin is not None:
@@ -162,8 +162,23 @@ class PowerButton(QObject):
     def set_names(self, names):
         if tuple(names) != self.names:
             self.names = tuple(names)
+            for path in list(self.devs):
+                self.unwatch(path)
             if self.watcher:
                 self.rescan()
+
+    def unwatch(self, path):
+        d, n = self.devs.pop(path)
+        n.setEnabled(False)
+        try:
+            n.activated.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        n.deleteLater()
+        try:
+            d.close()
+        except OSError:
+            pass
 
     def rescan(self):
         if self.closed:
@@ -173,7 +188,11 @@ class PowerButton(QObject):
         except OSError:
             return
         for path in paths:
-            if path in self.devs or (sys_name(path) not in self.names and not sys_power_keys(path)):
+            if path in self.devs:
+                continue
+            if self.names and sys_name(path) not in self.names:
+                continue
+            if not self.names and not sys_power_keys(path):
                 continue
             try:
                 d = InputDevice(path)
@@ -181,7 +200,7 @@ class PowerButton(QObject):
                 continue
             try:
                 keys = d.capabilities().get(ecodes.EV_KEY, [])
-                ok = ecodes.KEY_POWER in keys and (d.name in self.names or dedicated_keys(keys))
+                ok = ecodes.KEY_POWER in keys and (d.name in self.names if self.names else dedicated_keys(keys))
             except OSError:
                 ok = False
             if not ok:
@@ -194,7 +213,7 @@ class PowerButton(QObject):
     def read(self, path):
         if self.closed or path not in self.devs:
             return
-        d, n = self.devs[path]
+        d, _ = self.devs[path]
         hit = False
         try:
             while (ev := d.read_one()) is not None:
@@ -203,12 +222,6 @@ class PowerButton(QObject):
         except BlockingIOError:
             pass
         except OSError:  # unplugged
-            n.setEnabled(False)
-            n.deleteLater()
-            del self.devs[path]
-            try:
-                d.close()
-            except OSError:
-                pass
+            self.unwatch(path)
         if hit:
             self.on_press()

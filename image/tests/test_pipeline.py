@@ -87,11 +87,16 @@ class Layout(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
-    def test_native_matrix_matches_buildable_profiles(self):
+    def test_default_matrix_uses_release_boards_and_manual_builds_accept_other_profiles(self):
         from runpy import run_path
         matrix = run_path(os.path.join(REPO, "image", "board_matrix.py"))["matrix"]
         rows = matrix(REPO, "all")["include"]
-        self.assertEqual({r["board"] for r in rows}, {"x86_64", "pi5", "opi5b", "rock5c"})
+        self.assertEqual({r["board"] for r in rows}, {"x86_64", "pi5", "rock5c"})
+        self.assertEqual(matrix(REPO, "all", release=True)["include"], rows)
+        self.assertEqual(matrix(REPO, "opi5b")["include"], [
+            {"board": "opi5b", "arch": "arm64", "runner": "ubuntu-24.04-arm"}])
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            matrix(REPO, "opi5b", release=True)
         for row in rows:
             arch = "amd64" if row["board"] == "x86_64" else "arm64"
             self.assertEqual(row["arch"], arch)
@@ -149,6 +154,28 @@ class Build(unittest.TestCase):
 
 
 class Pins(unittest.TestCase):
+    def test_locked_bsp_candidate_can_survive_vendor_pruning(self):
+        sys.path.insert(0, os.path.join(REPO, "image"))
+        from apt_policy import vendor_policy
+        policy = """Package files:
+ -1 https://apt.armbian.com trixie/main arm64 Packages
+Pinned packages:
+linux-dtb-vendor-rk35xx:
+  Installed: 26.11.0
+  Candidate: 26.11.0
+  Version table:
+     26.11.6 -1
+         -1 https://apt.armbian.com trixie/main arm64 Packages
+ *** 26.11.0 990
+        100 /var/lib/dpkg/status
+"""
+        versions = {"linux-dtb-vendor-rk35xx": "26.11.0"}
+        self.assertTrue(vendor_policy(policy, "apt.armbian.com", versions))
+        for bad in (policy.replace(" -1 https", " 500 https"), policy.replace("26.11.0 990", "26.11.0 100"),
+                    policy.replace("Candidate: 26.11.0", "Candidate: 26.11.6"),
+                    policy.replace("Package files:\n -1 https://apt.armbian.com trixie/main arm64 Packages", "")):
+            self.assertFalse(vendor_policy(bad, "apt.armbian.com", versions))
+
     def test_userspace_candidate_must_match_the_installed_debian_package(self):
         sys.path.insert(0, os.path.join(REPO, "image", "check"))
         from check_rootfs import debian_candidate
@@ -158,11 +185,14 @@ class Pins(unittest.TestCase):
   Version table:
  *** 26.1.6 990
         100 http://deb.debian.org/debian trixie-backports/main arm64 Packages
+         -1 https://apt.armbian.com trixie/main arm64 Packages
         100 /var/lib/dpkg/status
      25.0.7 500
         500 http://deb.debian.org/debian trixie/main arm64 Packages
 """
         self.assertTrue(debian_candidate(policy, "libgbm1", "26.1.6", True))
+        self.assertFalse(debian_candidate(policy.replace("-1 https", "500 https"), "libgbm1", "26.1.6", True))
+        self.assertFalse(debian_candidate(policy.replace("100 http:", "-1 http:"), "libgbm1", "26.1.6", True))
         self.assertFalse(debian_candidate(policy.replace("Candidate: 26", "Candidate: 27"), "libgbm1", "26.1.6", True))
         self.assertFalse(debian_candidate(policy.replace("deb.debian.org", "apt.armbian.com"), "libgbm1", "26.1.6", True))
         self.assertFalse(debian_candidate(policy, "libgbm1", "26.1.6", False))

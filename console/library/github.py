@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from updater.artifacts import semver_key
-from runner.architecture import asset_arch, host_arch, normalize_arch
+from runner.architecture import LINUX, asset_arch, host_arch, normalize_arch
 from runner.saves import available_space
 
 from .registry import repository
@@ -111,9 +111,12 @@ def assets_by_arch(release, repo, *, allow_prerelease=False):
                 or not parsed.path.lower().startswith("/" + repo.lower() + "/releases/download/")):
             continue
         assets.setdefault(arch, []).append(asset)
-    # Prefer a tarball when the same build is offered in both formats.
-    return {arch: min(items, key=lambda a: (not a["name"].lower().endswith(".tar.gz"), a["name"]))
-            for arch, items in assets.items()}
+    # Prefer explicit Linux builds to legacy bare aarch64, then prefer tarballs.
+    def preference(asset):
+        name = asset["name"]
+        return not LINUX.search(name), not name.lower().endswith(".tar.gz"), name
+
+    return {arch: min(items, key=preference) for arch, items in assets.items()}
 
 
 def asset_for(release, repo, arch=None, *, allow_prerelease=False):

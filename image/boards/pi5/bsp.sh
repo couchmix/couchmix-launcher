@@ -5,6 +5,10 @@ board=$CM_REPO/image/boards/pi5
 bsp=/tmp/couchmix-bsp
 boot=/boot/firmware
 mkdir -p "$boot"
+# Debian's fsck hook cannot infer a slot's filesystem from the build chroot.
+# Both installed roots are ext4.
+install -d /etc/initramfs-tools/conf.d
+echo FSTYPE=ext4 > /etc/initramfs-tools/conf.d/couchmix-root
 apt-get update -qq
 # The pi-bluetooth metapackage requires raspberrypi-sys-mods, which would
 # install Raspberry Pi OS provisioning. Install its hardware files below.
@@ -26,12 +30,13 @@ echo 'deb [signed-by=/usr/share/keyrings/couchmix-raspberrypi.gpg] https://archi
 } > /etc/apt/preferences.d/60-couchmix-raspberrypi
 bt=/tmp/pi-bluetooth
 dpkg-deb -x "$bsp/pi-bluetooth" "$bt"
-install -m 755 "$bt"/usr/bin/{btuart,bthelper} /usr/bin/
-install -m 644 "$bt"/lib/systemd/system/{hciuart.service,bthelper@.service} /usr/lib/systemd/system/
-install -m 644 "$bt"/lib/udev/rules.d/90-pi-bluetooth.rules /usr/lib/udev/rules.d/
+# The BCM2712 device tree attaches the controller to the kernel serdev
+# driver. Run the vendor's BDADDR/SCO setup once that driver exposes its HCI.
+install -m 755 "$bt/usr/bin/bthelper" /usr/bin/
+install -m 644 "$board/bthelper@.service" /usr/lib/systemd/system/
+install -m 644 "$board/90-pi-bluetooth.rules" /usr/lib/udev/rules.d/
 cp -a "$bt/usr/share/doc/pi-bluetooth" /usr/share/doc/
 install -m 644 "$board/70-couchmix-vcio.rules" /etc/udev/rules.d/
-systemctl --no-reload enable hciuart.service
 install -D -m 644 "$board/sources" /usr/share/doc/couchmix-bsp/sources
 # The vendor hooks populate the kernel, matching initramfs, DTBs and overlays.
 # BCM2712 uses the on-board EEPROM for early boot; the older SoCs' GPU
@@ -47,6 +52,8 @@ kernels=(/boot/vmlinuz-*-rpi-2712)
 abi=${kernels[0]#/boot/vmlinuz-}
 cmp "${kernels[0]}" "$boot/kernel_2712.img"
 cmp "/boot/initrd.img-$abi" "$boot/initramfs_2712"
+lsinitramfs "$boot/initramfs_2712" >/tmp/pi-initrd-files
+for binary in fsck fsck.ext4; do grep -Eq "^(usr/)?sbin/${binary//./[.]}$" /tmp/pi-initrd-files; done
 grep -Fxq CONFIG_ARM64_16K_PAGES=y "/boot/config-$abi"
 test -z "$(find "$boot" ! -type f ! -type d -print -quit)"
 for model in 5-model-b 5-compute-module 500; do
@@ -69,4 +76,4 @@ dtparam=audio=on
 [cm5]
 dtoverlay=dwc2,dr_mode=host
 CONFIG
-echo 'console=tty1 root=PARTLABEL=ROOT_A rootfstype=ext4 rootwait rw quiet cgroup_enable=memory video=HDMI-A-1:1920x1080@60' > "$boot/cmdline.txt"
+echo 'console=tty1 root=PARTLABEL=ROOT_A rootfstype=ext4 rootwait ro quiet cgroup_enable=memory video=HDMI-A-1:1920x1080@60' > "$boot/cmdline.txt"

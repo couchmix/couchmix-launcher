@@ -68,7 +68,7 @@ def ab_partitions(disk):
 
 def repair_layout(disk):
     parts = ab_partitions(disk)
-    return bool(parts and parts[0].get("fstype") == "vfat" and parts[3].get("fstype") == "ext4")
+    return bool(parts and parts[3].get("fstype") == "ext4")
 
 
 def booted_usb(devices):
@@ -161,6 +161,25 @@ def mounted(device, path, fs):
         yield path
     finally:
         run("umount", path)
+
+
+@contextmanager
+def mounted_esp(device, target, repair, fstype):
+    with ExitStack() as mounts:
+        esp = None
+        if repair and fstype == "vfat":
+            # Attempt recovery first to retain preseeds and the no-downgrade
+            # history for EFI binaries. Only a failed mount triggers a reformat.
+            subprocess.run(["fsck.vfat", "-a", device], stdout=sys.stderr)
+            try:
+                esp = mounts.enter_context(mounted(device, target, "vfat"))
+            except subprocess.CalledProcessError as exc:
+                if exc.cmd[0] != "mount":
+                    raise
+        if esp is None:
+            run("mkfs.vfat", "-F32", "-n", "COUCHMIX", device)
+            esp = mounts.enter_context(mounted(device, target, "vfat"))
+        yield esp
 
 
 def partition(device):
@@ -277,7 +296,6 @@ def install(target, identity, repair=False):
             report(15, "Writing the operating system")
             write_slot(devices[1])
             if not repair:
-                run("mkfs.vfat", "-F32", "-n", "COUCHMIX", devices[0])
                 run("mkfs.ext4", "-q", "-F", "-m0", "-L", "DATA", devices[3])
             with mounted(devices[1], Path(tmp) / "root", "ext4") as root:
                 marker = root / MARKER.relative_to("/")
@@ -294,7 +312,7 @@ def install(target, identity, repair=False):
                         finally:
                             run("umount", root / "dev")
                 run("sync", "-f", root)
-                with mounted(devices[0], Path(tmp) / "esp", "vfat") as esp:
+                with mounted_esp(devices[0], Path(tmp) / "esp", repair, parts[0].get("fstype")) as esp:
                     report(75, "Updating signed UEFI boot files")
                     uuids = [str(uuid.UUID(p["partuuid"])) for p in parts]
                     run("/usr/bin/python3", "-I", SLOT, "init-card", esp, uuids[1], uuids[2], "--root", root)

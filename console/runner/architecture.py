@@ -30,30 +30,26 @@ def host_arch():
 
 
 OTHER_OS_WORD = re.compile(
-    r"android|darwin|macos|osx|ios|win(?:32|64|dows)?|mingw(?:32|64)?|msvc|(?:free|open|net|dragonfly|midnight|ghost)?bsd",
-    re.I,
+    r"android|darwin|mac(?:osx?)?|osx|apple|ios|win(?:dows)?(?:32|64|10|11)?|"
+    r"mswin(?:32|64)?|cygwin(?:32|64)?|msys(?:2|32|64)?|mingw(?:32|64)?|msvc|haiku|solaris|sunos|"
+    r"(?:free|open|net|dragonfly|midnight|ghost)?bsd", re.I,
 )
 OTHER_OS = re.compile(rf"(?<![a-z0-9])(?:{OTHER_OS_WORD.pattern})(?![a-z0-9])", re.I)
 
-# A bare aarch64 or x86_64 historically identifies a native Linux executable.
-# Shorter marketing names such as x64 need a Linux marker. Track bare ABI
-# words separately so mixed/ambiguous names cannot accidentally match one ABI.
-_ASSET_PATTERNS = {}
-_ARCH_WORDS = {}
-for _name, _abi in PROFILES.items():
-    _aliases = "(?:" + "|".join(_abi.aliases) + ")"
-    _linux = rf"linux[-_.]?{_aliases}|{_aliases}[-_.]linux|{_abi.aliases[0]}"
-    _ASSET_PATTERNS[_name] = re.compile(rf"(?<![a-z0-9])(?:{_linux})(?![a-z0-9])", re.I)
-    _ARCH_WORDS[_name] = re.compile(rf"(?<![a-z0-9]){_aliases}(?![a-z0-9])", re.I)
+# Accept Linux tokens anywhere in the name, including traditional linuxarm64
+# suffixes and GNU triplets. Older ARM console releases used bare "aarch64".
+_ARCH_WORDS = {
+    arch: re.compile(rf"(?<![a-z0-9])(?:linux)?(?:{'|'.join(abi.aliases)})(?![a-z0-9])", re.I)
+    for arch, abi in PROFILES.items()
+}
+LINUX = re.compile(r"(?<![a-z0-9])linux(?:aarch64|arm64|x86_64|amd64|x64)?(?![a-z0-9])", re.I)
+LEGACY_ARM = re.compile(r"(?<![a-z0-9])aarch64(?![a-z0-9])", re.I)
 
 
 def asset_arch(name):
     if not isinstance(name, str) or OTHER_OS.search(name):
         return None
-    matches = {arch for arch, pattern in _ASSET_PATTERNS.items() if pattern.search(name)}
-    if len(matches) != 1:
+    if not LINUX.search(name) and not LEGACY_ARM.search(name):
         return None
-    match = matches.pop()
-    if any(pattern.search(name) for arch, pattern in _ARCH_WORDS.items() if arch != match):
-        return None
-    return match
+    matches = [arch for arch, pattern in _ARCH_WORDS.items() if pattern.search(name)]
+    return matches[0] if len(matches) == 1 else None

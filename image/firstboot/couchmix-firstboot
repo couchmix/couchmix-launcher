@@ -9,10 +9,8 @@ import subprocess
 import sys
 
 
-def mounted_partition(path):
-    dev = path.stat().st_dev
-    part = (Path("/sys/dev/block") / f"{os.major(dev)}:{os.minor(dev)}").resolve(strict=True)
-    return part.parent, int((part / "partition").read_text())
+sys.path.insert(0, "/usr/local/lib/couchmix-platform")
+import bootdisk
 
 
 def partition_table(disk, labels):
@@ -72,20 +70,22 @@ def grow_data():
     labels = layout(release)
     if "BOARD=x86_64" in release:
         raise ValueError("an installed PC disk already uses its full capacity")
-    disk, number = mounted_partition(Path("/"))
+    root = bootdisk.mounted_partition("/")
+    if "BOARD=pi5" in release:
+        bootdisk.verify_pi_root(root)
+    disk = root.parent
+    number = int((root / "partition").read_text())
     if number not in (len(labels) - 2, len(labels) - 1) or "SLOT=" + labels[number - 1][-1] not in release:
         raise ValueError("the running root is not the expected A/B partition")
-    disk_device = Path("/dev/block") / (disk / "dev").read_text().strip()
+    disk_device = bootdisk.device_node(disk)
     table = partition_table(disk_device, labels)
-    data = Path("/dev/disk/by-partlabel/DATA")
-    dev = data.stat().st_rdev
-    devnum = f"{os.major(dev)}:{os.minor(dev)}"
-    sysfs = (Path("/sys/dev/block") / devnum).resolve(strict=True)
-    if sysfs.parent != disk or int((sysfs / "partition").read_text()) != len(labels):
+    sysfs = bootdisk.partition(bootdisk.partitions(root), "DATA")
+    data_dev = bootdisk.device_node(sysfs)
+    devnum = (sysfs / "dev").read_text().strip()
+    if int((sysfs / "partition").read_text()) != len(labels):
         raise ValueError("DATA is not the last partition of the running console disk")
     if any(line.split()[2] == devnum for line in Path("/proc/self/mountinfo").read_text().splitlines()):
         raise ValueError("DATA is already mounted; refusing to change its partition table")
-    data_dev = Path("/dev") / sysfs.name
     probe = subprocess.check_output(["blkid", "-p", "-o", "export", data_dev], text=True)
     if not {"TYPE=ext4", "LABEL=DATA"}.issubset(probe.splitlines()):
         raise ValueError("DATA must contain the existing Couchmix ext4 filesystem")
@@ -139,11 +139,10 @@ def main(user):
         # The image first-boot harness imports a rootfs tar without disks.
         finish(user)
         return
-    disk, root_number = mounted_partition(Path("/"))
-    data_disk, data_number = mounted_partition(Path("/data"))
-    card_disk, card_number = mounted_partition(Path("/boot/couchmix-card"))
-    if (disk != data_disk or disk != card_disk or card_number != 1 or
-            data_number != len(labels) or root_number not in (len(labels) - 2, len(labels) - 1)):
+    root, data, card = (bootdisk.mounted_partition(path) for path in ("/", "/data", "/boot/couchmix-card"))
+    if (root.parent != data.parent or root.parent != card.parent or
+            int((card / "partition").read_text()) != 1 or int((data / "partition").read_text()) != len(labels)
+            or int((root / "partition").read_text()) not in (len(labels) - 2, len(labels) - 1)):
         sys.exit("root, DATA and COUCHMIX must be the expected partitions of the same disk")
 
     finish(user)

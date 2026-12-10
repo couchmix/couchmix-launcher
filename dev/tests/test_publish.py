@@ -245,6 +245,67 @@ class Release(GitHubFake):
         self.assertIn(stale, self.state()["releases"])
         self.assertEqual(self.published()["assets"][0]["digest"], "sha256:" + report["sha256"])
 
+    def test_empty_starter_is_recovered_on_draft_and_published_release(self):
+        name = "moon-race-linux-arm64.tar.gz"
+        for draft in (False, True):
+            starter = {"id": 995, "name": name, "state": "starter", "size": 0, "digest": None,
+                       "updated_at": "2020-01-01T00:00:00Z"}
+            self.set_state(releases=[release_record(id=42, draft=draft, assets=[starter])])
+            self.log.write_text("")
+            with mock.patch.object(publish.time, "sleep"):
+                rc, report, err = self.release("v1.0.0")
+            self.assertEqual(rc, 0, err)
+            release = self.published()
+            self.assertEqual(release["id"], 42)
+            self.assertEqual(release["assets"][0]["digest"], "sha256:" + report["sha256"])
+            self.assertTrue(any("DELETE" in call and call[1].endswith("/assets/995") for call in self.calls()))
+
+    def test_starter_becomes_uploaded_before_cleanup(self):
+        name = "moon-race-linux-arm64.tar.gz"
+        starter = {"id": 995, "name": name, "state": "starter", "size": 0, "digest": None,
+                   "updated_at": "2020-01-01T00:00:00Z"}
+        self.set_state(releases=[release_record(assets=[starter])], complete_before_cleanup=True)
+        with mock.patch.object(publish.time, "sleep"):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(report["sha256"], "d" * 64)
+        self.assertEqual(self.mutations(), [])
+
+    def test_recent_starter_is_rechecked_before_recovering_an_abandoned_upload(self):
+        name = "moon-race-linux-arm64.tar.gz"
+        starter = {"id": 995, "name": name, "state": "starter", "size": 0, "digest": None,
+                   "updated_at": "2026-01-01T00:00:00Z"}
+        self.set_state(releases=[release_record(assets=[starter])])
+        with mock.patch.object(publish.time, "sleep") as sleep, mock.patch.object(
+                publish.time, "time", side_effect=[1767225660, 1767229200]):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        sleep.assert_any_call(5)
+        self.assertEqual([row[row.index("--method") + 1] for row in self.mutations()], ["DELETE", "POST"])
+
+    def test_upstream_502_with_an_empty_starter_is_retried(self):
+        self.set_state(releases=[release_record()], failed_upload_with_starter="2020-01-01T00:00:00Z")
+        with mock.patch.object(publish.time, "sleep"):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([row[row.index("--method") + 1] for row in self.mutations()], ["POST", "DELETE", "POST"])
+
+    def test_retries_if_conflicting_starter_disappeared(self):
+        self.set_state(releases=[release_record()], conflict_then_absent=True)
+        with mock.patch.object(publish.time, "sleep"):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([row[row.index("--method") + 1] for row in self.mutations()], ["POST", "POST"])
+
+    def test_502_does_not_delete_a_siblings_fresh_starter(self):
+        self.set_state(releases=[release_record()], failed_upload_with_starter="2026-01-01T00:00:00Z")
+        with (mock.patch.object(publish.time, "sleep"), mock.patch.object(publish.time, "time", return_value=1767225660),
+              mock.patch.object(publish.time, "monotonic", side_effect=[0, 31])):
+            rc, report, err = self.release("v1.0.0")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("still pending", report["error"])
+        self.assertEqual([row[row.index("--method") + 1] for row in self.mutations()], ["POST"])
+
     def test_dashed_tags_are_prereleases_unless_told_otherwise(self):
         for tag, flags, expected in (("v0.2.0-beta.1", (), True), ("v0.2.0-alpha", ("--no-prerelease",), False),
                                      ("v0.3.0", ("--prerelease",), True)):

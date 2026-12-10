@@ -7,7 +7,8 @@ wpctl to change them), and tests pass a fake with the same methods.
 
 With the display_first policy, choose an HDMI or DisplayPort sink. Prefer
 the connected DRM port when its identity is known (the Pi 5's vc4-hdmi-0
-is HDMI-A-1), then the current default and finally the lowest id.
+is HDMI-A-1). With an unknown connector prefer HDMI. Ties go to the
+current default, then the lowest id.
 
 Volume is whole percent in steps of 5, as wpctl shows it (its cubic scale,
 like a desktop's volume slider). The settings are the truth: whenever the
@@ -60,12 +61,19 @@ class Sink:
 
     @property
     def displayport(self):
-        # A token boundary excludes Bluetooth A2DP and analog headphones.
-        return bool(re.search(r"(?<![a-z0-9])(?:display[ -]?port|dp)(?![a-z])", self.labels))
+        # A dock may explicitly describe its DisplayPort audio output. A short
+        # "DP" in a product description can also just be a DAC model number.
+        if re.search(r"(?<![a-z0-9])display[ -]?port(?![a-z])", self.labels):
+            return True
+        alsa = f"{self.name} {self.card or ''}".lower()
+        tokens = self.profile.lower()
+        if not re.search(r"(?<![a-z0-9])usb(?![a-z0-9])", alsa):
+            tokens += " " + alsa
+        return bool(re.search(r"(?<![a-z0-9])dp(?:-?\d+(?:-\d+)*)?(?![a-z0-9])", tokens))
 
     @property
     def display_audio(self):
-        return self.hdmi or self.displayport
+        return not self.name.lower().startswith(("bluez_", "bluez.")) and (self.hdmi or self.displayport)
 
     def connector_rank(self, connector):
         """Exact DRM connector, then matching connector type, then any display sink."""
@@ -98,7 +106,8 @@ def hdmi_port(connector):
 def pick_sink(sinks, connector=None, default=None):
     """The display sink to use, or None if the TV has no audio output."""
     return min((s for s in sinks if s.display_audio),
-               key=lambda s: (s.connector_rank(connector), s.name != default, s.id), default=None)
+               key=lambda s: (s.connector_rank(connector), not connector and not s.hdmi,
+                              s.name != default, s.id), default=None)
 
 
 def clamp(volume):

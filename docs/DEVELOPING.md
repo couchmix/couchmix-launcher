@@ -169,9 +169,12 @@ The Couchmix SDK image, `ghcr.io/couchmix/sdk:v1`, holds Debian
 trixie's development files for every library the console provides, a C
 and C++ toolchain, CMake, Ninja, and the `couchmix` CLI. Its
 `linux/arm64` and `linux/amd64` variants use the native compiler by
-default. To cross-build the starter on AMD64, run `python3 build.py --arch arm64`.
-For CMake cross builds, pass
-`-DCMAKE_TOOLCHAIN_FILE=/usr/local/share/couchmix/aarch64-linux-gnu.cmake`. Jobs run as root in it, so a build that needs another
+default. Both include a cross compiler and target libraries for the other CPU.
+On an ARM64 laptop, run `python3 build.py --arch amd64` for a PC console.
+On AMD64, use `--arch arm64` for an ARM console. For CMake cross builds,
+pass `-DCMAKE_TOOLCHAIN_FILE=/usr/local/share/couchmix/x86_64-linux-gnu.cmake`
+or `-DCMAKE_TOOLCHAIN_FILE=/usr/local/share/couchmix/aarch64-linux-gnu.cmake`
+for the desired target. Jobs run as root in the SDK, so a build that needs another
 Debian trixie package can `apt-get install` it in a step first. The
 starter's `build.py` compiles in this image when Docker or Podman is
 installed.

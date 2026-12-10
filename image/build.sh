@@ -10,12 +10,13 @@ for f in "$REPO"/image/boards/*/board.conf; do
   boards+=("$(basename "$(dirname "$f")")")
 done
 board_list=$(IFS='|'; echo "${boards[*]}")
-usage="usage: image/build.sh [--board $board_list] [--out DIR] [--cache DIR] [--snapshot YYYYMMDDTHHMMSSZ] [--refresh-base]"
+usage="usage: image/build.sh [--board $board_list] [--out DIR] [--cache DIR] [--snapshot YYYYMMDDTHHMMSSZ] [--refresh-base] [--require-mirror]"
 BOARD=pi5
 OUT=image/out
 CACHE=image/cache
 SNAPSHOT=
 REFRESH_BASE=${COUCHMIX_REFRESH_BASE:-0}
+require_mirror=0
 while [ $# -gt 0 ]; do
   case $1 in
     --board) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; BOARD=$2; shift 2 ;;
@@ -23,6 +24,7 @@ while [ $# -gt 0 ]; do
     --cache) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; CACHE=$2; shift 2 ;;
     --snapshot) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; SNAPSHOT=$2; shift 2 ;;
     --refresh-base) REFRESH_BASE=1; shift ;;
+    --require-mirror) require_mirror=1; shift ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
 done
@@ -91,7 +93,7 @@ trap 'docker volume rm -f "$VOL" > /dev/null 2>&1 || true' EXIT
 started=$(date +%s)
 git archive --format=tar "$TREE" "${SRC[@]}" | docker run -i --rm --privileged --platform "linux/$ARCH" --name "$VOL" \
   -v "$CACHE:/cache" -v "$OUT":/out -v "$VOL":/work \
-  "${ab_args[@]}" -e BOARD="$BOARD" \
+  "${ab_args[@]}" -e BOARD="$BOARD" -e REQUIRE_BSP_MIRROR="$require_mirror" \
   -e OUT_NAME="$NAME" -e CM_REVISION="$REV" -e SNAPSHOT="$SNAPSHOT" -e REFRESH_BASE="$REFRESH_BASE" \
   "$builder" bash -c 'mkdir -p /work/repo && tar -xf - -C /work/repo && exec /work/repo/image/mmdebstrap.sh' \
   2>&1 | tee "$OUT/$NAME.log"
