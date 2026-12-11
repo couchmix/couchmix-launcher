@@ -7,9 +7,9 @@ OS_ABI = "trixie"
 ASSETS = {
     "arm64": {
         "asset": "couchmix-web-runtime-arm64.tar.zst",
-        "sha256": "df801704ef420cd74e80c625ab4c24fff29e030ea53b4786b5cc02563c07352b",
-        "size": 106169875,
-        "unpacked_size": 301014896
+        "sha256": "98fdb4fab66e46837517399d54659e250cc9c67849e7fc26def1a267654d5c3a",
+        "size": 106169764,
+        "unpacked_size": 301014792
     },
     "amd64": {
         "asset": "couchmix-web-runtime-amd64.tar.zst",
