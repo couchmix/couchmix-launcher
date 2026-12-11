@@ -180,11 +180,6 @@
   color: var(--bg);
 }
 
-.bar-row__link,
-.hw-table__link {
-  text-decoration-color: rgba(137, 155, 255, 0.55);
-}
-
 .oss-card {
   --ink: var(--headline);
   --muted: var(--secondary-on-navy);

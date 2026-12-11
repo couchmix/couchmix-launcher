@@ -986,17 +986,18 @@ a:focus-visible {
   border-color: var(--tangerine);
 }
 
-.bar-row__link,
-.hw-table__link {
-  text-decoration: underline;
-  text-decoration-color: rgba(255, 79, 23, 0.42);
-  text-underline-offset: 3px;
+.bar-row:has(.bar-row__link),
+.hw-table tr:has(.hw-table__link) {
+  position: relative;
+  isolation: isolate;
 }
 
-.bar-row__link:hover,
-.hw-table__link:hover {
-  color: var(--tangerine);
-  text-decoration-color: currentColor;
+.bar-row__link::after,
+.hw-table__link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
 }
 
 .byoh-note {

@@ -5,7 +5,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--gap);
-  margin-top: clamp(6px, 1.4vw, 14px);
 }
 
 /* Hero card */
@@ -760,8 +759,8 @@ code {
 .hardware-directory {
   display: flex;
   flex-direction: column;
-  gap: clamp(16px, 2.5vw, 28px);
-  margin-block: 8px clamp(24px, 4vw, 48px);
+  gap: var(--gap);
+  margin-bottom: 8px;
 }
 
 .directory-cover {
@@ -788,99 +787,65 @@ code {
   margin-right: clamp(4px, 2vw, 24px);
 }
 
-.device-family {
-  border-top: 2px solid var(--ink);
+.directory-table-wrap {
+  margin-top: 0;
 }
 
-.device-family summary {
-  padding: 14px 4px;
-  font-size: 1.1rem;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.device-family summary::marker {
-  color: var(--muted);
-  font-size: 0.78em;
-}
-
-.directory-links {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
-}
-
-.directory-links li + li {
-  border-top: 1px solid var(--line);
-}
-
-.directory-links a {
-  position: relative;
-  display: block;
-  padding: clamp(14px, 2vw, 22px) 42px clamp(14px, 2vw, 22px) 14px;
-  color: var(--ink);
-}
-
-.directory-links strong {
-  display: block;
-  font-size: clamp(1.3rem, 2.4vw, 1.85rem);
-  line-height: 1.1;
-  letter-spacing: -0.035em;
-}
-
-.directory-links span {
-  display: block;
-  margin-top: 6px;
-  color: var(--muted);
-  font-size: 0.95rem;
+.directory-table {
+  white-space: normal;
+  font-size: 0.9rem;
   line-height: 1.4;
 }
 
-.directory-links a::after {
-  content: "";
-  position: absolute;
-  top: clamp(21px, 2.65vw, 31px);
-  right: 18px;
-  width: 10px;
-  height: 10px;
-  border: solid currentColor;
-  border-width: 2px 2px 0 0;
-  transform: translateX(var(--chevron-shift, 0)) rotate(45deg);
+.directory-table thead th {
+  white-space: nowrap;
 }
 
-.directory-links a:is(:hover, :focus-visible, :active) {
-  color: var(--cobalt);
+.directory-table tbody tr {
+  height: 44px;
+}
+
+.directory-table .device-type {
+  padding-block: 0;
+}
+
+.device-type-button {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: help;
+}
+
+.device-type-label {
+  position: fixed;
+  z-index: 4;
+  width: max-content;
+  max-width: calc(100% - 8px);
+  padding: 5px 9px;
+  border-radius: 5px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.directory-table tbody th {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.directory-table tbody tr:is(:hover, :focus-within) {
   background-color: color-mix(in srgb, var(--cobalt) 9%, transparent);
-  outline-color: var(--cobalt);
-  outline-offset: -3px;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .directory-links a {
-    transition: background-color 150ms ease, color 150ms ease;
-  }
-
-  .directory-links a::after {
-    transition: transform 150ms ease;
-  }
-
-  .directory-links a:hover {
-    --chevron-shift: 4px;
-  }
-}
-
-@media (min-width: 681px) {
-  .directory-links a {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    align-items: center;
-    gap: 20px;
-  }
-
-  .directory-links span {
-    margin: 0;
-  }
+.directory-table .hw-table__link:is(:hover, :focus-visible) {
+  color: var(--cobalt);
 }
 
 @media (max-width: 680px) {

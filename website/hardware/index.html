@@ -10,9 +10,9 @@
   <title>Hardware setup guides — Couchmix</title>
   <link rel="preload" href="../assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="../style.css?v=07608e2b">
+  <link rel="stylesheet" href="../style.css?v=2b650dc3">
   <link rel="stylesheet" href="guide.css">
-  <link rel="stylesheet" id="night-signal" href="../night-signal.css?v=f8972c3f" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" id="night-signal" href="../night-signal.css?v=bf3f6e6b" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="guide-dark.css" media="(prefers-color-scheme: dark)">
 </head>
 <body>
@@ -49,41 +49,66 @@
         <img src="../assets/hardware-clay.webp" alt="" width="1000" height="667">
       </header>
 
-      <details class="device-family" open>
-        <summary>Single-board computers</summary>
-        <ul class="directory-links" role="list">
-          <li>
-            <a href="raspberry-pi-5/">
-              <strong>Raspberry Pi 5</strong>
-              <span>Write the microSD card through the Pi’s USB-C port or use a card reader.</span>
-            </a>
-          </li>
-          <li>
-            <a href="rock-5c/">
-              <strong>Radxa ROCK 5C</strong>
-              <span>Boot from a microSD card or a removable eMMC module.</span>
-            </a>
-          </li>
-          <li>
-            <a href="orange-pi-5b/">
-              <strong>Orange Pi 5B</strong>
-              <span>Install directly onto the board’s built-in storage over USB-C.</span>
-            </a>
-          </li>
-        </ul>
-      </details>
-
-      <details class="device-family" open>
-        <summary>Mini PCs</summary>
-        <ul class="directory-links" role="list">
-          <li>
-            <a href="wo-we-h7/">
-              <strong>wo-we H7 Mini PC</strong>
-              <span>Try Couchmix from a USB stick, then install it on the internal SSD.</span>
-            </a>
-          </li>
-        </ul>
-      </details>
+      <div class="table-wrap directory-table-wrap" role="region" aria-label="Device comparison" tabindex="0">
+        <table class="hw-table directory-table" aria-label="Device specifications and setup guides">
+          <thead>
+            <tr>
+              <th scope="col">Device</th>
+              <th scope="col">Type</th>
+              <th scope="col" class="num">Estimated Cost</th>
+              <th scope="col">Architecture</th>
+              <th scope="col">Best for</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><a class="hw-table__link" href="raspberry-pi-5/">Raspberry Pi 5</a></th>
+              <td class="device-type">
+                <button type="button" class="device-type-button" aria-controls="device-type-label" aria-expanded="false">
+                  <img class="hardware-icon" src="../assets/single-board-computer.svg" width="24" height="16" alt="Single-board computer">
+                </button>
+              </td>
+              <td class="num">$95–$130</td>
+              <td class="arch">ARM64</td>
+              <td>2D &amp; Emulators</td>
+            </tr>
+            <tr>
+              <th scope="row"><a class="hw-table__link" href="rock-5c/">Radxa ROCK 5C</a></th>
+              <td class="device-type">
+                <button type="button" class="device-type-button" aria-controls="device-type-label" aria-expanded="false">
+                  <img class="hardware-icon" src="../assets/single-board-computer.svg" width="24" height="16" alt="Single-board computer">
+                </button>
+              </td>
+              <td class="num">$85–$145</td>
+              <td class="arch">ARM64</td>
+              <td>2D &amp; Light 3D</td>
+            </tr>
+            <tr>
+              <th scope="row"><a class="hw-table__link" href="orange-pi-5b/">Orange Pi 5B</a></th>
+              <td class="device-type">
+                <button type="button" class="device-type-button" aria-controls="device-type-label" aria-expanded="false">
+                  <img class="hardware-icon" src="../assets/single-board-computer.svg" width="24" height="16" alt="Single-board computer">
+                </button>
+              </td>
+              <td class="num">$110–$170</td>
+              <td class="arch">ARM64</td>
+              <td>2D &amp; Light 3D</td>
+            </tr>
+            <tr>
+              <th scope="row"><a class="hw-table__link" href="wo-we-h7/">wo-we H7 Mini PC</a></th>
+              <td class="device-type">
+                <button type="button" class="device-type-button" aria-controls="device-type-label" aria-expanded="false">
+                  <img class="hardware-icon" src="../assets/mini-pc.svg" width="24" height="16" alt="Mini PC">
+                </button>
+              </td>
+              <td class="num">$200–$235</td>
+              <td class="arch">x86_64</td>
+              <td>2D &amp; Light 3D</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <span id="device-type-label" class="device-type-label" hidden></span>
     </section>
   </main>
 
@@ -124,5 +149,64 @@
       </nav>
     </div>
   </footer>
+  <script>
+    const typeLabel = document.getElementById("device-type-label");
+    let activeType;
+
+    function hideType() {
+      if (!activeType) return;
+      activeType.setAttribute("aria-expanded", "false");
+      activeType = null;
+      typeLabel.hidden = true;
+    }
+
+    function showType(button) {
+      hideType();
+      activeType = button;
+      button.setAttribute("aria-expanded", "true");
+      typeLabel.textContent = button.querySelector("img").alt;
+      typeLabel.hidden = false;
+
+      const rect = button.getBoundingClientRect();
+      const { width, height } = typeLabel.getBoundingClientRect();
+      const maxLeft = document.documentElement.clientWidth - width - 4;
+      let left = rect.right;
+      let top = rect.top + (rect.height - height) / 2;
+      if (left > maxLeft) {
+        left = rect.left - width;
+        if (left < 4) {
+          left = rect.left + (rect.width - width) / 2;
+          top = rect.top - height >= 4 ? rect.top - height : rect.bottom;
+        }
+      }
+      typeLabel.style.left = Math.max(4, Math.min(left, maxLeft)) + "px";
+      typeLabel.style.top = Math.max(4, Math.min(top, window.innerHeight - height - 4)) + "px";
+    }
+
+    for (const button of document.querySelectorAll(".device-type-button")) {
+      button.addEventListener("pointerenter", event => {
+        if (event.pointerType !== "touch") showType(button);
+      });
+      button.addEventListener("pointerleave", event => {
+        if (event.pointerType !== "touch" && event.relatedTarget !== typeLabel &&
+            button === activeType && !button.matches(":focus-visible")) hideType();
+      });
+      button.addEventListener("focus", () => showType(button));
+      button.addEventListener("blur", hideType);
+      button.addEventListener("click", () => showType(button));
+    }
+
+    typeLabel.addEventListener("pointerleave", event => {
+      if (!activeType?.contains(event.relatedTarget) && !activeType?.matches(":focus-visible")) hideType();
+    });
+    document.addEventListener("pointerdown", event => {
+      if (event.target !== typeLabel && !event.target.closest(".device-type-button")) hideType();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") hideType();
+    });
+    document.addEventListener("scroll", hideType, true);
+    window.addEventListener("resize", hideType);
+  </script>
 </body>
 </html>
