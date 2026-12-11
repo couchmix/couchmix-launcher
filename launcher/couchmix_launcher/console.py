@@ -573,8 +573,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.quiet = set()  # toasts drawn quietly: news, but nothing to act on
         # couchmix-system: Settings, the power menu.
         self.system = system or NoSocket()
-        self.sys = {}  # its latest state: display, sound, power
+        self.sys = {}  # its latest state: display, sound, power, battery
         self.seen_displays = None  # {(name, display)} from the last system event, to notice hotplugs
+        self.sound_key_seq = 0  # last seen hardware volume-key sequence number
+        self.volume_toast = None  # last hardware volume toast text, replaced in place on repeats
         self.sys_info = None  # its answer to "info": versions and facts
         # Settings: the focused section; whether its rows have the focus
         # (pane), and which (what it does, else its place); a long list's
@@ -3264,6 +3266,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             step["tabFocus"] = self.bar
         if self.tz.get("zone"):
             step["zone"] = self.tz["zone"]
+        bat = self.sys.get("battery")
+        if bat:
+            step["battery"] = bat
         if not p:
             return {"initial": PROFILE_INITIAL, **step}
         a = prof.avatar(p)
@@ -3693,6 +3698,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if self.install_busy():
             self.install_error("Connection to the installer was interrupted. Check the selected drive before retrying.")
         self.sys = {}
+        self.sound_key_seq = 0
+        self.volume_toast = None
         self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
         self.devpair_answered = None
         self.devpair_since = None
@@ -3714,10 +3721,16 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.install_error(msg.get("error") or "Installation could not start.")
         if ev == "system":
             power = msg.get("power")
+            sound = self.clean_sound(msg.get("sound"))
             self.sys = {"device": self.clean_device(msg.get("device")),
                         "display": self.clean_display(msg.get("display")),
-                        "sound": self.clean_sound(msg.get("sound")),
+                        "sound": sound,
+                        "battery": self.clean_battery(msg.get("battery")),
                         "power": power if isinstance(power, dict) else None}
+            key_seq = sound.get("key_seq") or 0
+            if key_seq > self.sound_key_seq:
+                self.sound_key_seq = key_seq
+                self.on_volume_key_state(sound)
             now_displays = {(o["name"], o["display"]) for o in self.sys["display"]["outputs"]}
             new_display = self.seen_displays is not None and bool(now_displays - self.seen_displays)
             self.seen_displays = now_displays
@@ -3750,7 +3763,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif rt == "set_screen_off" and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))
-        elif rt in ("set_mode", "keep_mode", "revert_mode", "volume", "mute", "power") and not msg.get("ok"):
+        elif rt in ("set_mode", "keep_mode", "revert_mode", "volume", "mute", "brightness", "power") and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             if rt == "power":
                 verb = POWER_WORDS.get(self.powering, ("do that",))[0].lower()
@@ -3759,11 +3772,35 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             else:
                 self.say(safe(msg.get("error") or "That didn't work.", 200))
 
+    def on_volume_key_state(self, sound):
+        """Show a quiet, in-place updating toast when physical handheld volume keys move."""
+        vol = sound.get("volume")
+        if vol is None or not self.at_screens() or self.sleep != "awake":
+            return
+        if self.screen == "settings" and self.section() == "sound":
+            return
+        text = "Muted" if sound.get("muted") else f"Volume {vol}%"
+        prev = self.volume_toast
+        self.volume_toast = text
+        if prev and prev in self.toast_queue:
+            self.toast_queue = [t for t in self.toast_queue if t != prev]
+        if prev and self.toast == prev:
+            self.toast = text
+            self.quiet.discard(prev)
+            self.quiet.add(text)
+            self.toasts_said.append(text)
+            del self.toasts_said[:-TOASTS_KEPT]
+            self.log("toast", text=text, quiet=True)
+            return
+        self.say(text, quiet=True)
+
     @staticmethod
     def clean_device(value):
         if not isinstance(value, dict):
             return {}
         power = value.get("power")
+        disp = value.get("display")
+        inp = value.get("input")
         diagnostics = value.get("diagnostics")
         names = power.get("power_button_names") if isinstance(power, dict) else None
         device = {"model": string(value.get("model")),
@@ -3773,9 +3810,27 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             device["power_button_names"] = names
         if isinstance(power, dict) and isinstance(power.get("can_firmware_setup"), bool):
             device["can_firmware_setup"] = power["can_firmware_setup"]
+        if isinstance(power, dict) and isinstance(power.get("has_battery"), bool):
+            device["has_battery"] = power["has_battery"]
+        if isinstance(disp, dict) and isinstance(disp.get("internal_panel"), bool):
+            device["internal_panel"] = disp["internal_panel"]
+        if isinstance(inp, dict) and isinstance(inp.get("builtin_pad"), bool):
+            device["builtin_pad"] = inp["builtin_pad"]
         if isinstance(diagnostics, dict) and isinstance(diagnostics.get("has_throttle_sensor"), bool):
             device["has_throttle_sensor"] = diagnostics["has_throttle_sensor"]
         return device
+
+    @staticmethod
+    def clean_battery(b):
+        if not isinstance(b, dict):
+            return None
+        pct = number(b.get("percent"))
+        if pct is None:
+            return None
+        status = string(b.get("status")) or "unknown"
+        charging = b.get("charging") is True
+        return {"percent": int(max(0, min(100, pct))), "status": safe(status, 20),
+                "charging": charging, "low": b.get("low") is True}
 
     @staticmethod
     def clean_display(d):
@@ -3791,8 +3846,12 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         t = d.get("trial") if isinstance(d.get("trial"), dict) else {}
         mode = mode_of(t.get("mode"))
         trial = {"mode": mode, "seconds": number(t.get("seconds")) or 0} if mode else None
+        raw_br = d.get("brightness") if isinstance(d.get("brightness"), dict) else None
+        pct = number(raw_br.get("percent")) if raw_br else None
+        brightness = ({"percent": int(max(5, min(100, pct))), "writable": raw_br.get("writable") is True}
+                      if pct is not None else None)
         return {"outputs": outs, "trial": trial, "error": string(d.get("error")),
-                "screen": Console.clean_screen(d.get("screen"))}
+                "screen": Console.clean_screen(d.get("screen")), "brightness": brightness}
 
     @staticmethod
     def clean_screen(s):
@@ -3806,8 +3865,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def clean_sound(s):
         s = s if isinstance(s, dict) else {}
         vol = number(s.get("volume"))
+        seq = s.get("key_seq")
         return {"volume": None if vol is None else int(max(0, min(100, vol))), "muted": s.get("muted") is True,
-                "output": string(s.get("output")), "error": string(s.get("error"))}
+                "output": string(s.get("output")), "error": string(s.get("error")),
+                "key_seq": seq if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0 else 0}
 
     def output(self):
         """The display the launcher is on: couchmix-system's first."""
@@ -4069,6 +4130,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.log("focus_moved", screen="settings", **{"from": list(act), "to": list(acts[j])})
         elif action in ("left", "right") and act[0] == "volume":
             self.send_system("volume", step=1 if action == "right" else -1)
+        elif action in ("left", "right") and act[0] == "brightness":
+            self.send_system("brightness", step=1 if action == "right" else -1)
         elif action in ("back", "left"):
             self.pane = False
             self.log("focus_moved", screen="settings", **{"from": list(act), "to": self.set_sel})
@@ -4406,28 +4469,37 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         return self.pane_idx
 
     def display_groups(self):
-        """The TV mode, one row saying what's in use ("Automatic  1920 x
-        1080 at 60 Hz", or the player's own mode): A opens the picker with
-        every mode offered by the TV."""
+        """Brightness (on handhelds with an internal panel), the display/TV mode
+        picker, Screen off after, and Room background."""
         R, G = self.setting_row, self.setting_group
+        out = []
+        br = (self.sys.get("display") or {}).get("brightness")
+        if br and br.get("percent") is not None:
+            pct = br["percent"]
+            writable = br.get("writable") is True
+            out.append(G(rows=[
+                R("volume", "Brightness", f"{pct}%", ("brightness",) if writable else None,
+                  level=pct / 100, tone="" if writable else "muted"),
+            ]))
+        mode_title = "Display mode" if br else "TV mode"
         o = self.output()
         if not self.system.up:
-            modes = G("TV mode", note=NO_SYSTEM, tone="bad")
+            modes = G(mode_title, note=NO_SYSTEM, tone="bad")
         elif not o or not o["modes"]:
             err = (self.sys.get("display") or {}).get("error")
-            modes = G("TV mode", note=f"No display information: {err}" if err else "No display information yet.")
+            modes = G(mode_title, note=f"No display information: {err}" if err else "No display information yet.")
         else:
             mine, auto = o["override"], o["auto"]
             if mine:
                 row = R("picker", mine["name"], "", ("modes",))
             else:
                 row = R("picker", "Automatic", (auto or o["mode"] or {}).get("name") or "", ("modes",))
-            modes = G("TV mode", [row])
+            modes = G(mode_title, [row])
         # Screen off after: one row saying what's chosen; A
         # opens the choices. It dims a third of the way in.
         off = self.screen_setting()
         label = dict(SCREEN_OFF_CHOICES).get(off) or lib.plural(round(off / 60), "minute")
-        return [modes, G("Screen off after", [R("picker", label, "", ("screen_off",))]),
+        return [*out, modes, G("Screen off after", [R("picker", label, "", ("screen_off",))]),
                 G("Room background", [R("picker", ROOM_BACKGROUNDS[self.background], "", ("background",))])]
 
     def sound_groups(self):

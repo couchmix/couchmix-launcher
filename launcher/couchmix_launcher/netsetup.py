@@ -935,36 +935,46 @@ class NetSetup:
                 and not self.powering and self.look() == "content"):
             self.start_setup()
 
+    def setup_pad_builtin(self):
+        return bool((self.sys.get("device") or {}).get("builtin_pad"))
+
     def start_setup(self):
-        self.setup = {"step": "pairing", "tv_skipped": None, "wifi_skipped": None}
-        self.log("setup_start")
+        builtin = self.setup_pad_builtin()
+        self.setup = {"step": "pairing", "pairing_skipped": builtin, "tv_skipped": None, "wifi_skipped": None}
+        self.log("setup_start", pairing_skipped=builtin)
         self.close_screens()
         self.whos = None
-        if self.install_paired and self.connected():
+        if builtin or (self.install_paired and self.connected()):
             self.setup_go("tv")
         else:
             self.setup_show()
 
     def setup_tv_clean(self):
-        """True when couchmix-system is up and the TV is cleanly in its
-        automatic 1080p60 (or 59.94 Hz) mode, so the TV check can be skipped."""
+        """True when couchmix-system is up and the display is cleanly in its
+        automatic mode (1080p60 on a TV, or the native mode of a handheld's
+        internal panel), so the TV check can be skipped."""
         if not self.system.up:
             return False
         o = self.output()
-        if not o or o.get("rule") != "1080p60":
+        if not o:
             return False
         mode, auto = o.get("mode"), o.get("auto")
-        return bool(mode and auto and mode.get("id") == auto.get("id"))
+        if not (mode and auto and mode.get("id") == auto.get("id")):
+            return False
+        if o.get("rule") == "1080p60":
+            return True
+        return bool((self.sys.get("device") or {}).get("internal_panel")) and o["name"].startswith(("DSI-", "eDP-"))
 
     def setup_active_steps(self):
-        """Active steps in order: pairing, optional TV check, optional Wi-Fi,
+        """Active steps in order: optional pairing, optional TV check, optional Wi-Fi,
         and Who's playing."""
         s = self.setup
         if not s:
             return ()
+        pair_skip = bool(s.get("pairing_skipped"))
         tv_skip = self.setup_tv_clean() if s["tv_skipped"] is None else s["tv_skipped"]
         wifi_skip = self.online() if s["wifi_skipped"] is None else s["wifi_skipped"]
-        steps = ["pairing"]
+        steps = [] if pair_skip else ["pairing"]
         if not tv_skip:
             steps.append("tv")
         if not wifi_skip:

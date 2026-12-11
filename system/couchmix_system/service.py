@@ -206,7 +206,7 @@ import threading
 import time
 import traceback
 
-from . import announce, devhelper, devmode, display, edid, hardware, info, installer, network, timezone, wificountry
+from . import announce, devhelper, devmode, display, edid, handheld, hardware, info, installer, network, timezone, wificountry
 from .device import load_profile
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, screen_off_ok
@@ -405,6 +405,22 @@ class Service:
                                internal_transform=self.profile["display"].get("internal_transform", "90"))
         self.audio = audio or Wpctl(run)
         self.sound = Sound(self.audio, self.settings, self.log, policy=self.profile["audio"]["policy"])
+        self.battery = handheld.Battery(
+            enabled=self.profile["power"]["has_battery"],
+            sys_root=getattr(args, "power_supply", None) or "/sys/class/power_supply",
+        )
+        self.backlight = handheld.Backlight(
+            self.settings, self.log,
+            enabled=self.profile["display"]["internal_panel"],
+            sys_root=getattr(args, "backlight", None) or "/sys/class/backlight",
+        )
+        self.volkeys = handheld.VolumeKeys(
+            self.on_volume_key, self.log,
+            enabled=self.profile["form_factor"] == "handheld",
+            input_dir=getattr(args, "input_dir", None) or "/dev/input",
+            sys_input=getattr(args, "sys_input", None) or "/sys/class/input",
+        )
+        self.volume_key_seq = 0
         self.device = {}
         self.wlopm = Wlopm(args.wlopm, run)
         self.screen_power = "on"  # until wlopm says otherwise at start
@@ -527,11 +543,22 @@ class Service:
         p = self.power
         d = self.settings.data["display"]
         screen = {"off_s": d["screen_off_s"], "power": self.screen_power}
-        return {"device": self.device_state(), "display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
-                "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
-                "network": self.network.wire(), "wifi_country": self.country.wire(),
-                "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
-                "devmode": self.devmode.wire(), "identity": self.identity(), "installer": self.installer.wire()}
+        disp = {**self.display.wire(), "screen": screen}
+        br = self.backlight.wire()
+        if br is not None:
+            disp["brightness"] = br
+        snd = self.sound.wire()
+        if self.volume_key_seq:
+            snd = {**snd, "key_seq": self.volume_key_seq}
+        st = {"device": self.device_state(), "display": disp, "sound": snd,
+              "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
+              "network": self.network.wire(), "wifi_country": self.country.wire(),
+              "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
+              "devmode": self.devmode.wire(), "identity": self.identity(), "installer": self.installer.wire()}
+        bat = self.battery.wire()
+        if bat is not None:
+            st["battery"] = bat
+        return st
 
     def publish(self):
         self.sync_devmode()
@@ -625,8 +652,30 @@ class Service:
         self.log("output_power", on=on, outputs=names, ok=err is None, error=err,
                  took_ms=round((time.monotonic() - t0) * 1000), why=why, power=self.screen_power)
         if on and err is None:
+            if self.backlight.enabled:
+                self.backlight.refresh(apply_saved=True)
             self.check_display_soon()
         return err
+
+    # ── handheld battery & volume keys ──
+    def battery_poll(self):
+        if self.battery.refresh():
+            self.log("battery", **(self.battery.wire() or {}))
+            self.publish()
+        if self.battery.enabled and self.running:
+            self.after(handheld.BATTERY_EVERY_S, self.battery_poll)
+
+    def on_volume_key(self, step):
+        value = max(0, min(100, self.sound.want["volume"] + step * STEP))
+        before = self.sound.want["volume"], self.sound.want["muted"]
+        self.sound.change(volume=value)
+        self.volume_key_seq += 1
+        ticked = (self.sup_state not in FRONT_STATES
+                  and before != (self.sound.want["volume"], self.sound.want["muted"])
+                  and self.sound.tick())
+        self.log("volume_key", step=step, volume=self.sound.want["volume"],
+                 muted=self.sound.want["muted"], ticked=ticked)
+        self.publish()
 
     # ── sound ──
     def sync_sound(self):
@@ -969,6 +1018,20 @@ class Service:
         if cmd == "mute":
             self.sound.change(muted=not self.sound.want["muted"])
             return {"ok": True, "muted": self.sound.want["muted"]}
+        if cmd == "brightness":
+            step = msg.get("step")
+            percent = msg.get("percent")
+            if step is not None:
+                if not isinstance(step, int) or isinstance(step, bool):
+                    return {"ok": False, "error": "brightness takes an integer step"}
+                ok, err = self.backlight.step(step)
+            elif percent is not None:
+                if not isinstance(percent, int) or isinstance(percent, bool):
+                    return {"ok": False, "error": "brightness takes an integer percent"}
+                ok, err = self.backlight.set_percent(percent)
+            else:
+                return {"ok": False, "error": "brightness takes step or percent"}
+            return {"ok": True, "percent": self.backlight.percent} if ok else {"ok": False, "error": err}
         if cmd == "set_screen_off":
             off = msg.get("seconds")
             if not screen_off_ok(off):
@@ -1112,9 +1175,14 @@ class Service:
         # its first frame is already in the right mode.
         self.display_poll()
         self.check_display_soon()
+        self.backlight.refresh(apply_saved=True)
+        self.battery.refresh()
         power, err = self.read_screen_power()
         self.log("output_power_read", outputs=power, error=err, power=self.screen_power)
         sd_notify("READY=1")
+        if self.battery.enabled:
+            self.after(handheld.BATTERY_EVERY_S, self.battery_poll)
+        self.volkeys.open_all(self.sel)
         self.sound_poll()
         self.start_monitor()
         self.watch_drm()
@@ -1155,6 +1223,8 @@ class Service:
                 self.nm_monitor_io(obj)
             elif kind == "wake":
                 self.woken()
+            elif kind == "volkey":
+                self.volkeys.handle_read(obj, self.sel)
             elif kind == "dev":
                 try:
                     obj(mask)  # pairing's listener and connections, and the mDNS publisher's output
@@ -1204,6 +1274,7 @@ class Service:
             except OSError:
                 pass
         self.settings.flush()
+        self.volkeys.close(self.sel)
         self.sel.close()
         for fd in (self.wake_r, self.wake_w):
             os.close(fd)
@@ -1274,6 +1345,10 @@ def main(argv=None):
     p.add_argument("--wlr-randr", default="wlr-randr", help="the wlr-randr command")
     p.add_argument("--wlopm", default="wlopm", help="the wlopm command, to turn the outputs off and on")
     p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
+    p.add_argument("--power-supply", default="/sys/class/power_supply", help="where battery sysfs entries live")
+    p.add_argument("--backlight", default="/sys/class/backlight", help="where internal panel backlight sysfs entries live")
+    p.add_argument("--input-dir", default="/dev/input", help="where evdev nodes live (for handheld volume keys)")
+    p.add_argument("--sys-input", default="/sys/class/input", help="where evdev sysfs capabilities live")
     p.add_argument("--nmcli", default="nmcli", help="the nmcli command, for Wi-Fi (NetworkManager)")
     p.add_argument("--way-back", default=os.path.join(rt, "couchmix-system-way-back.json"),
                    help="a way back to the network in use after a failed join, kept here while the service "

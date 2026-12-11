@@ -251,6 +251,22 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(sup_mod.drm_driver_bytes(7203, "panthor-fdinfo", self.proc_root), 0)
         self.check_watchdog("rock5c", scope_mib=900, driver_mib=140)
 
+    def test_msm_driver_memory_counts_resident_minus_shared_once(self):
+        fdinfo = os.path.join(self.proc_root, "7202", "fdinfo")
+        os.makedirs(fdinfo)
+        for fd, client, body in (
+                ("10", 5, "drm-resident-memory:\t80 MiB\ndrm-shared-memory:\t10 MiB"),
+                ("11", 5, "drm-resident-memory:\t80 MiB\ndrm-shared-memory:\t10 MiB"),
+                ("12", 6, "drm-resident-memory:\t20480 KiB\ndrm-shared-memory:\t0 KiB"),
+        ):
+            with open(os.path.join(fdinfo, fd), "w") as f:
+                f.write(f"drm-driver:\tmsm\ndrm-client-id:\t{client}\n{body}\n")
+        mode = sup_mod.device_profile.profile_for("odin2portal")["gpu"]["memory_accounting"]
+        self.assertEqual(mode, "drm-fdinfo")
+        self.assertEqual(sup_mod.drm_driver_bytes(7202, mode, self.proc_root), 90 << 20)
+        self.assertEqual(sup_mod.drm_driver_bytes(7202, "panthor-fdinfo", self.proc_root), 0)
+        self.check_watchdog("odin2portal", scope_mib=950, driver_mib=90)
+
     def check_watchdog(self, board, scope_mib, driver_mib):
         sup = self.make_supervisor()
         sup.device = sup_mod.device_profile.profile_for(board)

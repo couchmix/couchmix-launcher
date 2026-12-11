@@ -1,0 +1,299 @@
+"""Handheld hardware helpers for couchmix-system: battery, OLED backlight, and volume keys.
+
+All three degrade to no-ops on TVs / non-handheld profiles so TV boards do no
+extra sysfs or input work.
+"""
+
+import os
+import struct
+import sys
+
+# Linux input_event on 64-bit vs 32-bit platforms.
+INPUT_EVENT = struct.Struct("llHHi")
+EV_KEY = 1
+KEY_VOLUMEDOWN = 114
+KEY_VOLUMEUP = 115
+# QWERTY letter keys (linux/input-event-codes.h) to avoid grabbing full keyboards.
+LETTERS = {*range(16, 26), *range(30, 39), *range(44, 51)}
+
+BATTERY_EVERY_S = 15.0
+BRIGHTNESS_STEP = 5
+BRIGHTNESS_MIN_PCT = 5
+BRIGHTNESS_MAX_PCT = 100
+DEFAULT_RAW_MIN = 100
+DEFAULT_RAW_MAX = 3413
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def _read_int(path):
+    raw = _read_text(path)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+class Battery:
+    """Read system battery capacity and charging state from /sys/class/power_supply."""
+
+    def __init__(self, enabled=False, sys_root="/sys/class/power_supply"):
+        self.enabled = bool(enabled)
+        self.sys_root = sys_root
+        self.state = None
+
+    def _find_battery(self):
+        try:
+            names = sorted(os.listdir(self.sys_root))
+        except OSError:
+            return None
+        for name in names:
+            d = os.path.join(self.sys_root, name)
+            if _read_text(os.path.join(d, "type")) != "Battery":
+                continue
+            if _read_text(os.path.join(d, "present")) == "0":
+                continue
+            if os.path.isfile(os.path.join(d, "capacity")):
+                return d
+        return None
+
+    def refresh(self):
+        if not self.enabled:
+            self.state = None
+            return False
+        path = self._find_battery()
+        if not path:
+            changed = self.state is not None
+            self.state = None
+            return changed
+        cap = _read_int(os.path.join(path, "capacity"))
+        if cap is None:
+            changed = self.state is not None
+            self.state = None
+            return changed
+        percent = max(0, min(100, cap))
+        raw_status = (_read_text(os.path.join(path, "status")) or "Unknown").lower().replace(" ", "_")
+        if raw_status not in ("charging", "discharging", "full", "not_charging"):
+            raw_status = "unknown"
+        charging = raw_status in ("charging", "full")
+        nxt = {
+            "percent": percent,
+            "status": raw_status,
+            "charging": charging,
+            "low": percent <= 15 and not charging,
+        }
+        changed = nxt != self.state
+        self.state = nxt
+        return changed
+
+    def wire(self):
+        return dict(self.state) if self.state else None
+
+
+class Backlight:
+    """Read and safely control an internal OLED/LCD panel backlight via sysfs."""
+
+    def __init__(self, settings, log, *, enabled=False, sys_root="/sys/class/backlight",
+                 raw_min=DEFAULT_RAW_MIN, raw_max_cap=DEFAULT_RAW_MAX):
+        self.settings = settings
+        self.log = log
+        self.enabled = bool(enabled)
+        self.sys_root = sys_root
+        self.raw_min = raw_min
+        self.raw_max_cap = raw_max_cap
+        self.device = None
+        self.min_raw = raw_min
+        self.max_raw = raw_max_cap
+        self.percent = None
+        self.writable = False
+
+    def _find_device(self):
+        try:
+            names = sorted(os.listdir(self.sys_root))
+        except OSError:
+            return None
+        for name in names:
+            d = os.path.join(self.sys_root, name)
+            if os.path.isfile(os.path.join(d, "brightness")) and os.path.isfile(os.path.join(d, "max_brightness")):
+                return d
+        return None
+
+    def _raw_to_percent(self, raw):
+        span = max(1, self.max_raw - self.min_raw)
+        clamped = max(self.min_raw, min(self.max_raw, raw))
+        frac = (clamped - self.min_raw) / span
+        pct = BRIGHTNESS_MIN_PCT + frac * (BRIGHTNESS_MAX_PCT - BRIGHTNESS_MIN_PCT)
+        return max(BRIGHTNESS_MIN_PCT, min(BRIGHTNESS_MAX_PCT, int(round(pct / BRIGHTNESS_STEP)) * BRIGHTNESS_STEP))
+
+    def _percent_to_raw(self, pct):
+        clamped = max(BRIGHTNESS_MIN_PCT, min(BRIGHTNESS_MAX_PCT, int(pct)))
+        span = max(1, self.max_raw - self.min_raw)
+        frac = (clamped - BRIGHTNESS_MIN_PCT) / (BRIGHTNESS_MAX_PCT - BRIGHTNESS_MIN_PCT)
+        return max(self.min_raw, min(self.max_raw, int(round(self.min_raw + frac * span))))
+
+    def refresh(self, *, apply_saved=False):
+        if not self.enabled:
+            self.device = None
+            self.percent = None
+            self.writable = False
+            return False
+        dev = self._find_device()
+        if not dev:
+            self.device = None
+            self.percent = None
+            self.writable = False
+            return False
+        self.device = dev
+        hw_max = _read_int(os.path.join(dev, "max_brightness")) or self.raw_max_cap
+        self.max_raw = min(hw_max, self.raw_max_cap) if self.raw_max_cap else hw_max
+        self.min_raw = min(self.raw_min, max(1, self.max_raw // 20))
+        bpath = os.path.join(dev, "brightness")
+        self.writable = os.access(bpath, os.W_OK)
+        saved = self.settings.data["display"].get("brightness")
+        if apply_saved and saved is not None and self.writable:
+            ok, _ = self.set_percent(saved, persist=False)
+            if ok:
+                return True
+        cur = _read_int(bpath)
+        self.percent = None if cur is None else self._raw_to_percent(cur)
+        return self.percent is not None
+
+    def set_percent(self, percent, *, persist=True):
+        if not self.enabled or not self.device:
+            return False, "No adjustable display backlight is available."
+        pct = max(BRIGHTNESS_MIN_PCT, min(BRIGHTNESS_MAX_PCT,
+                                          int(round(percent / BRIGHTNESS_STEP)) * BRIGHTNESS_STEP))
+        raw = self._percent_to_raw(pct)
+        bpath = os.path.join(self.device, "brightness")
+        try:
+            with open(bpath, "w", encoding="ascii") as f:
+                f.write(f"{raw}\n")
+        except OSError as e:
+            self.writable = os.access(bpath, os.W_OK)
+            self.log("brightness_error", percent=pct, raw=raw, error=str(e))
+            return False, "Could not adjust screen brightness."
+        self.writable = True
+        self.percent = pct
+        if persist:
+            self.settings.data["display"]["brightness"] = pct
+            self.settings.save()
+        self.log("brightness", percent=pct, raw=raw)
+        return True, None
+
+    def step(self, delta):
+        base = self.percent if self.percent is not None else 70
+        return self.set_percent(base + delta * BRIGHTNESS_STEP)
+
+    def wire(self):
+        if not self.enabled or self.percent is None:
+            return None
+        return {"percent": self.percent, "writable": self.writable}
+
+
+def _event_keys(node_name, sys_input="/sys/class/input"):
+    """Parse Linux sysfs key capability bitmask without opening the evdev node."""
+    cap_path = os.path.join(sys_input, node_name, "device", "capabilities", "key")
+    raw = _read_text(cap_path)
+    if not raw:
+        return set()
+    try:
+        words = [int(w, 16) for w in raw.split()]
+    except ValueError:
+        return set()
+    bits = 64 if sys.maxsize > 2**32 else 32
+    return {i * bits + bit for i, word in enumerate(reversed(words))
+            for bit in range(word.bit_length()) if word & (1 << bit)}
+
+
+def is_volume_key_device(node_name, sys_input="/sys/class/input"):
+    """True for dedicated chassis buttons that emit Vol+ or Vol- (never keyboards/pads)."""
+    keys = _event_keys(node_name, sys_input)
+    if not ({KEY_VOLUMEUP, KEY_VOLUMEDOWN} & keys):
+        return False
+    if LETTERS & keys:
+        return False
+    if any(256 <= k <= 337 for k in keys):  # BTN_MISC..BTN_GAMEPAD
+        return False
+    return True
+
+
+class VolumeKeys:
+    """Watch dedicated hardware Volume Up / Down evdev nodes on a selectors loop."""
+
+    def __init__(self, on_step, log, *, enabled=False, input_dir="/dev/input", sys_input="/sys/class/input"):
+        self.on_step = on_step
+        self.log = log
+        self.enabled = bool(enabled)
+        self.input_dir = input_dir
+        self.sys_input = sys_input
+        self.fds = {}  # fd -> path
+
+    def open_all(self, sel):
+        if not self.enabled:
+            return
+        try:
+            names = sorted(n for n in os.listdir(self.input_dir) if n.startswith("event"))
+        except OSError:
+            return
+        opened = []
+        for name in names:
+            if not is_volume_key_device(name, self.sys_input):
+                continue
+            path = os.path.join(self.input_dir, name)
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            self.fds[fd] = path
+            sel.register(fd, 1, ("volkey", fd))  # selectors.EVENT_READ == 1
+            opened.append(name)
+        if opened:
+            self.log("volume_keys", devices=opened)
+
+    def handle_read(self, fd, sel):
+        path = self.fds.get(fd)
+        if path is None:
+            return
+        steps = 0
+        try:
+            while True:
+                data = os.read(fd, INPUT_EVENT.size * 16)
+                if not data:
+                    self._drop(fd, sel)
+                    break
+                for off in range(0, len(data) - (len(data) % INPUT_EVENT.size), INPUT_EVENT.size):
+                    _, _, ev_type, code, value = INPUT_EVENT.unpack_from(data, off)
+                    if ev_type == EV_KEY and value in (1, 2):
+                        if code == KEY_VOLUMEUP:
+                            steps += 1
+                        elif code == KEY_VOLUMEDOWN:
+                            steps -= 1
+        except BlockingIOError:
+            pass
+        except OSError:
+            self._drop(fd, sel)
+        if steps:
+            self.on_step(steps)
+
+    def _drop(self, fd, sel):
+        self.fds.pop(fd, None)
+        try:
+            sel.unregister(fd)
+        except (KeyError, ValueError):
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    def close(self, sel):
+        for fd in list(self.fds):
+            self._drop(fd, sel)

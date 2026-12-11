@@ -14,6 +14,7 @@ Item {
     // The console's time zone: the clock is drawn again as soon as it
     // changes (Qt reads /etc/localtime afresh), not at the next minute.
     readonly property string zone: backend.header.zone || ""
+    readonly property var battery: backend.header.battery || null
     readonly property real u: root.u
     readonly property real dividerGap: 48 * u
 
@@ -132,6 +133,76 @@ Item {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         spacing: 28 * bar.u
+
+        Row {
+            id: batteryBadge
+            objectName: "batteryBadge"
+            visible: bar.battery !== null
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 10 * bar.u
+
+            Item {
+                width: 36 * bar.u
+                height: 20 * bar.u
+                anchors.verticalCenter: parent.verticalCenter
+                readonly property color tint: bar.battery && bar.battery.low ? Theme.coral : Theme.text
+                readonly property real level: bar.battery ? Math.max(0, Math.min(1, bar.battery.percent / 100)) : 0
+
+                Rectangle {
+                    id: batShell
+                    x: 0
+                    y: 0
+                    width: 32 * bar.u
+                    height: 20 * bar.u
+                    radius: 4 * bar.u
+                    color: "transparent"
+                    border.width: 2 * bar.u
+                    border.color: parent.tint
+
+                    Rectangle {
+                        x: 4 * bar.u
+                        y: 4 * bar.u
+                        height: parent.height - 8 * bar.u
+                        width: Math.max(parent.parent.level > 0 ? 2 * bar.u : 0,
+                                        (parent.width - 8 * bar.u) * parent.parent.level)
+                        radius: 1.5 * bar.u
+                        color: bar.battery && bar.battery.low ? Theme.coral
+                             : bar.battery && bar.battery.charging ? Theme.accent
+                             : Theme.text
+                    }
+                }
+                Rectangle {
+                    x: batShell.width + 1 * bar.u
+                    anchors.verticalCenter: batShell.verticalCenter
+                    width: 3 * bar.u
+                    height: 8 * bar.u
+                    radius: 1.5 * bar.u
+                    color: parent.tint
+                }
+            }
+
+            Icon {
+                objectName: "batteryCharging"
+                visible: Boolean(bar.battery && bar.battery.charging)
+                anchors.verticalCenter: parent.verticalCenter
+                width: 22 * bar.u
+                height: 22 * bar.u
+                path: "M13 3L5 14h6l-1 7 8-11h-6l1-7"
+                color: Theme.accent
+                stroke: 2
+            }
+
+            Text {
+                objectName: "batteryText"
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: bar.battery ? (bar.battery.percent + "%") : ""
+                color: bar.battery && bar.battery.low ? Theme.coral : Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 28 * bar.u
+            }
+        }
 
         Text {
             id: clock

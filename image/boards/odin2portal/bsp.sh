@@ -89,7 +89,7 @@ ENV
 # black). Clamp brightness below the vendor 3413 ceiling at udev add and after
 # systemd-backlight restore.
 cat >/etc/udev/rules.d/65-couchmix-odin2portal-backlight.rules <<'RULES'
-ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="ae96000.dsi.0", ATTR{brightness}="2400"
+ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="ae96000.dsi.0", RUN+="/bin/chgrp video /sys%p/brightness", RUN+="/bin/chmod 0664 /sys%p/brightness", ATTR{brightness}="2400"
 RULES
 cat >/etc/systemd/system/couchmix-odin2portal-backlight.service <<'UNIT'
 [Unit]
@@ -99,7 +99,7 @@ Before=getty@tty1.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'f=/sys/class/backlight/ae96000.dsi.0/brightness; [ -w "$f" ] || exit 0; cur=$(cat "$f" 2>/dev/null || echo 4096); if [ "$cur" -gt 3413 ] || [ "$cur" -lt 64 ]; then echo 2400 > "$f"; fi'
+ExecStart=/bin/sh -c 'f=/sys/class/backlight/ae96000.dsi.0/brightness; [ -e "$f" ] || exit 0; chgrp video "$f" 2>/dev/null || true; chmod 0664 "$f" 2>/dev/null || true; cur=$(cat "$f" 2>/dev/null || echo 4096); if [ "$cur" -gt 3413 ] || [ "$cur" -lt 64 ]; then echo 2400 > "$f"; fi'
 
 [Install]
 WantedBy=multi-user.target

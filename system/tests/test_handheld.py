@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Unit tests for handheld hardware support in couchmix-system:
+battery sysfs, internal panel backlight, hardware volume keys, and Service wiring.
+"""
+
+import argparse
+import os
+import selectors
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from couchmix_system import device, handheld, service  # noqa: E402
+from couchmix_system.settings import Settings  # noqa: E402
+from couchmix_system.sound import Sink  # noqa: E402
+from test_display import FakeRandr  # noqa: E402
+from test_service import FakeAnnouncer, Lines  # noqa: E402
+from test_sound import FakeAudio  # noqa: E402
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _key_mask(*codes):
+    bits = 64 if sys.maxsize > 2**32 else 32
+    top = max(codes) // bits
+    words = [0] * (top + 1)
+    for code in codes:
+        words[code // bits] |= 1 << (code % bits)
+    return " ".join(f"{w:x}" for w in reversed(words))
+
+
+class BatteryTests(unittest.TestCase):
+    def test_disabled_is_noop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(os.path.join(tmp, "battery", "type"), "Battery\n")
+            _write(os.path.join(tmp, "battery", "capacity"), "72\n")
+            bat = handheld.Battery(enabled=False, sys_root=tmp)
+            self.assertFalse(bat.refresh())
+            self.assertIsNone(bat.wire())
+
+    def test_reads_battery_and_ignores_ac_and_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(os.path.join(tmp, "ac", "type"), "Mains\n")
+            _write(os.path.join(tmp, "ac", "capacity"), "100\n")
+            _write(os.path.join(tmp, "absent", "type"), "Battery\n")
+            _write(os.path.join(tmp, "absent", "present"), "0\n")
+            _write(os.path.join(tmp, "absent", "capacity"), "5\n")
+            _write(os.path.join(tmp, "qcom-battery", "type"), "Battery\n")
+            _write(os.path.join(tmp, "qcom-battery", "present"), "1\n")
+            _write(os.path.join(tmp, "qcom-battery", "capacity"), "14\n")
+            _write(os.path.join(tmp, "qcom-battery", "status"), "Discharging\n")
+
+            bat = handheld.Battery(enabled=True, sys_root=tmp)
+            self.assertTrue(bat.refresh())
+            self.assertEqual(bat.wire(), {"percent": 14, "status": "discharging", "charging": False, "low": True})
+            self.assertFalse(bat.refresh())
+
+            # Plugging in clears low even at 14%.
+            _write(os.path.join(tmp, "qcom-battery", "status"), "Charging\n")
+            self.assertTrue(bat.refresh())
+            self.assertEqual(bat.wire(), {"percent": 14, "status": "charging", "charging": True, "low": False})
+
+            _write(os.path.join(tmp, "qcom-battery", "capacity"), "100\n")
+            _write(os.path.join(tmp, "qcom-battery", "status"), "Full\n")
+            self.assertTrue(bat.refresh())
+            self.assertEqual(bat.wire(), {"percent": 100, "status": "full", "charging": True, "low": False})
+
+
+class BacklightTests(unittest.TestCase):
+    def test_scaling_persistence_and_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bl_dir = os.path.join(tmp, "backlight", "ae96000.dsi.0")
+            _write(os.path.join(bl_dir, "max_brightness"), "3413\n")
+            _write(os.path.join(bl_dir, "brightness"), "2400\n")
+            settings_path = os.path.join(tmp, "settings.json")
+            log = lambda *a, **k: None
+            settings = Settings(settings_path, log)
+
+            bl = handheld.Backlight(settings, log, enabled=True, sys_root=os.path.join(tmp, "backlight"))
+            self.assertTrue(bl.refresh(apply_saved=True))
+            self.assertEqual(bl.wire(), {"percent": 70, "writable": True})
+
+            ok, err = bl.step(-2)
+            self.assertTrue(ok)
+            self.assertIsNone(err)
+            self.assertEqual(bl.percent, 60)
+            self.assertEqual(settings.data["display"]["brightness"], 60)
+            raw_60 = int(_read(os.path.join(bl_dir, "brightness")))
+            self.assertGreaterEqual(raw_60, 100)
+            self.assertLessEqual(raw_60, 3413)
+
+            # Clamps at safe floor (5% -> raw 100) and ceiling (100% -> raw 3413).
+            ok, _ = bl.set_percent(0)
+            self.assertTrue(ok)
+            self.assertEqual(bl.percent, 5)
+            self.assertEqual(int(_read(os.path.join(bl_dir, "brightness"))), 100)
+
+            ok, _ = bl.set_percent(120)
+            self.assertTrue(ok)
+            self.assertEqual(bl.percent, 100)
+            self.assertEqual(int(_read(os.path.join(bl_dir, "brightness"))), 3413)
+
+            # Saved brightness restores on a new Backlight instance.
+            bl.set_percent(45)
+            settings.flush()
+            _write(os.path.join(bl_dir, "brightness"), "3000\n")
+            settings2 = Settings(settings_path, log)
+            bl2 = handheld.Backlight(settings2, log, enabled=True, sys_root=os.path.join(tmp, "backlight"))
+            self.assertTrue(bl2.refresh(apply_saved=True))
+            self.assertEqual(bl2.percent, 45)
+            self.assertLess(int(_read(os.path.join(bl_dir, "brightness"))), 2000)
+
+    def test_disabled_or_missing_is_noop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(os.path.join(tmp, "settings.json"), lambda *a, **k: None)
+            bl = handheld.Backlight(settings, lambda *a, **k: None, enabled=False, sys_root=tmp)
+            self.assertFalse(bl.refresh(apply_saved=True))
+            self.assertIsNone(bl.wire())
+            ok, err = bl.step(1)
+            self.assertFalse(ok)
+            self.assertTrue(err)
+
+
+class VolumeKeysTests(unittest.TestCase):
+    def test_capability_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Odin 2 Portal exact masks: pmic_resin (Vol-) and gpio-keys (Vol+).
+            _write(os.path.join(tmp, "event1", "device", "capabilities", "key"), "4000000000000 0\n")
+            _write(os.path.join(tmp, "event3", "device", "capabilities", "key"), "8000000000000 0\n")
+            # Power button only (KEY_POWER=116): ignored.
+            _write(os.path.join(tmp, "event0", "device", "capabilities", "key"), _key_mask(116) + "\n")
+            # Keyboard with media keys: rejected because it has letter keys.
+            _write(os.path.join(tmp, "event4", "device", "capabilities", "key"),
+                   _key_mask(16, 17, 114, 115) + "\n")
+            # Gamepad with volume key: rejected because of BTN_GAMEPAD (304).
+            _write(os.path.join(tmp, "event5", "device", "capabilities", "key"),
+                   _key_mask(115, 304) + "\n")
+
+            self.assertFalse(handheld.is_volume_key_device("event0", tmp))
+            self.assertTrue(handheld.is_volume_key_device("event1", tmp))
+            self.assertTrue(handheld.is_volume_key_device("event3", tmp))
+            self.assertFalse(handheld.is_volume_key_device("event4", tmp))
+            self.assertFalse(handheld.is_volume_key_device("event5", tmp))
+
+    def test_evdev_event_decoding(self):
+        steps = []
+        vk = handheld.VolumeKeys(steps.append, lambda *a, **k: None, enabled=True)
+        sel = selectors.DefaultSelector()
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        vk.fds[r_fd] = "/dev/input/event3"
+        sel.register(r_fd, selectors.EVENT_READ, ("volkey", r_fd))
+        try:
+            # Press Vol+ (1), repeat Vol+ (2), release Vol+ (0 - ignored), unrelated key (ignored).
+            payload = (
+                handheld.INPUT_EVENT.pack(1, 0, handheld.EV_KEY, handheld.KEY_VOLUMEUP, 1)
+                + handheld.INPUT_EVENT.pack(1, 100, handheld.EV_KEY, handheld.KEY_VOLUMEUP, 2)
+                + handheld.INPUT_EVENT.pack(1, 200, handheld.EV_KEY, handheld.KEY_VOLUMEUP, 0)
+                + handheld.INPUT_EVENT.pack(1, 300, handheld.EV_KEY, 116, 1)
+            )
+            os.write(w_fd, payload)
+            vk.handle_read(r_fd, sel)
+            self.assertEqual(steps, [2])
+
+            os.write(w_fd, handheld.INPUT_EVENT.pack(2, 0, handheld.EV_KEY, handheld.KEY_VOLUMEDOWN, 1))
+            vk.handle_read(r_fd, sel)
+            self.assertEqual(steps, [2, -1])
+        finally:
+            vk.close(sel)
+            sel.close()
+            os.close(w_fd)
+
+
+class HandheldServiceTests(unittest.TestCase):
+    def test_service_exposes_battery_brightness_and_volume_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "84\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+
+            bl_dir = os.path.join(tmp, "backlight")
+            _write(os.path.join(bl_dir, "ae96000.dsi.0", "max_brightness"), "3413\n")
+            _write(os.path.join(bl_dir, "ae96000.dsi.0", "brightness"), "2400\n")
+
+            args = argparse.Namespace(
+                listen=os.path.join(tmp, "system.sock"),
+                socket=os.path.join(tmp, "sup.sock"),
+                results=os.path.join(tmp, "results"),
+                settings=os.path.join(tmp, "settings.json"),
+                wlr_randr="wlr-randr",
+                wlopm="wlopm",
+                drm=os.path.join(tmp, "no-drm"),
+                kernel_cmdline=os.path.join(tmp, "no-cmdline"),
+                power_supply=ps_dir,
+                backlight=bl_dir,
+                input_dir=os.path.join(tmp, "no-input"),
+                sys_input=os.path.join(tmp, "no-sys-input"),
+                power_dry_run=True,
+                launcher_dir=tmp,
+                console_dir=tmp,
+                runner_stamp=os.path.join(tmp, "no-stamp"),
+                nmcli="no-nmcli",
+                way_back=os.path.join(tmp, "way-back.json"),
+                setup_marker=os.path.join(tmp, "first-setup"),
+                iw="no-iw",
+                boot_cmdline=os.path.join(tmp, "no-boot-cmdline"),
+                iso3166=os.path.join(tmp, "no-iso"),
+                regdb=os.path.join(tmp, "no-regdb"),
+                time_zone_marker=os.path.join(tmp, "no-tz-marker"),
+                time_zone_how=os.path.join(tmp, "tz.json"),
+                timedatectl="no-timedatectl",
+                time_zone_url="",
+                localtime=os.path.join(tmp, "no-localtime"),
+                zoneinfo=os.path.join(tmp, "no-zoneinfo"),
+                machine_id=os.path.join(tmp, "no-machine-id"),
+                devmode_root=tmp,
+                devmode_port=0,
+                devmode_keys=os.path.join(tmp, "auth_keys"),
+                devmode_host_key=os.path.join(tmp, "host_key"),
+                devmode_helper=os.path.join(tmp, "no-helper"),
+                devmode_groups=(),
+                mdns_publish=None,
+            )
+
+            profile = device.profile_for("odin2portal")
+            speaker = Sink(55, "alsa_output.platform-sound.HiFi__Speaker__sink",
+                           "Built-in Audio Speaker", "Audio")
+            audio = FakeAudio([speaker], default=speaker.name)
+            run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", "")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=run, announcer=FakeAnnouncer())
+            s_r, s_w = socket.socketpair()
+            s_r.setblocking(False)
+            r_fd = s_r.detach()
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    svc.volkeys.fds[r_fd] = "/dev/input/event3"
+                    svc.sel.register(r_fd, selectors.EVENT_READ, ("volkey", r_fd))
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.05)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                first = cli.wait(lambda m: m.get("event") == "system")
+                self.assertEqual(first["battery"],
+                                 {"percent": 84, "status": "discharging", "charging": False, "low": False})
+                self.assertEqual(first["display"]["brightness"], {"percent": 70, "writable": True})
+                self.assertTrue(first["device"]["input"]["builtin_pad"])
+                self.assertNotIn("key_seq", first["sound"])
+
+                # Adjust brightness via command.
+                rep = cli.call("brightness", step=-2)
+                self.assertEqual(rep, {"ok": True, "percent": 60, "reply_to": "brightness"})
+                ev = cli.state(lambda m: m["display"].get("brightness", {}).get("percent") == 60)
+                self.assertIsNotNone(ev)
+
+                # Reject invalid brightness args.
+                bad = cli.call("brightness", step=True)
+                self.assertFalse(bad["ok"])
+
+                # Physical volume key press updates PipeWire volume and increments key_seq.
+                s_w.send(handheld.INPUT_EVENT.pack(1, 0, handheld.EV_KEY, handheld.KEY_VOLUMEUP, 1))
+                ev = cli.wait(lambda m: m.get("event") == "system" and m["sound"].get("key_seq") == 1)
+                self.assertIsNotNone(ev)
+                self.assertEqual(ev["sound"]["volume"], 85)
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+                s_w.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

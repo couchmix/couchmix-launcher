@@ -339,10 +339,10 @@ Fader {
                 color: set.panelInk("muted", r.focused)
                 stroke: 2
             }
-            // The volume, between its name and its level.
+            // Volume / brightness bar, between its name and its level.
             Bar {
                 visible: r.kind === "volume"
-                x: 180 * set.u
+                x: Math.max(180 * set.u, label.implicitWidth + 24 * set.u)
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - x - 140 * set.u
                 level: r.row.level

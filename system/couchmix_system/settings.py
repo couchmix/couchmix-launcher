@@ -56,6 +56,9 @@ def load(path, log=None):
         data["display"]["overrides"] = {str(k): v for k, v in over.items() if isinstance(v, str)}
     if screen_off_ok(disp.get("screen_off_s")):
         data["display"]["screen_off_s"] = disp["screen_off_s"]
+    br = disp.get("brightness")
+    if isinstance(br, (int, float)) and not isinstance(br, bool) and 5 <= br <= 100:
+        data["display"]["brightness"] = max(5, min(100, int(round(br / 5)) * 5))
     sound = saved.get("sound") if isinstance(saved.get("sound"), dict) else {}
     vol = sound.get("volume")
     if isinstance(vol, (int, float)) and not isinstance(vol, bool) and 0 <= vol <= 100:
