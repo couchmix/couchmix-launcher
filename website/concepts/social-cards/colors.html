@@ -53,7 +53,6 @@
         <image href="../logos/player-two.svg" width="292" height="60"/>
       </mask>
       <g id="sofa" stroke-linecap="round" stroke-linejoin="round" stroke="var(--edge, #14151a)">
-        <path d="M12.5 44v7m45-7v7" fill="none" stroke-width="5"/>
         <g fill="var(--back)" stroke-width="3.6">
           <rect x="9.8" y="8" width="25.3" height="29.5" rx="7.1"/>
           <rect x="35.1" y="8" width="25.3" height="29.5" rx="7.1"/>
@@ -84,8 +83,8 @@
     </div>
     <div class="row" id="controls">
       <div id="treatments" role="group" aria-label="Sofa colors">
-        <button aria-pressed="true">Two-tone</button>
-        <button aria-pressed="false">Seat only</button>
+        <button aria-pressed="false">Two-tone</button>
+        <button aria-pressed="true">Seat only</button>
         <button aria-pressed="false">Outline</button>
       </div>
       <label><input type="checkbox" id="tint">Color the wordmark</label>
@@ -109,7 +108,7 @@
     const tint = document.querySelector('#tint');
     const pair = document.querySelector('.pair');
     const ink = '#14151A';
-    let selected = 1, treatment = 0;
+    let selected = 4, treatment = 1;
     function paint(element, index) {
       const [, light, base, dark] = palettes[index];
       const original = index === 0;

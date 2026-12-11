@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 -5 70 70" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 -6.6 70 70" role="img" aria-labelledby="title desc">
   <title id="title">Couchmix</title>
   <desc id="desc">A two-seat sofa with gamepad controls.</desc>
   <style>
@@ -8,7 +8,6 @@
     }
   </style>
   <g id="mark" stroke-linecap="round" stroke-linejoin="round">
-    <path id="feet" d="M12.5 44v7m45-7v7" fill="none" stroke="#14151A" stroke-width="5"/>
     <g fill="white" stroke="#14151A" stroke-width="3.6">
       <rect x="9.8" y="8" width="25.3" height="29.5" rx="7.1"/>
       <rect x="35.1" y="8" width="25.3" height="29.5" rx="7.1"/>
