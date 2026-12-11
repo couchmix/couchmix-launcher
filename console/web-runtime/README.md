@@ -96,5 +96,7 @@ or AAC is available after replacing the library.
 For a local candidate use the builder command above with `--dist out`.
 It requires Python 3.11+, curl, unzip, dpkg-deb, binutils and zstd.
 Omit `--sdk podman` when using the target's installed GCC and SDL2
-development package. Verify the packaged bridge on a native test machine
+development package. Use the native runner artifacts for release pins.
+Debian's cross compiler can embed an extra package note in the pad
+helper, which changes the archive hash. Verify the packaged bridge on a native test machine
 with `xvfb-run -a console/web-runtime/tests/pads.sh /tmp/runtime/electron`.
