@@ -122,7 +122,7 @@
 </div>
 
 <h3 id="write-storage">2. Install Couchmix over USB-C</h3>
-<p>Install the Couchmix CLI on your computer. It automatically downloads and verifies Android <code>fastboot</code> (Linux x64, macOS and Windows) and OpenABL v1.3.</p>
+<p>Install the Couchmix CLI on your computer. It automatically downloads and verifies Android <code>fastboot</code> (Linux x64, macOS and Windows), OpenABL v1.3, and the RAM repartition bootstrapper (<code>flash-tools-v2</code>).</p>
 <details>
   <summary>Install on macOS or Linux</summary>
   <div class="code-block">
@@ -156,8 +156,8 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   <p>The installer verifies the download and installs Python if needed.</p>
 </details>
 <div class="manual-tip" role="note">
-  <strong>Local build inputs</strong>
-  <p>Prebuilt <code>odin2portal</code> images and the RAM repartition bootstrapper are not yet published in a GitHub Release while the SM8550 BSP mirror is being set up. Build them locally with <code>image/build.sh --board odin2portal</code> and <code>image/boards/odin2portal/build-bootstrap.py</code>, then add <code>--image PATH --bootstrap PATH</code> to the commands below. Once published, the CLI downloads and verifies both automatically.</p>
+  <strong>Image availability</strong>
+  <p>Prebuilt <code>odin2portal</code> OS images publish starting with the next release (or weekly prerelease). Until then, build an image locally with <code>image/build.sh --board odin2portal</code> and add <code>--image PATH</code> to the commands below (the bootstrapper, OpenABL, and <code>fastboot</code> still download and verify automatically).</p>
 </div>
 <div data-tabs>
   <div class="manual-tabs" role="tablist" aria-label="Internal storage layout">
@@ -291,7 +291,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
             <summary>
               <h2 id="tested-title">Tested hardware</h2>
             </summary>
-<p>We tested the AYN Odin 2 Portal Base (8 GB RAM, 128 GB UFS) in handheld mode over Wi-Fi, installed to internal UFS via touchless USB-C Fastboot with 24 GiB Android dual-boot.</p>
+<p>We tested the AYN Odin 2 Portal Base (8 GB RAM, 128 GB UFS) in handheld mode over Wi-Fi, installed to internal UFS over USB-C Fastboot with 24 GiB Android dual-boot.</p>
 <table class="tested-table" aria-label="AYN Odin 2 Portal test configuration">
   <tbody>
     <tr>
@@ -328,7 +328,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
     </tr>
     <tr>
       <th scope="row">Controls, RGB &amp; Power</th>
-      <td>Built-in <code>AYN Odin2 Gamepad</code>, physical <code>Vol+</code>/<code>Vol&minus;</code> keys, <code>pmic_pwrkey</code> power menu, thumbstick RGB rings (<code>leds-group-multicolor</code>, <code>rgb:l1..4</code>/<code>rgb:r1..4</code>), 8000 mAh battery (<code>qcom_battmgr</code>), <code>s2idle</code> suspend with DDR self-refresh and spurious-wake filtering</td>
+      <td>Built-in <code>AYN Odin2 Gamepad</code>, physical <code>Vol+</code>/<code>Vol&minus;</code> keys, <code>pmic_pwrkey</code> power menu, thumbstick RGB rings (<code>leds-group-multicolor</code>, <code>rgb:l1..4</code>/<code>rgb:r1..4</code>), 8000 mAh battery (<code>qcom_battmgr</code>), <code>s2idle</code> suspend with DDR self-refresh, spurious-wake filtering, and 12-hour discharging auto power-off</td>
     </tr>
     <tr>
       <th scope="row">OS, Kernel &amp; Bootloader</th>
