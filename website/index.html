@@ -3,10 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#101527" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="description" content="A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV.">
   <title>Couchmix — Open Console</title>
-  <link rel="stylesheet" href="style.css?v=fb28e326">
+  <link rel="stylesheet" href="style.css?v=60a6c45f">
+  <link rel="stylesheet" id="night-signal" href="night-signal.css?v=03bd8bd4" media="(prefers-color-scheme: dark)">
 </head>
 <body>
   <a class="skip" href="#features">Skip to features</a>
@@ -59,7 +62,7 @@
           <div class="card__visual card__visual--hardware">
             <img
               class="hardware-img"
-              src="assets/setup-accessories.svg?v=68af2774"
+              src="assets/setup-accessories.svg?v=cc891d7b"
               alt="A USB flash drive, a full-size SD card, and a blue USB-C plug"
               width="520"
               height="204"
@@ -96,19 +99,13 @@
         <article class="card engine-card" id="game-engines" aria-labelledby="engines-title">
           <h2 class="card__title" id="engines-title">Build games with the engines you love.</h2>
           <div class="engine-groups">
-            <div class="engine-group">
+            <div class="engine-group" role="group" aria-label="Native game engines">
               <span class="engine-symbol engine-symbol--native" aria-hidden="true">▶</span>
-              <div>
-                <h3>Native games</h3>
-                <p>Godot, Unity, Unreal, GameMaker, PICO-8, Ren’Py, LÖVE, MonoGame, Defold, Bevy</p>
-              </div>
+              <p>Godot, Unity, Unreal, GameMaker, PICO-8, Ren’Py, LÖVE, MonoGame, Defold, Bevy</p>
             </div>
-            <div class="engine-group">
+            <div class="engine-group" role="group" aria-label="Web game engines">
               <span class="engine-symbol engine-symbol--web" aria-hidden="true">JS</span>
-              <div>
-                <h3>Web games <small>Coming soon</small></h3>
-                <p>Phaser, Three.js, PixiJS, GDevelop, Babylon.js, PlayCanvas</p>
-              </div>
+              <p>Phaser, Three.js, PixiJS, GDevelop, Babylon.js, PlayCanvas</p>
             </div>
           </div>
         </article>
@@ -183,11 +180,11 @@
             <h2 class="byoh-card__title" id="byoh-title">Bring your own hardware.</h2>
             <p class="byoh-card__desc">From budget retro boards to powerful mini PCs.</p>
           </div>
-          <div class="byoh-legend" aria-label="Chart legend">
-            <span class="legend-item"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</span>
-            <span class="legend-item"><span class="legend-swatch legend-swatch--console"></span>Consoles</span>
-            <span class="legend-item"><img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="">Handheld</span>
-            <span class="legend-item" id="split-legend"><span class="legend-swatch legend-swatch--split"></span><span id="split-legend-label">Undocked / Docked</span></span>
+          <div class="byoh-legend" role="group" aria-label="Filter hardware by category">
+            <button type="button" class="legend-item" data-filter="couchmix" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</button>
+            <button type="button" class="legend-item" data-filter="console" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--console"></span>Consoles</button>
+            <button type="button" class="legend-item" data-filter="handheld" aria-pressed="false" aria-controls="hw-chart hw-specs"><img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="">Handheld</button>
+            <button type="button" class="legend-item" data-filter="split" aria-pressed="false" aria-controls="hw-chart hw-specs" id="split-legend"><span class="legend-swatch legend-swatch--split"></span><span id="split-legend-label">Undocked / Docked</span></button>
           </div>
         </div>
 
@@ -201,7 +198,7 @@
 
         <div class="bar-chart" id="hw-chart" role="tabpanel" aria-live="polite">
           <!-- Populated statically for GPU high-to-low (default) and updated smoothly when switching tabs -->
-          <div class="bar-row bar-row--console" data-gpu="16.7" data-gpu-label="16.7 TF" data-cpu="8000" data-cpu-label="~8.0k GB6" data-ram="18" data-ram-label="18 GB" data-bw="576" data-bw-label="576 GB/s" data-price="900" data-price-label="$900">
+          <div class="bar-row bar-row--console" data-device="playstation-5-pro" data-gpu="16.7" data-gpu-label="16.7 TF" data-cpu="8000" data-cpu-label="~8.0k GB6" data-ram="18" data-ram-label="18 GB" data-bw="576" data-bw-label="576 GB/s" data-price="900" data-price-label="$900">
             <div class="bar-row__meta">
               <span class="bar-row__name">PlayStation 5 Pro</span>
               <span class="tier-tag tier-tag--muted">Heavy 3D</span>
@@ -210,7 +207,7 @@
             <span class="bar-row__val">16.7 TF</span>
           </div>
 
-          <div class="bar-row bar-row--console" data-gpu="12.15" data-gpu-label="12.2 TF" data-cpu="7900" data-cpu-label="~7.9k GB6" data-ram="16" data-ram-label="16 GB" data-bw="560" data-bw-label="560 GB/s" data-price="750" data-price-label="$750">
+          <div class="bar-row bar-row--console" data-device="xbox-series-x" data-gpu="12.15" data-gpu-label="12.2 TF" data-cpu="7900" data-cpu-label="~7.9k GB6" data-ram="16" data-ram-label="16 GB" data-bw="560" data-bw-label="560 GB/s" data-price="750" data-price-label="$750">
             <div class="bar-row__meta">
               <span class="bar-row__name">Xbox Series X</span>
               <span class="tier-tag tier-tag--muted">Heavy 3D</span>
@@ -219,7 +216,7 @@
             <span class="bar-row__val">12.2 TF</span>
           </div>
 
-          <div class="bar-row bar-row--console" data-gpu="10.28" data-gpu-label="10.3 TF" data-cpu="7300" data-cpu-label="~7.3k GB6" data-ram="16" data-ram-label="16 GB" data-bw="448" data-bw-label="448 GB/s" data-price="600" data-price-label="$600">
+          <div class="bar-row bar-row--console" data-device="playstation-5" data-gpu="10.28" data-gpu-label="10.3 TF" data-cpu="7300" data-cpu-label="~7.3k GB6" data-ram="16" data-ram-label="16 GB" data-bw="448" data-bw-label="448 GB/s" data-price="600" data-price-label="$600">
             <div class="bar-row__meta">
               <span class="bar-row__name">PlayStation 5</span>
               <span class="tier-tag tier-tag--muted">Heavy 3D</span>
@@ -228,7 +225,7 @@
             <span class="bar-row__val">10.3 TF</span>
           </div>
 
-          <div class="bar-row bar-row--couchmix" data-gpu="4.2" data-gpu-label="4.2 TF" data-cpu="12100" data-cpu-label="12.1k GB6" data-ram="32" data-ram-base="16" data-ram-label="16–32 GB" data-bw="120" data-bw-label="120 GB/s" data-price="530" data-price-label="~$530">
+          <div class="bar-row bar-row--couchmix" data-device="minisforum-um780l-slim" data-gpu="4.2" data-gpu-label="4.2 TF" data-cpu="12100" data-cpu-label="12.1k GB6" data-ram="32" data-ram-base="16" data-ram-label="16–32 GB" data-bw="120" data-bw-label="120 GB/s" data-price="530" data-price-label="~$530">
             <div class="bar-row__meta">
               <span class="bar-row__name">MINISFORUM UM780L Slim</span>
               <span class="tier-tag">Modern 3D</span>
@@ -240,7 +237,7 @@
             <span class="bar-row__val">4.2 TF</span>
           </div>
 
-          <div class="bar-row bar-row--console" data-gpu="4.0" data-gpu-label="4.0 TF" data-cpu="7500" data-cpu-label="~7.5k GB6" data-ram="10" data-ram-label="10 GB" data-bw="224" data-bw-label="224 GB/s" data-price="500" data-price-label="$500">
+          <div class="bar-row bar-row--console" data-device="xbox-series-s" data-gpu="4.0" data-gpu-label="4.0 TF" data-cpu="7500" data-cpu-label="~7.5k GB6" data-ram="10" data-ram-label="10 GB" data-bw="224" data-bw-label="224 GB/s" data-price="500" data-price-label="$500">
             <div class="bar-row__meta">
               <span class="bar-row__name">Xbox Series S</span>
               <span class="tier-tag tier-tag--muted">Modern 3D</span>
@@ -249,7 +246,7 @@
             <span class="bar-row__val">4.0 TF</span>
           </div>
 
-          <div class="bar-row bar-row--couchmix" data-gpu="3.38" data-gpu-label="3.38 TF" data-cpu="9800" data-cpu-label="9.8k GB6" data-ram="24" data-ram-base="8" data-ram-label="8–24 GB" data-bw="85" data-bw-label="85 GB/s" data-price="370" data-price-label="~$370">
+          <div class="bar-row bar-row--couchmix" data-device="ayn-odin-3" data-gpu="3.38" data-gpu-label="3.38 TF" data-cpu="9800" data-cpu-label="9.8k GB6" data-ram="24" data-ram-base="8" data-ram-label="8–24 GB" data-bw="85" data-bw-label="85 GB/s" data-price="370" data-price-label="~$370">
             <div class="bar-row__meta">
               <span class="bar-row__name">AYN Odin 3&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag">Modern 3D</span>
@@ -261,7 +258,7 @@
             <span class="bar-row__val">3.38 TF</span>
           </div>
 
-          <div class="bar-row bar-row--console is-split" data-gpu="3.07" data-gpu-base="1.71" data-gpu-label="1.71–3.07 TF" data-cpu="2750" data-cpu-base="2500" data-cpu-label="~2.5–2.8k" data-ram="12" data-ram-label="12 GB" data-bw="102.4" data-bw-base="68" data-bw-label="68–102 GB/s" data-price="500" data-price-label="$500">
+          <div class="bar-row bar-row--console is-split" data-device="nintendo-switch-2" data-gpu="3.07" data-gpu-base="1.71" data-gpu-label="1.71–3.07 TF" data-cpu="2750" data-cpu-base="2500" data-cpu-label="~2.5–2.8k" data-ram="12" data-ram-label="12 GB" data-bw="102.4" data-bw-base="68" data-bw-label="68–102 GB/s" data-price="500" data-price-label="$500">
             <div class="bar-row__meta">
               <span class="bar-row__name">Nintendo Switch 2&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag tier-tag--muted">Modern 3D</span>
@@ -273,7 +270,7 @@
             <span class="bar-row__val">1.71–3.07 TF</span>
           </div>
 
-          <div class="bar-row bar-row--couchmix" data-gpu="2.09" data-gpu-label="2.09 TF" data-cpu="5400" data-cpu-label="5.4k GB6" data-ram="16" data-ram-base="8" data-ram-label="8–16 GB" data-bw="67" data-bw-label="67 GB/s" data-price="300" data-price-label="~$300">
+          <div class="bar-row bar-row--couchmix" data-device="ayn-odin-2" data-gpu="2.09" data-gpu-label="2.09 TF" data-cpu="5400" data-cpu-label="5.4k GB6" data-ram="16" data-ram-base="8" data-ram-label="8–16 GB" data-bw="67" data-bw-label="67 GB/s" data-price="300" data-price-label="~$300">
             <div class="bar-row__meta">
               <span class="bar-row__name">AYN Odin 2&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag">Modern 3D</span>
@@ -285,7 +282,7 @@
             <span class="bar-row__val">2.09 TF</span>
           </div>
 
-          <div class="bar-row bar-row--couchmix" data-gpu="1.8" data-gpu-label="~1.8 TF" data-cpu="6500" data-cpu-label="6.5k GB6" data-ram="24" data-ram-base="8" data-ram-label="8–24 GB" data-bw="102" data-bw-label="102 GB/s" data-price="240" data-price-label="~$240">
+          <div class="bar-row bar-row--couchmix" data-device="orange-pi-6" data-gpu="1.8" data-gpu-label="~1.8 TF" data-cpu="6500" data-cpu-label="6.5k GB6" data-ram="24" data-ram-base="8" data-ram-label="8–24 GB" data-bw="102" data-bw-label="102 GB/s" data-price="240" data-price-label="~$240">
             <div class="bar-row__meta">
               <span class="bar-row__name">Orange Pi 6</span>
               <span class="tier-tag">Modern 3D</span>
@@ -297,7 +294,7 @@
             <span class="bar-row__val">~1.8 TF</span>
           </div>
 
-          <div class="bar-row bar-row--couchmix" data-gpu="1.28" data-gpu-label="1.28 TF" data-cpu="3300" data-cpu-label="3.3k GB6" data-ram="32" data-ram-base="8" data-ram-label="8–32 GB" data-bw="47" data-bw-base="25" data-bw-label="25–47 GB/s*" data-price="220" data-price-label="~$220">
+          <div class="bar-row bar-row--couchmix" data-device="wo-we-h7" data-gpu="1.28" data-gpu-label="1.28 TF" data-cpu="3300" data-cpu-label="3.3k GB6" data-ram="32" data-ram-base="8" data-ram-label="8–32 GB" data-bw="47" data-bw-base="25" data-bw-label="25–47 GB/s*" data-price="220" data-price-label="~$220">
             <div class="bar-row__meta">
               <span class="bar-row__name">wo-we H7</span>
               <span class="tier-tag">2D &amp; Light 3D</span>
@@ -309,7 +306,7 @@
             <span class="bar-row__val">1.28 TF</span>
           </div>
 
-          <div class="bar-row bar-row--console is-split" data-gpu="0.39" data-gpu-base="0.16" data-gpu-label="0.16–0.39 TF" data-cpu="800" data-cpu-label="0.8k GB6" data-ram="4" data-ram-label="4 GB" data-bw="25.6" data-bw-base="21.3" data-bw-label="21–26 GB/s" data-price="300" data-price-label="$300">
+          <div class="bar-row bar-row--console is-split" data-device="nintendo-switch" data-gpu="0.39" data-gpu-base="0.16" data-gpu-label="0.16–0.39 TF" data-cpu="800" data-cpu-label="0.8k GB6" data-ram="4" data-ram-label="4 GB" data-bw="25.6" data-bw-base="21.3" data-bw-label="21–26 GB/s" data-price="300" data-price-label="$300">
             <div class="bar-row__meta">
               <span class="bar-row__name">Nintendo Switch&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag tier-tag--muted">2D &amp; Light 3D</span>
@@ -321,7 +318,7 @@
             <span class="bar-row__val">0.16–0.39 TF</span>
           </div>
 
-          <div class="bar-row bar-row--couchmix" data-gpu="0.12" data-gpu-label="0.12 TF" data-cpu="2100" data-cpu-label="2.1k GB6" data-ram="16" data-ram-base="2" data-ram-label="2–16 GB" data-bw="17" data-bw-label="17 GB/s" data-price="80" data-price-label="~$80">
+          <div class="bar-row bar-row--couchmix" data-device="raspberry-pi-5" data-gpu="0.12" data-gpu-label="0.12 TF" data-cpu="2100" data-cpu-label="2.1k GB6" data-ram="16" data-ram-base="2" data-ram-label="2–16 GB" data-bw="17" data-bw-label="17 GB/s" data-price="80" data-price-label="~$80">
             <div class="bar-row__meta">
               <span class="bar-row__name">Raspberry Pi 5</span>
               <span class="tier-tag">2D &amp; Emulators</span>
@@ -337,7 +334,7 @@
         <details class="specs-disclosure">
           <summary class="specs-disclosure__summary">Compare all specs side by side</summary>
           <div class="table-wrap">
-            <table class="hw-table">
+            <table class="hw-table" id="hw-specs">
               <thead>
                 <tr>
                   <th scope="col">Device</th>
@@ -351,7 +348,7 @@
                 </tr>
               </thead>
               <tbody>
-                <tr class="is-couchmix">
+                <tr class="is-couchmix" data-device="raspberry-pi-5">
                   <th scope="row"><span class="row-dot"></span>Raspberry Pi 5</th>
                   <td>2D &amp; Emulators</td>
                   <td class="num">0.12 TF</td>
@@ -361,7 +358,7 @@
                   <td class="num">17 GB/s</td>
                   <td class="num">~$80</td>
                 </tr>
-                <tr class="is-couchmix">
+                <tr class="is-couchmix" data-device="wo-we-h7">
                   <th scope="row"><span class="row-dot"></span>wo-we H7</th>
                   <td>2D &amp; Light 3D</td>
                   <td class="num">1.28 TF</td>
@@ -371,7 +368,7 @@
                   <td class="num">25–47 GB/s*</td>
                   <td class="num">~$220</td>
                 </tr>
-                <tr class="is-couchmix">
+                <tr class="is-couchmix" data-device="orange-pi-6">
                   <th scope="row"><span class="row-dot"></span>Orange Pi 6</th>
                   <td>Modern 3D</td>
                   <td class="num">~1.8 TF</td>
@@ -381,7 +378,7 @@
                   <td class="num">102 GB/s</td>
                   <td class="num">~$240</td>
                 </tr>
-                <tr class="is-couchmix">
+                <tr class="is-couchmix" data-device="ayn-odin-2">
                   <th scope="row"><span class="row-dot"></span>AYN Odin 2 <img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>Modern 3D</td>
                   <td class="num">2.09 TF</td>
@@ -391,7 +388,7 @@
                   <td class="num">67 GB/s</td>
                   <td class="num">~$300</td>
                 </tr>
-                <tr class="is-couchmix">
+                <tr class="is-couchmix" data-device="ayn-odin-3">
                   <th scope="row"><span class="row-dot"></span>AYN Odin 3 <img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>Modern 3D</td>
                   <td class="num">3.38 TF</td>
@@ -401,7 +398,7 @@
                   <td class="num">85 GB/s</td>
                   <td class="num">~$370</td>
                 </tr>
-                <tr class="is-couchmix">
+                <tr class="is-couchmix" data-device="minisforum-um780l-slim">
                   <th scope="row"><span class="row-dot"></span>MINISFORUM UM780L Slim</th>
                   <td>Modern 3D</td>
                   <td class="num">4.2 TF</td>
@@ -411,7 +408,7 @@
                   <td class="num">120 GB/s</td>
                   <td class="num">~$530</td>
                 </tr>
-                <tr>
+                <tr data-device="nintendo-switch">
                   <th scope="row">Nintendo Switch <img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>2D &amp; Light 3D</td>
                   <td class="num">0.16–0.39 TF</td>
@@ -421,7 +418,7 @@
                   <td class="num">21–26 GB/s</td>
                   <td class="num">$300</td>
                 </tr>
-                <tr>
+                <tr data-device="nintendo-switch-2">
                   <th scope="row">Nintendo Switch 2 <img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>Modern 3D</td>
                   <td class="num">1.71–3.07 TF</td>
@@ -431,7 +428,7 @@
                   <td class="num">68–102 GB/s</td>
                   <td class="num">$500</td>
                 </tr>
-                <tr>
+                <tr data-device="xbox-series-s">
                   <th scope="row">Xbox Series S</th>
                   <td>Modern 3D</td>
                   <td class="num">4.0 TF</td>
@@ -441,7 +438,7 @@
                   <td class="num">224 GB/s</td>
                   <td class="num">$500</td>
                 </tr>
-                <tr>
+                <tr data-device="playstation-5">
                   <th scope="row">PlayStation 5</th>
                   <td>Heavy 3D</td>
                   <td class="num">10.3 TF</td>
@@ -451,7 +448,7 @@
                   <td class="num">448 GB/s</td>
                   <td class="num">$600</td>
                 </tr>
-                <tr>
+                <tr data-device="xbox-series-x">
                   <th scope="row">Xbox Series X</th>
                   <td>Heavy 3D</td>
                   <td class="num">12.2 TF</td>
@@ -461,7 +458,7 @@
                   <td class="num">560 GB/s</td>
                   <td class="num">$750</td>
                 </tr>
-                <tr>
+                <tr data-device="playstation-5-pro">
                   <th scope="row">PlayStation 5 Pro</th>
                   <td>Heavy 3D</td>
                   <td class="num">16.7 TF</td>
@@ -495,39 +492,81 @@
           </div>
         </div>
 
-        <div class="oss-stack" aria-label="Couchmix open software stack">
-          <div class="stack-layer stack-layer--top">
-            <span class="stack-layer__icon stack-layer__icon--tangerine" aria-hidden="true">
-              <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
-                <rect x="3" y="5" width="14" height="10" rx="3" stroke="currentColor" stroke-width="2"/>
-                <path d="M6.5 10h3M8 8.5v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-                <circle cx="13.2" cy="9.2" r="1" fill="currentColor"/>
-                <circle cx="14.7" cy="10.8" r="1" fill="currentColor"/>
-              </svg>
-            </span>
-            <span class="stack-layer__name">Couchmix</span>
-            <span class="stack-layer__meta">Launcher</span>
-          </div>
-          <div class="stack-layer">
-            <span class="stack-layer__icon stack-layer__icon--debian" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
-                <path d="M13.5 12.1c-.4.5-1.1.5-1.5.1-.6-.6-.5-1.6.1-2.2.9-.9 2.4-.8 3.3.2 1.2 1.3 1 3.5-.4 4.7-1.9 1.6-4.8 1.3-6.4-.7-2-2.5-1.5-6.3 1.1-8.3 3.2-2.4 7.8-1.7 10.1 1.6 1.7 2.4 1.9 5.7.5 8.3-1.4 2.7-4.4 4.5-7.6 4.4-4.1-.1-7.8-3.4-8.3-7.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-              </svg>
-            </span>
-            <span class="stack-layer__name">Debian Linux</span>
-            <span class="stack-layer__meta">Operating system</span>
-          </div>
-          <div class="stack-layer">
-            <span class="stack-layer__icon stack-layer__icon--cobalt" aria-hidden="true">
-              <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
-                <rect x="5.5" y="5.5" width="9" height="9" rx="1.8" stroke="currentColor" stroke-width="1.8"/>
-                <path d="M8 2.5v3M12 2.5v3M8 14.5v3M12 14.5v3M2.5 8h3M2.5 12h3M14.5 8h3M14.5 12h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-              </svg>
-            </span>
-            <span class="stack-layer__name">x86 &amp; ARM64</span>
-            <span class="stack-layer__meta">Architecture</span>
-          </div>
-        </div>
+        <svg class="oss-stack" viewBox="0 0 350 208" role="img" aria-labelledby="stack-title stack-desc">
+          <title id="stack-title">The Couchmix stack</title>
+          <desc id="stack-desc">The Couchmix launcher runs on Debian Linux, on x86 or ARM64 hardware.</desc>
+          <defs>
+            <path id="stack-tile" d="m13 31 75-27q5-2 10 0l75 27q6 2 0 5L98 63q-5 2-10 0L13 36q-6-3 0-5Z"/>
+            <path id="stack-edge" d="M10 33v8q0 2 4 4l74 27q5 2 10 0l74-27q4-2 4-4v-8l-83 30Z"/>
+            <path id="stack-chip-pins" d="M-12-18v-7m8 7v-7m8 7v-7m8 7v-7"/>
+          </defs>
+
+          <!-- Dashed assembly guides line up the three exploded layers. -->
+          <g fill="none" stroke="#8995ac" stroke-width="1.4" stroke-dasharray="3 4">
+            <path d="M23 39v125M163 39v125"/>
+          </g>
+          <g stroke="#29324a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+            <!-- Hardware: a square processor package with four banks of pins. -->
+            <g transform="translate(0 126)">
+              <use href="#stack-edge" fill="#287a72"/>
+              <use href="#stack-tile" fill="#97ddc2"/>
+              <g transform="matrix(.9 -.33 .9 .33 93 33)" stroke="#244b49">
+                <g fill="none" stroke-width="3.5">
+                  <use href="#stack-chip-pins"/>
+                  <use href="#stack-chip-pins" transform="rotate(90)"/>
+                  <use href="#stack-chip-pins" transform="rotate(180)"/>
+                  <use href="#stack-chip-pins" transform="rotate(270)"/>
+                </g>
+                <rect x="-18" y="-18" width="36" height="36" rx="3" fill="#244b49"/>
+                <rect x="-11" y="-11" width="22" height="22" rx="2" fill="#a2decc"/>
+              </g>
+            </g>
+            <!-- Operating system: a printed layer with the Debian swirl. -->
+            <g transform="translate(0 64)">
+              <use href="#stack-edge" fill="#827bb8"/>
+              <use href="#stack-tile" fill="#d9d4fa"/>
+              <image href="assets/debian-swirl.webp" x="-20" y="-25" width="40" height="50"
+                     transform="matrix(.9 -.33 .9 .33 98 34.5)"/>
+            </g>
+            <!-- Launcher: the same sofa mark used in the navigation. -->
+            <g transform="translate(0 2)">
+              <use href="#stack-edge" fill="#ff8867"/>
+              <use href="#stack-tile" fill="#fff9f0"/>
+              <g transform="matrix(.9 -.33 .9 .33 93 33)">
+                <svg x="-31" y="-14.5" width="62" height="29" viewBox="0 0 250 117"
+                     fill="#fc553e" stroke="none" aria-hidden="true">
+                  <path d="M38 40Q38 9 68 9h31q20 0 20 23v38q-4-4-11-4H60q-2-18-22-26Z
+                           M204 40q0-31-30-31h-31q-19 0-19 23v38q4-4 11-4h47q2-18 22-26Z"/>
+                  <rect x="58" y="73" width="61" height="19" rx="9"/>
+                  <rect x="125" y="73" width="60" height="19" rx="9"/>
+                  <path d="M0 71a28 28 0 0 1 56 0c0 5-3 9-3 14q0 13 15 13h38q10 0 15-7
+                           5 7 15 7h39q15 0 15-13c0-5-4-9-4-14a28 28 0 0 1 56 0v15q0 30-31 30H31Q0 116 0 86Z"/>
+                  <g stroke="#fff9f0" stroke-linecap="round" fill="none">
+                    <path d="M76 37h16m61 0h13m-6.5-6.5v13" stroke-width="6"/>
+                    <path d="M15 70h26m-13-13v26" stroke-width="9"/>
+                  </g>
+                  <g fill="#fff9f0">
+                    <circle cx="221" cy="62" r="8"/>
+                    <circle cx="206" cy="78" r="8"/>
+                  </g>
+                </svg>
+              </g>
+            </g>
+          </g>
+
+          <g stroke="#738199" stroke-width="1.3" fill="#738199">
+            <path d="M178 38h33m-33 63h33m-33 62h33"/>
+            <circle cx="211" cy="38" r="2"/><circle cx="211" cy="101" r="2"/><circle cx="211" cy="163" r="2"/>
+          </g>
+          <g class="oss-stack__labels">
+            <text x="222" y="37">Couchmix</text>
+            <text x="222" y="55" class="oss-stack__detail">Launcher</text>
+            <text x="222" y="100">Debian Linux</text>
+            <text x="222" y="118" class="oss-stack__detail">Operating system</text>
+            <text x="222" y="162">x86 &amp; ARM64</text>
+            <text x="222" y="180" class="oss-stack__detail">Architecture</text>
+          </g>
+        </svg>
       </article>
     </section>
   </main>
@@ -587,6 +626,35 @@
       };
 
       const rows = Array.from(chart.querySelectorAll(".bar-row"));
+      const filters = document.querySelectorAll(".legend-item[data-filter]");
+      const specRows = document.querySelectorAll("#hw-specs tbody tr");
+      const deviceSelectors = {
+        couchmix: ".bar-row--couchmix",
+        console: ".bar-row--console",
+        handheld: ":has(.hardware-icon)",
+        split: ".is-split"
+      };
+      let activeFilter = null;
+
+      const applyFilter = () => {
+        const visibleDevices = new Set();
+        for (const row of rows) {
+          row.hidden = activeFilter !== null && !row.matches(deviceSelectors[activeFilter]);
+          if (!row.hidden) visibleDevices.add(row.dataset.device);
+        }
+        for (const row of specRows) row.hidden = !visibleDevices.has(row.dataset.device);
+        for (const button of filters) {
+          button.setAttribute("aria-pressed", String(button.dataset.filter === activeFilter));
+        }
+      };
+
+      for (const button of filters) {
+        button.addEventListener("click", () => {
+          activeFilter = activeFilter === button.dataset.filter ? null : button.dataset.filter;
+          applyFilter();
+        });
+      }
+
       const selectMetric = (metric) => {
         const vals = rows.map((r) => parseFloat(r.dataset[metric]) || 0);
         const max = Math.max(...vals, 1);
@@ -618,6 +686,7 @@
         if (splitLegend && splitLegendLabel) {
           const label = splitLabels[metric] || "";
           splitLegend.hidden = !label;
+          if (!label && activeFilter === "split") activeFilter = null;
           if (label) splitLegendLabel.textContent = label;
           const swatch = splitLegend.querySelector(".legend-swatch--split");
           if (swatch) swatch.classList.toggle("is-warm", metric === "ram");
@@ -628,6 +697,7 @@
           tab.classList.toggle("is-active", active);
           tab.setAttribute("aria-selected", active ? "true" : "false");
         });
+        applyFilter();
       };
 
       tabs.forEach((tab) => {

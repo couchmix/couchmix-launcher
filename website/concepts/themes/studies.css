@@ -1,0 +1,166 @@
+/* Color and surface studies for the existing homepage. */
+[data-theme="screenprint"] {
+  --bg: #fff0d6; --headline: #302525; --sofa: #cf3828; --pink: #ff7957;
+  --emerald: #263f9c; --cobalt: #f3b73d; --controller-ink: #322111; --yellow: #ffca61;
+  --engine: #fff6df; --panel: #fff8eb; --surface: #f7ddbb;
+  --footer: #302525; --footer-sofa: #ff8c6d; --tangerine: #cb3b29;
+  --radius: 12px;
+  --paper: radial-gradient(#7e4a3026 .8px, transparent 1px) 0 0 / 5px 5px;
+}
+[data-theme="juniper"] {
+  --bg: #eceee0; --headline: #173f35; --sofa: #367357; --pink: #ecc4a5;
+  --emerald: #345b48; --cobalt: #a9c5a3; --controller-ink: #183f33; --yellow: #e4ce8c;
+  --engine: #f5efd9; --panel: #fff9e9; --surface: #d8e1cf;
+  --footer: #233f35; --footer-sofa: #bbd8a7; --tangerine: #4a7356;
+  --radius: 24px;
+  --paper: repeating-linear-gradient(0deg, transparent 0 3px, #42553909 3px 4px),
+           repeating-linear-gradient(90deg, transparent 0 4px, #4255390b 4px 5px);
+}
+[data-theme="graphite"] {
+  --bg: #e9e9e7; --headline: #171819; --sofa: #ed511d; --pink: #cdd0d0;
+  --emerald: #333639; --cobalt: #f5f5f2; --controller-ink: #161819; --yellow: #f1ac86;
+  --engine: #dbdbd8; --panel: #fafaf7; --surface: #d7d8d5;
+  --footer: #232527; --footer-sofa: #ff8755; --tangerine: #c44d20;
+  --radius: 4px;
+  --paper: repeating-linear-gradient(135deg, transparent 0 9px, #31383a10 9px 10px);
+}
+body { background: var(--paper), var(--bg); }
+.topnav, .topbar .icon-link, .hero__title, .topnav > a:not(.icon-link):hover { color: var(--headline); }
+.card--cobalt { color: var(--controller-ink); }
+.controllers-img { filter: url("../../assets/controller-mask.svg#neutral") drop-shadow(0 4px 4px #18181c45); }
+.engine-card { background: var(--engine); }
+.engine-group p { color: #34363d; }
+.engine-symbol--native { color: var(--controller-ink); }
+.byoh-card { background: var(--panel); }
+.card--black, .footer-card { background-color: var(--footer); }
+.brand { position: relative; --logo-ink: var(--headline); --logo-sofa: var(--sofa); }
+.footer-brand .brand { --logo-ink: white; --logo-sofa: var(--footer-sofa); }
+.brand img { opacity: 0; }
+.brand::after {
+  content: ""; position: absolute; inset: -4px 0;
+  background: linear-gradient(to right, var(--logo-sofa) 30%, var(--logo-ink) 30%);
+  mask: url("../../assets/couchmix-horizontal.webp") center / contain no-repeat;
+  pointer-events: none;
+}
+.topbar .brand::after { transform: translateY(-7.5%); }
+[data-theme="screenprint"] :is(.card, .byoh-card, .oss-card) { border: 2px solid #302525; box-shadow: 3px 4px #302525; }
+[data-theme="screenprint"] .card--pink { background-image: radial-gradient(#872c1d35 1px, transparent 1.2px); background-size: 6px 6px; }
+[data-theme="screenprint"] .card--emerald { background-image: repeating-linear-gradient(-45deg,transparent 0 18px,#ffffff0d 18px 25px); }
+[data-theme="screenprint"] .hero-stage__img { filter: sepia(.32) saturate(1.35); }
+[data-theme="juniper"] .card--pink { background-image: repeating-linear-gradient(45deg,transparent 0 12px,#a4714922 12px 13px); }
+[data-theme="juniper"] .card--emerald { background-image: repeating-radial-gradient(ellipse at 100% 100%,transparent 0 24px,#b6d1af24 24px 26px,transparent 26px 38px); }
+[data-theme="juniper"] .hero-stage__img { filter: sepia(.36) hue-rotate(298deg) saturate(.85); }
+[data-theme="graphite"] .card { border: 1px solid #797e80; }
+[data-theme="graphite"] :is(.hero-stage__img,.hardware-img) { filter: grayscale(1); }
+[data-theme="graphite"] .card--emerald { color:#ffc192; background-image: radial-gradient(#c4cbcd38 1px,transparent 1.2px); background-size: 6px 6px; }
+[data-theme="graphite"] .card--pink { background-image: repeating-linear-gradient(90deg, transparent 0 33px, #68727820 33px 34px); }
+
+/* Pool Tile — glazed aqua squares, ultramarine ink and white grout. */
+[data-theme="pool"] {
+  --bg: #c5f1e8; --headline: #123c80; --sofa: #146e88; --pink: #84ddd2;
+  --emerald: #15459e; --cobalt: #72c5ef; --controller-ink: #062d53; --yellow: #ffe6a8;
+  --engine: #effff9; --panel: #f3fffb; --surface: #bde6df; --footer: #123768;
+  --footer-sofa: #8de8dc; --tangerine: #177788; --radius: 16px;
+  --glaze: linear-gradient(140deg,#fff4,transparent 36%,#16899d0f 90%) 0 0 / 48px 48px;
+  --grout: linear-gradient(#ffffff9e 2px, transparent 2px) 0 0 / 48px 48px,
+           linear-gradient(90deg,#ffffff9e 2px, transparent 2px) 0 0 / 48px 48px;
+  --paper: var(--grout), var(--glaze);
+}
+[data-theme="pool"] .card { border: 3px solid #f6fffc; }
+[data-theme="pool"] .card--emerald { background: repeating-radial-gradient(ellipse at 105% 115%, transparent 0 22px,#83dceb55 23px 26px,transparent 27px 40px), var(--emerald); }
+[data-theme="pool"] .card--pink { background: var(--grout), var(--glaze), var(--pink); }
+
+/* Mulberry — rich plum, blush ink and bands of burgundy satin. */
+[data-theme="mulberry"] {
+  --bg: #41142f; --headline: #ffdeed; --sofa: #ff8eb2; --pink: #efb2c8;
+  --emerald: #701743; --cobalt: #ab305f; --controller-ink: #fff4f7; --yellow: #eac2a0;
+  --engine: #f4dfea; --panel: #fff3f5; --surface: #e5c2ce; --footer: #321224;
+  --footer-sofa: #f4a7c3; --tangerine: #af345c; --radius: 30px;
+  --paper: radial-gradient(ellipse at 91% 130px,#872b5666,transparent 620px);
+}
+[data-theme="mulberry"] .card { box-shadow: inset 0 0 0 1px #f9ccdb47; }
+[data-theme="mulberry"] .card--emerald { background-image: repeating-linear-gradient(124deg, transparent 0 37px,#c65c8e33 38px,#8a345b55 50px,transparent 72px); }
+[data-theme="mulberry"] .hero-stage__img { filter: hue-rotate(90deg) saturate(.7); }
+
+/* Speedway — safety yellow, asphalt, a diagonal sash and a finish-line check. */
+[data-theme="speedway"] {
+  --bg: #ffdf31; --headline: #202222; --sofa: #b01c16; --pink: #f8f4da;
+  --emerald: #272829; --cobalt: #d6382b; --controller-ink: #fff; --yellow: #ffd647;
+  --engine: #fff8d7; --panel: #fff9e4; --surface: #e8deb2; --footer: #28282a;
+  --footer-sofa: #ffdf31; --tangerine: #bb2c1f; --radius: 4px;
+  --paper: linear-gradient(112deg,transparent 62%,#ffe962 62% 69%,transparent 69% 72%,#ffe962 72% 74%,transparent 74%) top / 100% 520px no-repeat;
+}
+[data-theme="speedway"] .card { border: 2px solid #232321; }
+[data-theme="speedway"] .card--emerald { background: repeating-conic-gradient(#fff1ca 0 25%,#272829 0 50%) right / 64px 64px repeat-y, var(--emerald); padding-right: 72px; }
+[data-theme="speedway"] .hero-stage__img,
+[data-theme="speedway"] .hardware-img { filter: hue-rotate(122deg) saturate(1.5); }
+
+/* Studio Monitor — dark olive equipment panels, amber LEDs and meter bars. */
+[data-theme="monitor"] {
+  --bg: #24251f; --headline: #eee8d7; --sofa: #ffae32; --pink: #beae8e;
+  --emerald: #373a30; --cobalt: #716b54; --controller-ink: #fff9e6; --yellow: #e6b96e;
+  --engine: #dbd7bc; --panel: #efecdc; --surface: #d0cbb1; --footer: #33352d;
+  --footer-sofa: #ffbf52; --tangerine: #8e5b12; --radius: 8px;
+  --paper: repeating-linear-gradient(0deg,transparent 0 3px,#fff1cc08 3px 4px);
+}
+[data-theme="monitor"] .card { border: 1px solid #aea990; box-shadow: inset 0 2px 0 #ffffff3d, 0 3px 0 #11140f; }
+[data-theme="monitor"] .card--emerald {
+  color: #ffe1a6;
+  background-image: repeating-linear-gradient(90deg,transparent 0 5px,var(--emerald) 5px 8px),
+    linear-gradient(90deg,#a5be70 0 57%,#f2c359 57% 78%,#ef8559 78% 88%,#575747 88%);
+  background-size: 68% 7px; background-repeat: no-repeat; background-position: 24px 59%;
+}
+[data-theme="monitor"] .hero-stage__img,
+[data-theme="monitor"] .hardware-img { filter: sepia(.9) saturate(1.15); }
+
+/* Soft Serve — sorbet checks, cloud-white outlines and raspberry lettering. */
+[data-theme="soft-serve"] {
+  --bg: #ffebf2; --headline: #6c204f; --sofa: #b6346b; --pink: #ffc4d9;
+  --emerald: #c4eadf; --cobalt: #cabef2; --controller-ink: #45305e; --yellow: #ffdea7;
+  --engine: #fff6f7; --panel: #fffafc; --surface: #f3dce7; --footer: #694061;
+  --footer-sofa: #ffd0dd; --tangerine: #ae3b76; --radius: 32px;
+  --paper: repeating-conic-gradient(#e796b320 0 25%,transparent 0 50%) 0 0 / 56px 56px;
+}
+[data-theme="soft-serve"] .card { border: 3px solid #fffcfd; box-shadow: 0 4px 0 #e1bdcf; }
+[data-theme="soft-serve"] .card--emerald { color: #28564d; background-image: repeating-linear-gradient(125deg,transparent 0 18px,#ffffff53 18px 31px); }
+[data-theme="soft-serve"] .hero-stage__img { filter: hue-rotate(61deg) saturate(.8); }
+
+/* Blueprint — white drafting lines, cyan graph paper and a two-ink console. */
+[data-theme="blueprint"] {
+  --bg: #163e86; --headline: #f0f6ff; --sofa: #a3efff; --pink: #b8daf2;
+  --emerald: #184d9a; --cobalt: #255fac; --controller-ink: #fff; --yellow: #98dbea;
+  --engine: #e4f1fa; --panel: #e6f2fc; --surface: #c0d9eb; --footer: #102e61;
+  --footer-sofa: #9fe8ff; --tangerine: #1d669e; --radius: 2px;
+  --paper: linear-gradient(#d4f8ff26 1px,transparent 1px) 0 0 / 80px 80px,
+           linear-gradient(90deg,#d4f8ff26 1px,transparent 1px) 0 0 / 80px 80px,
+           linear-gradient(#d4f8ff11 1px,transparent 1px) 0 0 / 16px 16px,
+           linear-gradient(90deg,#d4f8ff11 1px,transparent 1px) 0 0 / 16px 16px;
+}
+[data-theme="blueprint"] .card { border: 1px solid #d7f6ff; outline: 1px dashed #a4dcff69; outline-offset: 3px; }
+[data-theme="blueprint"] .card--emerald { background: var(--paper), var(--emerald); }
+[data-theme="blueprint"] .hero-stage__img { filter: grayscale(1) invert(1) contrast(1.6); mix-blend-mode: screen; }
+
+/* Terracotta — chalk, sienna, and nested arcs drawn from painted pottery. */
+[data-theme="terracotta"] {
+  --bg: #f0d6b6; --headline: #522e25; --sofa: #9f3e27; --pink: #e6b680;
+  --emerald: #953e2d; --cobalt: #a96036; --controller-ink: #fffaf0; --yellow: #d8ad77;
+  --engine: #f5e6c8; --panel: #fff1d9; --surface: #e5ccab; --footer: #4a302a;
+  --footer-sofa: #f1ba87; --tangerine: #9c492c; --radius: 18px;
+  --paper: radial-gradient(ellipse 58% 320px at 100% 110px,#d1895f69 0 44%,transparent 44.4% 49%,#e1b39499 49.4% 61%,transparent 61.4%);
+}
+[data-theme="terracotta"] .card--emerald { background-image: repeating-radial-gradient(circle at 100% 105%, transparent 0 18px,#edba8955 19px 22px,transparent 23px 35px); }
+[data-theme="terracotta"] .card--pink { background-image: linear-gradient(154deg,transparent 65%,#ce8b607a 65% 79%,#b9694945 79%); }
+[data-theme="terracotta"] :is(.hero-stage__img,.hardware-img) { filter: sepia(.68) saturate(.9); }
+
+/* Arcade Carpet — scattered confetti, grape panels and turquoise controls. */
+[data-theme="carpet"] {
+  --bg: #241838; --headline: #fff3dc; --sofa: #ff84c7; --pink: #ff9ccf;
+  --emerald: #462e72; --cobalt: #48cdbf; --controller-ink: #103638; --yellow: #ffcb72;
+  --engine: #e9d9ff; --panel: #f6edff; --surface: #ded2ec; --footer: #372247;
+  --footer-sofa: #54e2ce; --tangerine: #a34b8d; --radius: 20px;
+  --paper: url("confetti.svg") 0 0 / 172px 138px;
+}
+[data-theme="carpet"] .card { border: 2px solid #271839; box-shadow: 3px 3px #bc82d4; }
+[data-theme="carpet"] .card--emerald { background: url("confetti.svg") 10px 12px / 124px 100px, var(--emerald); }
+[data-theme="carpet"] .card--cobalt { background-image: repeating-linear-gradient(-44deg,transparent 0 14px,#137a7233 15px 17px,transparent 18px 30px); }
+[data-theme="carpet"] .hero-stage__img { filter: hue-rotate(87deg) saturate(1.4); }

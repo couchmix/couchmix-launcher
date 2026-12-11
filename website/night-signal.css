@@ -1,0 +1,187 @@
+/* The homepage loads this stylesheet when the system prefers dark mode. */
+:root {
+  color-scheme: dark;
+  --bg: #101527;
+  --footer-bg: #405375;
+  --secondary-on-navy: #d1dbee;
+  --headline: #effaff;
+  --sofa: #bdfa60;
+  --pink: #b8ed72;
+  --emerald: #222c49;
+  --cobalt: #3844af;
+  --yellow: #9be3f0;
+  --surface: #d0d8ed;
+  --tangerine: #4956bf;
+  --radius: 15px;
+}
+
+.topnav,
+.topbar .icon-link,
+.topnav > a:not(.btn):not(.icon-link):hover,
+.hero__title {
+  color: var(--headline);
+}
+
+.topbar .icon-link:hover {
+  background: #2c3852;
+}
+
+.brand {
+  position: relative;
+}
+
+.brand img {
+  opacity: 0;
+}
+
+.brand::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+  background: linear-gradient(to right, var(--sofa) 30%, var(--headline) 30%);
+  mask: url("assets/couchmix-horizontal.webp") center / contain no-repeat;
+  pointer-events: none;
+}
+
+.topbar .brand::after {
+  transform: translateY(-7.5%);
+}
+
+.footer-brand .brand {
+  --headline: white;
+}
+
+.hero-stage__img {
+  filter: hue-rotate(-40deg) saturate(.9) drop-shadow(0 0 6px #8abaff38);
+}
+
+.card {
+  box-shadow: inset 0 0 0 1px #8c9ddd70;
+}
+
+.card--emerald {
+  color: #befc86;
+  background-image:
+    linear-gradient(120deg, transparent 36%, #7999ff20 71%, transparent),
+    repeating-linear-gradient(0deg, transparent 0 4px, #a4baff0b 4px 5px);
+}
+
+.card--pink {
+  background-image: radial-gradient(#34692530 1px, transparent 1.2px);
+  background-size: 10px 10px;
+}
+
+.controllers-img {
+  filter: url("assets/controller-mask.svg#neutral") drop-shadow(0 4px 4px #18181c45);
+}
+
+.engine-card {
+  background: #cbd1ff;
+}
+
+.engine-group p {
+  color: #34363d;
+}
+
+.byoh-card {
+  --ink: var(--headline);
+  --muted: #b9c5df;
+  --surface: #242f49;
+  --line: #3c4965;
+  --cobalt: #a9b8ff;
+  --tangerine: #899bff;
+  background: transparent;
+  color: var(--ink);
+}
+
+.metric-tab {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+.metric-tab.is-active {
+  color: var(--bg);
+}
+
+.bar-row--console .bar-row__name {
+  color: #9aaac8;
+}
+
+.bar-row__val,
+.byoh-note,
+.hw-table th,
+.hw-table td,
+.hw-table thead th {
+  color: var(--muted);
+}
+
+.tier-tag {
+  background: #293657;
+  color: #c9d3ff;
+}
+
+.tier-tag--muted {
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.bar-row__track,
+.specs-disclosure__summary::before,
+.hw-table tbody tr.is-couchmix :is(th, td) {
+  background: var(--surface);
+}
+
+.specs-disclosure,
+.hw-table th,
+.hw-table td,
+.hw-table thead th {
+  border-color: var(--line);
+}
+
+.bar-row--couchmix.is-split .bar-row__fill {
+  background: #cad3ff;
+}
+
+.legend-swatch--split.is-warm {
+  background: linear-gradient(90deg, var(--tangerine) 0 54%, #cad3ff 54% 100%);
+}
+
+.byoh-card .hardware-icon {
+  filter: brightness(0) invert(.88);
+}
+
+.oss-card {
+  --ink: var(--headline);
+  --muted: var(--secondary-on-navy);
+  background: color-mix(in srgb, var(--bg), var(--footer-bg));
+}
+
+.oss-card__cta {
+  color: var(--bg);
+}
+
+.oss-card__cta:hover {
+  background: var(--muted);
+}
+
+.card--black {
+  background-color: #1f2940;
+}
+
+.footer-card {
+  --tangerine: #b1bdff;
+  --cobalt: #89cefb;
+  background-color: var(--footer-bg);
+}
+
+.footer-brand__copy,
+.footer-col__list a {
+  color: var(--secondary-on-navy);
+}
+
+.topbar a:focus-visible,
+.oss-card a:focus-visible,
+.footer-card a:focus-visible {
+  outline-color: var(--sofa);
+}

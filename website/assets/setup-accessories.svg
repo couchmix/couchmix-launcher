@@ -3,7 +3,7 @@
   <title>USB flash drive, SD card, and USB-C plug</title>
 
   <!-- USB-A flash drive, with an open keyring slot and two retention holes. -->
-  <g transform="translate(74 100.5)">
+  <g transform="translate(100 100.5)">
     <rect x="-23" y="27" width="46" height="54" rx="3" fill="#D8DDE6"/>
     <g fill="#343A47" stroke="none">
       <rect x="-15" y="58" width="10" height="9" rx="1"/>
@@ -16,7 +16,7 @@
   </g>
 
   <!-- Full-size SD card, with its clipped corner and write-protect slider. -->
-  <g transform="translate(244 102) scale(1.23)">
+  <g transform="translate(260 102) scale(1.23)">
     <path d="M-40-64H21L47-38V58Q47 64 41 64H-41Q-47 64-47 58V-13H-43V-36H-47V-58Q-47-64-40-64Z"
           fill="#303642"/>
     <path d="M-46-34h4v13h-4Z" fill="#D8DDE6" stroke="none"/>
@@ -26,7 +26,7 @@
   </g>
 
   <!-- The return of the cable is tucked behind the plug; the lead exits on its centerline. -->
-  <g transform="translate(406 108.5) scale(1.05)">
+  <g transform="translate(420 108.5) scale(1.05)">
     <defs>
       <path id="cable" d="M13 26C47 27 66 7 66-25S47-77 23-77C5-77 0-62 0-45V-16"/>
     </defs>

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Couchmix theme studies</title>
+  <style>
+    html,body,iframe { width:100%; height:100%; margin:0; border:0; }
+    body { display:grid; grid-template-rows:auto minmax(0,1fr); background:#edeef0; }
+    nav { display:flex; justify-content:center; flex-wrap:wrap; gap:4px; padding:6px; font:600 14px/1.3 system-ui,sans-serif; }
+    nav a { color:#23242b; border-radius:5px; padding:5px 9px; text-decoration:none; }
+    nav a[aria-current] { background:#23242b; color:white; }
+    iframe { display:block; visibility:hidden; }
+  </style>
+</head>
+<body>
+  <nav aria-label="Theme study">
+    <a href="?theme=current">Current</a>
+    <a href="?theme=screenprint">Screenprint</a>
+    <a href="?theme=night">Night Signal</a>
+    <a href="?theme=juniper">Juniper</a>
+    <a href="?theme=graphite">Graphite</a>
+    <a href="?theme=pool">Pool Tile</a>
+    <a href="?theme=mulberry">Mulberry</a>
+    <a href="?theme=speedway">Speedway</a>
+    <a href="?theme=monitor">Studio Monitor</a>
+    <a href="?theme=soft-serve">Soft Serve</a>
+    <a href="?theme=blueprint">Blueprint</a>
+    <a href="?theme=terracotta">Terracotta</a>
+    <a href="?theme=carpet">Arcade Carpet</a>
+  </nav>
+  <iframe title="Couchmix homepage preview"></iframe>
+  <script>
+    const links = [...document.querySelectorAll('nav a')];
+    const query = new URLSearchParams(location.search);
+    const selected = links.find(a => new URL(a.href).searchParams.get('theme') === query.get('theme')) || links[0];
+    selected.setAttribute('aria-current', 'page');
+    const frame = document.querySelector('iframe');
+    frame.addEventListener('load', () => {
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      const show = () => { frame.style.visibility = 'visible'; };
+      if (selected === links[0]) { show(); return; }
+      doc.documentElement.dataset.theme = new URL(selected.href).searchParams.get('theme');
+      const nightSheet = doc.getElementById('night-signal');
+      if (doc.documentElement.dataset.theme === 'night') {
+        nightSheet.media = 'all';
+        show();
+        return;
+      }
+      nightSheet.disabled = true;
+      const sheet = doc.createElement('link');
+      sheet.rel = 'stylesheet';
+      sheet.href = new URL('studies.css', location.href);
+      sheet.onload = sheet.onerror = show;
+      doc.head.append(sheet);
+    });
+    frame.src = '../../';
+  </script>
+</body>
+</html>
