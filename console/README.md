@@ -8,8 +8,9 @@ Bluetooth services route controllers and handle the Home button.
 
 The supervisor's data directory defaults to `~/couchmix` and can be set
 with `--home`. Each installed game and Local Dev build needs a root
-`couchmix.json` with exactly one entry in `games` and an explicit `exec`
-command. The lowercased key is the game's slug. The CLI selects that
+`couchmix.json` with exactly one entry in `games` and an explicit launch
+target (`exec` for native builds, `entry` for web packages). The lowercased
+key is the game's slug. The CLI selects that
 entry from the [repository manifest](../docs/DEVELOPING.md#game-folder)
 when packing or syncing a game.
 

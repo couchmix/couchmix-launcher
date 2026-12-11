@@ -66,7 +66,7 @@ folder name to generate a slug. Changing a slug gives the game a new
 identity and separate saves. You can change `title` freely. It defaults
 to the slug. Set `players` to a number from 1 to 8 (default 1).
 
-Each game needs an `exec` array. The first item is the executable's path
+Each native game needs an `exec` array. The first item is the executable's path
 relative to the game folder, followed by any startup arguments. Mark
 the program executable. A startup script needs a Unix shebang and an
 interpreter available on the console. The executable and its bundled
@@ -74,6 +74,11 @@ libraries must target the same architecture. Use `env` for game-specific
 variables. Couchmix supplies the session, library search paths, display,
 sound, and writable directories. Put `cover.png`, `cover.jpg` or
 `cover.jpeg` in the game folder for its tile.
+
+For a portable web package, use an explicit HTML `entry` such as
+`"entry": "index.html"` in the selected game. Omit `exec` and `env`.
+`couchmix init --template web` sets this up. Use `couchmix pack --arch web`
+to create `<slug>-web.tar.gz`. A console needs the web runtime to play it.
 
 ### Several games in one repository
 
@@ -93,7 +98,9 @@ the first game's executable is `games/pong/bin/play` and its tile uses
 
 In an existing Git repository, run `couchmix init` from each game's
 directory to add it to the root manifest. Each game keeps its own
-`couchmix-dev.json` there for local build and watch settings.
+`couchmix-dev.json` there for local build and watch settings. A game at
+the root skips other games' subdirectories when scanning, syncing, or
+packing its source files. Games that use the same directory share its files.
 
 Use `--game <slug>` to select an entry for `dev`, `push`, `check`, `pack` or
 `release`. Without it, the CLI selects the only game in a single-game
@@ -176,7 +183,7 @@ filtered to the selected entry, including its `path`. The repository's
 entry replaces any manifest in the build folder. After installation the
 runner reads `exec` relative to the unpacked root and ignores `path`.
 The console checks that the archive contains exactly one game with the
-requested slug. Each release asset must use the exact lowercase filename
+requested slug. Each native release asset must use the exact lowercase filename
 `<slug>-linux-arm64.tar.gz` or `<slug>-linux-amd64.tar.gz`.
 
 Packing checks the same files the console will install. It catches a
