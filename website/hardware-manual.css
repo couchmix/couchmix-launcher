@@ -1,0 +1,450 @@
+/* The device manual uses the same type and colour palette as the hardware directory. */
+.manual {
+  display: block;
+  margin-bottom: clamp(3rem, 7vw, 5rem);
+}
+
+.manual-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(2rem, 5vw, 4.5rem);
+  padding-block: clamp(1.5rem, 4vw, 3rem);
+  border-block: 1px solid var(--line);
+}
+
+.manual-intro h1 {
+  font-size: clamp(2.65rem, 5.4vw, 4.2rem);
+  font-weight: 800;
+  line-height: .98;
+  letter-spacing: -.055em;
+}
+
+.manual-intro p {
+  margin-top: 1rem;
+  max-width: 44ch;
+  font-size: clamp(1rem, 1.5vw, 1.15rem);
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.manual-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem 2.5rem;
+  margin: 1.4rem 0 0;
+}
+
+.manual-facts dt,
+.manual-contents {
+  font-size: .875rem;
+  color: var(--muted);
+}
+
+.manual-facts dd {
+  margin: .15rem 0 0;
+  font-size: 1.1rem;
+  font-weight: 800;
+}
+
+.manual-intro img {
+  width: 100%;
+  border-radius: 6px;
+}
+
+.manual-layout {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) minmax(0, 3.5fr);
+  gap: clamp(2rem, 5vw, 4rem);
+  margin-top: clamp(2rem, 4.5vw, 3.5rem);
+  align-items: start;
+}
+
+.manual-contents {
+  position: sticky;
+  top: 1.5rem;
+}
+
+.manual-contents__menu {
+  display: none;
+}
+
+.manual-contents h2 {
+  font-size: 1rem;
+  color: var(--ink);
+}
+
+.manual-contents ul {
+  margin: .6rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.manual-contents a {
+  display: inline-block;
+  padding-block: .4rem;
+}
+
+.manual-contents a:hover,
+.manual summary:hover {
+  color: var(--cobalt);
+}
+
+.manual-body {
+  min-width: 0;
+  font-size: 1rem;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+
+.manual-body section {
+  scroll-margin-top: 1rem;
+}
+
+.manual-body section + section {
+  margin-top: clamp(2.5rem, 5vw, 4rem);
+}
+
+.manual-body h2 {
+  font-size: clamp(1.75rem, 3vw, 2.35rem);
+  font-weight: 800;
+  letter-spacing: -.045em;
+  line-height: 1.12;
+  margin-bottom: 1.2rem;
+}
+
+.manual-body h3 {
+  margin: 2.5rem 0 .6rem;
+  font-size: clamp(1.25rem, 2.3vw, 1.55rem);
+  line-height: 1.2;
+  letter-spacing: -.025em;
+}
+
+.manual-body h2 + h3 {
+  margin-top: 1.25rem;
+}
+
+.manual-body h4 {
+  margin: 1.5rem 0 .4rem;
+  font-size: 1.06rem;
+}
+
+.manual-body p,
+.manual-body ol,
+.manual-parts dd {
+  color: var(--muted);
+}
+
+.manual-body strong {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.manual-body p + p,
+.manual-body dl + p,
+.manual-body details + p,
+.manual-body table + p {
+  margin-top: 1rem;
+}
+
+.manual-body a {
+  color: var(--cobalt);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .16em;
+}
+
+.manual-body a:hover {
+  text-decoration-thickness: 2px;
+}
+
+.manual-tip {
+  display: flex;
+  align-items: baseline;
+  gap: .75rem;
+  margin-block: 1rem;
+  padding: .75rem 1rem;
+  border-radius: .375rem;
+  background: var(--surface);
+}
+
+.manual-body ol {
+  margin: .65rem 0 1rem;
+  padding-left: 1.6rem;
+}
+
+.manual-body li {
+  margin: .45rem 0;
+  padding-left: .2rem;
+}
+
+.pairing-controllers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 1.25rem;
+  margin-block: 1rem;
+}
+
+.pairing-controllers figure {
+  margin: 0;
+}
+
+.pairing-controllers img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+
+.pairing-controllers figcaption {
+  margin-top: .5rem;
+  font-size: .9375rem;
+  line-height: 1.45;
+}
+
+.pairing-controllers figcaption strong {
+  display: block;
+  margin-bottom: .2rem;
+}
+
+.manual-parts {
+  margin: .9rem 0 0;
+}
+
+.manual-parts > div {
+  display: grid;
+  grid-template-columns: 9rem 1fr;
+  gap: 1rem;
+  padding-block: .75rem;
+}
+
+.manual-parts dt {
+  font-weight: 800;
+}
+
+.manual-parts dd {
+  margin: 0;
+}
+
+.manual-kit .part-name {
+  display: block;
+  margin-bottom: .25rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.part-name a {
+  color: inherit;
+  text-decoration-color: var(--muted);
+}
+
+.part-name a:is(:hover, :focus-visible) {
+  color: var(--cobalt);
+  text-decoration-color: currentColor;
+}
+
+.manual-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1.5rem;
+  border-bottom: 1px solid var(--line);
+  margin: 1rem 0;
+}
+
+.manual-tabs button {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: .65rem 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.manual-tabs [aria-selected="true"] {
+  color: var(--ink);
+  border-bottom-color: currentColor;
+}
+
+.manual p + details,
+.manual .code-block + details {
+  margin-top: .75rem;
+}
+
+.manual summary {
+  --marker-gutter: min(4vw, 1.75rem);
+  display: grid;
+  grid-template-columns: var(--marker-gutter) minmax(0, 1fr);
+  align-items: baseline;
+  min-height: 44px;
+  padding-block: .65rem;
+  color: var(--ink);
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.manual summary::before {
+  text-align: center;
+  color: var(--muted);
+  font-size: clamp(.8125rem, 2vw, 1.125rem);
+  line-height: 1;
+}
+
+.manual-body summary {
+  margin-inline-start: calc(-1 * var(--marker-gutter));
+}
+
+#tested-title {
+  margin: 0;
+  font-size: clamp(1.25rem, 2vw, 1.5rem);
+  font-weight: 700;
+  letter-spacing: -.025em;
+}
+
+.manual details[open] {
+  padding-bottom: .85rem;
+}
+
+.manual .code-block {
+  margin-block: .65rem;
+}
+
+.manual :not(pre) > code {
+  font-size: .9em;
+  background: transparent;
+  padding: 0;
+}
+
+.manual :is(summary, button, [role="tabpanel"]):focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 2px;
+}
+
+.manual .tested-table {
+  margin-top: 1rem;
+}
+
+.manual .tested-table th {
+  white-space: normal;
+  padding-left: 0;
+}
+
+.manual .manual-credit {
+  font-size: .8rem;
+  margin-top: 1.5rem;
+}
+
+@media (max-width: 720px) {
+  .manual {
+    width: 100%;
+  }
+
+  .manual-intro {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.3rem;
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .manual-intro img {
+    border-radius: 0;
+  }
+
+  .manual-intro > div,
+  .manual-layout {
+    width: 92%;
+    margin-inline: auto;
+  }
+
+  .manual-layout {
+    display: block;
+    margin-top: 1.4rem;
+  }
+
+  .manual summary {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-inline-start: 0;
+  }
+
+  .manual summary::before {
+    order: 1;
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-inline-start: auto;
+    border-radius: .375rem;
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+    color: inherit;
+    font-size: 1rem;
+  }
+
+  .manual-contents {
+    position: static;
+    margin-bottom: 1.8rem;
+  }
+
+  .manual-contents__sidebar {
+    display: none;
+  }
+
+  .manual-contents__menu {
+    display: block;
+    background: var(--surface);
+    border-radius: 6px;
+    font-size: 1rem;
+  }
+
+  .manual-contents__menu summary {
+    padding: .75rem 1rem;
+  }
+
+  .manual-contents__menu ul {
+    margin: 0;
+  }
+
+  .manual-contents a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: .5rem 1rem;
+  }
+}
+
+@media (max-width: 580px) {
+  .pairing-controllers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .manual-parts > div {
+    grid-template-columns: 1fr;
+    gap: .1rem;
+  }
+
+  .manual-kit > div {
+    grid-template-columns: 4.5rem minmax(0, 1fr);
+    gap: .75rem;
+    align-items: baseline;
+  }
+
+  .manual-kit dt {
+    font-size: .875rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .manual-kit dd {
+    font-size: .9375rem;
+    line-height: 1.45;
+  }
+
+  .manual-kit .part-name {
+    font-size: 1.0625rem;
+    line-height: 1.25;
+  }
+}

@@ -605,66 +605,98 @@ code {
   display: none;
 }
 
-/* Code blocks matching .terminal aesthetic */
+/* Commands in the hardware guides */
 .code-block {
-  position: relative;
-  border-radius: 13px;
-  background: #14161b;
-  border: 1px solid #2b2e37;
-  overflow: hidden;
+  --code-gutter: clamp(.875rem, 2vw, 1.25rem);
+  min-width: 0;
+  background: #202129;
+  color: #f1f1f6;
+  border: 1px solid #383944;
+  border-radius: .625rem;
+  overflow: clip;
 }
 
 .code-block__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid #252832;
-  background: #1a1d24;
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  font-weight: 600;
-  color: #9ba3b4;
+  gap: .5rem;
+  padding: .125rem;
+  padding-inline-start: var(--code-gutter);
+  background: #32333f;
+  font-family: var(--font-sans);
+  font-size: .9375rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #f4f2f9;
 }
 
 .copy-btn {
   appearance: none;
-  border: 1px solid #353a47;
-  background: #222631;
-  color: #e6e8ee;
-  padding: 3px 10px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-inline-start: auto;
+  border: 0;
+  background: transparent;
+  color: #c9c9d5;
+  padding: 0;
   border-radius: 7px;
-  font-family: var(--font-sans);
-  font-size: 0.73rem;
-  font-weight: 700;
   cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.copy-btn .copied-icon,
+.copy-btn.is-copied .copy-icon {
+  display: none;
+}
+
+.copy-btn.is-copied .copied-icon {
+  display: inline;
 }
 
 .copy-btn:hover {
-  background: #2f3545;
-  border-color: #525a6e;
+  color: #fff;
+  background: #494a59;
 }
 
-.copy-btn:focus-visible {
-  outline: 2px solid var(--yellow);
-  outline-offset: 2px;
+.code-block .copy-btn:focus-visible {
+  outline: 2px solid #bbccff;
+  outline-offset: -2px;
 }
 
 .code-block pre {
   margin: 0;
-  padding: 14px 16px;
+  padding: .875rem var(--code-gutter) 1rem;
   font-family: var(--font-mono);
-  font-size: 0.84rem;
-  font-weight: 500;
-  line-height: 1.66;
-  color: #e6e8ee;
-  overflow-x: auto;
+  font-size: .875rem;
+  font-weight: 400;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
 }
 
-.tok-comment {
-  color: #828a9c;
+.code-block pre > code {
+  font: inherit;
+  color: inherit;
+}
+
+/* Pygments tokens: commands, options, strings and comments. */
+.code-block :is(.nf, .nb, .k) {
+  color: #c6b3ff;
+}
+
+.code-block :is(.na, .nv) {
+  color: #95dbe5;
+}
+
+.code-block :is(.s, .s1, .s2, .se) {
+  color: #ffd5ab;
+}
+
+.code-block :is(.c, .c1, .ch) {
+  color: #b1afbd;
 }
 
 /* Tested hardware table */

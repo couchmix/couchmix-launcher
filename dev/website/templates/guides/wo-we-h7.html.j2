@@ -183,27 +183,11 @@
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="unix">
-                <div class="code-block">
-                  <div class="code-block__head">
-                    <span>macOS &amp; Linux terminal</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre data-copy="curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">curl</span> -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-<span class="tok-prompt">$</span> <span class="tok-bin">sh</span> install.sh</code></pre>
-                </div>
+                {{ command('macOS & Linux terminal', 'curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh\nsh install.sh') }}
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="windows" hidden>
-                <div class="code-block">
-                  <div class="code-block__head">
-                    <span>Windows PowerShell</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre data-copy="Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-. ./install.ps1"><code><span class="tok-prompt">PS&gt;</span> <span class="tok-bin">Invoke-WebRequest</span> -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-<span class="tok-prompt">PS&gt;</span> <span class="tok-cmd">. ./install.ps1</span></code></pre>
-                </div>
+                {{ command('Windows PowerShell', 'Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1\n. ./install.ps1', 'powershell') }}
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="gui" hidden>
@@ -224,13 +208,7 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
               <h3 class="step-card__title">Write the Couchmix live USB drive</h3>
               <span class="step-card__time">~5 min</span>
             </div>
-            <div class="code-block">
-              <div class="code-block__head">
-                <span>Flash live USB stick for x86_64 PCs</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre data-copy="couchmix flash --board x86_64 --no-prepare"><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --board x86_64 --no-prepare</code></pre>
-            </div>
+            {{ command('Flash live USB stick for x86_64 PCs', 'couchmix flash --board x86_64 --no-prepare') }}
             <ol class="step-sublist">
               <li>Plug your 16 GB+ USB flash drive into your computer.</li>
               <li>Run the command above and choose your USB flash drive from the numbered list (or pass <code>--device /dev/sdX</code> directly).</li>
@@ -240,13 +218,7 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
             <div class="callout callout--optional">
               <span class="callout__title">Optional &middot; Pre-configure Wi-Fi &amp; developer pairing</span>
               <p>Omit <code>--no-prepare</code> and add <code>--wifi "Your Wi-Fi Name"</code> so the live USB (and the installed NVMe system!) automatically joins your Wi-Fi and pairs your computer for <code>couchmix dev</code>:</p>
-              <div class="code-block">
-                <div class="code-block__head">
-                  <span>Flash live USB + pre-save Wi-Fi and pair this computer</span>
-                  <button class="copy-btn" type="button">Copy</button>
-                </div>
-                <pre data-copy='couchmix flash --board x86_64 --wifi "Your Wi-Fi Name"'><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --board x86_64 --wifi <span class="tok-cmd">"Your Wi-Fi Name"</span></code></pre>
-              </div>
+              {{ command('Flash live USB + pre-save Wi-Fi and pair this computer', 'couchmix flash --board x86_64 --wifi "Your Wi-Fi Name"') }}
             </div>
           </div>
         </li>

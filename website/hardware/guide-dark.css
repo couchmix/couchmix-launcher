@@ -155,16 +155,6 @@
   color: #b9c5df;
 }
 
-.code-block {
-  background: #0d1221;
-  border-color: #33405d;
-}
-
-.code-block__head {
-  background: #141c31;
-  border-bottom-color: #293654;
-}
-
 .tested-table th,
 .tested-table td {
   border-color: var(--line);

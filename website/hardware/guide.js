@@ -32,20 +32,48 @@
   }
 
   /* Copy buttons on terminal command blocks */
+  function copyOnHttp(text, button) {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.readOnly = true;
+    field.style.cssText = "position: fixed; inset: 0 auto auto 0; opacity: 0";
+    document.body.append(field);
+    try {
+      field.select();
+      return document.execCommand("copy");
+    } finally {
+      field.remove();
+      button.focus({ preventScroll: true });
+    }
+  }
+
   for (const btn of document.querySelectorAll(".copy-btn")) {
+    const status = btn.nextElementSibling;
+    let resetTimer;
     btn.addEventListener("click", async () => {
       const pre = btn.closest(".code-block")?.querySelector("pre");
       if (!pre) return;
       const text = (pre.dataset.copy || pre.innerText).trim();
       try {
-        await navigator.clipboard.writeText(text);
-        const orig = btn.textContent;
-        btn.textContent = "Copied";
-        setTimeout(() => { btn.textContent = orig; }, 1600);
+        if (navigator.clipboard) {
+          await navigator.clipboard.writeText(text);
+        } else if (!copyOnHttp(text, btn)) {
+          throw new Error("Clipboard unavailable");
+        }
+        btn.classList.add("is-copied");
+        status.classList.add("sr-only");
+        status.textContent = "Copied";
       } catch {
-        btn.textContent = "Select & copy";
-        setTimeout(() => { btn.textContent = "Copy"; }, 1800);
+        btn.classList.remove("is-copied");
+        status.classList.remove("sr-only");
+        status.textContent = "Select the command to copy it.";
       }
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        btn.classList.remove("is-copied");
+        status.textContent = "";
+        status.classList.add("sr-only");
+      }, 2200);
     });
   }
 })();

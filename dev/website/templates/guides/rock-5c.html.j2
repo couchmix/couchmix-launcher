@@ -247,27 +247,11 @@
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="unix">
-                <div class="code-block">
-                  <div class="code-block__head">
-                    <span>macOS &amp; Linux terminal</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre data-copy="curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">curl</span> -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-<span class="tok-prompt">$</span> <span class="tok-bin">sh</span> install.sh</code></pre>
-                </div>
+                {{ command('macOS & Linux terminal', 'curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh\nsh install.sh') }}
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="windows" hidden>
-                <div class="code-block">
-                  <div class="code-block__head">
-                    <span>Windows PowerShell</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre data-copy="Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-. ./install.ps1"><code><span class="tok-prompt">PS&gt;</span> <span class="tok-bin">Invoke-WebRequest</span> -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-<span class="tok-prompt">PS&gt;</span> <span class="tok-cmd">. ./install.ps1</span></code></pre>
-                </div>
+                {{ command('Windows PowerShell', 'Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1\n. ./install.ps1', 'powershell') }}
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="gui" hidden>
@@ -292,13 +276,7 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
 
             <p>Both microSD card readers and direct USB MaskROM eMMC flashing start with the same command:</p>
 
-            <div class="code-block">
-              <div class="code-block__head">
-                <span>Flash stock Couchmix image for Radxa ROCK 5C</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre data-copy="couchmix flash --board rock5c --no-prepare"><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --board rock5c --no-prepare</code></pre>
-            </div>
+            {{ command('Flash stock Couchmix image for Radxa ROCK 5C', 'couchmix flash --board rock5c --no-prepare') }}
 
             <div class="choice-tabs" data-tabs>
               <div class="choice-tabs__bar" role="tablist" aria-label="Choose storage target">
@@ -332,13 +310,7 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
             <div class="callout callout--optional">
               <span class="callout__title">Optional &middot; Pre-configure Wi-Fi &amp; developer pairing</span>
               <p>Omit <code>--no-prepare</code> and add <code>--wifi "Your Wi-Fi Name"</code> to join Wi-Fi automatically on first boot and pair your laptop for <code>couchmix dev</code>:</p>
-              <div class="code-block">
-                <div class="code-block__head">
-                  <span>Flash + pre-save Wi-Fi and pair this computer</span>
-                  <button class="copy-btn" type="button">Copy</button>
-                </div>
-                <pre data-copy='couchmix flash --board rock5c --wifi "Your Wi-Fi Name"'><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --board rock5c --wifi <span class="tok-cmd">"Your Wi-Fi Name"</span></code></pre>
-              </div>
+              {{ command('Flash + pre-save Wi-Fi and pair this computer', 'couchmix flash --board rock5c --wifi "Your Wi-Fi Name"') }}
             </div>
           </div>
         </li>
@@ -511,13 +483,7 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
           <summary class="specs-disclosure__summary">Repair Couchmix without losing games or saves</summary>
           <div class="faq-item__body">
             <p>Insert your ROCK 5C microSD card into a card reader (or connect eMMC in MaskROM mode) and run:</p>
-            <div class="code-block">
-              <div class="code-block__head">
-                <span>Restore OS slots while keeping DATA intact</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre data-copy="couchmix flash --repair --board rock5c"><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --repair --board rock5c</code></pre>
-            </div>
+            {{ command('Restore OS slots while keeping DATA intact', 'couchmix flash --repair --board rock5c') }}
             <p>Repair rewrites both A/B OS partitions from a signed release while preserving your <code>DATA</code> partition (installed games, saves, profiles, and settings).</p>
           </div>
         </details>

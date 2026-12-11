@@ -1,6 +1,21 @@
 {% extends "base.html.j2" %}
 {% set title = device.full_name ~ " Setup Guide — Couchmix" %}
 {% set description = device.guide.description %}
+{% macro copy_button(label='command') -%}
+<button class="copy-btn" type="button" aria-label="Copy {{ label }}" title="Copy {{ label }}">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
+    <path class="copied-icon" d="m4 12 5 5L20 6"/>
+  </svg>
+</button>
+<span class="copy-status sr-only" role="status"></span>
+{%- endmacro %}
+{% macro command(label, text, language='bash') -%}
+<div class="code-block">
+  <div class="code-block__head"><span>{{ label }}</span>{{ copy_button(label) }}</div>
+  <pre data-copy="{{ text }}"><code class="language-{{ language }}">{{ text | highlight_command(language) }}</code></pre>
+</div>
+{%- endmacro %}
 {% block content %}
   <main class="container hw-main" id="guide" tabindex="-1">
     <!-- Hero -->

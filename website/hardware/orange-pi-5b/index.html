@@ -12,7 +12,7 @@
   <link rel="preload" href="../../assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../../assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../../assets/figtree-bold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="../../style.css?v=2b650dc3">
+  <link rel="stylesheet" href="../../style.css?v=9922e74c">
   <link rel="stylesheet" href="../guide.css">
   <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=bf3f6e6b" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="../guide-dark.css" media="(prefers-color-scheme: dark)">
@@ -304,26 +304,32 @@
 
               <div class="choice-panel" role="tabpanel" data-panel="unix">
                 <div class="code-block">
-                  <div class="code-block__head">
-                    <span>macOS &amp; Linux terminal</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre data-copy="curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">curl</span> -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-<span class="tok-prompt">$</span> <span class="tok-bin">sh</span> install.sh</code></pre>
-                </div>
+  <div class="code-block__head"><span>macOS &amp; Linux terminal</span><button class="copy-btn" type="button" aria-label="Copy macOS &amp; Linux terminal" title="Copy macOS &amp; Linux terminal">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
+    <path class="copied-icon" d="m4 12 5 5L20 6"/>
+  </svg>
+</button>
+<span class="copy-status sr-only" role="status"></span></div>
+  <pre data-copy="curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
+sh install.sh"><code class="language-bash"><span class="nf">curl</span><span class="w"> </span><span class="na">-fsSL</span><span class="w"> </span>https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh<span class="w"> </span><span class="na">-o</span><span class="w"> </span>install.sh
+<span class="nf">sh</span><span class="w"> </span>install.sh</code></pre>
+</div>
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="windows" hidden>
                 <div class="code-block">
-                  <div class="code-block__head">
-                    <span>Windows PowerShell</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre data-copy="Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-. ./install.ps1"><code><span class="tok-prompt">PS&gt;</span> <span class="tok-bin">Invoke-WebRequest</span> -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-<span class="tok-prompt">PS&gt;</span> <span class="tok-cmd">. ./install.ps1</span></code></pre>
-                </div>
+  <div class="code-block__head"><span>Windows PowerShell</span><button class="copy-btn" type="button" aria-label="Copy Windows PowerShell" title="Copy Windows PowerShell">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
+    <path class="copied-icon" d="m4 12 5 5L20 6"/>
+  </svg>
+</button>
+<span class="copy-status sr-only" role="status"></span></div>
+  <pre data-copy="Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
+. ./install.ps1"><code class="language-powershell"><span class="nb">Invoke-WebRequest</span> <span class="n">-Uri</span> <span class="n">https</span><span class="p">://</span><span class="n">github</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">couchmix</span><span class="p">/</span><span class="n">couchmix-launcher</span><span class="p">/</span><span class="n">releases</span><span class="p">/</span><span class="n">latest</span><span class="p">/</span><span class="n">download</span><span class="p">/</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-OutFile</span> <span class="n">install</span><span class="p">.</span><span class="n">ps1</span>
+<span class="p">.</span> <span class="p">./</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span></code></pre>
+</div>
               </div>
             </div>
           </div>
@@ -341,12 +347,15 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
             <p>Both onboard eMMC (USB-C MaskROM) and microSD card flashing start with the same command:</p>
 
             <div class="code-block">
-              <div class="code-block__head">
-                <span>Flash stock Couchmix image for Orange Pi 5B</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre data-copy="couchmix flash --board opi5b --no-prepare"><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --board opi5b --no-prepare</code></pre>
-            </div>
+  <div class="code-block__head"><span>Flash stock Couchmix image for Orange Pi 5B</span><button class="copy-btn" type="button" aria-label="Copy Flash stock Couchmix image for Orange Pi 5B" title="Copy Flash stock Couchmix image for Orange Pi 5B">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
+    <path class="copied-icon" d="m4 12 5 5L20 6"/>
+  </svg>
+</button>
+<span class="copy-status sr-only" role="status"></span></div>
+  <pre data-copy="couchmix flash --board opi5b --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>opi5b<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
+</div>
 
             <div class="choice-tabs" data-tabs>
               <div class="choice-tabs__bar" role="tablist" aria-label="Choose storage target">
@@ -378,12 +387,15 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
               <span class="callout__title">Optional &middot; Pre-configure Wi-Fi &amp; developer pairing</span>
               <p>Omit <code>--no-prepare</code> and add <code>--wifi "Your Wi-Fi Name"</code> to pre-save Wi-Fi credentials and pair your computer for <code>couchmix dev</code> before first boot (double-check your password carefully since terminal input isn’t echoed):</p>
               <div class="code-block">
-                <div class="code-block__head">
-                  <span>Flash + pre-save Wi-Fi and pair this computer</span>
-                  <button class="copy-btn" type="button">Copy</button>
-                </div>
-                <pre data-copy='couchmix flash --board opi5b --wifi "Your Wi-Fi Name"'><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --board opi5b --wifi <span class="tok-cmd">"Your Wi-Fi Name"</span></code></pre>
-              </div>
+  <div class="code-block__head"><span>Flash + pre-save Wi-Fi and pair this computer</span><button class="copy-btn" type="button" aria-label="Copy Flash + pre-save Wi-Fi and pair this computer" title="Copy Flash + pre-save Wi-Fi and pair this computer">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
+    <path class="copied-icon" d="m4 12 5 5L20 6"/>
+  </svg>
+</button>
+<span class="copy-status sr-only" role="status"></span></div>
+  <pre data-copy="couchmix flash --board opi5b --wifi &#34;Your Wi-Fi Name&#34;"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>opi5b<span class="w"> </span><span class="na">--wifi</span><span class="w"> </span><span class="s2">"Your Wi-Fi Name"</span></code></pre>
+</div>
             </div>
           </div>
         </li>
@@ -545,12 +557,15 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
           <div class="faq-item__body">
             <p>Put the Orange Pi 5B back into MaskROM mode (data cable + hold MaskROM + plug in 5V power) and run:</p>
             <div class="code-block">
-              <div class="code-block__head">
-                <span>Restore OS slots while keeping DATA intact</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre data-copy="couchmix flash --repair --board opi5b"><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --repair --board opi5b</code></pre>
-            </div>
+  <div class="code-block__head"><span>Restore OS slots while keeping DATA intact</span><button class="copy-btn" type="button" aria-label="Copy Restore OS slots while keeping DATA intact" title="Copy Restore OS slots while keeping DATA intact">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
+    <path class="copied-icon" d="m4 12 5 5L20 6"/>
+  </svg>
+</button>
+<span class="copy-status sr-only" role="status"></span></div>
+  <pre data-copy="couchmix flash --repair --board opi5b"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--repair</span><span class="w"> </span><span class="na">--board</span><span class="w"> </span>opi5b</code></pre>
+</div>
             <p>Repair rewrites both A/B system partitions from a signed release while preserving your <code>DATA</code> partition (installed games, saves, profiles, and settings).</p>
           </div>
         </details>

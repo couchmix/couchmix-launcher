@@ -240,27 +240,11 @@
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="unix">
-                <div class="code-block">
-                  <div class="code-block__head">
-                    <span>macOS &amp; Linux terminal</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre data-copy="curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">curl</span> -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-<span class="tok-prompt">$</span> <span class="tok-bin">sh</span> install.sh</code></pre>
-                </div>
+                {{ command('macOS & Linux terminal', 'curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh\nsh install.sh') }}
               </div>
 
               <div class="choice-panel" role="tabpanel" data-panel="windows" hidden>
-                <div class="code-block">
-                  <div class="code-block__head">
-                    <span>Windows PowerShell</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre data-copy="Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-. ./install.ps1"><code><span class="tok-prompt">PS&gt;</span> <span class="tok-bin">Invoke-WebRequest</span> -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-<span class="tok-prompt">PS&gt;</span> <span class="tok-cmd">. ./install.ps1</span></code></pre>
-                </div>
+                {{ command('Windows PowerShell', 'Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1\n. ./install.ps1', 'powershell') }}
               </div>
             </div>
           </div>
@@ -277,13 +261,7 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
 
             <p>Both onboard eMMC (USB-C MaskROM) and microSD card flashing start with the same command:</p>
 
-            <div class="code-block">
-              <div class="code-block__head">
-                <span>Flash stock Couchmix image for Orange Pi 5B</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre data-copy="couchmix flash --board opi5b --no-prepare"><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --board opi5b --no-prepare</code></pre>
-            </div>
+            {{ command('Flash stock Couchmix image for Orange Pi 5B', 'couchmix flash --board opi5b --no-prepare') }}
 
             <div class="choice-tabs" data-tabs>
               <div class="choice-tabs__bar" role="tablist" aria-label="Choose storage target">
@@ -314,13 +292,7 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
             <div class="callout callout--optional">
               <span class="callout__title">Optional &middot; Pre-configure Wi-Fi &amp; developer pairing</span>
               <p>Omit <code>--no-prepare</code> and add <code>--wifi "Your Wi-Fi Name"</code> to pre-save Wi-Fi credentials and pair your computer for <code>couchmix dev</code> before first boot (double-check your password carefully since terminal input isn’t echoed):</p>
-              <div class="code-block">
-                <div class="code-block__head">
-                  <span>Flash + pre-save Wi-Fi and pair this computer</span>
-                  <button class="copy-btn" type="button">Copy</button>
-                </div>
-                <pre data-copy='couchmix flash --board opi5b --wifi "Your Wi-Fi Name"'><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --board opi5b --wifi <span class="tok-cmd">"Your Wi-Fi Name"</span></code></pre>
-              </div>
+              {{ command('Flash + pre-save Wi-Fi and pair this computer', 'couchmix flash --board opi5b --wifi "Your Wi-Fi Name"') }}
             </div>
           </div>
         </li>
@@ -481,13 +453,7 @@ sh install.sh"><code><span class="tok-prompt">$</span> <span class="tok-bin">cur
           <summary class="specs-disclosure__summary">Repair Couchmix on eMMC without losing games or saves</summary>
           <div class="faq-item__body">
             <p>Put the Orange Pi 5B back into MaskROM mode (data cable + hold MaskROM + plug in 5V power) and run:</p>
-            <div class="code-block">
-              <div class="code-block__head">
-                <span>Restore OS slots while keeping DATA intact</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre data-copy="couchmix flash --repair --board opi5b"><code><span class="tok-prompt">$</span> <span class="tok-bin">couchmix</span> <span class="tok-arg">flash</span> --repair --board opi5b</code></pre>
-            </div>
+            {{ command('Restore OS slots while keeping DATA intact', 'couchmix flash --repair --board opi5b') }}
             <p>Repair rewrites both A/B system partitions from a signed release while preserving your <code>DATA</code> partition (installed games, saves, profiles, and settings).</p>
           </div>
         </details>

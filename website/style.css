@@ -817,6 +817,23 @@ a:focus-visible {
   font-weight: 700;
 }
 
+/* Native disclosures share the same closed and open indicators. */
+details > summary {
+  list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details > summary::before {
+  content: "+" / "";
+}
+
+details[open] > summary::before {
+  content: "−" / "";
+}
+
 /* Full specs disclosure + table */
 .specs-disclosure {
   border-top: 1px solid #eceef2;
@@ -831,16 +848,10 @@ a:focus-visible {
   font-weight: 700;
   color: var(--ink);
   cursor: pointer;
-  list-style: none;
   user-select: none;
 }
 
-.specs-disclosure__summary::-webkit-details-marker {
-  display: none;
-}
-
 .specs-disclosure__summary::before {
-  content: "+";
   display: inline-grid;
   place-items: center;
   width: 20px;
@@ -851,10 +862,6 @@ a:focus-visible {
   font-size: 0.9rem;
   line-height: 1;
   color: var(--ink);
-}
-
-.specs-disclosure[open] .specs-disclosure__summary::before {
-  content: "\2212";
 }
 
 .specs-disclosure__summary:focus-visible {
