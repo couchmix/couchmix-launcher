@@ -716,6 +716,12 @@ def register_project(con, source, dev, slug):
     with tempfile.TemporaryDirectory(dir=dev, prefix=".soak-") as stage:
         tree = Path(stage) / "game"
         shutil.copytree(source, tree, symlinks=True)
+        # This diagnostic copy has its own dev ID and save directory.
+        manifest = tree / "couchmix.json"
+        if manifest.is_symlink():
+            raise ValueError("The diagnostic manifest must be a regular file")
+        entry, = json.loads(manifest.read_bytes())["games"].values()
+        manifest.write_text(json.dumps({"games": {slug: entry}}))
         (tree / SOAK_MARKER).touch(exist_ok=False)
         if dest.exists():
             remove_project(con, dest)

@@ -1,7 +1,11 @@
 {
-  "title": "hello sdl3",
-  "description": "A moving bar and a quiet tone, through SDL3.",
-  "exec": [
-    "bin/game"
-  ]
+  "games": {
+    "hello-sdl3": {
+      "title": "hello sdl3",
+      "description": "A moving bar and a quiet tone, through SDL3.",
+      "exec": [
+        "bin/game"
+      ]
+    }
+  }
 }

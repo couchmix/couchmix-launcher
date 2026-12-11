@@ -7,11 +7,24 @@ Bluetooth services route controllers and handle the Home button.
 [Making games for Couchmix](../docs/DEVELOPING.md)
 
 The supervisor's data directory defaults to `~/couchmix` and can be set
-with `--home`. A local build at `dev/<slug>` has the ID `dev:<slug>`.
-A GitHub installation lives under `github/<owner>/<repo>` and has the ID
-`github:<owner>/<repo>`. Each profile's progress lives under
-`saves/<profile>/dev/<slug>` or `saves/<profile>/github/<owner>/<repo>`.
-Shared game downloads live under `data/` with the same source and game path.
+with `--home`. Each installed game and Local Dev build needs a root
+`couchmix.json` with exactly one entry in `games` and an explicit launch
+target (`exec` for native builds, `entry` for web packages). The lowercased
+key is the game's slug. The CLI selects that
+entry from the [repository manifest](../docs/DEVELOPING.md#game-folder)
+when packing or syncing a game.
+
+| Source | Game ID | Game path under the data directory |
+|---|---|---|
+| Local Dev | `dev:<slug>` | `dev/<slug>` |
+| GitHub | `github:<owner>/<repo>/<slug>` | `github/<owner>/<repo>/<slug>` |
+
+GitHub installs use a `release-<hex>` directory under the game path.
+Saves and caches use the same game path under `saves/<profile>/` and
+`caches/<profile>/`. Downloads under `data/` are shared across profiles
+for that game. Games in the same repository share a release-list request
+when polling for updates. Their installed versions, channels and data
+are independent.
 
 On the first web installation the library fetches the
 [runtime pinned by the OS](runner/web_runtime_pins.py) for the console CPU.

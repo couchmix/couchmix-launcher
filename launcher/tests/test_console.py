@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from couchmix_launcher import covers  # noqa: E402
+from couchmix_launcher import covers, qr  # noqa: E402
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher.console import COLS, HOME_MAX, PAIR_LINE, TOASTS_KEPT, Console, safe  # noqa: E402
@@ -170,8 +170,7 @@ class Home(Base):
     def test_transfer_and_suspension_badges_take_priority_over_an_update(self):
         c = self.connect(games=[game("a1", "Alpha", update_needed=True)])
         key = ("game", "a1")
-        for state, expected in (("downloading", "Updating"), ("choose_program", "Choose launch program"),
-                                ("failed", "Update failed")):
+        for state, expected in (("downloading", "Updating"), ("failed", "Update failed")):
             with self.subTest(state=state):
                 c.on_sup({"event": "download", "id": "a1", "updating": True, "state": state})
                 self.assertEqual(c.tile(key, c.game_rec("a1"))["badge"], expected)
@@ -190,10 +189,10 @@ class Home(Base):
         self.press("start")
         self.assertEqual(self.sup.last("github_search"), {"cmd": "github_search", "query": "arcade"})
         c.on_sup({"reply_to": "github_search", "query": "arcade", "ok": True,
-                  "games": [game("github:studio/hop", "Hop", "not_installed")]})
+                  "games": [game("github:studio/arcade/hop", "Hop", "not_installed")]})
         self.assertEqual([t["name"] for t in c.home_view()["browse"]["cards"]], ["Hop"])
         self.press("confirm")
-        self.assertEqual((c.screen, c.page), ("game", "github:studio/hop"))
+        self.assertEqual((c.screen, c.page), ("game", "github:studio/arcade/hop"))
         self.press("back")
         self.assertEqual(c.screen, "search")
 
@@ -293,6 +292,38 @@ class Home(Base):
 
 
 class GitHubSearch(Base):
+    def test_add_by_repository_or_exact_game_keeps_the_repository_qr(self):
+        c = self.connect(games=[])
+        for query, slug, subtitle in (("studio/arcade", "arcade", "studio/arcade"),
+                                      ("studio/arcade/hop", "hop", "studio/arcade/hop")):
+            with self.subTest(query=query):
+                c.start_search(repo=True)
+                c.type_text(query, paste=True)
+                self.press("start")
+                self.assertEqual(self.sup.last("github_search"), {"cmd": "github_search", "query": query})
+                gid = f"github:studio/arcade/{slug}"
+                c.on_sup({"reply_to": "github_search", "query": query, "ok": True,
+                          "games": [game(gid, slug.title(), "not_installed")]})
+                self.press("confirm")
+                self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": gid})
+                self.assertEqual(c.page_view()["subtitle"], subtitle)
+                self.assertEqual(c.page_view()["qr"], qr.encode("https://github.com/studio/arcade"))
+                self.press("back")
+
+    def test_repo_search_accepts_maximum_length_game_and_rejects_bad_paths(self):
+        c = self.connect(games=[])
+        target = "/".join(("s" * 39, "r" * 100, "g" * 128))
+        c.start_search(repo=True)
+        c.type_text(target, paste=True)
+        self.press("start")
+        self.assertEqual(self.sup.last("github_search")["query"], target)
+        for query in ("studio", "studio/arcade/", "studio//hop", "studio/arcade/hop/extra", "a/b/c d"):
+            c.start_search(repo=True)
+            c.type_text(query, paste=True)
+            self.press("start")
+            self.assertIn("owner/repo/slug", c.search_status)
+            self.assertEqual(self.sup.last("github_search")["query"], target)
+
     def test_empty_search_keeps_focus_and_an_editable_cursor(self):
         c = self.connect(games=[])
         c.start_search()
@@ -310,7 +341,7 @@ class GitHubSearch(Base):
 
     def test_cover_requests_are_bounded_deduplicated_and_tied_to_the_ref(self):
         c = self.connect(games=[])
-        rows = [(("game", f"github:studio/game{i}"), {"id": f"github:studio/game{i}", "cover_ref": "main"})
+        rows = [(("game", f"github:studio/arcade/game{i}"), {"id": f"github:studio/arcade/game{i}", "cover_ref": "main"})
                 for i in range(6)]
         for _ in range(2):
             c.cards(rows, covers_visible=True)
@@ -330,10 +361,10 @@ class GitHubSearch(Base):
             c.search_keys.text = query
             c.submit_search()
         c.on_sup({"reply_to": "github_search", "query": "platform", "ok": True,
-                  "games": [{"id": "github:dev/stairs"}]})
+                  "games": [{"id": "github:dev/stairs/stairs"}]})
         c.on_sup({"reply_to": "github_search", "query": "puzzle", "ok": True,
-                  "games": [{"id": "github:dev/blocks"}]})
-        self.assertEqual([row["id"] for row in c.search_results], ["github:dev/stairs"])
+                  "games": [{"id": "github:dev/blocks/blocks"}]})
+        self.assertEqual([row["id"] for row in c.search_results], ["github:dev/stairs/stairs"])
         c.on_sup({"reply_to": "github_search", "query": "", "ok": False, "detail": "GitHub is offline."})
         self.assertEqual(c.discover_status, "GitHub is offline.")
         self.assertEqual(c.search_status, "")
@@ -618,7 +649,7 @@ class GameInfo(Base):
         return c
 
     def test_restored_failure_offers_retry_and_preserves_the_previous_install(self):
-        gid = "github:studio/orbit"
+        gid = "github:studio/orbit/orbit"
         installed = game(gid, "Orbit", tag="1.0")
         c = self.open(gid, [installed])
         failure = {"id": gid, "state": "failed", "updating": True,
@@ -633,7 +664,7 @@ class GameInfo(Base):
         self.assertEqual(c.page_status_view()["status"], "Checking the update...")
 
     def test_unowned_failed_install_survives_reconnect(self):
-        gid = "github:studio/orbit"
+        gid = "github:studio/orbit/orbit"
         c = self.connect(games=[])
         c.on_sup({"reply_to": "library", "ok": True, "games": [], "downloads": {
             gid: {"id": gid, "state": "failed", "error": {"kind": "bad_archive", "detail": "Invalid release."}}}})
@@ -2698,10 +2729,10 @@ class Robustness(Base):
         odd = [None, 0, -1, 1.5, 10**30, float("nan"), float("inf"), True, "", "x", "\x00", "\ud800",
                "a" * 3000, [], [1], {}, {"a": 1}]
         states = ["idle", "running", "paused", "launching", "installed", "downloading", "failed",
-                  "unplayable", "not_installed", "choose_program"]
+                  "unplayable", "not_installed"]
         fields = ["id", "name", "state", "url", "size", "has_save", "last_played", "added", "version",
                   "players", "notes", "error", "download", "save", "manifest", "unplayable", "partial",
-                  "validation", "has_cart", "reason", "detail", "program", "candidates"]
+                  "validation", "has_cart", "reason", "detail"]
 
         def any_():
             r = rnd.random()
@@ -2819,132 +2850,6 @@ class LogFile(unittest.TestCase):
         with open(os.path.join(tmp, "launcher.jsonl")) as f:
             self.assertEqual([json.loads(line)["t"] for line in f], list(range(50)))
         log.close()
-
-
-class ExecutablePickerFlow(Base):
-    def test_auto_opens_picker_on_game_page_and_sends_select_or_cancel(self):
-        gid = "github:studio/multi"
-        c = self.connect(games=[])
-        c.open_game(gid)
-        c.on_sup({"reply_to": "game", "id": gid, "ok": True,
-                  "game": game(gid, "Multi", state="not_installed")})
-        c.on_sup({"event": "download", "id": gid, "state": "downloading", "got": 50, "total": 100})
-        c.on_sup({"event": "download", "id": gid, "state": "choose_program",
-                  "candidates": ["bin/editor", "bin/game"], "updating": False})
-        v = c.picker_view()
-        self.assertEqual(v["title"], "Choose launch program")
-        self.assertIn("Couldn't detect", v["subtitle"])
-        self.assertEqual([r["label"] for r in v["rows"]], ["bin/editor", "bin/game", "Cancel"])
-        self.assertFalse(any(r["check"] for r in v["rows"]))
-
-        # Pressing B cancels the pending install.
-        self.press("back")
-        self.assertEqual(c.picker_view(), {})
-        self.assertEqual(self.sup.last("cancel_program"), {"cmd": "cancel_program", "id": gid})
-        c.on_sup({"event": "download", "id": gid, "state": "cancelled", "updating": False})
-        self.assertEqual(c.toasts_said[-1], "Install cancelled.")
-
-        # Opening again and picking Cancel row also cancels; picking bin/game sends select_program.
-        c.on_sup({"event": "download", "id": gid, "state": "choose_program",
-                  "candidates": ["bin/editor", "bin/game"], "updating": False})
-        self.press("down", "down", "confirm")
-        self.assertEqual(self.sup.last("cancel_program"), {"cmd": "cancel_program", "id": gid})
-        c.on_sup({"event": "download", "id": gid, "state": "cancelled", "updating": False})
-
-        c.on_sup({"event": "download", "id": gid, "state": "choose_program",
-                  "candidates": ["bin/editor", "bin/game"], "updating": False})
-        self.press("down", "confirm")
-        self.assertEqual(c.picker_view(), {})
-        self.assertEqual(self.sup.last("select_program"),
-                         {"cmd": "select_program", "id": gid, "program": "bin/game"})
-
-    def test_background_choose_program_shows_toast_and_page_actions(self):
-        gid = "github:studio/multi"
-        c = self.connect(games=[game(gid, "Multi", state="not_installed")])
-        c.on_sup({"event": "download", "id": gid, "state": "choose_program",
-                  "candidates": ["bin/editor", "bin/game"], "updating": False})
-        self.assertEqual(c.picker_view(), {})
-        self.assertEqual(c.toasts_said[-1], "Choose a launch program for Multi.")
-        self.assertEqual(c.tile(("game", gid), c.game_rec(gid))["brief"], "Choose")
-
-        # Clicking the tile opens Game info with Choose launch program / Cancel install.
-        self.press("confirm")
-        self.assertEqual(c.screen, "game")
-        self.assertEqual(c.page_actions(),
-                         [("Choose launch program", "choose_program"), ("Cancel install", "cancel_program")])
-        self.press("confirm")
-        self.assertEqual(c.picker_view()["title"], "Choose launch program")
-
-    def test_change_launch_program_on_installed_game_page(self):
-        gid = "github:studio/multi"
-        rec = game(gid, "Multi", state="installed", internet=False,
-                   program="bin/game", candidates=["bin/editor", "bin/game"])
-        c = self.connect(games=[rec])
-        c.open_game(gid)
-        c.on_sup({"reply_to": "game", "id": gid, "ok": True, "game": rec})
-        facts = dict((f["label"], f["value"]) for f in c.page_view()["facts"])
-        self.assertEqual(facts["Program"], "bin/game")
-        idx = [cmd for _, cmd in c.page_actions()].index("change_program")
-        self.press(*(["down"] * idx), "confirm")
-        v = c.picker_view()
-        self.assertEqual(v["title"], "Launch program")
-        self.assertEqual([(r["label"], r["check"], r["focused"]) for r in v["rows"]],
-                         [("bin/editor", False, False), ("bin/game", True, True)])
-        # B closes without sending set_program.
-        self.press("back")
-        self.assertEqual(c.picker_view(), {})
-        self.assertIsNone(self.sup.last("set_program"))
-        # Re-open, move up to bin/editor and confirm.
-        self.press("confirm", "up", "confirm")
-        self.assertEqual(self.sup.last("set_program"),
-                         {"cmd": "set_program", "id": gid, "program": "bin/editor"})
-        c.on_sup({"reply_to": "set_program", "id": gid, "ok": True,
-                  "program": "bin/editor", "candidates": ["bin/editor", "bin/game"]})
-        self.assertEqual(c.page_rec["program"], "bin/editor")
-        self.assertEqual(c.toasts_said[-1], "Launch program set to bin/editor.")
-
-    def test_double_confirm_and_install_completion_dismiss_choose_program_picker(self):
-        gid = "github:studio/multi"
-        c = self.connect(games=[])
-        c.open_game(gid)
-        c.on_sup({"reply_to": "game", "id": gid, "ok": True,
-                  "game": game(gid, "Multi", state="not_installed")})
-        c.on_sup({"event": "download", "id": gid, "state": "choose_program",
-                  "candidates": ["bin/client", "bin/editor"]})
-        # Two quick confirms must not reopen the picker before verifying arrives.
-        self.press("confirm", "confirm")
-        self.assertEqual(c.picker_view(), {})
-        self.assertEqual([m for m in self.sup.sent if m.get("cmd") == "select_program"],
-                         [{"cmd": "select_program", "id": gid, "program": "bin/client"}])
-        c.on_sup({"reply_to": "select_program", "id": gid, "ok": True})
-        c.on_sup({"event": "download", "id": gid, "state": "verifying"})
-        c.on_sup({"event": "download", "id": gid, "state": "installed"})
-        installed = game(gid, "Multi", program="bin/client", candidates=["bin/client", "bin/editor"])
-        c.on_sup({"reply_to": "library", "ok": True, "games": [installed], "downloads": {}})
-        c.on_sup({"reply_to": "game", "id": gid, "ok": True, "game": installed})
-        self.assertEqual(c.picker_view(), {})
-        self.assertEqual(c.page_actions()[0], ("Play", "play"))
-        self.press("back")
-        self.assertIsNone(self.sup.last("cancel_program"))
-
-    def test_compact_library_choose_program_fetches_candidates_from_game_reply(self):
-        gid = "github:studio/multi"
-        c = self.connect(games=[game(gid, "Multi", state="not_installed",
-                                     download={"state": "choose_program", "updating": False})])
-        self.assertEqual(c.tile(("game", gid), c.game_rec(gid))["brief"], "Choose")
-        self.press("confirm")
-        self.assertEqual(c.screen, "game")
-        self.assertEqual(c.page_actions(),
-                         [("Choose launch program", "choose_program"), ("Cancel install", "cancel_program")])
-        # Pressing Choose launch program before game detail arrives opens picker once candidates land.
-        self.press("confirm")
-        self.assertEqual(c.picker_view(), {})
-        c.on_sup({"reply_to": "game", "id": gid, "ok": True,
-                  "game": game(gid, "Multi", state="not_installed",
-                               download={"state": "choose_program", "updating": False,
-                                         "candidates": ["bin/editor", "bin/game"]})})
-        self.assertEqual(c.picker_view()["title"], "Choose launch program")
-        self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["bin/editor", "bin/game", "Cancel"])
 
 
 if __name__ == "__main__":

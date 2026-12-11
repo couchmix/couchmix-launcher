@@ -323,7 +323,7 @@ class Sync:
             raise ValueError("The console is installing a system update.") from None
 
     def begin(self, slug, files):
-        if self.stage or self.lock or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
+        if self.stage or self.lock or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", slug):
             raise ValueError("Invalid game slug or unfinished sync.")
         root = CM / "dev"
         root.mkdir(parents=True, exist_ok=True)
@@ -338,9 +338,11 @@ class Sync:
             raise ValueError("Another deployment is updating this game.") from None
         self.dest = root / slug
         # Only the current lock holder can create or retire a stage for this slug.
-        for stale in root.glob("." + slug + ".stage-*"):
-            discard_unused(stale)
-        self.stage = Path(tempfile.mkdtemp(prefix="." + slug + ".stage-", dir=root))
+        prefix = f".{slug}.stage-"
+        for stale in root.glob(prefix + "*"):
+            if "." not in stale.name[len(prefix):]:
+                discard_unused(stale)
+        self.stage = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
         if self.dest.is_symlink():
             raise ValueError("Installed directory is a symlink.")
         for name, spec in files.items():

@@ -7,12 +7,11 @@ import io
 import json
 import sqlite3
 import stat
-import struct
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
-import zipfile
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -53,24 +52,36 @@ class Network:
 
 
 REPO = "sample/game"
-GID = "github:" + REPO
+GID = "github:" + REPO + "/game"
+CATALOG = github.RAW + f"/{REPO}/main/couchmix.json"
+ENTRY = {"exec": ["bin/game"]}
+MANIFEST = {"games": {"game": ENTRY}}
 META = {"full_name": REPO, "name": "Game", "description": "From GitHub", "default_branch": "main"}
 RELEASES = github.API + f"/repos/{REPO}/releases?per_page={github.RELEASE_PAGE}"
 LATEST = github.API + f"/repos/{REPO}/releases/latest"
 
 
-def zip_game(body=b"#!/bin/sh\nexit 0\n", name="bin/game"):
+def tar_files(files):
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        info = zipfile.ZipInfo(name)
-        info.external_attr = 0o100755 << 16
-        z.writestr(info, body)
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for name, body in files.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(body)
+            item.mode = 0o755
+            tar.addfile(item, io.BytesIO(body))
     return out.getvalue()
+
+
+def tar_game(body=b"#!/bin/sh\nexit 0\n", name="bin/game", manifest=MANIFEST):
+    files = {name: body}
+    if manifest is not None:
+        files["couchmix.json"] = json.dumps(manifest).encode()
+    return tar_files(files)
 
 
 def asset(data, name=None, tag="v1"):
     if name is None:
-        name = f"game-linux-{host_arch()}.zip"
+        name = f"game-linux-{host_arch()}.tar.gz"
     return {
         "id": int(hashlib.sha256(f"{tag}/{name}".encode()).hexdigest()[:8], 16),
         "name": name,
@@ -88,13 +99,14 @@ class Discovery(unittest.TestCase):
         self.network = Network()
         self.client = github.GitHub(self.tmp.name, self.network.open)
         self.network.routes[github.API + "/repos/" + REPO] = META
+        self.network.routes[CATALOG] = MANIFEST
 
     def test_keyword_and_exact_search_share_persistent_cache(self):
         url = github.API + "/search/repositories?q=racer+topic%3Acouchmix-game+archived%3Afalse&per_page=24"
         self.network.routes[url] = {"items": [META]}
         self.assertEqual(self.client.search("racer")[0]["id"], GID)
         reopened = github.GitHub(self.tmp.name, self.network.open)
-        self.assertEqual(reopened.search("racer")[0]["description"], META["description"])
+        self.assertEqual(reopened.search("racer")[0]["description"], "")
         self.assertEqual(self.network.calls.count(url), 1)
         self.assertEqual(self.client.search("Sample/Game")[0]["repo"], REPO)
         self.assertEqual(self.client.search("sample/missing"), [])
@@ -113,17 +125,33 @@ class Discovery(unittest.TestCase):
             self.client.search("new")
         self.assertEqual(self.network.calls.count(url), 2)
 
-    def test_preview_uses_release_tag_and_optional_raw_metadata(self):
+    def test_preview_uses_release_tag_and_raw_metadata(self):
         url = RELEASES
         self.network.routes[url] = [{"tag_name": "v2", "assets": [asset(b"fake")]}]
-        self.network.routes[github.RAW + f"/{REPO}/v2/couchmix.json"] = {"title": "Game Night", "players": 3}
+        self.network.routes[github.RAW + f"/{REPO}/v2/couchmix.json"] = {"games": {"game": {**ENTRY, "title": "Game Night", "players": 3}}}
         self.network.routes[github.RAW + f"/{REPO}/v2/cover.jpg"] = b"\xff\xd8\xffcover"
-        result = self.client.preview(REPO)
+        result = self.client.preview(GID)
         self.assertEqual((result["title"], result["players"], result["latest_tag"]), ("Game Night", 3, "v2"))
         self.assertTrue(result["installable"])
         self.assertEqual(Path(result["cover_file"]).read_bytes(), b"\xff\xd8\xffcover")
-        self.assertEqual(self.client.preview(REPO), result)
+        self.assertEqual(self.client.preview(GID), result)
         self.assertEqual(self.network.calls.count(url), 1)
+
+    def test_refresh_rechecks_missing_repo_and_default_branch_after_debounce(self):
+        url = github.API + "/repos/" + REPO
+        self.network.routes[url] = 404
+        with patch.object(github.time, "time", return_value=100) as now:
+            self.assertEqual(self.client.search(REPO), [])
+            self.network.routes[url] = META
+            with self.assertRaises(github.ReleaseError):
+                self.client.default_game(GID, refresh=True)
+            now.return_value += 11
+            self.assertEqual(self.client.default_game(GID, refresh=True), ("main", ENTRY))
+            self.network.routes[url] = {**META, "default_branch": "trunk"}
+            self.network.routes[github.RAW + f"/{REPO}/trunk/couchmix.json"] = MANIFEST
+            now.return_value += 11
+            self.assertEqual(self.client.default_game(GID, refresh=True), ("trunk", ENTRY))
+        self.assertEqual(self.network.calls.count(url), 3)
 
     def test_access_denied_does_not_poison_rate_limit_bucket(self):
         path = github.API + "/repos/private/thing"
@@ -146,81 +174,122 @@ class Discovery(unittest.TestCase):
 
     def test_lazy_tile_art_uses_bound_cache_and_preserves_nested_refs(self):
         self.network.routes[github.API + "/repos/" + REPO] = {**META, "default_branch": "feature/console"}
-        tile = self.client.search(REPO)[0]
-        self.assertEqual(self.network.calls, [github.API + "/repos/" + REPO])
         base = github.RAW + "/" + REPO + "/feature/console"
+        self.network.routes[base + "/couchmix.json"] = MANIFEST
+        tile = self.client.search(REPO)[0]
+        self.assertEqual(self.network.calls, [github.API + "/repos/" + REPO, base + "/couchmix.json"])
         self.network.routes[base + "/cover.jpeg"] = b"\xff\xd8\xffjpeg"
-        cover = self.client.tile_cover(tile["repo"], tile["cover_ref"])
+        cover = self.client.tile_cover(tile["id"], tile["cover_ref"])
         self.assertEqual(Path(cover).read_bytes(), b"\xff\xd8\xffjpeg")
-        self.assertEqual(self.client.tile_cover(REPO, tile["cover_ref"]), cover)
+        self.assertEqual(self.client.tile_cover(GID, tile["cover_ref"]), cover)
         self.assertEqual(
-            self.network.calls[1:], [base + "/" + n for n in ("cover.png", "cover.jpg", "cover.jpeg")]
+            self.network.calls[2:], [base + "/" + n for n in ("cover.png", "cover.jpg", "cover.jpeg")]
         )
         with closing(sqlite3.connect(self.client.database)) as db:
             self.assertFalse(db.execute("SELECT url FROM responses WHERE url LIKE '%/cover.%'").fetchall())
         with self.assertRaises(ValueError):
-            self.client.tile_cover(REPO, "../../another")
+            self.client.tile_cover(GID, "../../another")
         self.network.routes[base + "/cover.png"] = ConnectionResetError("offline")
         with patch.object(github.time, "time", return_value=10_000_000_000):
-            self.assertEqual(self.client.tile_cover(REPO, tile["cover_ref"]), cover)
+            self.assertEqual(self.client.tile_cover(GID, tile["cover_ref"]), cover)
 
-    def test_preview_uses_slash_tags_and_only_supported_players(self):
-        base = github.RAW + "/" + REPO + "/releases/v2"
-        self.network.routes[RELEASES] = [{"tag_name": "releases/v2"}]
-        self.network.routes[base + "/couchmix.json"] = {"players": 9, "title": "Night"}
-        game = self.client.preview(REPO)
-        self.assertEqual(game["title"], "Night")
-        self.assertIsNone(game["players"])
+    def test_flat_discovery_and_search_select_matching_games_and_lazy_nested_covers(self):
+        games = {"Pong": {**ENTRY, "path": "arcade/Bat & Ball", "title": "Serve", "players": 2},
+                 "frog": {**ENTRY, "description": "Leap over the river"}}
+        self.network.routes[CATALOG] = {"games": games}
+        for word in ("", "river", "studio", "PoNg+serve"):
+            query = word + "+" if word else ""
+            url = github.API + f"/search/repositories?q={query}topic%3Acouchmix-game+archived%3Afalse&per_page=24"
+            self.network.routes[url] = {"items": [META, {"full_name": "x/y"}]}
+        pong, frog = self.client.search("")
+        self.assertEqual([pong["id"], frog["id"]], ["github:sample/game/pong", "github:sample/game/frog"])
+        self.assertEqual((pong["name"], pong["players"], pong["cover_ref"]), ("Serve", 2, "main"))
+        self.assertEqual(self.client.search("studio"), [pong, frog])
+        self.assertEqual(self.client.search("PoNg serve"), [pong])
+        self.assertEqual(self.client.search("river"), [frog])
+        self.assertEqual(self.client.search(REPO), [pong, frog])
+        self.assertEqual(self.client.search(REPO + "/PONG"), [pong])
+        self.assertEqual(self.client.search(REPO + "/absent"), [])
+        self.assertEqual(self.network.calls.count(CATALOG), 1)
+        self.assertEqual(self.network.calls.count(github.RAW + "/x/y/HEAD/couchmix.json"), 1)
+        self.assertFalse(any("cover." in url for url in self.network.calls))
+        url = github.RAW + f"/{REPO}/main/arcade/Bat%20%26%20Ball/cover.png"
+        self.network.routes[url] = b"\x89PNG\r\n\x1a\nart"
+        self.assertIsNotNone(self.client.tile_cover(pong["id"], "main"))
+        self.assertEqual(self.network.calls[-1], url)
 
-    def test_unsupported_releases_still_preview(self):
-        result = self.client.preview(REPO)
-        self.assertFalse(result["installable"])
-        self.assertIsNone(result["latest_tag"])
-        assets = [
-            asset(b"x", n)
-            for n in (
-                "game-aarch64-darwin.zip",
-                "linux-amd64.zip",
-                "game-arm64.exe",
-                "game-win64-aarch64.zip",
-                "game-aarch64-msvc.zip",
-                "game-aarch64-netbsd.tar.gz",
-                "game-aarch64-openbsd.tar.gz",
-            )
-        ]
-        self.assertIsNone(github.asset_for({"assets": assets}, REPO, arch="arm64"))
+    def test_discovery_fetches_manifests_concurrently_and_skips_unusable_catalogs(self):
+        repos = ["ok", "flat", "offline", "bad", "missing", "busy"]
+        url = github.API + "/search/repositories?q=topic%3Acouchmix-game+archived%3Afalse&per_page=24"
+        self.network.routes[url] = {"items": [{"full_name": "x/" + name} for name in repos]}
+        for repo, content in zip(repos, [MANIFEST, ENTRY, TimeoutError(), b"invalid json", 404,
+                                         sqlite3.OperationalError("database is locked")]):
+            self.network.routes[github.RAW + f"/x/{repo}/HEAD/couchmix.json"] = content
+        barrier = threading.Barrier(len(repos), timeout=5)
 
-    def test_explicit_linux_asset_precedes_legacy_arch_and_rejects_other_os(self):
-        native = asset(b"x", "game-linux-arm64.zip")
-        candidates = [asset(b"x", "aaa-aarch64.tar.gz"), native]
-        for platform in ("mac", "macosx", "apple", "win10", "win11", "windows11", "mswin", "msys2",
-                         "cygwin", "haiku", "sunos", "solaris"):
-            for cpu in ("aarch64", "linux-x86_64"):
-                candidates.append(asset(b"x", f"game-{platform}-{cpu}.zip"))
-        release = {"assets": candidates + [asset(b"x", "game-x86_64.zip")]}
-        self.assertEqual(github.assets_by_arch(release, REPO), {"arm64": native})
+        def open_manifest(request, timeout):
+            if request.full_url.startswith(github.RAW):
+                self.assertFalse(self.client.network_lock.locked())
+                barrier.wait()
+            return self.network.open(request, timeout)
+
+        self.client.open = open_manifest
+        self.assertEqual([tile["id"] for tile in self.client.search("")], ["github:x/ok/game"])
+
+    def test_direct_lookup_and_preview_require_a_valid_game(self):
+        self.network.routes[RELEASES] = [release("v1")]
+        self.network.routes[CATALOG] = {"games": {"game": {**ENTRY, "players": 9}}}
+        self.assertEqual(self.client.search(REPO), [])
+        with self.assertRaises(github.ReleaseError) as exc:
+            self.client.preview(GID)
+        self.assertEqual(exc.exception.kind, "not_found")
+
+    def test_strict_assets_reject_third_party_names_and_sibling_prefixes(self):
+        native = asset(b"x", "game-linux-arm64.tar.gz")
+        invalid = ["game-linux-arm64.zip", "game-linux-aarch64.tar.gz", "linux-amd64.tar.gz",
+                   "game-arm64.tar.gz", "game-2-linux-arm64.tar.gz", "game-linux-x86_64.tar.gz",
+                   "game-aarch64-darwin.tar.gz", "game-v1-linux-amd64.tar.gz", "game-aarch64.tar.gz",
+                   "game-web.zip", "game-html5.zip", "game-windows-web.tar.gz", "game-2-html5.tar.gz",
+                   "other-web.tar.gz", "game-Web.tar.gz", "game-web-amd64.tar.gz", "web.tar.gz"]
+        candidates = [asset(b"x", name) for name in invalid]
+        for tag in ("v1", "game/v1"):
+            self.assertEqual(github.assets_by_arch(release(tag, assets=candidates), GID), {})
+            self.assertEqual(github.assets_by_arch(release(tag, assets=candidates + [native]), GID),
+                             {"arm64": native})
 
     def test_native_precedes_web_on_each_release_including_cached_and_older_tags(self):
-        arm = asset(b"arm", "game-linux-arm64.zip", "v2")
+        arm = asset(b"arm", "game-linux-arm64.tar.gz", "v2")
         web = asset(b"web", "game-web.tar.gz", "v2")
-        html = asset(b"html", "game-html5.zip")
+        html = asset(b"html", "game-html5.tar.gz", "game/v1")
         self.network.routes[RELEASES] = [
-            {"tag_name": "v2", "assets": [web, arm]},
-            {"tag_name": "v1", "assets": [html, asset(b"x", "game-windows-web.tar.gz")]},
+            release("other/v3", assets=[web]),
+            release("v2", assets=[web, arm]),
+            release("game/v1", assets=[html, asset(b"x", "other-web.tar.gz")]),
         ]
-        for arch, chosen in (("arm64", arm), ("amd64", web)):
+        for arch, target, chosen in (("arm64", "arm64", arm), ("amd64", "web", web)):
             client = github.GitHub(self.tmp.name, self.network.open, arch=arch)
-            self.assertEqual(client.release(REPO)["asset"], chosen)
-            older = client.releases(REPO, tag="v1")
-            self.assertEqual(older["selected"]["asset"], html)
+            latest = client.release(GID)
+            self.assertEqual((latest["tag"], latest["target"], latest["asset"]), ("v2", target, chosen))
+            older = client.releases(GID, tag="game/v1")
+            self.assertEqual((older["selected"]["target"], older["selected"]["asset"]), ("web", html))
             self.assertFalse(older["unsupported_arch"])
         self.assertEqual(self.network.calls.count(RELEASES), 1)
 
+    def test_shared_tag_prefers_web_name_over_html5_alias_for_the_requested_game(self):
+        pong = asset(b"web", "pong-web.tar.gz")
+        html = asset(b"alias", "pong-html5.tar.gz")
+        frog = asset(b"frog", "frog-web.tar.gz")
+        for candidates in ([html, pong, frog], [frog, pong, html]):
+            shared = release("v1", assets=candidates)
+            self.assertEqual(github.asset_for(shared, f"github:{REPO}/pong"), pong)
+            self.assertEqual(github.asset_for(shared, f"github:{REPO}/frog"), frog)
+            self.assertIsNone(github.release_entry(shared, GID))
+
     def test_web_prerelease_does_not_report_a_missing_native_build_on_stable(self):
         self.network.routes[RELEASES] = [
-            {"tag_name": "v2", "prerelease": True, "assets": [asset(b"x", "game-web.zip")]},
+            release("v2", prerelease=True, assets=[asset(b"x", "game-web.tar.gz", "v2")]),
         ]
-        found = self.client.releases(REPO)
+        found = self.client.releases(GID)
         self.assertIsNone(found["selected"])
         self.assertTrue(found["has_prereleases"])
         self.assertFalse(found["unsupported_arch"])
@@ -228,34 +297,34 @@ class Discovery(unittest.TestCase):
     def test_large_release_keeps_its_published_download_size(self):
         artifact = {**asset(b"x"), "size": (1 << 30) + 1}
         self.network.routes[RELEASES] = [{"tag_name": "v1", "assets": [artifact]}]
-        game = self.client.preview(REPO)
+        game = self.client.preview(GID)
         self.assertTrue(game["installable"])
         self.assertEqual(game["download_total"], artifact["size"])
         for invalid in (0, -1, True, "123"):
-            self.assertIsNone(github.asset_for({"assets": [{**artifact, "size": invalid}]}, REPO))
+            self.assertIsNone(github.asset_for(release("v1", assets=[{**artifact, "size": invalid}]), GID))
 
     def test_one_cached_release_page_serves_both_architectures(self):
-        arm = asset(b"arm", "game-linux-arm64.zip")
-        x86 = asset(b"x86", "game-linux-x86_64.tar.gz")
-        newer_arm = asset(b"new", "game-aarch64-linux.tar.gz", "v2")
+        arm = asset(b"arm", "game-linux-arm64.tar.gz")
+        x86 = asset(b"x86", "game-linux-amd64.tar.gz")
+        newer_arm = asset(b"new", "game-linux-arm64.tar.gz", "v2")
         self.network.routes[RELEASES] = [
             {"tag_name": "v2", "assets": [newer_arm]},
             {"tag_name": "v1", "assets": [arm, x86, asset(b"x", "game-linux-x64.zip")]},
         ]
         for arch, expected in (("arm64", newer_arm), ("amd64", x86)):
             client = github.GitHub(self.tmp.name, self.network.open, arch=arch)
-            self.assertEqual(client.release(REPO)["asset"], expected)
+            self.assertEqual(client.release(GID)["asset"], expected)
         self.assertEqual(self.network.calls.count(RELEASES), 1)
 
-        wrong_tag = client.releases(REPO, tag="v2")
+        wrong_tag = client.releases(GID, tag="v2")
         self.assertEqual((wrong_tag["selected"], wrong_tag["unsupported_arch"], wrong_tag["available_arches"]),
                          (None, True, ["arm64"]))
-        older_api = github.API + f"/repos/{REPO}/releases/tags/older"
-        self.network.routes[older_api] = {"tag_name": "older", "assets": [arm]}
-        self.assertEqual(client.releases(REPO, tag="older")["available_arches"], ["arm64"])
+        older_api = github.API + f"/repos/{REPO}/releases/tags/v0"
+        self.network.routes[older_api] = {"tag_name": "v0", "assets": [arm]}
+        self.assertEqual(client.releases(GID, tag="v0")["available_arches"], ["arm64"])
 
     def test_unusable_assets_do_not_advertise_another_architecture(self):
-        other = asset(b"x", "game-linux-amd64.zip")
+        other = asset(b"x", "game-linux-amd64.tar.gz")
         self.network.routes[RELEASES] = [
             {"tag_name": "draft", "draft": True, "assets": [other]},
             {"tag_name": "v1", "assets": [
@@ -264,7 +333,7 @@ class Discovery(unittest.TestCase):
                 asset(b"x", "game-x86_64-darwin.zip"), asset(b"x", "game-linux-x86_64-arm64.zip"),
             ]},
         ]
-        game = github.GitHub(self.tmp.name, self.network.open, arch="arm64").preview(REPO)
+        game = github.GitHub(self.tmp.name, self.network.open, arch="arm64").preview(GID)
         self.assertEqual((game["installable"], game["available_arches"], game["release_status"]), (False, [], None))
 
     def test_download_rechecks_space_after_the_first_chunk(self):
@@ -302,6 +371,7 @@ class Channels(unittest.TestCase):
         self.network = Network()
         self.client = github.GitHub(self.tmp.name, self.network.open)
         self.network.routes[github.API + "/repos/" + REPO] = META
+        self.network.routes[CATALOG] = MANIFEST
 
     def tags(self, found):
         return [e["tag"] for e in found["entries"]]
@@ -329,23 +399,23 @@ class Channels(unittest.TestCase):
             release("v0.3.0", draft=True, published="2026-04-01T00:00:00Z"),
             release("v0.0.9", published="2026-01-01T00:00:00Z", assets=[asset(b"x", "game-windows-x64.zip")]),
         ]
-        stable = self.client.preview(REPO)
+        stable = self.client.preview(GID)
         self.assertEqual((stable["latest_tag"], stable["latest_prerelease"]), ("v0.1.0", False))
         self.assertEqual((stable["latest_prerelease_tag"], stable["has_prereleases"]), ("v0.2.0-beta.1", True))
         self.assertEqual([r["tag"] for r in stable["releases"]], ["v0.2.0-beta.1", "v0.1.0"])
         self.assertEqual(stable["releases"][0], {"tag": "v0.2.0-beta.1", "prerelease": True, "size": 4,
                                                  "published_at": "2026-03-01T00:00:00Z"})
-        beta = self.client.preview(REPO, channel="prerelease")
+        beta = self.client.preview(GID, channel="prerelease")
         self.assertEqual((beta["latest_tag"], beta["latest_prerelease"], beta["latest_prerelease_tag"]),
                          ("v0.2.0-beta.1", True, None))
-        self.assertEqual(self.client.release(REPO, channel="prerelease")["tag"], "v0.2.0-beta.1")
+        self.assertEqual(self.client.release(GID, channel="prerelease")["tag"], "v0.2.0-beta.1")
         self.assertEqual(self.network.calls.count(RELEASES), 1)
         self.assertNotIn(LATEST, self.network.calls)
         with closing(sqlite3.connect(self.client.database)) as db:
             cached = json.loads(db.execute("SELECT body FROM responses WHERE url=?", (RELEASES,)).fetchone()[0])
         self.assertNotIn("body", cached[0])
         with self.assertRaises(ValueError):
-            self.client.preview(REPO, channel="nightly")
+            self.client.preview(GID, channel="nightly")
 
     def test_graduation_and_hotfix_order_by_semver(self):
         self.network.routes[RELEASES] = [
@@ -354,10 +424,10 @@ class Channels(unittest.TestCase):
             release("v1.0.0-beta.2", prerelease=True, published="2026-04-02T00:00:00Z"),
             release("v0.2.0-beta.1", prerelease=True, published="2026-03-01T00:00:00Z"),
         ]
-        found = self.client.releases(REPO, channel="prerelease")
+        found = self.client.releases(GID, channel="prerelease")
         self.assertEqual(self.tags(found), ["v1.0.0", "v1.0.0-beta.2", "v0.2.0-beta.1", "v0.1.1"])
         self.assertEqual(found["selected"]["tag"], "v1.0.0")
-        stable = self.client.releases(REPO)
+        stable = self.client.releases(GID)
         self.assertEqual(stable["selected"]["tag"], "v1.0.0")
         self.assertIsNone(stable["latest_prerelease_tag"])  # v1.0.0-beta.2 is older than v1.0.0
         self.network.routes[RELEASES] = [
@@ -366,47 +436,69 @@ class Channels(unittest.TestCase):
             release("v0.1.0", published="2026-02-01T00:00:00Z"),
         ]
         self.forget()
-        found = self.client.releases(REPO, channel="prerelease")
+        found = self.client.releases(GID, channel="prerelease")
         self.assertEqual(found["selected"]["tag"], "v0.2.0-beta.1")
-        stable = self.client.releases(REPO)
+        stable = self.client.releases(GID)
         self.assertEqual((stable["selected"]["tag"], stable["latest_prerelease_tag"]), ("v0.1.1", "v0.2.0-beta.1"))
 
     def test_other_tags_fall_back_to_publication_order(self):
         self.network.routes[RELEASES] = [
-            release("build-41", published="2026-01-03T00:00:00Z"),
-            release("nightly-7", prerelease=True, published="2026-01-05T00:00:00Z"),
+            release("vbuild-41", published="2026-01-03T00:00:00Z"),
+            release("vnightly-7", prerelease=True, published="2026-01-05T00:00:00Z"),
             release("v2.0.0", published="2026-01-01T00:00:00Z"),
-            release("build-40", published="2026-01-03T00:00:00Z"),
+            release("vbuild-40", published="2026-01-03T00:00:00Z"),
         ]
-        found = self.client.releases(REPO, channel="prerelease")
-        self.assertEqual(self.tags(found), ["nightly-7", "build-41", "build-40", "v2.0.0"])
-        stable = self.client.releases(REPO)
-        self.assertEqual((stable["selected"]["tag"], stable["latest_prerelease_tag"]), ("build-41", "nightly-7"))
+        found = self.client.releases(GID, channel="prerelease")
+        self.assertEqual(self.tags(found), ["vnightly-7", "vbuild-41", "vbuild-40", "v2.0.0"])
+        stable = self.client.releases(GID)
+        self.assertEqual((stable["selected"]["tag"], stable["latest_prerelease_tag"]), ("vbuild-41", "vnightly-7"))
 
     def test_mixed_tags_pick_the_same_stable_release_on_either_channel(self):
         self.network.routes[RELEASES] = [
             release("v1.5.0", published="2026-03-01T00:00:00Z"),  # a backport, published last
-            release("nightly-2", prerelease=True, published="2025-12-01T00:00:00Z"),
+            release("vnightly-2", prerelease=True, published="2025-12-01T00:00:00Z"),
             release("v2.0.0", published="2026-01-01T00:00:00Z"),
         ]
-        self.assertEqual(self.client.releases(REPO)["selected"]["tag"], "v2.0.0")
-        found = self.client.releases(REPO, channel="prerelease")
+        self.assertEqual(self.client.releases(GID)["selected"]["tag"], "v2.0.0")
+        found = self.client.releases(GID, channel="prerelease")
         self.assertEqual(found["selected"]["tag"], "v2.0.0")  # not v1.5.0, the newest by date
-        self.network.routes[RELEASES][1] = release("nightly-3", prerelease=True, published="2026-02-01T00:00:00Z")
+        self.network.routes[RELEASES][1] = release("vnightly-3", prerelease=True, published="2026-02-01T00:00:00Z")
         self.forget()
-        self.assertEqual(self.client.releases(REPO, channel="prerelease")["selected"]["tag"], "nightly-3")
-        stable = self.client.releases(REPO)
-        self.assertEqual((stable["selected"]["tag"], stable["latest_prerelease_tag"]), ("v2.0.0", "nightly-3"))
+        self.assertEqual(self.client.releases(GID, channel="prerelease")["selected"]["tag"], "vnightly-3")
+        stable = self.client.releases(GID)
+        self.assertEqual((stable["selected"]["tag"], stable["latest_prerelease_tag"]), ("v2.0.0", "vnightly-3"))
 
-    def test_artwork_for_a_tag_raw_urls_cannot_name_comes_from_the_default_branch(self):
-        self.network.routes[RELEASES] = [release("v1/../x")]
-        base = github.RAW + f"/{REPO}/HEAD"
-        self.network.routes[base + "/couchmix.json"] = {"title": "Head Title"}
-        self.network.routes[base + "/cover.png"] = b"\x89PNG\r\n\x1a\nart"
-        preview = self.client.preview(REPO)
-        self.assertEqual((preview["latest_tag"], preview["installable"]), ("v1/../x", True))
-        self.assertEqual(preview["title"], "Head Title")
+    def test_scoped_and_shared_tags_sort_by_version_and_retain_exact_tags(self):
+        self.network.routes[RELEASES] = [
+            release("game-2/v9.0.0"), release("game-v7.0.0"), release("other/v4.0.0"),
+            release("game/v1.1.0-beta.1", prerelease=True), release("game/v1.0.0"),
+            release("v1.0.1"), release("v8.0.0", assets=[asset(b"x", "game-2-linux-arm64.tar.gz")]),
+        ]
+        stable = self.client.releases(GID)
+        self.assertEqual(self.tags(stable), ["game/v1.1.0-beta.1", "v1.0.1", "game/v1.0.0"])
+        self.assertEqual(stable["selected"]["tag"], "v1.0.1")
+        self.assertTrue(github.newer("v2.0.0", "game/v1.0.0"))
+        base = github.RAW + f"/{REPO}/game/v1.1.0-beta.1"
+        self.network.routes[base + "/couchmix.json"] = {
+            "games": {"game": {**ENTRY, "path": "games/g", "title": "Scoped game"}}
+        }
+        self.network.routes[base + "/games/g/cover.png"] = b"\x89PNG\r\n\x1a\nart"
+        preview = self.client.preview(GID, channel="prerelease")
+        self.assertEqual(preview["latest_tag"], "game/v1.1.0-beta.1")
+        self.assertEqual(preview["title"], "Scoped game")
         self.assertTrue(Path(preview["cover_file"]).is_file())
+        self.assertEqual(self.network.calls.count(RELEASES), 1)
+        with self.assertRaises(github.ReleaseError):
+            self.client.release(GID, tag="other/v4.0.0")
+
+    def test_version_picker_shows_twenty_of_one_hundred_releases(self):
+        self.network.routes[RELEASES] = [release(f"v1.0.{n}") for n in range(100)]
+        self.assertTrue(RELEASES.endswith("?per_page=100"))
+        preview = self.client.preview(GID)
+        self.assertEqual(len(preview["releases"]), 20)
+        self.assertEqual(preview["latest_tag"], "v1.0.99")
+        self.assertEqual(self.client.release(GID, tag="v1.0.0")["tag"], "v1.0.0")
+        self.assertEqual(self.network.calls.count(RELEASES), 1)
 
     def test_full_page_of_prereleases_falls_back_to_the_latest_stable(self):
         page = [release(f"v2.0.0-rc.{n}", prerelease=True) for n in range(github.RELEASE_PAGE, 0, -1)]
@@ -417,18 +509,18 @@ class Channels(unittest.TestCase):
                 self.assertEqual(self.network.calls, [RELEASES])
                 clock.return_value += 600
 
-            stable = self.client.releases(REPO, before_next_request=next_slot)
+            stable = self.client.releases(GID, before_next_request=next_slot)
             self.assertEqual(clock.return_value, 1600)
             self.assertEqual(stable["checked_at"], 1000)
         self.assertEqual(stable["selected"]["tag"], "v1.4.0")
         self.assertEqual(stable["latest_prerelease_tag"], f"v2.0.0-rc.{github.RELEASE_PAGE}")
-        self.assertEqual(self.client.releases(REPO, channel="prerelease")["selected"]["tag"],
+        self.assertEqual(self.client.releases(GID, channel="prerelease")["selected"]["tag"],
                          f"v2.0.0-rc.{github.RELEASE_PAGE}")
         self.assertEqual(self.network.calls.count(LATEST), 1)
         # A short page has no older stable release to look for.
         self.network.routes[RELEASES] = page[:5]
         self.forget()
-        self.client.releases(REPO)
+        self.client.releases(GID)
         self.assertEqual(self.network.calls.count(LATEST), 1)
 
     def test_poll_paces_redirects_without_blocking_the_interactive_client(self):
@@ -453,78 +545,80 @@ class Channels(unittest.TestCase):
             calls.append("next slot")
             self.assertFalse(self.client.network_lock.locked())
 
-        found = self.client.releases(REPO, before_next_request=next_slot)
+        found = self.client.releases(GID, before_next_request=next_slot)
         self.assertEqual(found["selected"]["tag"], "v1")
         self.assertEqual(calls, [RELEASES, "next slot", redirected])
         calls.clear()
-        self.client.releases(REPO)
+        self.client.releases(GID)
         self.assertEqual(calls, [RELEASES, redirected])
 
     def test_offline_preview_keeps_the_release_observation_time(self):
         self.network.routes[RELEASES] = [release("v1")]
         with patch.object(github.time, "time", return_value=1000) as clock:
-            self.assertEqual(self.client.preview(REPO)["release_checked_at"], 1000)
+            self.assertEqual(self.client.preview(GID)["release_checked_at"], 1000)
             clock.return_value += 9 * 3600
             self.network.routes[RELEASES] = ConnectionResetError("offline")
-            self.assertEqual(self.client.preview(REPO)["release_checked_at"], 1000)
+            self.assertEqual(self.client.preview(GID)["release_checked_at"], 1000)
             with self.assertRaises(github.ReleaseError):
-                self.client.releases(REPO, refresh=True)
+                self.client.releases(GID, refresh=True)
             clock.return_value += github.MAX_BACKOFF
             self.network.routes[RELEASES] = 429
             with self.assertRaises(github.ReleaseError):
-                self.client.releases(REPO, refresh=True)
+                self.client.releases(GID, refresh=True)
             # The clock is corrected after a future-dated response and backoff.
             clock.return_value = 500
             self.network.routes[RELEASES] = [release("v2")]
-            found = self.client.releases(REPO, refresh=True)
+            found = self.client.releases(GID, refresh=True)
             self.assertEqual((found["selected"]["tag"], found["checked_at"]), ("v2", 500))
 
     def test_prerelease_only_repository_still_previews(self):
         self.network.routes[RELEASES] = [release("v0.1.0-alpha.1", prerelease=True)]
         base = github.RAW + f"/{REPO}/v0.1.0-alpha.1"
-        self.network.routes[base + "/couchmix.json"] = {"title": "Early Bird", "description": "Alpha", "players": 2}
+        self.network.routes[base + "/couchmix.json"] = {
+            "games": {"game": {**ENTRY, "title": "Early Bird", "description": "Alpha", "players": 2}}
+        }
         self.network.routes[base + "/cover.png"] = b"\x89PNG\r\n\x1a\nart"
-        stable = self.client.preview(REPO)
+        stable = self.client.preview(GID)
         self.assertEqual((stable["installable"], stable["latest_tag"], stable["latest_prerelease_tag"]),
                          (False, None, "v0.1.0-alpha.1"))
         self.assertEqual((stable["title"], stable["description"], stable["players"]), ("Early Bird", "Alpha", 2))
         self.assertTrue(Path(stable["cover_file"]).is_file())
-        beta = self.client.preview(REPO, channel="prerelease")
+        beta = self.client.preview(GID, channel="prerelease")
         self.assertEqual((beta["installable"], beta["latest_tag"], beta["latest_prerelease"]),
                          (True, "v0.1.0-alpha.1", True))
         self.assertEqual(beta["download_total"], 4)
 
     def test_explicit_tags_from_the_page_or_their_own_request(self):
         self.network.routes[RELEASES] = [release("v0.3.0"), release("v0.2.0", assets=[])]
-        self.assertEqual(self.client.release(REPO, tag="v0.3.0")["tag"], "v0.3.0")
-        self.assertIsNone(self.client.release(REPO, tag="v0.2.0"))  # listed, without a native build
+        self.assertEqual(self.client.release(GID, tag="v0.3.0")["tag"], "v0.3.0")
+        self.assertIsNone(self.client.release(GID, tag="v0.2.0"))  # listed, without a native build
         old = github.API + f"/repos/{REPO}/releases/tags/v0.1.0"
         self.network.routes[old] = release("v0.1.0-beta.1", prerelease=True)
-        self.assertIsNone(self.client.release(REPO, tag="v0.1.0"))  # a different tag answered
+        self.assertIsNone(self.client.release(GID, tag="v0.1.0"))  # a different tag answered
         self.network.routes[old] = release("v0.1.0")
         self.forget()
-        self.assertEqual(self.client.release(REPO, tag="v0.1.0")["tag"], "v0.1.0")
-        slashed = github.API + f"/repos/{REPO}/releases/tags/releases%2Fv0"
-        self.network.routes[slashed] = release("releases/v0", draft=True)
-        self.assertIsNone(self.client.release(REPO, tag="releases/v0"))
+        self.assertEqual(self.client.release(GID, tag="v0.1.0")["tag"], "v0.1.0")
+        slashed = github.API + f"/repos/{REPO}/releases/tags/game%2Fv0"
+        self.network.routes[slashed] = release("game/v0", draft=True)
+        self.assertIsNone(self.client.release(GID, tag="game/v0"))
         self.assertIn(slashed, self.network.calls)
         self.assertEqual(sum(u.startswith(github.API + f"/repos/{REPO}/releases/tags/") for u in self.network.calls), 3)
 
     def test_drafts_and_unpublished_assets_are_never_installable(self):
-        self.assertIsNone(github.asset_for(release("v1", draft=True), REPO, allow_prerelease=True))
-        self.assertIsNone(github.asset_for(release("v1", prerelease=True), REPO))
+        self.assertIsNone(github.asset_for(release("v1", draft=True), GID, allow_prerelease=True))
+        self.assertIsNone(github.asset_for(release("v1", prerelease=True), GID))
         for malformed in (None, [None], [{**asset(b"x"), "browser_download_url": 123}]):
-            self.assertIsNone(github.release_entry({"tag_name": "v1", "assets": malformed}, REPO))
-        self.assertIsNotNone(github.asset_for(release("v1", prerelease=True), REPO, allow_prerelease=True))
+            self.assertIsNone(github.release_entry({"tag_name": "v1", "assets": malformed}, GID))
+        self.assertIsNotNone(github.asset_for(release("v1", prerelease=True), GID, allow_prerelease=True))
         self.network.routes[RELEASES] = [release("v2.0.0", draft=True), release("v1.0.0")]
-        found = self.client.releases(REPO, channel="prerelease")
+        found = self.client.releases(GID, channel="prerelease")
         self.assertEqual(self.tags(found), ["v1.0.0"])
         self.assertFalse(found["has_prereleases"])
 
     def test_no_releases_at_all(self):
-        found = self.client.releases(REPO)
+        found = self.client.releases(GID)
         self.assertEqual((found["selected"], found["entries"], found["latest_prerelease_tag"]), (None, [], None))
-        preview = self.client.preview(REPO)
+        preview = self.client.preview(GID)
         self.assertEqual((preview["installable"], preview["releases"], preview["has_prereleases"]), (False, [], False))
 
 
@@ -554,49 +648,20 @@ class Archives(unittest.TestCase):
         self.assertEqual((self.root / "lib/render.so").read_bytes(), b"lib\n")
         self.assertFalse((self.root / "lib/render.so").is_symlink())
 
-    def test_zip_symlink_target_read_is_bounded(self):
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w") as z:
-            z.writestr("asset", b"text")
-            link = zipfile.ZipInfo("alias")
-            link.external_attr = 0o120777 << 16
-            z.writestr(link, b"asset")
-        reads = []
-        read = zipfile.ZipExtFile.read
-
-        def observe(source, n=-1):
-            if source.name == "alias":
-                reads.append(n)
-            return read(source, n)
-
-        # The hard-linked alias occupies no extra payload bytes.
-        with (
-            patch.object(zipfile.ZipExtFile, "read", observe),
-            patch.object(archives, "available_space", return_value=4),
-        ):
-            self.unpack(out.getvalue(), "release.zip")
-        self.assertEqual(reads, [4097])
-        self.assertTrue((self.root / "alias").samefile(self.root / "asset"))
         self.assertEqual(tree_size(self.root), 4)
 
-    def test_zip_permissions_and_free_space_reserve(self):
-        self.unpack(zip_game(), "game.zip")
+    def test_zip_releases_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "tar.gz"):
+            self.unpack(b"PK", "game.zip")
+
+    def test_tar_permissions_and_free_space_reserve(self):
+        self.unpack(tar_game(), "game.tar.gz")
         self.assertEqual(stat.S_IMODE((self.root / "bin/game").stat().st_mode), 0o755)
         with patch("runner.saves._free_bytes", return_value=DISK_RESERVE + 4):
             with self.assertRaises(OSError) as exc:
-                self.unpack(zip_game(body=b"12345", name="other"), "game.zip")
+                self.unpack(tar_game(body=b"12345", name="other"), "game.tar.gz")
         self.assertEqual(exc.exception.errno, errno.ENOSPC)
         self.assertFalse((self.root / "other").exists())
-
-    def test_zip_checks_total_space_before_extracting_the_first_file(self):
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("levels/one", bytes(4096))
-            archive.writestr("levels/two", bytes(4096))
-        with patch.object(archives, "available_space", return_value=8191), self.assertRaises(OSError) as exc:
-            self.unpack(buf.getvalue(), "game.zip")
-        self.assertEqual(exc.exception.errno, errno.ENOSPC)
-        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_unpack_rechecks_space_during_a_file(self):
         chunk = 1 << 20
@@ -607,7 +672,7 @@ class Archives(unittest.TestCase):
             return 0 if path.exists() and path.stat().st_size else size
 
         with patch.object(archives, "available_space", space), self.assertRaises(OSError) as exc:
-            self.unpack(zip_game(body=bytes(size), name="asset"), "game.zip")
+            self.unpack(tar_game(body=bytes(size), name="asset"), "game.tar.gz")
         self.assertEqual(exc.exception.errno, errno.ENOSPC)
         self.assertEqual(path.stat().st_size, chunk)
 
@@ -646,76 +711,17 @@ class Archives(unittest.TestCase):
         self.unpack(buf.getvalue(), "game.tar.gz")
         self.assertTrue((self.root / "empty").is_file())
 
-    def test_zip64_is_subject_to_the_same_directory_bounds(self):
-        buf = io.BytesIO()
-        # Force the real ZIP64 footer on a small, otherwise ordinary archive.
-        with patch.object(zipfile, "ZIP64_LIMIT", 16), zipfile.ZipFile(buf, "w") as archive:
-            archive.writestr("a", bytes(32))
-            archive.writestr("b", bytes(32))
-            archive.comment = b"release notes"
-        # Writers may use sentinel values for the fields supplied by ZIP64.
-        data = bytearray(buf.getvalue())
-        struct.pack_into("<HHII", data, data.rindex(b"PK\x05\x06") + 8, 0xffff, 0xffff, 0xffffffff, 0xffffffff)
-        with patch.object(archives, "MAX_FILES", 1), self.assertRaisesRegex(ValueError, "ZIP directory"):
-            self.unpack(data, "game.zip")
-        self.unpack(data, "game.zip")
-        self.assertEqual((self.root / "b").read_bytes(), bytes(32))
-
-    def test_zip64_directory_with_long_comment_prefix_or_extensible_data(self):
-        buf = io.BytesIO()
-        with patch.object(zipfile, "ZIP64_LIMIT", 16), zipfile.ZipFile(buf, "w") as archive:
-            archive.writestr("level", bytes(32))
-            archive.comment = b"x" * 65535
-        original = buf.getvalue()
-        self.unpack(b"prefix" + original, "game.zip")
-        self.assertEqual((self.root / "level").stat().st_size, 32)
-        # ZIP64 permits extra fields between the fixed end record and locator.
-        extended = bytearray(original)
-        end = extended.index(b"PK\x06\x06")
-        locator = extended.index(b"PK\x06\x07")
-        extra = struct.pack("<HI", 1, 0)
-        struct.pack_into("<Q", extended, end + 4, 44 + len(extra))
-        extended[locator:locator] = extra
-        source = self.root.parent / "extended.zip"
-        source.write_bytes(extended)
-        archives.check_directory_size(source)
-
-    def test_split_zip_and_truncated_comment_are_rejected_at_preflight(self):
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as archive:
-            archive.writestr("level", b"")
-            archive.comment = b"release notes"
-        original = buf.getvalue()
-        split = bytearray(original)
-        struct.pack_into("<H", split, split.rindex(b"PK\x05\x06") + 4, 1)
-        for invalid in (split, original[:-1]):
-            with self.assertRaises(ValueError):
-                self.unpack(invalid, "game.zip")
-        self.assertEqual(list(self.root.iterdir()), [])
-
-    def test_windows_zip_without_unix_mode_preserves_launchability(self):
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w") as archive:
-            info = zipfile.ZipInfo("run")
-            info.create_system = 0
-            archive.writestr(info, b"#!/bin/sh\nexit 0\n")
-        self.unpack(out.getvalue(), "game.zip")
-        self.assertEqual(stat.S_IMODE((self.root / "run").stat().st_mode), 0o755)
-
     def test_duplicate_entry_is_refused_before_replacing_a_file(self):
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w") as archive:
-            archive.writestr("bin/game", b"first")
-            archive.writestr("./bin/game", b"second")
         with self.assertRaisesRegex(ValueError, "Duplicate"):
-            self.unpack(out.getvalue(), "game.zip")
+            self.unpack(tar_files({"bin/game": b"first", "./bin/game": b"second"}), "game.tar.gz")
+        self.assertEqual((self.root / "bin/game").read_bytes(), b"first")
 
     def test_reject_outside_path_and_implicit_directory_explosion(self):
         with self.assertRaisesRegex(ValueError, "path"):
-            self.unpack(zip_game(name="../outside"), "game.zip")
+            self.unpack(tar_game(name="../outside"), "game.tar.gz")
         self.assertFalse((self.root.parent / "outside").exists())
         with patch.object(archives, "MAX_FILES", 2), self.assertRaisesRegex(ValueError, "entries"):
-            self.unpack(zip_game(name="a/b/c/game"), "game.zip")
+            self.unpack(tar_game(name="a/b/c/game"), "game.tar.gz")
 
     def test_symlink_to_an_ancestor_is_rejected(self):
         buf = io.BytesIO()

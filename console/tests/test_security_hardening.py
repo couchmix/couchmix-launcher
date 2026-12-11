@@ -216,7 +216,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             ("dev:probe", False, False, False),
             ("dev:probe", True, False, True),
             ("dev:probe", False, True, True),
-            ("github:owner/probe", True, True, False),
+            ("github:owner/probe/probe", True, True, False),
         ):
             with self.subTest(gid=gid, backtraces=backtraces, override=override):
                 self.sup.args.dev_backtraces = backtraces

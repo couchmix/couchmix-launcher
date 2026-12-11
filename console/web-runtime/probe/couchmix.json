@@ -1,0 +1,8 @@
+{
+  "games": {
+    "web-probe": {
+      "title": "Couchmix web probe",
+      "entry": "index.html"
+    }
+  }
+}

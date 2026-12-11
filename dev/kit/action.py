@@ -2,33 +2,26 @@
 GitHub Action, a Docker action that runs ghcr.io/couchmix/sdk:v1.
 
 GitHub passes the action's inputs as INPUT_<NAME> environment variables
-(dir, arch, asset-name, tag, prerelease, generate-notes, token) and reads its
+(dir, arch, game, tag, prerelease, generate-notes, token) and reads its
 outputs (tag, prerelease, url, asset, sha256) from $GITHUB_OUTPUT. Each
 input becomes a couchmix release --upload flag: the game is checked as the
 console does, packed, and published on the tag's GitHub Release."""
-import os
-import re
 
 from cli_common import Fail
 
-INPUTS = ("dir", "arch", "asset-name", "tag", "prerelease", "generate-notes", "token")
+INPUTS = ("dir", "arch", "game", "tag", "prerelease", "generate-notes", "token")
 OUTPUTS = ("tag", "prerelease", "url", "asset", "sha256")
 
 
 def read_input(env, name):
     """An input's value, stripped. A Docker action keeps the input's
-    hyphens in the variable's name (INPUT_ASSET-NAME); a shell can't set
-    that, so INPUT_ASSET_NAME is read too."""
+    hyphens in the variable's name (INPUT_GENERATE-NOTES); a shell can't set
+    that, so INPUT_GENERATE_NOTES is read too."""
     upper = name.upper()
     value = env.get(f"INPUT_{upper}")
     if value is None:
         value = env.get(f"INPUT_{upper.replace('-', '_')}", "")
     return value.strip()
-
-
-def repository_slug(repository):
-    name = (repository or "").rsplit("/", 1)[-1].lower()
-    return re.sub(r"[^a-z0-9._-]+", "-", name).strip("-.") or "game"
 
 
 def release_argv(env, arch=None):
@@ -45,12 +38,14 @@ def release_argv(env, arch=None):
         tag = ref
     from kit import publish
     publish.check_tag(tag)
-    asset = read_input(env, "asset-name")
     # name=value, so a value that starts with a dash is never read as a flag.
-    argv = [tag, "--upload", "--no-build", f"--dir={read_input(env, 'dir') or '.'}", f"--arch={arch}",
-            "--allow-dirty", "--yes", "--json"]
-    if asset:
-        argv.append(f"--asset-name={asset}")
+    argv = [tag, "--upload", "--no-build", f"--arch={arch}", "--allow-dirty", "--yes", "--json"]
+    game = read_input(env, "game")
+    if game:
+        argv.append(f"--game={game}")
+    directory = read_input(env, "dir")
+    if directory:
+        argv.append(f"--dir={directory}")
     prerelease = read_input(env, "prerelease").lower() or "auto"
     if prerelease not in ("auto", "true", "false"):
         raise Fail(f"prerelease must be auto, true or false, not '{prerelease}'.")

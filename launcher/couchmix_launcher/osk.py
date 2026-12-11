@@ -1,6 +1,6 @@
 """Controller keyboards for GitHub search, profile names, and Wi-Fi passwords."""
 
-MAX_LEN = 160
+MAX_LEN = 39 + 1 + 100 + 1 + 128  # owner/repo/slug
 COLS = 12
 RAIL_COL = 10
 FIELD = -1
@@ -68,7 +68,7 @@ def layout_keys(layout):
     return out
 
 
-# GitHub keywords and owner/repo share a keyboard.
+# GitHub keywords and owner/repo[/slug] share a keyboard.
 _SEARCH_DONE = Key("Search", 2, DONE, rowspan=2)
 LAYOUT = [
     _chars("1234567890") + [Key("Delete", 2, DELETE, icon="backspace")],

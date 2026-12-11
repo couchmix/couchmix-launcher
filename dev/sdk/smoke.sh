@@ -71,10 +71,10 @@ cd "$work/game"
 # A Docker action keeps an input's hyphens in its variable's name.
 env PATH="$work/bin:$PATH" FAKE_GH_LOG="$work/gh.log" FAKE_GH_STATE="$work/gh.json" GITHUB_ACTIONS=true \
   GITHUB_REPOSITORY=couchmix/smoke-windows GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.1.0-beta.1 \
-  GITHUB_OUTPUT="$work/outputs" INPUT_DIR=. INPUT_ARCH="$arch" INPUT_TAG= 'INPUT_ASSET-NAME=' INPUT_PRERELEASE=auto \
+  GITHUB_OUTPUT="$work/outputs" INPUT_DIR=. INPUT_ARCH="$arch" INPUT_TAG= INPUT_GAME=game INPUT_PRERELEASE=auto \
   'INPUT_GENERATE-NOTES=true' INPUT_TOKEN=token \
   couchmix github-action
-for line in tag=v0.1.0-beta.1 prerelease=true "asset=smoke-linux-$arch.tar.gz"; do
+for line in tag=v0.1.0-beta.1 prerelease=true "asset=game-linux-$arch.tar.gz"; do
   grep -qx "$line" "$work/outputs" || { echo "no $line in the outputs:" >&2; cat "$work/outputs" >&2; exit 1; }
 done
 python3 - "$work/gh.json" "$arch" <<'PYTHON'
@@ -83,7 +83,7 @@ with open(sys.argv[1]) as stream:
     release, = json.load(stream)["releases"]
 assert not release["draft"] and release["prerelease"]
 asset, = release["assets"]
-assert asset["name"] == f"smoke-linux-{sys.argv[2]}.tar.gz" and asset["state"] == "uploaded"
+assert asset["name"] == f"game-linux-{sys.argv[2]}.tar.gz" and asset["state"] == "uploaded"
 PYTHON
 
 say "CMake with the SDK's toolchain file"

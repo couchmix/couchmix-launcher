@@ -614,6 +614,8 @@ class Command(unittest.TestCase):
         with tempfile.TemporaryDirectory() as game:
             with open(os.path.join(game, "index.html"), "w") as f:
                 f.write("<canvas></canvas>")
+            with open(os.path.join(game, "couchmix.json"), "w") as f:
+                json.dump({"games": {"test-web": {"entry": "index.html"}}}, f)
             web = manifest.load_tree(game)
             with self.assertRaisesRegex(RuntimeError, "web runtime"):
                 jail.Jail(game, "/saves/x", web)
@@ -752,7 +754,7 @@ class DirectoryHarness(unittest.TestCase):
                              'echo downloaded > "$COUCHMIX_DATA_DIR/asset"\nexit 3\n')
             os.chmod(script, 0o755)
             with open(os.path.join(tmp, "couchmix.json"), "w") as stream:
-                json.dump({"exec": ["play", "two words"]}, stream)
+                json.dump({"games": {"play": {"exec": ["play", "two words"]}}}, stream)
             with tempfile.TemporaryDirectory() as save:
                 result = subprocess.run([sys.executable, "-m", "runner.tests.harness", tmp, "--save-dir", save],
                                         cwd=CONSOLE, env={"PATH": os.defpath},
@@ -766,7 +768,7 @@ class DirectoryHarness(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(jail.Jail, "build") as build:
             with mock.patch("sys.stderr") as err:
                 self.assertEqual(run.main([tmp, "--print"]), 64)
-            self.assertIn("bad_exec", str(err.write.call_args_list))
+            self.assertIn("couchmix.json", str(err.write.call_args_list))
             build.assert_not_called()
 
 
@@ -864,6 +866,8 @@ class ShaderCache(unittest.TestCase):
         game, cache, save = os.path.join(top, "game"), os.path.join(top, "cache"), os.path.join(top, "save")
         os.makedirs(game)
         shutil.copy(DENSITY, os.path.join(game, "density"))
+        with open(os.path.join(game, "couchmix.json"), "w") as f:
+            json.dump({"games": {"density": {"exec": ["density"]}}}, f)
         os.makedirs(save)
         hits, misses = self.run_once(game, cache, save)
         self.assertEqual(hits, 0)
@@ -918,7 +922,7 @@ class Toplevel(unittest.TestCase):
         os.makedirs(os.path.join(game, "bin"))
         shutil.copy(TOPLEVEL, os.path.join(game, "bin", "toplevel"))
         with open(os.path.join(game, "couchmix.json"), "w") as f:
-            json.dump({"title": "Toplevel", "exec": ["bin/toplevel", *args]}, f)
+            json.dump({"games": {"toplevel": {"title": "Toplevel", "exec": ["bin/toplevel", *args]}}}, f)
         p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save, "--require-map"], cwd=CONSOLE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -963,7 +967,7 @@ class Toplevel(unittest.TestCase):
             os.makedirs(os.path.join(game, "bin"))
             shutil.copy(TOPLEVEL, os.path.join(game, "bin", "toplevel"))
             with open(os.path.join(game, "couchmix.json"), "w") as f:
-                json.dump({"title": "Toplevel", "exec": ["bin/toplevel", "--cursor"]}, f)
+                json.dump({"games": {"toplevel": {"title": "Toplevel", "exec": ["bin/toplevel", "--cursor"]}}}, f)
             cmd = [sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save]
         else:
             cmd = [TOPLEVEL, "--cursor"]
@@ -1057,7 +1061,7 @@ class Density(unittest.TestCase):
             if native:
                 m["native_scale"] = True
             with open(os.path.join(game, "couchmix.json"), "w") as f:
-                json.dump(m, f)
+                json.dump({"games": {"density": m}}, f)
             cmd = [sys.executable, "-m", "runner.tests.harness", game, "--save-dir", save, "--fullscreen"]
         else:
             cmd = [program, *args]

@@ -13,11 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from test_github import GID, RELEASES, Network, Response, asset, zip_game
-from library import web_runtime
+from test_github import CATALOG, GID, META, RELEASES, REPO, Network, Response, asset, tar_game
+from library import github, web_runtime
 from library.github import ReleaseError
 from library.store import Store
 from runner import architecture, web_runtime_pins as pins
+
+WEB_MANIFEST = {"games": {"game": {"entry": "site/index.html"}}}
 
 
 def bundle(extra=None):
@@ -42,6 +44,8 @@ class WebRuntime(unittest.TestCase):
         self.directory = self.root / "runtimes/web"
         self.network = Network()
         self.store.client.open = self.network.open
+        self.network.routes[github.API + "/repos/" + REPO] = META
+        self.network.routes[CATALOG] = WEB_MANIFEST
         self.archive = self.root / "runtime.tar.zst"
         self.pin = dict(pins.ASSETS[architecture.host_arch()], unpacked_size=len(web_runtime.REQUIRED))
         self.set_bundle(bundle())
@@ -52,8 +56,8 @@ class WebRuntime(unittest.TestCase):
         self.network.routes[self.url] = self.archive.read_bytes()
         self.web_game()
 
-    def web_game(self, data=None, name="sample-web.zip"):
-        data = data or zip_game(b"Hello", "site/index.html")
+    def web_game(self, data=None, name="game-web.tar.gz"):
+        data = data or tar_game(b"Hello", "site/index.html", WEB_MANIFEST)
         game = asset(data, name)
         self.network.routes[RELEASES] = [{"tag_name": "v1", "assets": [game]}]
         self.network.routes[game["browser_download_url"]] = data
@@ -65,7 +69,8 @@ class WebRuntime(unittest.TestCase):
     def test_bootstrap_once_and_repair_missing_file_on_reinstall(self):
         events = []
         game = self.store.install(GID, lambda *args: events.append(args))
-        self.assertEqual(game["program"], "index.html")
+        self.assertEqual(game["id"], GID)
+        self.assertEqual((Path(game["install_dir"]) / "site/index.html").read_bytes(), b"Hello")
         dest = self.directory / f"{pins.RELEASE}-{self.pin['sha256'][:12]}"
         self.assertEqual(self.store.web_runtime(), dest)
         self.assertIn(("web_runtime", 0, self.pin["size"]), events)
@@ -82,9 +87,25 @@ class WebRuntime(unittest.TestCase):
         self.assertTrue((dest / "electron").exists())
 
     def test_install_rejects_mislabeled_games_before_bootstrapping(self):
-        self.web_game(zip_game())
-        with self.assertRaisesRegex(ReleaseError, "web game needs"):
+        self.web_game(tar_game())
+        with self.assertRaisesRegex(ReleaseError, "web game requires"):
             self.store.install(GID)
+        self.assertNotIn(self.url, self.network.calls)
+
+    def test_web_archive_requires_a_single_explicit_matching_manifest_entry(self):
+        invalid = (
+            None,
+            {"games": {"game": {}}},
+            {"games": {"sibling": {"entry": "index.html"}}},
+            {"games": {"game": {"entry": "index.html"}, "sibling": {"entry": "index.html"}}},
+        )
+        for attempt, manifest in enumerate(invalid, 1):
+            with self.subTest(manifest=manifest):
+                self.web_game(tar_game(b"Hello", "index.html", manifest))
+                with patch("library.github.time.time", return_value=attempt * (github.CACHE_TTL + 1)), \
+                        self.assertRaises(ReleaseError) as failure:
+                    self.store.install(GID)
+                self.assertEqual(failure.exception.kind, "bad_archive")
         self.assertNotIn(self.url, self.network.calls)
 
     def test_game_archive_cannot_disguise_a_link_as_the_entry(self):
@@ -94,7 +115,7 @@ class WebRuntime(unittest.TestCase):
             entry = tarfile.TarInfo("index.html")
             entry.type, entry.linkname = tarfile.SYMTYPE, "game.html"
             archive.addfile(entry)
-        self.web_game(data.getvalue(), "sample-html5.tar.gz")
+        self.web_game(data.getvalue(), "game-html5.tar.gz")
         with self.assertRaisesRegex(ReleaseError, "cannot contain links"):
             self.store.install(GID)
         self.assertNotIn(self.url, self.network.calls)
@@ -141,11 +162,11 @@ class WebRuntime(unittest.TestCase):
 
     def test_offline_bootstrap_does_not_publish_game(self):
         self.network.routes[self.url] = ConnectionError("offline")
-        with patch("updater.releases.time.sleep") as delay, self.assertRaises(ReleaseError) as failure:
+        with patch("updater.releases.time") as clock, self.assertRaises(ReleaseError) as failure:
             self.store.install(GID)
         self.assertEqual(failure.exception.kind, "web_runtime_offline")
         self.assertEqual(self.network.calls.count(self.url), 3)
-        self.assertEqual(delay.call_count, 2)
+        self.assertEqual([c.args for c in clock.sleep.call_args_list], [(0.5,), (1.0,)])
         self.assertEqual(self.store.games(), [])
         self.assertIsNone(self.store.web_runtime())
 

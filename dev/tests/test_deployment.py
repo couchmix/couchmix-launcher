@@ -73,6 +73,7 @@ class DirectoryDeployment(unittest.TestCase):
         self.game.mkdir()
         (self.game / "game").write_text("#!/bin/sh\nexit 0\n")
         (self.game / "game").chmod(0o755)
+        (self.game / "couchmix.json").write_text('{"games":{"star-haul":{"exec":["game"]}}}')
         socket = self.root / "supervisor.sock"
         from socketserver import ThreadingUnixStreamServer
         server = self.server = ThreadingUnixStreamServer(str(socket), Peer)
@@ -106,6 +107,9 @@ class DirectoryDeployment(unittest.TestCase):
 
         (self.game / "game").unlink()
         (self.game / "index.html").write_text("<title>Star Haul</title>")
+        (self.game / "couchmix.json").write_text(json.dumps({"games": {
+            "star-haul": {"entry": "index.html"}, "other": {"exec": ["bin/game"]},
+        }}))
         self.project.arch = self.agent.hello["arch"]
         payload = b"\x00runtime\nbytes\xff"
         self.server.runtime = {
@@ -119,7 +123,7 @@ class DirectoryDeployment(unittest.TestCase):
 
     def test_web_sync_uses_the_console_pin_and_reuses_the_laptop_cache_offline(self):
         payload, fetch = self.web_project()
-        self.assertEqual(self.sync(), 1)
+        self.assertEqual(self.sync(), 2)
         fetch.assert_called_once_with("https://github.com/couchmix/couchmix-launcher/releases/download/"
                                       "web-runtime-v72/" + self.server.runtime["asset"])
         self.assertEqual(self.server.commands, ["status", "web_runtime", "install_web_runtime", "dev_register"])
@@ -127,7 +131,9 @@ class DirectoryDeployment(unittest.TestCase):
         self.assertRegex(path.parent.name, r"^web-push-[a-z0-9_]{8}$")
         self.assertEqual((data, mode), (payload, 0o600))
         self.assertFalse(path.parent.exists())
-        self.assertEqual([p.name for p in self.target.iterdir()], ["index.html"])
+        self.assertEqual({p.name for p in self.target.iterdir()}, {"index.html", "couchmix.json"})
+        self.assertEqual(json.loads((self.target / "couchmix.json").read_text()),
+                         {"games": {"star-haul": {"entry": "index.html"}}})
 
         # A second offline console can request the same bundle, even on push.
         self.server.runtime["installed"] = False
@@ -141,7 +147,7 @@ class DirectoryDeployment(unittest.TestCase):
         self.web_project()
         self.server.runtime["installed"] = True
         with mock.patch("kit.web_runtime.bundle", side_effect=AssertionError("unnecessary download")):
-            self.assertEqual(self.sync(), 1)
+            self.assertEqual(self.sync(), 2)
         self.assertEqual(self.server.commands, ["status", "web_runtime", "dev_register"])
         self.assertFalse(self.server.uploads)
 
@@ -158,7 +164,7 @@ class DirectoryDeployment(unittest.TestCase):
         self.assertFalse(list(self.server.database.parent.glob("web-push-*")))
         self.assertEqual(self.server.commands.count("dev_register"), 1)
         self.server.reject_runtime = False
-        self.assertEqual(self.sync(), 1)
+        self.assertEqual(self.sync(), 2)
         fetch.assert_called_once()
 
     def test_web_sync_on_old_console_requires_update_before_any_upload(self):
@@ -244,7 +250,7 @@ class DirectoryDeployment(unittest.TestCase):
                 command(SimpleNamespace(watch=False, verbose=False, reset_save=False, launch=False), "paired", project)
             self.assertEqual([call[0] for call in calls.mock_calls], ["build", "ensure", "sync"])
 
-    def test_dev_selects_prebuilt_executable_after_connecting(self):
+    def test_dev_checks_explicit_prebuilt_executable_after_connecting(self):
         from test_pack import elf
         import terminal_ui
 
@@ -253,19 +259,44 @@ class DirectoryDeployment(unittest.TestCase):
             program = self.game / name
             program.write_bytes(elf(machine=machine))
             program.chmod(0o755)
+        (self.game / "couchmix.json").write_text('{"games":{"star-haul":{"exec":["console-pc"]}}}')
         agent = mock.Mock(hello={"arch": "amd64"})
         agent.mark.side_effect = cmdev.DevQuit
-        with mock.patch.object(cmdev, "game_project", return_value=self.project), \
+        with mock.patch.object(cmdev, "Project", return_value=self.project), \
                 mock.patch.object(cmdev, "dev_target", return_value=mock.Mock()), \
                 mock.patch.object(cmdev, "Agent", return_value=agent), \
                 mock.patch.object(terminal_ui, "LiveLog"), mock.patch.object(terminal_ui, "Terminal"):
-            cmdev.cmd_dev(SimpleNamespace())
+            cmdev.cmd_dev(SimpleNamespace(game=None))
         agent.mark.assert_called_once()
         self.assertEqual(cmdev.resolve_game(self.project).program, "console-pc")
 
+    def test_sync_filters_the_root_manifest_and_uses_its_slug(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        key = "my.game_1"
+        document = {"games": {
+            key: {"path": "star-haul", "exec": ["game"], "title": "First"},
+            "sibling": {"path": "other", "exec": ["game"]},
+        }}
+        manifest = self.root / "couchmix.json"
+        manifest.write_text(json.dumps(document))
+        self.project = cmdev.Project(self.game)
+        self.assertEqual(self.project.game, f"dev:{key}")
+        self.assertEqual(self.sync(), 2)
+        self.assertEqual(self.server.record["slug"], key)
+        target = self.target.parent / key / "couchmix.json"
+        self.assertEqual(json.loads(target.read_text()), {"games": {key: document["games"][key]}})
+        document["games"][key]["title"] = "Refreshed"
+        manifest.write_text(json.dumps(document))
+        self.assertEqual(self.sync(), 1)
+        self.assertEqual(self.server.record["title"], "Refreshed")
+        manifest.unlink()
+        with self.assertRaisesRegex(cmdev.Fail, "couchmix.json"):
+            self.sync()
+        self.assertTrue(target.exists())
+
     def test_sync_and_relaunch_preserve_files_and_apply_removals(self):
         (self.game / "obsolete").write_text("gone")
-        self.assertEqual(self.sync(), 2)
+        self.assertEqual(self.sync(), 3)
         inode = (self.target / "game").stat().st_ino
         self.assertEqual(self.server.record["title"], "Star Haul")
         self.assertFalse(self.server.record["pinned"])
@@ -277,7 +308,7 @@ class DirectoryDeployment(unittest.TestCase):
         self.assertEqual(self.sync(True), 1)
         self.assertEqual(self.server.record["title"], "Test display title")
         self.assertTrue(self.server.record["pinned"])
-        self.assertEqual({p.name for p in self.target.iterdir()}, {"cover.jpg", "game"})
+        self.assertEqual({p.name for p in self.target.iterdir()}, {"cover.jpg", "game", "couchmix.json"})
         self.assertEqual((self.target / "game").stat().st_ino, inode)
         self.assertEqual(self.sync(True), 0)
         cmdev.play(self.agent, self.project)
@@ -381,7 +412,16 @@ class DirectoryDeployment(unittest.TestCase):
                 other.op("begin", slug="star-haul", files={})
 
         self.agent.op("finish")
-        self.assertEqual(self.sync(), 1)
+        self.assertEqual(self.sync(), 2)
+
+    def test_dotted_sibling_keeps_its_active_stage(self):
+        self.agent.op("begin", slug="star-haul.stage-sibling", files={})
+        active, = self.target.parent.glob(".star-haul.stage-sibling.stage-*")
+        with closing(cmdev.Agent(self.agent.target)) as other:
+            other.op("begin", slug="star-haul", files={})
+            self.assertTrue(active.is_dir())
+            other.op("finish")
+        self.agent.op("finish")
 
     def test_in_use_directory_survives_swaps_until_its_game_exits(self):
         import fcntl
@@ -409,18 +449,19 @@ class DirectoryDeployment(unittest.TestCase):
     def test_new_project_inside_ignored_parent_keeps_its_own_file_rules(self):
         subprocess.run(["git", "init", "-q", self.root], check=True)
         (self.root / ".gitignore").write_text("star-haul/\n")
+        (self.root / "couchmix.json").write_text('{"games":{"star-haul":{"path":"star-haul","exec":["game"]}}}')
+        self.project = cmdev.Project(self.game)
         (self.game / ".gitignore").write_text(".venv/\n*.bak\n")
         (self.game / ".venv").mkdir()
         (self.game / ".venv/python").symlink_to(sys.executable)
         (self.game / "scratch.bak").touch()
         self.sync()
-        self.assertEqual({p.name for p in self.target.iterdir()}, {".gitignore", "game"})
+        self.assertEqual({p.name for p in self.target.iterdir()}, {".gitignore", "game", "couchmix.json"})
 
     def test_native_scripts_without_unix_modes_become_executable_on_the_console(self):
         source = self.game / "game"
         source.write_text("#!/bin/sh\nexit 0\n")
         source.chmod(0o644)
-        (self.game / "couchmix.json").write_text('{"exec":["game"]}')
         self.sync()
         self.assertEqual((self.target / "game").stat().st_mode & 0o777, 0o755)
         self.assertEqual(source.stat().st_mode & 0o777, 0o644)

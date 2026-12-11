@@ -64,21 +64,25 @@ The computer needs OpenSSH with `ssh-keygen -Y`. Repair can decompress with Pyth
 
 ## Start a game
 
+For an existing game, run `couchmix init` in its folder. The CLI recognizes web games, the native starter, CMake, Make, Rust, Go, Zig, Godot 4, Defold, .NET and plain game folders. It writes `couchmix-dev.json`, a repository-root `couchmix.json` and a GitHub release workflow. Use `--template` to override detection or `--no-workflow` to skip the workflow. Use `--force` to regenerate the selected entry and its local settings and workflow. Other games keep their entries.
+
 ### Web games
 
-For a static web game, put `index.html` and its assets in one folder and run the following commands from that folder.
+Put the static HTML, JavaScript and assets in one folder. From that folder, run the following commands.
 
 ```sh
-couchmix init
+couchmix init --template web
 couchmix check --arch web
 couchmix dev
 ```
 
-Press `q` to end the session. Use `couchmix push --launch` to keep the game on the TV or `couchmix pack --arch web` to create `build/<game>-web.tar.gz` for both CPU architectures. An existing project can use `"entry": "play.html"` in `couchmix.json` to select a different starting page.
+The generated `couchmix.json` selects `index.html`. Every game needs a manifest, including for local play. To start on a different page, change `entry` under the game's key, for example `"entry": "play/start.html"`. Web games omit `exec` and `env`.
 
-For npm projects with a build script, the generated workflow builds once and releases `dist/`. To pack an existing build locally, run `couchmix pack --arch web --dir dist --no-build`. Local Dev follows the project’s Git ignore rules. To playtest a generated export that Git ignores, copy the contents of `dist/` to a separate game folder outside the repository and run `couchmix dev` there. See the [web game guide](../docs/DEVELOPING.md#web-games) for controller input, saves, media and browser limits.
+Press `q` to end the session. Run `couchmix push --launch` to keep the game on the TV or `couchmix pack --arch web` to create `build/<slug>-web.tar.gz` for both CPU architectures. See the [web game guide](../docs/DEVELOPING.md#web-games) for controller input, saves, media and browser limits.
 
-If the console needs the shared runtime, `dev`, `run` and `push` can install it over SSH even when only the laptop has internet access. The kit verifies the size and SHA-256 specified by the console on both download and cache reuse. To work entirely offline, first sync a web game while connected. A new OS release can require a different bundle.
+For npm projects with a build script, the generated release workflow builds once and packages `dist/`. To pack an existing build locally, run `couchmix pack --arch web --dir dist --no-build`. Set `entry` relative to the contents of `dist/`. Local Dev follows Git's ignore rules and syncs the selected game folder. To playtest an ignored build, copy the contents of `dist/` into a separate folder outside the repository and run the three commands above there.
+
+If the console needs the shared runtime, `dev`, `run` and `push` can install it over SSH even when only the laptop has internet access. The kit verifies the size and SHA-256 specified by the console on both download and cache reuse. If both devices are offline, the console needs the runtime installed or the laptop needs the matching bundle cached. Syncing to a console that already has the runtime skips the download. A new OS release can require a different bundle.
 
 The cache lives under `$XDG_CACHE_HOME/couchmix/runtimes/web/` on macOS and Linux (default `~/.cache/couchmix/runtimes/web/`) or `%LOCALAPPDATA%\couchmix\runtimes\web` on Windows. Each SHA-256 has its own directory.
 
@@ -91,21 +95,25 @@ couchmix check
 couchmix dev
 ```
 
-The starter builds its SDL3 game for the connected console. `couchmix dev` passes the target to the build as `COUCHMIX_ARCH`. Each player can move with the left stick or D-pad, hop with A, and change color with B. Editing `src/main.c` triggers a rebuild on the laptop. To publish it, push the project to a public GitHub repository and run `couchmix release v0.1.0`. The included workflow builds the game and publishes `<repo>-linux-arm64.tar.gz` and `<repo>-linux-amd64.tar.gz` on the same release. Set the repository topic to `couchmix-game` for discovery on TV.
+The starter builds its SDL3 game for the connected console. `couchmix dev` passes the target to the build as `COUCHMIX_ARCH`. Each player can move with the left stick or D-pad, hop with A, and change color with B. Editing `src/main.c` triggers a rebuild on the laptop. To publish it, push the project to a public GitHub repository and run `couchmix release v0.1.0`. The included workflow builds the game and publishes `<slug>-linux-arm64.tar.gz` and `<slug>-linux-amd64.tar.gz` on the same release. Set the repository topic to `couchmix-game` for discovery on TV.
 
-For an existing game, put the target console’s native executable and its assets in a folder. A single executable or script under the root or `bin/` is detected automatically. With multiple programs, specify the game’s entry point and any arguments in `couchmix.json`.
+Every native game requires an `exec` array in `couchmix.json`, including for local playtests. Check the program path generated by `init` against your build. Its first element names a Linux executable or a script with a shebang, relative to the built game folder. Remaining elements are arguments. A single-game repository can use this manifest.
 
 ```json
 {
-  "title": "Couch Pong",
-  "exec": ["bin/pong", "--fullscreen"],
-  "players": 2
+  "games": {
+    "pong": {
+      "title": "Couch Pong",
+      "exec": ["bin/pong", "--fullscreen"],
+      "players": 2
+    }
+  }
 }
 ```
 
 ### Project configuration
 
-Place `cover.png` or `cover.jpg` at the root. Run `couchmix init` to set up an existing project. It detects web games, the starter, CMake, Make, Rust, Go, Zig, Godot 4, Defold, .NET and plain game folders. It then writes any missing `couchmix-dev.json`, `couchmix.json`, and `.github/workflows/release.yml`. Existing files are kept unless you pass `--force`. Use `--template` to override detection, and `--no-workflow` or `--no-manifest` to skip a file. Optional laptop configuration goes in `couchmix-dev.json`.
+The game key (here `pong`) is its slug. It defaults to the folder name in lowercase. Keep it stable across versions. Local Dev uses `dev:pong`, even if the folder has a different name. Place `cover.png`, `cover.jpg` or `cover.jpeg` in the game folder. Optional laptop configuration goes there too, in `couchmix-dev.json`.
 
 ```json
 {
@@ -117,6 +125,33 @@ Place `cover.png` or `cover.jpg` at the root. Run `couchmix init` to set up an e
 
 The build runs on your laptop. Include its output in the game folder and keep the launch files visible to Git’s ignore rules. Each sync sends changed files and atomically publishes a complete directory to the console. Saves persist across updates.
 
+## Develop several games in one repository
+
+Run `couchmix init` in each game subfolder of a Git checkout, or use `couchmix new games/pong` to create a starter there. Each command adds a game to the same root `couchmix.json`. The optional `path` is relative to the repository root and defaults to `.` for a game at the top level.
+
+```json
+{
+  "games": {
+    "pong": {"path": "games/pong", "exec": ["bin/pong"]},
+    "racer": {"path": "games/karts", "entry": "index.html"}
+  }
+}
+```
+
+Use `--game` with `dev`, `run`, `push`, `check`, `pack` or `release`. If omitted, the CLI selects the only game or the one whose path matches the current folder. A build runs in the selected game’s folder. Relative `--dir` and `-o` paths are relative to where you run the command.
+
+```sh
+couchmix check --game pong
+couchmix dev --game racer
+couchmix pack --game pong --dir games/pong/dist
+cd games/karts
+couchmix push --launch
+```
+
+Each sync or archive contains a root `couchmix.json` with just the selected entry. The kit ignores any copy of that file in `--dir`. A cover already in the built folder takes precedence over the game folder’s cover.
+
+The kit skips nested game directories when watching, syncing or packing a game's source tree. Two entries pointing at the same directory share its files. In this example, `couchmix pack --game racer --arch web` packages `games/karts/index.html` and its assets in `racer-web.tar.gz`.
+
 ## Playtest and deploy
 
 | Command | Result |
@@ -124,7 +159,7 @@ The build runs on your laptop. Include its output in the game folder and keep th
 | `couchmix dev` | Play on the TV, follow logs and performance, and restart on edits. |
 | `couchmix run` | Sync and launch once. Add `--reset-save` to start with a fresh save for the active profile. |
 | `couchmix push` | Keep the game in the library. Add `--launch` to play immediately. |
-| `couchmix check --json` | Build and validate the native or web entry point locally. |
+| `couchmix check --json` | Build and validate the selected launch target locally. |
 | `couchmix input --pad 1 a right:500ms` | Send controller input to the console. |
 | `couchmix screenshot -o frame.png` | Capture the TV output. |
 | `couchmix logs --no-follow` | Print the latest run’s log. The default follows new output. |
@@ -141,13 +176,17 @@ Use `couchmix use` to choose among paired TVs and `couchmix forget` to remove a 
 | `couchmix release v0.1.0 --upload` | Build, pack, and publish from this computer with the GitHub CLI (`gh`). This is the default without a release workflow. |
 | `couchmix pack --json` | Build, validate, and write the release asset locally in `build/`. Add `--dir dist` for a build output folder. |
 
-`release` warns when the repository is private, lacks the `couchmix-game` topic, or has no `couchmix.json` or cover at its root. `--add-topic` adds the topic. `--dry-run` shows the plan without changing anything. `--notes` and `--notes-file` replace GitHub's generated release notes. In GitHub Actions, `couchmix release --upload --json` publishes an already-pushed tag and reports the result as JSON (the release action does this for you). The [game guide](../docs/DEVELOPING.md#publish-on-github) covers the release workflows, the SDK container, and pre-releases.
+`pack` produces `<slug>-web.tar.gz` or `<slug>-linux-<arch>.tar.gz` in the game folder’s `build/` directory. Use `-o` with an existing directory or the exact archive filename. For each subfolder, `init` generates a scoped workflow such as `.github/workflows/release-pong.yml`. With that workflow, `couchmix release --game pong v0.1.0` pushes `pong/v0.1.0`. A dash in the version, such as `pong/v0.2.0-beta.1`, marks a pre-release. Dashes in the game key have no effect.
+
+For a shared release, upload each game with the same version (for example, `couchmix release --game racer v1.0.0 --upload`). Uploads keep the tag exactly as given. Keep version numbers increasing when switching between shared and scoped tags. The console compares the version after removing the game prefix.
+
+`release` requires the selected game in the root manifest. It warns if the repository is private, lacks the `couchmix-game` topic, or the game folder lacks a cover. `--add-topic` adds the topic. `--dry-run` shows the plan without changing anything. `--notes` and `--notes-file` replace GitHub's generated release notes. The [game guide](../docs/DEVELOPING.md#publish-on-github) covers the release workflows, SDK container and pre-releases.
 
 ### Maintaining the release action
 
 Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:v1`. `dev/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
 
-`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. GitHub passes the action’s optional `arch` input as `INPUT_ARCH`. The CLI accepts `auto` (the default), `arm64`, `amd64` and `web`.
+`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. The action’s optional `game` input selects a key in `couchmix.json`. Its `dir` input identifies a built folder relative to the repository root. Omit it to pack the selected game folder. GitHub passes these as `INPUT_GAME` and `INPUT_DIR`. The optional `arch` input (`INPUT_ARCH`) accepts `auto` (the default), `arm64`, `amd64` and `web`. A scoped tag does not select a game. Coordinate updates to the action’s inputs and its `v1` tag with publication of the matching SDK image.
 
 ## Verify the kit
 

@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -10,19 +11,17 @@ import tarfile
 import tempfile
 import threading
 import time
-import zipfile
 import zlib
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from runner.architecture import asset_target
 from runner.saves import DISK_RESERVE
 
 from . import archives, web_runtime
 from .game_data import GameData, remove_tree
 from .github import CACHE_TTL, CHANNELS, GitHub, ReleaseError, newer
-from .registry import MultiplePrograms, SLUG, canonical_id, directory_record, parts, repository, tree_size
+from .registry import SLUG, canonical_id, directory_record, github_target, parts, tree_size
 
 HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS history (
     profile TEXT REFERENCES profiles ON DELETE CASCADE, game TEXT NOT NULL,
@@ -33,20 +32,6 @@ HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS history (
 
 class MissingGame(ValueError):
     """The public game ID is valid and has no installed record."""
-
-
-class ProgramChoiceRequired(Exception):
-    """An unpacked release has multiple launch programs and needs a user choice."""
-
-    def __init__(self, *, gid, candidates, pending_dir, tag, asset_id, prerelease=False, opt_in=False):
-        super().__init__(f"Choose a launch program for {gid}.")
-        self.gid = gid
-        self.candidates = tuple(candidates)
-        self.pending_dir = Path(pending_dir)
-        self.tag = tag
-        self.asset_id = asset_id
-        self.prerelease = bool(prerelease)
-        self.opt_in = bool(opt_in)
 
 
 def fsync_dir(path):
@@ -86,7 +71,6 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS current (slot INTEGER PRIMARY KEY CHECK(slot=1), profile TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_settings (game TEXT PRIMARY KEY, internet INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS game_programs (game TEXT PRIMARY KEY, program TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_channels (game TEXT PRIMARY KEY, channel TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_updates (
@@ -112,14 +96,17 @@ class Store:
                     ("asset_id", "TEXT"),
                     ("players", "INTEGER"),
                     ("default_internet", "INTEGER NOT NULL DEFAULT 0"),
-                    ("program", "TEXT"),
-                    ("candidates", "TEXT NOT NULL DEFAULT '[]'"),
                     ("prerelease", "INTEGER NOT NULL DEFAULT 0"),
                 ):
                     if field not in columns:
                         self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {decl}")
                 if not self.profiles():
                     self._init_profiles()
+                # Leave out-of-format GitHub records on disk without exposing them
+                # as games, polling them or trying to repair their directories.
+                self.db.execute("""CREATE VIEW IF NOT EXISTS installed_games AS
+                    SELECT * FROM games WHERE source='dev'
+                       OR (source='github' AND id GLOB 'github:*/*/*')""")
                 self.db.execute("DROP VIEW IF EXISTS release_checks")
                 self.db.execute("""CREATE VIEW release_checks AS
                     SELECT g.id AS game, g.channel, u.checked_at,
@@ -131,7 +118,7 @@ class Store:
                             (SELECT value FROM library_settings
                              WHERE key='default_channel' AND value IN ('stable', 'prerelease')),
                             'stable') AS channel
-                        FROM games g LEFT JOIN game_channels c ON c.game=g.id
+                        FROM installed_games g LEFT JOIN game_channels c ON c.game=g.id
                         WHERE g.source='github'
                     ) g LEFT JOIN game_updates u ON u.game=g.id AND u.channel=g.channel""")
             self.reconcile()
@@ -247,7 +234,10 @@ class Store:
         source, slug = parts(gid)
         if source == "dev":
             return self.locks / (slug + ".lock")
-        return self.meta / "github-locks" / (slug.replace("/", ":") + ".lock")
+        name = slug.replace("/", ":")
+        if len(name) + len(".lock") > 255:  # The longest valid ID exceeds NAME_MAX.
+            name = hashlib.sha256(slug.encode()).hexdigest()
+        return self.meta / "github-locks" / (name + ".lock")
 
     def _lock_publication(self, handle, mode):
         # Only the supervisor's own short cleanup rename may delay a user operation.
@@ -297,14 +287,19 @@ class Store:
         finally:
             os.close(fd)
 
+    def _dev_stages(self, slug):
+        # A different game may be named e.g. demo.stage-two.
+        prefix = "." + slug + ".stage-"
+        return [path for path in self.dev.glob(prefix + "*") if "." not in path.name[len(prefix):]]
+
     def _clear_dev_stages(self, slug):
-        for path in self.dev.glob("." + slug + ".stage-*"):
+        for path in self._dev_stages(slug):
             if path.is_dir() and not path.is_symlink():
                 self._retire(path)
 
     def collect_dev_stages(self, gid):
         _, slug = parts(gid)
-        candidates = list(self.dev.glob("." + slug + ".stage-*"))
+        candidates = self._dev_stages(slug)
         if not candidates:
             return
         retired = []
@@ -324,15 +319,15 @@ class Store:
                 self._retire(path)
 
     def _cleanup(self, gid):
-        _, repo = parts(gid)
-        parent = self.github / repo
+        _, target = parts(gid)
+        parent = self.github / target
         rec = self.db.execute("SELECT install_dir FROM games WHERE id=?", (gid,)).fetchone()
         keep = Path(rec[0]) if rec else None
         if parent.is_dir():
             for path in parent.iterdir():
                 if (
                     path != keep
-                    and path.name.startswith((".stage-", ".pending-", ".removed-", "release-"))
+                    and path.name.startswith((".stage-", "release-"))
                     and path.is_dir()
                     and not path.is_symlink()
                 ):
@@ -345,7 +340,7 @@ class Store:
         # Keep previous saves even when a retired source or architecture cannot run here.
         with self.db:
             self.db.execute("DELETE FROM games WHERE source NOT IN ('github','dev')")
-            for row in self.db.execute("SELECT * FROM games").fetchall():
+            for row in self.db.execute("SELECT * FROM installed_games").fetchall():
                 try:
                     source, slug = parts(row["id"])
                     path = Path(row["install_dir"])
@@ -393,19 +388,22 @@ class Store:
             except (ValueError, FileNotFoundError):
                 continue
         # Recover orphaned generations, including a first install interrupted before commit.
-        for path in self.github.glob("*/*"):
+        installed = {row[0] for row in self.db.execute("SELECT install_dir FROM games WHERE source='github'")}
+        for path in self.github.glob("*/*/*"):
+            if str(path) in installed or path.is_symlink() or not path.is_dir():
+                continue
             try:
-                gid = "github:" + repository(path.relative_to(self.github).as_posix())
+                gid = canonical_id("github:" + path.relative_to(self.github).as_posix())
                 with self._publication(gid):
                     self._cleanup(gid)
             except (ValueError, FileNotFoundError):
                 continue
-        self.downloads.reconcile(row[0] for row in self.db.execute("SELECT id FROM games"))
+        self.downloads.reconcile(row[0] for row in self.db.execute("SELECT id FROM installed_games"))
         web_runtime.collect_uploads(self.meta)
         web_runtime.collect(self.runtimes / "web")
 
     def register(self, slug, title=None, pinned=False, generation=None):
-        if not isinstance(slug, str) or not SLUG.fullmatch(slug) or type(pinned) is not bool:
+        if not isinstance(slug, str) or not SLUG.fullmatch(slug) or slug != slug.lower() or type(pinned) is not bool:
             raise ValueError("Invalid developer game registration.")
         if title is not None and (not isinstance(title, str) or not 0 < len(title) <= 256):
             raise ValueError("Invalid developer game title.")
@@ -440,26 +438,15 @@ class Store:
     def games(self):
         rows = self.db.execute(
             """SELECT g.*, h.last_played, h.playtime_s, h.play_count, u.update_needed
-            FROM games g LEFT JOIN history h ON h.game=g.id AND h.profile=? AND h.account=''
+            FROM installed_games g LEFT JOIN history h ON h.game=g.id AND h.profile=? AND h.account=''
             LEFT JOIN release_checks u ON u.game=g.id
             ORDER BY COALESCE(h.last_played,0) DESC, g.title COLLATE NOCASE""",
             (self.active,),
         )
         return [self._tile(r) for r in rows]
 
-    @staticmethod
-    def _parse_candidates(value):
-        if isinstance(value, list):
-            return [c for c in value if isinstance(c, str)]
-        try:
-            raw = json.loads(value or "[]")
-        except (TypeError, ValueError):
-            return []
-        return [c for c in raw if isinstance(c, str)] if isinstance(raw, list) else []
-
     def _tile(self, row):
         game = dict(row)
-        game.pop("candidates", None)
         game.update(
             name=game["title"],
             cover_file=game["cover"],
@@ -467,12 +454,11 @@ class Store:
             kind="game",
             fully_installed=True,
             update_needed=bool(game.get("update_needed")),
-            repo=game["id"][7:] if game["source"] == "github" else None,
+            repo=github_target(game["id"])[0] if game["source"] == "github" else None,
             playtime_s=game.get("playtime_s") or 0,
             play_count=game.get("play_count") or 0,
             last_played=game.get("last_played"),
             pinned=bool(game["pinned"]),
-            program=game.get("program"),
             prerelease=bool(game.get("prerelease")),
         )
         return game
@@ -482,7 +468,6 @@ class Store:
         history = self.db.execute(
             "SELECT * FROM history WHERE game=? AND profile=? AND account=''", (gid, self.active)
         ).fetchone()
-        raw_candidates = row["candidates"] if "candidates" in row.keys() else None
         game = self._tile({**dict(row), **dict(history or {})})
         if game["source"] == "github":
             check = self.db.execute("SELECT update_needed FROM release_checks WHERE game=?", (gid,)).fetchone()
@@ -495,7 +480,6 @@ class Store:
             has_save = bool(saved or any(files for _, _, files in os.walk(save)))
             game.update(
                 internet=self.internet(gid),
-                candidates=self._parse_candidates(raw_candidates),
                 data_bytes=usage.bytes if usage else None,
                 has_data=usage.has_data if usage else None,
                 save_path=str(save),
@@ -513,10 +497,9 @@ class Store:
         return [installed.get(tile["id"], tile) for tile in results]
 
     def tile_cover(self, gid, ref="HEAD"):
-        source, repo = parts(gid)
-        if source != "github":
+        if parts(gid)[0] != "github":
             return self.game(gid)["cover"]
-        return self.client.tile_cover(repo, ref)
+        return self.client.tile_cover(gid, ref)
 
     # ── release channels: a console-wide default and each GitHub game's own choice ──
     def default_channel(self):
@@ -536,10 +519,10 @@ class Store:
 
     @staticmethod
     def _github_id(gid):
-        source, repo = parts(gid)
+        source, target = parts(gid)
         if source != "github":
             raise ValueError("Only GitHub games have release channels.")
-        return "github:" + repo
+        return f"github:{target}"
 
     def channel_override(self, gid):
         row = self.db.execute("SELECT channel FROM game_channels WHERE game=?", (self._github_id(gid),)).fetchone()
@@ -593,7 +576,7 @@ class Store:
             return wait
 
     def next_due(self, now=None, *, interval=8 * 3600, spacing=600, claim=None):
-        """Find the next due game. With claim, reserve a request only if that game is still next."""
+        """Group due games by the oldest check. Only reserve a slot if the group is still next."""
         with self.db:
             if claim is not None:
                 self.db.execute("BEGIN IMMEDIATE")
@@ -601,17 +584,18 @@ class Store:
             last = self._last_poll_at(now)
             if last is not None and now - last < spacing:
                 return None
-            row = self.db.execute("""
+            rows = self.db.execute("""
                 SELECT game,channel FROM release_checks
                 WHERE checked_at IS NULL OR checked_at>? OR checked_at<=?
-                ORDER BY CASE WHEN checked_at<=? THEN checked_at END, game LIMIT 1""",
+                ORDER BY CASE WHEN checked_at<=? THEN checked_at END, game""",
                 (now, now - interval, now),
-            ).fetchone()
-            if row is None:
+            ).fetchall()
+            if not rows:
                 return None
-            candidate = row["game"], parts(row["game"])[1], row["channel"]
+            repo, _ = github_target(rows[0]["game"])
+            candidate = repo, tuple((r["game"], r["channel"]) for r in rows if github_target(r["game"])[0] == repo)
             if claim is not None:
-                if candidate != claim:
+                if repo != claim[0] or not set(claim[1]).issubset(candidate[1]):
                     return None
                 # Keep the budget across failures, uninstalls and supervisor restarts.
                 self.db.execute("INSERT OR REPLACE INTO library_settings VALUES ('last_poll_attempt',?)", (str(now),))
@@ -643,11 +627,10 @@ class Store:
         return before["update_needed"] != after["update_needed"]
 
     def preview(self, gid, refresh=False):
-        source, slug = parts(gid)
-        if source != "github":
+        if parts(gid)[0] != "github":
             return self.summary(self.game(gid), detail=True)
-        channel = self.channel_info("github:" + slug)
-        remote = {**self.client.preview(slug, channel=channel["channel"], refresh=refresh), **channel}
+        channel = self.channel_info(gid)
+        remote = {**self.client.preview(gid, channel=channel["channel"], refresh=refresh), **channel}
         checked_at = remote.pop("release_checked_at")
         try:
             local = self.game(remote["id"])
@@ -704,15 +687,13 @@ class Store:
             raise
 
     def _install(self, gid, progress, wanted=None):
-        source, repo = parts(gid)
-        if source != "github":
-            raise ValueError("Select a public GitHub release to install.")
-        gid = "github:" + repo
-        parent = self.github / repo
+        gid = self._github_id(gid)
+        parent = self.github / parts(gid)[1]
         parent.mkdir(parents=True, exist_ok=True)
         with self.transfer, self._publication(gid):
             channel = self.effective_channel(gid)
-            found = self.client.releases(repo, channel=channel, tag=wanted, refresh=True)
+            self.client.default_game(gid, refresh=True)
+            found = self.client.releases(gid, channel=channel, tag=wanted, refresh=True)
             chosen = found["selected"]
             if not chosen:
                 if found["unsupported_arch"]:
@@ -721,7 +702,7 @@ class Store:
                                        available_arches=arches)
                 if wanted is not None:
                     raise ReleaseError(
-                        "not_found", f"GitHub Release {wanted} has no compatible .tar.gz or .zip asset."
+                        "not_found", f"GitHub Release {wanted} has no compatible Couchmix .tar.gz asset."
                     )
                 if channel == "stable" and found["has_prereleases"]:
                     raise ReleaseError(
@@ -729,10 +710,10 @@ class Store:
                         "Only a pre-release is available. Switch this game to pre-releases to install it.",
                     )
                 raise ReleaseError(
-                    "not_found", "No compatible .tar.gz or .zip asset in the latest GitHub Release."
+                    "not_found", "No compatible Couchmix .tar.gz asset in the latest GitHub Release."
                 )
             tag, asset, prerelease = chosen["tag"], chosen["asset"], chosen["prerelease"]
-            target = asset_target(asset["name"])
+            target = chosen["target"]
             # Choosing a pre-release by hand opts this game in, so the page
             # doesn't offer to go straight back to the stable release.
             opt_in = wanted is not None and prerelease and channel == "stable"
@@ -748,8 +729,6 @@ class Store:
                     if opt_in:
                         self._opt_in(gid)
                 return self.summary(self.game(gid), detail=True)
-            preferred = self.program(gid)
-            chosen_override = None
             with tempfile.TemporaryDirectory(prefix=".stage-", dir=parent) as temp:
                 stage = Path(temp)
                 archive = stage / "download"
@@ -760,41 +739,14 @@ class Store:
                     progress("verifying", asset["size"], asset["size"])
                 try:
                     archives.unpack(archive, unpacked, asset["name"], allow_links=target != "web")
-                    # Accept a release packaged under a single top-level project folder.
-                    children = list(unpacked.iterdir())
-                    tree = unpacked
-                    if len(children) == 1 and children[0].is_dir() and children[0].name != "bin":
-                        tree = children[0]
-                    try:
-                        record = directory_record(gid, tree, tag=tag, asset_id=fingerprint, prerelease=prerelease,
-                                                  target=target)
-                    except MultiplePrograms as exc:
-                        if preferred and preferred in exc.candidates:
-                            record = directory_record(gid, tree, tag=tag, asset_id=fingerprint, program=preferred,
-                                                      prerelease=prerelease)
-                            chosen_override = preferred
-                        else:
-                            pending = parent / (".pending-" + secrets.token_hex(12))
-                            tree.rename(pending)
-                            fsync_dir(parent)
-                            fsync_dir(parent.parent)
-                            fsync_dir(self.github)
-                            raise ProgramChoiceRequired(
-                                gid=gid,
-                                candidates=exc.candidates,
-                                pending_dir=pending,
-                                tag=tag,
-                                asset_id=fingerprint,
-                                prerelease=prerelease,
-                                opt_in=opt_in,
-                            ) from exc
+                    record = directory_record(gid, unpacked, tag=tag, asset_id=fingerprint,
+                                              prerelease=prerelease, target=target)
                 except (
                     EOFError,
                     OSError,
                     RuntimeError,
                     ValueError,
                     zlib.error,
-                    zipfile.BadZipFile,
                     tarfile.TarError,
                 ) as exc:
                     if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
@@ -804,21 +756,15 @@ class Store:
                     archive.unlink()
                     self.ensure_web_runtime(progress)
                 dest = parent / ("release-" + secrets.token_hex(12))
-                cover = str(dest / Path(record.cover).relative_to(tree)) if record.cover else None
-                tree.rename(dest)
+                cover = str(dest / Path(record.cover).relative_to(unpacked)) if record.cover else None
+                unpacked.rename(dest)
                 fsync_dir(parent)
                 fsync_dir(parent.parent)
+                fsync_dir(parent.parent.parent)
                 fsync_dir(self.github)
                 # The committed directory pointer switches atomically, including during a power loss.
                 with self.db:
                     self._upsert(replace(record, install_dir=str(dest), cover=cover))
-                    if chosen_override:
-                        self.db.execute(
-                            "INSERT OR REPLACE INTO game_programs(game,program) VALUES (?,?)",
-                            (gid, chosen_override),
-                        )
-                    else:
-                        self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
                     if opt_in:
                         self._opt_in(gid)
             self._cleanup(gid)
@@ -830,98 +776,6 @@ class Store:
             "ON CONFLICT(game) DO UPDATE SET channel=excluded.channel",
             (gid,),
         )
-
-    def _validate_pending_path(self, gid, pending_dir):
-        source, repo = parts(gid)
-        if source != "github":
-            raise ValueError("Only GitHub releases use pending launch-program selection.")
-        parent = self.github / repo
-        pending = Path(pending_dir)
-        if pending.is_symlink() or not pending.is_dir() or pending.parent != parent or not pending.name.startswith(".pending-"):
-            raise ValueError("The staged release is no longer available.")
-        return parent, pending
-
-    def complete_pending(self, gid, pending_dir, tag, asset_id, program, *, prerelease=False, opt_in=False):
-        gid = canonical_id(gid)
-        if not isinstance(program, str) or not program:
-            raise ValueError("Choose a launch program.")
-        with self.transfer, self._publication(gid):
-            parent, pending = self._validate_pending_path(gid, pending_dir)
-            record = directory_record(gid, pending, tag=tag, asset_id=asset_id, program=program,
-                                      prerelease=prerelease)
-            dest = parent / ("release-" + secrets.token_hex(12))
-            cover = str(dest / Path(record.cover).relative_to(pending)) if record.cover else None
-            pending.rename(dest)
-            fsync_dir(parent)
-            fsync_dir(parent.parent)
-            fsync_dir(self.github)
-            with self.db:
-                self._upsert(replace(record, install_dir=str(dest), cover=cover))
-                if record.candidates != "[]":
-                    self.db.execute(
-                        "INSERT OR REPLACE INTO game_programs(game,program) VALUES (?,?)",
-                        (gid, record.program),
-                    )
-                else:
-                    self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
-                if opt_in:
-                    self._opt_in(gid)
-            self._cleanup(gid)
-            return self.summary(self.game(gid), detail=True)
-
-    def detach_pending(self, gid, pending_dir):
-        gid = canonical_id(gid)
-        try:
-            with self._publication(gid):
-                parent, pending = self._validate_pending_path(gid, pending_dir)
-                retired = parent / (".removed-" + secrets.token_hex(12))
-                pending.rename(retired)
-                fsync_dir(parent)
-                return retired
-        except (ValueError, OSError):
-            return None
-
-    def retire_detached(self, path):
-        if path and Path(path).is_dir() and not Path(path).is_symlink():
-            try:
-                self._retire(Path(path))
-            except FileNotFoundError:
-                pass
-
-    def program(self, gid):
-        gid = canonical_id(gid)
-        row = self.db.execute("SELECT program FROM game_programs WHERE game=?", (gid,)).fetchone()
-        return row[0] if row else None
-
-    def set_program(self, gid, program):
-        gid = canonical_id(gid)
-        if not isinstance(program, str) or not program:
-            raise ValueError("Choose a launch program.")
-        with self._publication(gid):
-            rec = self.game(gid)
-            path = Path(rec["install_dir"])
-            record = directory_record(
-                gid,
-                path,
-                title=rec["title"] if rec["source"] == "dev" else None,
-                pinned=bool(rec["pinned"]),
-                tag=rec["tag"],
-                asset_id=rec["asset_id"],
-                program=program,
-            )
-            candidates = json.loads(record.candidates)
-            if len(candidates) <= 1:
-                raise ValueError("This game's launch program is fixed.")
-            with self.db:
-                self.db.execute(
-                    "INSERT OR REPLACE INTO game_programs(game,program) VALUES (?,?)",
-                    (gid, record.program),
-                )
-                self.db.execute(
-                    "UPDATE games SET program=?, candidates=? WHERE id=?",
-                    (record.program, record.candidates, gid),
-                )
-            return {"id": gid, "program": record.program, "candidates": candidates}
 
     def save_dir(self, gid, profile=None):
         return self.saves.joinpath(profile or self.active, *parts(gid))
@@ -994,7 +848,6 @@ class Store:
             with self.db:
                 self.db.execute("DELETE FROM games WHERE id=?", (gid,))
                 self.db.execute("DELETE FROM game_settings WHERE game=?", (gid,))
-                self.db.execute("DELETE FROM game_programs WHERE game=?", (gid,))
                 self.db.execute("DELETE FROM game_channels WHERE game=?", (gid,))
             if source == "github":
                 self._cleanup(gid)
@@ -1014,8 +867,8 @@ class Store:
 
     def storage(self):
         fs = os.statvfs(self.root)
-        size, count = self.db.execute("SELECT COALESCE(SUM(size),0),COUNT(*) FROM games").fetchone()
-        usage = [self.downloads.usage(self.data_dir(r["id"])) for r in self.db.execute("SELECT id FROM games")]
+        size, count = self.db.execute("SELECT COALESCE(SUM(size),0),COUNT(*) FROM installed_games").fetchone()
+        usage = [self.downloads.usage(self.data_dir(r["id"])) for r in self.db.execute("SELECT id FROM installed_games")]
         return {
             "free": fs.f_bavail * fs.f_frsize,
             "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,

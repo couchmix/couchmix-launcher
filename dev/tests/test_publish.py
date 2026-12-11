@@ -3,13 +3,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
 from test_pack import cmdev, elf, members, run, write  # noqa: F401  (loads the CLI and dev/ modules)
-from kit import action, pack, publish  # noqa: E402
+from kit import publish  # noqa: E402
 from cli_common import Fail  # noqa: E402
 
 REPO_NAME = "studio/moon-race"
@@ -53,7 +52,7 @@ class GitHubFake(unittest.TestCase):
         git("init", "-q", "--bare", str(self.origin), cwd=self.temp)
         self.root = self.temp / "moon-race"
         write(self.root / "bin/game", elf(), 0o755)
-        write(self.root / "couchmix.json", json.dumps({"title": "Moon Race", "exec": ["bin/game"]}))
+        write(self.root / "couchmix.json", json.dumps({"games": {"moon-race": {"title": "Moon Race", "exec": ["bin/game"]}}}))
         write(self.root / "cover.png", b"\x89PNG\r\n\x1a\ncover")
         git("init", "-q", "-b", "main", cwd=self.root)
         git("remote", "add", "origin", str(self.origin), cwd=self.root)
@@ -106,6 +105,50 @@ class Release(GitHubFake):
         rc, report, err = self.release("v0.2.0-beta.1")
         self.assertEqual((rc, report["prerelease"]), (0, True), err)
 
+    def test_per_game_workflow_tag_mode_and_explicit_upload(self):
+        write(self.root / "games/paddle/bin/game", elf(), 0o755)
+        write(self.root / "games/paddle/cover.png", "cover")
+        write(self.root / "couchmix.json", json.dumps({"games": {
+            "pong-one": {"exec": ["bin/game"], "path": "games/paddle"},
+            "other": {"exec": ["bin/other"], "path": "games/other"},
+        }}))
+        write(self.root / ".github/workflows/release-pong-one.yml", "name: Release\n")
+        self.commit()
+        rc, report, err = self.release("--game", "pong-one", "v0.1.0")
+        self.assertEqual((rc, report.get("tag"), report.get("prerelease")), (0, "pong-one/v0.1.0", False), err)
+        self.assertIn("refs/tags/pong-one/v0.1.0", git("ls-remote", "--tags", str(self.origin), cwd=self.root))
+        self.assertNotIn("cover", err)
+        rc, report, err = self.release("--game", "pong-one", "pong-one/v0.2.0-beta")
+        self.assertEqual((rc, report.get("tag"), report.get("prerelease")), (0, "pong-one/v0.2.0-beta", True), err)
+        rc, report, err = self.release("--game", "pong-one", "other/v1", "--upload")
+        self.assertEqual(rc, 1)
+        self.assertIn("belongs to other", report["error"])
+        self.assertEqual(self.mutations(), [])
+        for tag in ("v1.0.0", "pong-one/v1.0.1"):
+            rc, report, err = self.release("--game", "pong-one", tag, "--upload")
+            self.assertEqual((rc, report.get("tag"), report.get("prerelease")), (0, tag, False), err)
+            self.assertEqual(self.published(tag)["assets"][0]["name"], "pong-one-linux-arm64.tar.gz")
+        self.assertIn(["api", f"repos/{REPO_NAME}/releases/tags/pong-one%2Fv1.0.1"], self.calls())
+
+    def test_requires_root_manifest_before_mutations(self):
+        (self.root / "couchmix.json").unlink()
+        self.set_state(topics=[])
+        rc, report, err = self.release("v1.0.0", "--upload", "--allow-dirty", "--add-topic")
+        self.assertEqual(rc, 1)
+        self.assertIn("couchmix init", report["error"])
+        self.assertEqual(self.calls(), [])
+
+    def test_new_uncommitted_root_manifest_does_not_publish(self):
+        path = self.root / "couchmix.json"
+        original = path.read_bytes()
+        path.unlink()
+        self.commit()
+        path.write_bytes(original)
+        rc, report, _ = self.release("v1.0.0", "--upload", "--add-topic")
+        self.assertEqual(rc, 1)
+        self.assertIn("Commit a valid couchmix.json", report["error"])
+        self.assertEqual(self.calls(), [])
+
     def test_tag_mode_refuses_a_tag_already_on_origin(self):
         write(self.root / ".github/workflows/release.yml", "name: Release\n")
         self.commit()
@@ -117,7 +160,7 @@ class Release(GitHubFake):
         self.assertIn("on origin", report["error"])
 
     def test_uncommitted_changes_stop_a_release(self):
-        write(self.root / "couchmix.json", json.dumps({"title": "Changed", "exec": ["bin/game"]}))
+        write(self.root / "couchmix.json", json.dumps({"games": {"moon-race": {"title": "Changed", "exec": ["bin/game"]}}}))
         rc, report, err = self.release("v0.1.0", "--upload")
         self.assertEqual(rc, 1)
         self.assertIn("uncommitted", report["error"])
@@ -388,10 +431,8 @@ class Release(GitHubFake):
         self.assertEqual(self.mutations(), [])
 
     def test_without_gh_an_upload_explains_what_to_install(self):
-        with mock.patch.dict(os.environ, {"PATH": os.path.dirname(sys.executable)}):
-            path = publish.shutil.which("gh")
-            if path:
-                self.skipTest("gh is installed next to Python")
+        which = publish.shutil.which
+        with mock.patch.object(publish.shutil, "which", side_effect=lambda name: None if name == "gh" else which(name)):
             rc, report, err = self.release("v1.0.0", "--upload")
         self.assertEqual(rc, 1)
         self.assertIn("GitHub CLI", report["error"])
@@ -403,8 +444,7 @@ class Release(GitHubFake):
         for args, needle in ((("v0.3.0", "--prerelease"), "v0.3.0-beta.1"),
                              (("v0.3.0-rc.1", "--no-prerelease"), "like v0.3.0,"),
                              (("v0.3.0", "--notes", "hi", "--add-topic"), "--notes only works with --upload"),
-                             (("v0.3.0", "--no-generate-notes", "--asset-name", "x-linux-arm64.tar.gz"),
-                              "--no-generate-notes, --asset-name only works with --upload"),
+                             (("v0.3.0", "--no-generate-notes"), "--no-generate-notes only works with --upload"),
                              (("v0.3.0", "-o", "out.tar.gz"), "-o only works with --upload")):
             with self.subTest(args=args):
                 rc, report, err = self.release(*args)
@@ -425,8 +465,8 @@ class Release(GitHubFake):
         rc, report, err = self.release("v0.1.0")
         self.assertEqual((rc, report["mode"]), (0, "tag"), err)
 
-    def test_a_kept_archive_with_another_name_still_uploads_under_the_asset_name(self):
-        kept = self.temp / "out" / "mine.tar.gz"
+    def test_a_kept_archive_uploads_under_the_asset_name(self):
+        kept = self.temp / "out" / "moon-race-linux-arm64.tar.gz"
         kept.parent.mkdir()
         rc, report, err = self.release("v1.0.0", "-o", str(kept))
         self.assertEqual(rc, 0, err)
@@ -439,7 +479,7 @@ class Release(GitHubFake):
     def test_a_folder_outside_git_uploads_to_the_default_branch(self):
         plain = self.temp / "plain"
         write(plain / "bin/game", elf(), 0o755)
-        write(plain / "couchmix.json", json.dumps({"title": "Plain", "exec": ["bin/game"]}))
+        write(plain / "couchmix.json", json.dumps({"games": {"plain": {"title": "Plain", "exec": ["bin/game"]}}}))
         rc, out, err = run("release", "v1.0.0", "--upload", "--allow-dirty", "--repo", REPO_NAME, "--yes",
                            "--json", cwd=plain)
         self.assertEqual(rc, 0, err)
@@ -480,8 +520,8 @@ class GitHubAction(GitHubFake):
     def action(self, **inputs):
         env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": REPO_NAME, "GITHUB_REF_TYPE": "tag",
                "GITHUB_REF_NAME": "v0.2.0-beta.1", "GITHUB_OUTPUT": str(self.temp / "outputs"),
-               "GITHUB_STEP_SUMMARY": str(self.temp / "summary"), "INPUT_DIR": ".", "INPUT_TAG": "",
-               "INPUT_ASSET-NAME": "", "INPUT_PRERELEASE": "auto", "INPUT_GENERATE-NOTES": "true",
+               "GITHUB_STEP_SUMMARY": str(self.temp / "summary"), "INPUT_DIR": "", "INPUT_TAG": "",
+               "INPUT_GAME": "", "INPUT_PRERELEASE": "auto", "INPUT_GENERATE-NOTES": "true",
                "INPUT_TOKEN": "secret"}
         env.update(inputs)
         with mock.patch.dict(os.environ, {k: v for k, v in env.items() if v is not None}):
@@ -510,24 +550,34 @@ class GitHubAction(GitHubFake):
         self.assertIn("pre-release **v0.2.0-beta.1**", (self.temp / "summary").read_text())
         self.assertIn("Released v0.2.0-beta.1 as a pre-release", out)
 
-    def test_inputs_become_flags(self):
+    def test_inputs_become_flags_and_game_determines_asset(self):
         write(self.root / "dist/bin/game", elf(), 0o755)
-        rc, out, err = self.action(**{"INPUT_TAG": "v1.0.0", "INPUT_PRERELEASE": "true", "INPUT_DIR": "dist", "INPUT_ARCH": "ARM64",
-                                      "INPUT_GENERATE-NOTES": "false",
-                                      "INPUT_ASSET-NAME": "probe-aarch64.tar.gz"})
+        write(self.root / "couchmix.json", json.dumps({"games": {
+            "probe": {"exec": ["bin/game"], "path": "games/one"},
+            "other": {"exec": ["bin/game"], "path": "games/other"},
+        }}))
+        rc, out, err = self.action(**{"INPUT_TAG": "v1.0.0", "INPUT_PRERELEASE": "true", "INPUT_DIR": "dist",
+                                      "INPUT_ARCH": "ARM64", "INPUT_GENERATE-NOTES": "false", "INPUT_GAME": "probe"})
         self.assertEqual(rc, 0, out + err)
         create = self.mutations()[0]
         self.assertTrue(create[-1]["prerelease"])
         self.assertNotIn("generate_release_notes", create[-1])
-        self.assertEqual(self.outputs()["asset"], "probe-aarch64.tar.gz")
-        self.assertEqual([a["name"] for a in self.published()["assets"]], ["probe-aarch64.tar.gz"])
-        # A shell can't name INPUT_ASSET-NAME: its underscore spelling works too.
-        rc, out, err = self.action(**{"INPUT_TAG": "v1.0.1", "INPUT_ASSET-NAME": None,
-                                      "INPUT_ASSET_NAME": "other-linux-arm64.tar.gz"})
+        self.assertEqual(self.outputs()["asset"], "probe-linux-arm64.tar.gz")
+        self.assertEqual([a["name"] for a in self.published()["assets"]], ["probe-linux-arm64.tar.gz"])
+        # The action doesn't infer a game from a scoped tag.
+        rc, out, err = self.action(INPUT_TAG="probe/v1.0.1", INPUT_DIR="dist")
+        self.assertEqual(rc, 1)
+        self.assertIn("--game", out)
+        write(self.root / "games/other/bin/game", elf(), 0o755)
+        for directory in (".", "./"):
+            rc, out, err = self.action(INPUT_TAG="other/v1.0.1", INPUT_GAME="other", INPUT_DIR=directory)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("parent of the game folder", out)
+        rc, out, err = self.action(INPUT_TAG="other/v1.0.1", INPUT_GAME="other")
         self.assertEqual((rc, self.outputs()["asset"]), (0, "other-linux-arm64.tar.gz"), out + err)
 
     def test_web_action_publishes_portable_bundle(self):
-        write(self.root / "couchmix.json", '{"title":"Moon Race", "entry":"index.html"}')
+        write(self.root / "couchmix.json", '{"games":{"moon-race":{"title":"Moon Race","entry":"index.html"}}}')
         write(self.root / "dist/index.html", "<canvas>")
         rc, out, err = self.action(INPUT_DIR="dist", INPUT_ARCH="web")
         self.assertEqual(rc, 0, out + err)
@@ -542,9 +592,8 @@ class GitHubAction(GitHubFake):
                               ({"INPUT_ARCH": "../amd64"}, "arch must be"),
                               ({"INPUT_PRERELEASE": "maybe"}, "prerelease must be"),
                               ({"INPUT_GENERATE-NOTES": "yes"}, "generate-notes must be"),
-                              ({"INPUT_ASSET-NAME": "../x-linux-arm64.tar.gz"}, "Invalid asset name"),
-                              ({"INPUT_ASSET-NAME": "game.zip"}, "must end in .tar.gz"),
-                              ({"INPUT_ASSET-NAME": "-linux-arm64.tar.gz"}, "Invalid asset name"),
+                              ({"INPUT_GAME": "unknown"}, "No game"),
+                              ({"INPUT_TAG": "other/v1"}, "belongs to other"),
                               ({"INPUT_DIR": "--help"}, "isn't a folder")):
             with self.subTest(inputs=inputs):
                 rc, out, err = self.action(**inputs)
@@ -570,12 +619,6 @@ class GitHubAction(GitHubFake):
         self.assertIn("::error title=Couchmix release::", out)
         self.assertEqual(self.mutations(), [])
 
-    def test_default_asset_names(self):
-        for repo, name in (("Studio/Moon-Race", "moon-race"), ("studio/My-Windows-Game", "my-game"),
-                           ("owner/macOS", "game"), ("owner/.github", "github"), (None, "game")):
-            with self.subTest(repo=repo):
-                self.assertEqual(pack.asset_name(action.repository_slug(repo), "arm64"), f"{name}-linux-arm64.tar.gz")
-
     def test_not_in_the_help_or_completions(self):
         rc, out, err = run("--help", cwd=self.root)
         self.assertNotIn("github-action", out)
@@ -586,9 +629,9 @@ class GitHubAction(GitHubFake):
 
 class Parsing(unittest.TestCase):
     def test_tags(self):
-        for good in ("v0.1.0", "v1.2.3-beta.1", "v2", "v1.0.0+build.5"):
+        for good in ("pong-one/v0.1.0", "racer/v0.2.0-beta.1", "v0.1.0", "v1.2.3-beta.1", "v2", "v1.0.0+build.5"):
             self.assertEqual(publish.check_tag(good), good)
-        for bad in ("0.1.0", "v", "v 1", "v1..2", "v1.0.0\n", "v1~1", "v1:2", "v1.lock", "v1/", "v1/beta", "-v1", "v1\x1b[0m"):
+        for bad in ("a/b/v1", "/v1", "game.lock/v1", "a..b/v1", "0.1.0", "v", "v 1", "v1..2", "v1.0.0\n", "v1~1", "v1:2", "v1.lock", "v1/", "v1/beta", "-v1", "v1\x1b[0m"):
             with self.subTest(bad=bad), self.assertRaises(Fail):
                 publish.check_tag(bad)
         self.assertTrue(publish.is_prerelease("v0.2.0-rc.1"))

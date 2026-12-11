@@ -22,7 +22,7 @@ ERRORS = {
     "forbidden": "GitHub refused access to this release.",
     "http_error": "GitHub couldn't serve this release.",
     "bad_archive": "The release archive couldn't be installed.",
-    "no_release": "This repository has no compatible game release.",
+    "no_release": "This game has no compatible release.",
     "web_runtime_offline": "Connect to the internet to download the web game runtime, then try again.",
     "web_runtime_failed": "The web game runtime could not be installed. Try again.",
     "rate_limited": "GitHub's request limit has been reached. Try again later.",
@@ -54,7 +54,6 @@ COMMAND_ERRORS = {
     "installed": "It's already installed.",
     "not_installed": "Download the game first.",
     "not_downloading": "It isn't downloading anymore.",
-    "not_pending": "There's no install waiting for a launch program.",
     "downloading": "It's downloading. Wait for it to finish.",
     "no_such_game": "That game isn't in the library anymore.",
     "disk_error": "The console couldn't write to its storage.",
@@ -262,23 +261,16 @@ def notes(rec, *, include_hardware=True):
 
 # ── state, progress and errors ──
 
-def choosing_program(dl):
-    return bool(dl and dl.get("state") == "choose_program")
-
-
 def state_of(rec, dl=None):
     """The game's state, letting a newer download event win."""
     st = rec.get("state") or "not_installed"
     if dl and dl.get("state") in ACTIVE:
         return "downloading"
-    if choosing_program(dl) and st != "installed":
-        return "choose_program"
     if st == "not_installed" and dl and dl.get("state") in ("failed", "interrupted"):
         return "failed"
     if st == "downloading" and dl:
         return {"installed": "installed", "failed": "failed",
-                "interrupted": "failed", "cancelled": "not_installed",
-                "choose_program": "choose_program"}.get(dl.get("state"), st)
+                "interrupted": "failed", "cancelled": "not_installed"}.get(dl.get("state"), st)
     return st
 
 
@@ -537,8 +529,6 @@ def transfer_detail(dl):
 def row_status(dl):
     """A downloading game's tile badge: how far its download has got."""
     d = dl or {}
-    if choosing_program(d):
-        return "Choose program"
     upd = is_updating(d)
     if d.get("state") == "web_runtime":
         return "Web runtime"
@@ -563,11 +553,7 @@ def status(rec, dl=None):
         frac, text = progress(dl)
         detail = transfer_detail(dl) if dl and dl.get("state") == "downloading" else None
         return "busy", text, detail, frac if frac is not None else -1.0
-    if st == "choose_program":
-        return "accent", "Choose a launch program to finish installing.", "Couldn't detect which program starts this game.", None
     if st == "installed":
-        if choosing_program(dl):
-            return "accent", "Choose a launch program to finish updating.", "Couldn't detect which program starts this game.", None
         if failed_update(dl):
             error = dl.get("error") or {}
             return "bad", f"Update failed: {error_sentence(error)}", error_detail(error), None
@@ -613,7 +599,7 @@ def status(rec, dl=None):
         if isinstance(tag, str) and tag:
             return ("dim", f"Only a pre-release ({tag}) is available.",
                     "Choose Release channel or Switch version to install it.", None)
-        return "dim", "No compatible Linux release.", None, None
+        return "dim", "No compatible release.", None, None
     if has_save(rec):
         return "dim", "Not installed. Its save data is kept.", None, None
     return "dim", "Not installed.", None, None
@@ -635,11 +621,7 @@ def actions(rec, dl=None):
     state = state_of(rec, dl)
     if state == "downloading":
         return []
-    if state == "choose_program":
-        return [("Choose launch program", "choose_program"), ("Cancel install", "cancel_program")]
     if state == "installed":
-        if choosing_program(dl):
-            return [("Choose launch program", "choose_program"), ("Cancel update", "cancel_program")]
         out = [("Play", "play")]
         if is_updatable(rec):
             update = update_info(rec)
@@ -651,9 +633,6 @@ def actions(rec, dl=None):
             out += release_actions(rec)
         if isinstance(rec.get("internet"), bool):
             out.append(("Block internet" if rec["internet"] else "Allow internet", "set_internet"))
-        candidates = rec.get("candidates")
-        if isinstance(candidates, list) and len(candidates) > 1:
-            out.append(("Change launch program", "change_program"))
         if has_save(rec):
             out.append(("Clear save data", "clear_save"))
         if rec.get("has_data") or rec.get("data_bytes"):

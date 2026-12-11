@@ -1,5 +1,6 @@
 """Directory games, a socket client, and a disposable supervisor for console tests."""
 import functools
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -27,9 +29,23 @@ def stage_game(dev_dir, slug, manifest=None, program=None):
     executable.parent.mkdir(parents=True, exist_ok=True)
     executable.write_bytes(program if program is not None else b"#!/bin/sh\nexit 0\n")
     executable.chmod(0o755)
-    if manifest is not None:
-        (tree / "couchmix.json").write_text(json.dumps(manifest))
+    entry = {"exec": ["bin/game"], **(manifest or {})}
+    (tree / "couchmix.json").write_text(json.dumps({"games": {slug: entry}}))
     return tree
+
+
+def release_archive(slug, entry):
+    """A runnable one-game tarball for GitHub transport fixtures."""
+    bundle = io.BytesIO()
+    with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
+        for path, data, mode in (
+            ("bin/game", b"#!/bin/sh\nexit 0\n", 0o755),
+            ("couchmix.json", json.dumps({"games": {slug: entry}}).encode(), 0o644),
+        ):
+            info = tarfile.TarInfo(path)
+            info.mode, info.size = mode, len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return bundle.getvalue()
 
 
 def bwrap_args(argv):

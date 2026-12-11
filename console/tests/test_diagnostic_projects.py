@@ -1,6 +1,5 @@
 """Native diagnostic projects and the game's sandbox command line."""
 
-import json
 import os
 from pathlib import Path
 import shutil
@@ -27,7 +26,9 @@ class DiagnosticProjects(unittest.TestCase):
         for name in GAMES:
             with self.subTest(project=name):
                 project = DIAGNOSTICS / name
-                m = manifest.Manifest(json.loads((project / "couchmix.json").read_text()))
+                games = manifest.games((project / "couchmix.json").read_bytes())
+                self.assertEqual(list(games), [name])
+                m = manifest.Manifest(games[name])
                 self.assertEqual(m.program, "bin/game")
                 self.assertTrue((project / "main.c").is_file())
                 plan = subprocess.check_output(["make", "-nB", name], cwd=DIAGNOSTICS, text=True)
@@ -46,7 +47,8 @@ class DiagnosticProjects(unittest.TestCase):
                     self.assertEqual((root / "couchmix.json").read_bytes(),
                                      (DIAGNOSTICS / name / "couchmix.json").read_bytes())
                     self.assertTrue(os.access(root / "bin/game", os.X_OK))
-                    self.assertEqual(manifest.load_tree(root).program, "bin/game")
+                    game = manifest.load_tree(root)
+                    self.assertEqual((game.slug, game.program), (name, "bin/game"))
 
 
 class Jail(unittest.TestCase):

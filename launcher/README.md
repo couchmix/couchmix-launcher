@@ -84,24 +84,25 @@ The top-level pages share one header row. The pane title aligns with the leading
 
 A fresh console offers **Search GitHub**, **Add owner/repo**, and **Pair a laptop**.
 Continue Playing lists recently played games, with a suspended game first. Library
-lists installed games. Discover shows public GitHub repositories tagged
-`couchmix-game`. Local Dev appears when a laptop pushes a game over SSH.
+lists installed games. Discover shows a tile for each game listed in the root
+`couchmix.json` of public GitHub repositories tagged `couchmix-game`. Local Dev
+appears when a laptop pushes a game over SSH.
 
-Search accepts keywords or a public `owner/repo`. Submit a query with Start or
-the keyboard's Search button. Open a result to see the game, its release and
-the **View on GitHub** QR code. Install downloads the compatible native ARM64
-release. If a release has no `couchmix.json` `exec` and contains multiple
-compatible programs, RoomGlass asks the player to pick one or cancel, and lets
-them change it later on the game page. The game page also shows updates,
-internet access, saved games and downloaded data. Uninstall preserves the
-profile's save.
+Search accepts keywords, `owner/repo` for all games in a public repository,
+or `owner/repo/slug` for a single game. Submit a query with Start or the
+keyboard's Search button. Open a result to see the game, its release and a
+**View on GitHub** QR code that links to the repository. Install downloads
+the build for your console and uses the game's `exec` to launch it. The game
+page also shows updates, internet access, saved games and downloaded data.
+Uninstall preserves the profile's save.
 
 Home and Library show **Update** when an installed GitHub game differs from
 the release on its selected channel. This includes an older replacement if
 the developer withdraws a release. Choose Update in Options to install it.
 The console starts checking after one minute, spaces background requests ten
-minutes apart, and checks the oldest due game first. Each game becomes due
-again after eight hours. Game info can check sooner.
+minutes apart, and checks the oldest due game first. A single request checks
+all due games in the same repository. Each game becomes due again after
+eight hours. Game info can check sooner.
 
 A on an installed Home or Library tile starts the game. Options (+, Menu,
 Options or Start on the controller) opens the tile menu, which includes
