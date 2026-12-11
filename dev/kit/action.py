@@ -2,7 +2,7 @@
 GitHub Action, a Docker action that runs ghcr.io/couchmix/sdk:v1.
 
 GitHub passes the action's inputs as INPUT_<NAME> environment variables
-(dir, asset-name, tag, prerelease, generate-notes, token) and reads its
+(dir, arch, asset-name, tag, prerelease, generate-notes, token) and reads its
 outputs (tag, prerelease, url, asset, sha256) from $GITHUB_OUTPUT. Each
 input becomes a couchmix release --upload flag: the game is checked as the
 console does, packed, and published on the tag's GitHub Release."""
@@ -34,8 +34,8 @@ def repository_slug(repository):
 def release_argv(env, arch=None):
     """Translate the Docker action inputs into release arguments."""
     arch = (arch or read_input(env, "arch") or "auto").lower()
-    if arch not in ("auto", "amd64", "arm64"):
-        raise Fail(f"arch must be auto, arm64 or amd64, got {arch!r}")
+    if arch not in ("auto", "amd64", "arm64", "web"):
+        raise Fail(f"arch must be auto, arm64, amd64 or web, got {arch!r}")
     tag = read_input(env, "tag")
     if not tag:
         ref, kind = env.get("GITHUB_REF_NAME", ""), env.get("GITHUB_REF_TYPE", "")

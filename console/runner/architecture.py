@@ -1,4 +1,4 @@
-"""Supported native game ABIs, shared by the runner, store and developer kit."""
+"""Native game ABIs and release targets shared by the runner, store and developer kit."""
 from dataclasses import dataclass
 import platform
 import re
@@ -44,6 +44,7 @@ _ARCH_WORDS = {
 }
 LINUX = re.compile(r"(?<![a-z0-9])linux(?:aarch64|arm64|x86_64|amd64|x64)?(?![a-z0-9])", re.I)
 LEGACY_ARM = re.compile(r"(?<![a-z0-9])aarch64(?![a-z0-9])", re.I)
+WEB = re.compile(r"-(?:web|html5)\.(?:tar\.gz|zip)\Z", re.I)
 
 
 def asset_arch(name):
@@ -53,3 +54,16 @@ def asset_arch(name):
         return None
     matches = [arch for arch, pattern in _ARCH_WORDS.items() if pattern.search(name)]
     return matches[0] if len(matches) == 1 else None
+
+
+def asset_target(name):
+    """A web suffix identifies a portable release, never a host ABI.
+
+    Requiring the suffix leaves native games named e.g. paint-web-linux-amd64
+    alone. Reject conflicting targets instead of guessing which one was meant.
+    """
+    if isinstance(name, str) and WEB.search(name):
+        if OTHER_OS.search(name) or any(pattern.search(name) for pattern in _ARCH_WORDS.values()):
+            return None
+        return "web"
+    return asset_arch(name)

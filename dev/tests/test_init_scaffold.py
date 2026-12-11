@@ -147,6 +147,39 @@ class Init(unittest.TestCase):
         self.init(named, "--name", "Star Hop")
         self.assertEqual(json.loads((named / "couchmix.json").read_text())["title"], "Star Hop")
 
+    def test_web_game_uses_a_single_runner_and_a_portable_asset(self):
+        for name, files in (
+            ("static", {"index.html": "<canvas>"}),
+            ("explicit", {"couchmix.json": '{"entry":"game.html"}', "game.html": ""}),
+            ("npm", {"package.json": '{"scripts":{"build":"vite build"}}', "package-lock.json": "{}"}),
+        ):
+            with self.subTest(name=name):
+                root = self.project(files, name)
+                self.assertEqual(scaffold.detect(root), "web")
+                self.assertNotIn('Set "exec"', self.init(root))
+                text = (root / scaffold.WORKFLOW).read_text()
+                self.assertNotIn("matrix", text)
+                self.assertIn("arch: web", text)
+                self.assertIn("runs-on: ubuntu-24.04\n", text)
+                self.assertIn("uses: couchmix/release-action@v1", text)
+                if yaml:
+                    job = yaml.safe_load(text)["jobs"]["release"]
+                    self.assertEqual(job["steps"][-1]["with"]["arch"], "web")
+                if name == "npm":
+                    self.assertIn("npm ci", text)
+                    self.assertIn("npm run build", text)
+                    self.assertIn("dir: dist", text)
+                else:
+                    self.assertNotIn("npm", text)
+                    self.assertNotIn("dir: dist", text)
+                    self.assertEqual(manifest.load_tree(root).arch, "web")
+
+    def test_web_template_is_selectable_and_does_not_override_native_exec(self):
+        root = self.project({"couchmix.json": '{"exec":["game"]}', "index.html": ""})
+        self.assertEqual(scaffold.detect(root), "generic")
+        self.init(root, "--template", "web", "--force")
+        self.assertEqual(manifest.load_tree(root).arch, "web")
+
     def test_godot_without_an_arm64_preset_says_how_to_add_one(self):
         root = self.project({"project.godot": '[application]\nconfig/name="Moon"\n'})
         said = self.init(root)

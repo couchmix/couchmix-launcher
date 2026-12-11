@@ -1,4 +1,4 @@
-"""couchmix pack: a verified, reproducible Linux ARM64 release archive."""
+"""couchmix pack: verified, reproducible native and web release archives."""
 import contextlib
 import io
 import json
@@ -88,6 +88,67 @@ class Pack(unittest.TestCase):
         rc, out, err = run("pack", "--no-build", "--json", *args, cwd=cwd or self.root)
         report = json.loads(out)  # stdout is the JSON alone
         return rc, report, err
+
+    def test_portable_web_game_round_trip_and_repack(self):
+        write(self.root / "index.html", "<script src='main.js'></script>")
+        write(self.root / "main.js", "navigator.getGamepads()")
+        write(self.root / "engine.wasm", b"\0asm")
+        for arch in ("auto", "web"):
+            rc, out, err = run("check", "--json", "--arch", arch, cwd=self.root)
+            self.assertEqual(rc, 0, err)
+            checked = json.loads(out)
+            self.assertEqual((checked["runtime"], checked["arch"], checked["path"]), ("web", "web", "index.html"))
+            rc, report, err = self.pack_json("--arch", arch, "-o", str(self.root))
+            self.assertEqual(rc, 0, (report, err))
+            self.assertEqual((report["asset"], report["arch"], report["entry"], report["exec"]),
+                             ("moon-race-web.tar.gz", "web", "index.html", []))
+            self.assertEqual(sorted(members(report["path"])), ["engine.wasm", "index.html", "main.js"])
+        tree = Path(self.temp.name) / "installed"
+        tree.mkdir()
+        archives.unpack(report["path"], tree, report["asset"])
+        self.assertEqual(manifest.load_tree(tree).entry, "index.html")
+        rc, out, err = run("pack", "--no-build", cwd=self.root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("opens index.html", out)
+
+    def test_web_custom_asset_name_and_explicit_build_entry(self):
+        write(self.root / "build/play.html", "<canvas>")
+        write(self.root / "couchmix.json", '{"entry":"build/play.html"}')
+        rc, report, err = self.pack_json("--asset-name", "custom-html5.tar.gz")
+        self.assertEqual(rc, 0, (report, err))
+        self.assertEqual(report["entry"], "build/play.html")
+        self.assertEqual(sorted(members(report["path"])), ["build/play.html", "couchmix.json"])
+        for args in (("--asset-name", "game-linux-amd64.tar.gz"), ("--arch", "arm64")):
+            rc, report, err = self.pack_json(*args)
+            self.assertEqual(rc, 1, (report, err))
+            self.assertIn("web", report["error"])
+        rc, out, err = run("check", "--arch", "amd64", cwd=self.root)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("--arch web", err)
+
+    def test_web_rejects_native_files_and_ambiguous_entries(self):
+        write(self.root / "bin/game", elf())
+        rc, report, _ = self.pack_json("--arch", "web")
+        self.assertEqual(rc, 1)
+        self.assertIn("index.html", report["error"])
+        write(self.root / "index.html")
+        rc, report, _ = self.pack_json()
+        self.assertEqual(rc, 1)
+        self.assertIn("exec", report["error"])
+        write(self.root / "couchmix.json", '{"entry":"index.html"}')
+        rc, report, _ = self.pack_json("--arch", "web")
+        self.assertEqual(rc, 1)
+        self.assertIn("ELF", report["error"])
+        self.assertFalse(list(self.root.glob("build/*.tar.gz")))
+
+    def test_web_dist_entry_cannot_be_a_link(self):
+        dist = self.root / "dist"
+        write(dist / "pages/index.html")
+        (dist / "alias").symlink_to("pages", target_is_directory=True)
+        write(self.root / "couchmix.json", '{"entry":"alias/index.html"}')
+        rc, report, _ = self.pack_json("--dir", "dist")
+        self.assertEqual(rc, 1)
+        self.assertIn("link", report["error"])
 
     def test_project_root_release_leaves_out_metadata_and_round_trips_on_the_console(self):
         self.game()

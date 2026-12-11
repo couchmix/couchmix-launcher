@@ -1,4 +1,4 @@
-"""Package a native game folder into a verified native Linux release archive.
+"""Package a native or web game folder into a verified release archive.
 
 The archive is what the console installs from a GitHub Release: the same
 checks the console runs on an installed tree (runner/manifest.py) and the
@@ -38,10 +38,11 @@ def asset_name(slug, arch):
     if architecture.OTHER_OS.search(slug):
         words = re.split(r"[^A-Za-z0-9]+", slug)
         slug = "-".join(w for w in words if w and not architecture.OTHER_OS_WORD.fullmatch(w)) or "game"
-    name = f"{slug}-linux-{arch}.tar.gz"
-    if arch is not None and architecture.asset_arch(name) != arch:
+    suffix = "web" if arch == "web" else f"linux-{arch}"
+    name = f"{slug}-{suffix}.tar.gz"
+    if arch is not None and architecture.asset_target(name) != arch:
         # A repository name can itself contain a conflicting platform suffix.
-        name = f"game-linux-{arch}.tar.gz"
+        name = f"game-{suffix}.tar.gz"
     return name
 
 
@@ -51,8 +52,9 @@ def check_asset_name(name, arch=None):
         raise Fail(f"Invalid asset name {name!r}")
     if not name.lower().endswith(".tar.gz"):
         raise Fail(f"The asset name {name!r} must end in .tar.gz")
-    if arch is not None and architecture.asset_arch(name) != arch:
-        raise Fail(f"The asset name {name!r} must identify Linux {arch.upper()}, like {asset_name('game', arch)}")
+    if arch is not None and architecture.asset_target(name) != arch:
+        label = "a web build" if arch == "web" else f"Linux {arch.upper()}"
+        raise Fail(f"The asset name {name!r} must identify {label}, like {asset_name('game', arch)}")
     return name
 
 
@@ -94,7 +96,7 @@ def _walk_dir(directory):
                     if target is None or not target.is_relative_to(directory) or target in ancestors:
                         raise Fail(f"{rel} is a link that's broken, leaves {directory.name}/ or forms a cycle")
                     if target.is_dir():
-                        walk(target, rel, ancestors | {target})
+                        walk(path, rel, ancestors | {target})
                     elif target.is_file():
                         files[rel] = path
                     else:
@@ -132,8 +134,8 @@ def select(project, directory=None):
     if folder == root:
         files = {rel: path for rel, path in project.source_files().items()
                  if not rel.split("/", 1)[0].startswith(".")}
-        manifest_exec = _explicit_exec(files.get("couchmix.json"))
-        if not (manifest_exec and manifest_exec.startswith("build/")):
+        program = _explicit_program(files.get("couchmix.json"))
+        if not (program and program.startswith("build/")):
             files = {rel: path for rel, path in files.items() if not rel.startswith("build/")}
         return files, True
     files = _walk_dir(folder)
@@ -161,16 +163,25 @@ def _in_project(root, name):
     return path
 
 
-def _explicit_exec(path):
+def _explicit_program(path):
     if path is None:
         return None
     try:
         import json
         data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        program = data.get("exec", [None])[0] if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        program = data["entry"] if "entry" in data else data.get("exec", [None])[0]
         return program if isinstance(program, str) else None
     except (OSError, ValueError, TypeError, IndexError, AttributeError):
         return None
+
+
+def check_target(game, arch):
+    # Both native hosts run web games, but an explicit release target must
+    # never turn a portable game into a mislabelled native archive.
+    if game.entry and arch not in ("auto", "web"):
+        raise Fail(f"This is a web game. Use --arch web or --arch auto instead of --arch {arch}.")
 
 
 def validate(files, title, manifest, arch="auto"):
@@ -192,7 +203,9 @@ def validate(files, title, manifest, arch="auto"):
     if anchor.is_file():
         anchor = anchor.parent
     try:
-        return manifest.load_tree(anchor, title=title, source_files=sources, arch=arch)
+        game = manifest.load_tree(anchor, title=title, source_files=sources, arch=arch)
+        check_target(game, arch)
+        return game
     except manifest.Refused as error:
         choices = getattr(error, "candidates", ())
         if error.reason != "bad_exec" or len(choices) < 2:
@@ -280,7 +293,8 @@ def pack(project, manifest, *, directory=None, output=None, name=None, log=None,
     directory_output = output is None or Path(output).is_dir()
     output = Path(output) if output else project.root / "build"
     # When validating a repack, exclude the previous archive from its own input.
-    previous_names = [name] if name else [asset_name(slug or project.name, a) for a in architecture.PROFILES]
+    targets = (*architecture.PROFILES, "web")
+    previous_names = [name] if name else [asset_name(slug or project.name, a) for a in targets]
     previous = ({(output / n).resolve() for n in previous_names} if directory_output else {output.resolve()})
     files = {rel: path for rel, path in files.items() if Path(path).resolve() not in previous}
     game = validate(files, project.title, manifest, arch=arch)
@@ -292,5 +306,5 @@ def pack(project, manifest, *, directory=None, output=None, name=None, log=None,
     size, sha, count = write_archive(files, output)
     choices = program_choice(game)
     return {"ok": True, "path": str(output.resolve()), "asset": name, "arch": game.arch, "size": size, "sha256": sha,
-            "files": count, "exec": [] if choices else list(game.exec), "programs": list(choices),
+            "files": count, "exec": [] if choices else list(game.exec), "entry": game.entry, "programs": list(choices),
             "title": game.name, "warnings": [choice_warning(choices)] if choices else []}
