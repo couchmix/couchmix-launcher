@@ -9,23 +9,40 @@
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="description" content="Compare tested devices and find a Couchmix hardware setup guide.">
   <title>Hardware setup guides — Couchmix</title>
-  <link rel="preload" href="../assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="preload" href="../assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="../style.css?v=703f20d2">
-  <link rel="stylesheet" href="guide.css">
+  <link rel="canonical" href="https://couchmix.github.io/couchmix-launcher/hardware/">
+  <link rel="icon" href="../favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="../assets/favicon.png?v=3352a6e6" sizes="48x48">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=1af58df1">
+  <meta property="og:site_name" content="Couchmix">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Hardware setup guides — Couchmix">
+  <meta property="og:description" content="Compare tested devices and find a Couchmix hardware setup guide.">
+  <meta property="og:url" content="https://couchmix.github.io/couchmix-launcher/hardware/">
+  <meta property="og:image" content="https://couchmix.github.io/couchmix-launcher/assets/og-card.png?v=fb42424b">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Couchmix — A modern, open console for players and builders.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Hardware setup guides — Couchmix">
+  <meta name="twitter:description" content="Compare tested devices and find a Couchmix hardware setup guide.">
+  <meta name="twitter:image" content="https://couchmix.github.io/couchmix-launcher/assets/og-card.png?v=fb42424b">
+  <link rel="preload" href="../assets/figtree-extrabold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../assets/figtree-semibold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../style.css?v=711e50f9">
+  <link rel="stylesheet" href="../hardware/guide.css?v=485384a7">
   <link rel="stylesheet" id="night-signal" href="../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="guide-dark.css" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="../hardware/guide-dark.css?v=329535f3" media="(prefers-color-scheme: dark)">
 </head>
 <body>
   <a class="skip" href="#guides">Skip to hardware guides</a>
 
   <header class="topbar">
     <div class="container topbar__inner">
-      <a class="brand" href="../index.html" aria-label="Couchmix home">
+      <a class="brand" href="../" aria-label="Couchmix home">
         <img src="../assets/couchmix-horizontal.webp?v=0a3bae7a" alt="Couchmix" width="926" height="117">
       </a>
       <nav class="topnav" aria-label="Primary">
-        <a href="index.html" aria-current="page">Hardware</a>
+        <a href="./" aria-current="page">Hardware</a>
         <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Builders</a>
         <div class="topnav__icons">
           <a class="icon-link" href="https://discord.gg/couchmix" aria-label="Couchmix on Discord">
@@ -47,7 +64,7 @@
     <section class="hardware-directory" aria-labelledby="hub-title">
       <header class="directory-cover card--pink">
         <h1 id="hub-title">Hardware setup guides</h1>
-        <img src="../assets/hardware-clay.webp" alt="" width="1000" height="667">
+        <img src="../assets/hardware-clay.webp?v=23e11e37" alt="" width="1000" height="667" fetchpriority="high">
       </header>
 
       <div class="table-wrap directory-table-wrap" role="region" aria-label="Device comparison" tabindex="0">
@@ -127,8 +144,8 @@
   <footer class="container site-footer" id="footer">
     <div class="footer-card">
       <div class="footer-brand">
-        <a class="brand" href="../index.html" aria-label="Couchmix">
-          <img src="../assets/couchmix-horizontal-reversed.webp?v=ff4dda89" alt="Couchmix" width="926" height="117" loading="lazy">
+        <a class="brand" href="../" aria-label="Couchmix">
+          <img src="../assets/couchmix-horizontal-reversed.webp?v=ff4dda89" alt="Couchmix" width="926" height="117" loading="lazy" decoding="async">
         </a>
         <p class="footer-brand__copy">A modern, open console for players and builders.</p>
       </div>
@@ -137,8 +154,8 @@
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--tangerine" aria-hidden="true"></span>Players</h3>
           <ul class="footer-col__list">
-            <li><a href="index.html">Setup guides</a></li>
-            <li><a href="../index.html#hardware">Hardware comparison</a></li>
+            <li><a href="./">Setup guides</a></li>
+            <li><a href="../#hardware">Hardware comparison</a></li>
             <li><a href="https://github.com/topics/couchmix-game">Browse games</a></li>
           </ul>
         </div>
@@ -221,6 +238,21 @@
     document.addEventListener("scroll", hideType, true);
     window.addEventListener("resize", hideType);
   </script>
+  <script type="speculationrules">
+    {
+      "prerender": [
+        {
+          "where": {
+            "and": [
+              { "href_matches": "/*" },
+              { "not": { "selector_matches": "[download], [rel~=nofollow]" } }
+            ]
+          },
+          "eagerness": "moderate"
+        }
+      ]
+    }
+  </script>
   <script>
     for (const scroller of document.querySelectorAll(".table-wrap")) {
       const updateFade = () => {
@@ -232,6 +264,30 @@
       resize.observe(scroller.querySelector("table"));
       scroller.addEventListener("scroll", updateFade, { passive: true });
       updateFade();
+    }
+
+    if (!HTMLScriptElement.supports?.("speculationrules")) {
+      const conn = navigator.connection;
+      if (!conn?.saveData && !/2g/.test(conn?.effectiveType || "")) {
+        const prefetched = new Set([location.origin + location.pathname + location.search]);
+        const warm = (event) => {
+          const el = event.target instanceof Element ? event.target : event.target?.parentElement;
+          const link = el?.closest?.("a[href]");
+          if (!link || link.target || link.hasAttribute("download")) return;
+          let url;
+          try { url = new URL(link.href); } catch { return; }
+          if (url.origin !== location.origin || (url.protocol !== "http:" && url.protocol !== "https:")) return;
+          const key = url.origin + url.pathname + url.search;
+          if (prefetched.has(key)) return;
+          prefetched.add(key);
+          fetch(key, { credentials: "same-origin", headers: { Accept: "text/html" }, priority: "low" }).catch(() => {});
+        };
+        document.addEventListener("pointerover", (event) => {
+          if (event.pointerType !== "touch") warm(event);
+        }, { passive: true });
+        document.addEventListener("touchstart", warm, { passive: true });
+        document.addEventListener("focusin", warm, { passive: true });
+      }
     }
   </script>
 </body>

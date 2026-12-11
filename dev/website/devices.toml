@@ -7,7 +7,7 @@ tier = "2D & Emulators"
 [raspberry-pi-5.guide]
 setup_time = "15–20 minutes"
 intro = "Turn your Pi into a TV console for 2D games and retro emulators. You’ll write Couchmix to a microSD card, then finish setup with your controller."
-photo = { file = "raspberry-pi-5.jpg", width = 1920, height = 1280, alt = "Raspberry Pi 5 with the USB-C power port and two micro-HDMI sockets along the near edge." }
+photo = { file = "raspberry-pi-5.webp", width = 900, height = 600, alt = "Raspberry Pi 5 with the USB-C power port and two micro-HDMI sockets along the near edge." }
 board = "pi5"
 setup_cost = "$95–$130"
 description = "Complete Couchmix setup guide for Raspberry Pi 5: where to buy, required accessories, estimated time, step-by-step flashing instructions, and tested hardware details."

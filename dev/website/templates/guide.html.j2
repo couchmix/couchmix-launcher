@@ -86,7 +86,7 @@ Plug in a USB controller, or use the buttons shown below to pair over Bluetooth.
           <div><dt>Setup time</dt><dd>{{ device.guide.setup_time }}</dd></div>
         </dl>
       </div>
-      <img src="{{ root }}{{ asset('assets/' ~ device.guide.photo.file) }}" width="{{ device.guide.photo.width }}" height="{{ device.guide.photo.height }}" alt="{{ device.guide.photo.alt }}">
+      <img src="{{ root }}{{ asset('assets/' ~ device.guide.photo.file) }}" width="{{ device.guide.photo.width }}" height="{{ device.guide.photo.height }}" alt="{{ device.guide.photo.alt }}" fetchpriority="high">
     </header>
 
     <div class="manual-layout">
@@ -135,5 +135,5 @@ Plug in a USB controller, or use the buttons shown below to pair over Bluetooth.
   </main>
 {% endblock %}
 {% block scripts %}
-  <script src="../guide.js"></script>
+  <script src="{{ root }}{{ asset('hardware/guide.js') }}" defer></script>
 {% endblock %}

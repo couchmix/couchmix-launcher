@@ -1,9 +1,9 @@
 # Website
 
 The website is static HTML generated with Python 3.11+ and Jinja. The public
-directory is `website/`. The build writes the homepage, hardware directory
-and device guides there. CSS, JavaScript files, assets and design studies
-are served directly from that directory.
+directory is `website/`. The build writes the homepage, hardware directory,
+device guides, `sitemap.xml` and `robots.txt` there. CSS, JavaScript files,
+assets and design studies are served directly from that directory.
 
 ## Local preview
 
@@ -37,6 +37,16 @@ terminal and the last successful render stays available.
   blocks. The layout supplies the headings, page navigation and tested-hardware
   disclosure. The CLI installers and controller pairing figures are shared.
 
-Run `python dev/website/build.py` for a one-time build. Commit the edited
-sources and regenerated HTML together so a checkout can be hosted directly.
-`python dev/website/build.py --check` checks that the public pages are current.
+Run `python dev/website/build.py` for a one-time build (pass `--site-url` to
+override the canonical base URL used for meta tags, `sitemap.xml` and
+`robots.txt`). Commit the edited sources and regenerated files together so a
+checkout can be hosted directly. `python dev/website/build.py --check` checks
+that the public pages are current.
+
+## Deployment
+
+`.github/workflows/pages.yml` deploys `website/` (excluding `website/concepts/`)
+to GitHub Pages on pushes to `main`. In GitHub repository settings, set
+**Pages → Build and deployment → Source** to **GitHub Actions**. The workflow
+passes your configured Pages base URL to `build.py --site-url`, so attaching a
+custom domain updates canonical, Open Graph and sitemap URLs automatically.

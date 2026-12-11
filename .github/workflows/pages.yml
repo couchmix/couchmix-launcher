@@ -1,0 +1,55 @@
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - 'dev/website/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Build and stage website
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/website-venv"
+          "$RUNNER_TEMP/website-venv/bin/pip" install -r dev/website/requirements.txt
+          "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --check
+          if [ -n "$PAGES_BASE_URL" ]; then
+            "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --site-url "$PAGES_BASE_URL"
+          fi
+          rm -rf "$RUNNER_TEMP/site"
+          cp -a website "$RUNNER_TEMP/site"
+          rm -rf "$RUNNER_TEMP/site/concepts"
+          touch "$RUNNER_TEMP/site/.nojekyll"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
