@@ -1,8 +1,9 @@
 # Making games for Couchmix
 
-Couchmix runs native 64-bit Linux games. ARM consoles use the `arm64` build,
-and AMD and Intel PCs use `amd64`. Develop on your laptop, playtest a folder
-over SSH, and publish both builds on one GitHub Release.
+Couchmix runs [HTML and JavaScript games](#web-games) and [native 64-bit
+Linux games](#native-games). One web build runs on both ARM consoles and
+AMD or Intel PCs. Native games use `arm64` and `amd64` builds respectively.
+Develop on your laptop, playtest a folder over SSH, and publish on GitHub.
 
 ## Playtest on the TV
 
@@ -11,16 +12,16 @@ over SSH, and publish both builds on one GitHub Release.
 2. Install the Couchmix development kit on your laptop. On the same network,
    use `couchmix find` and `couchmix pair` and approve the laptop on the TV.
    [Development kit](../dev/README.md)
-3. Start with the native starter.
+3. For an existing game, run `couchmix init` in the game's directory.
+   Check that the generated manifest names the right HTML page (`entry`)
+   or Linux program (`exec`), then run `couchmix dev`. To start a new
+   native game, use the included starter.
 
    ```sh
    couchmix new my-game
    cd my-game
    couchmix dev
    ```
-
-   For an existing game, run `couchmix init` in its folder and check that
-   `exec` points to the program in your Linux build.
 
    `dev` rebuilds, syncs the unpacked game over SSH, and plays it. Use
    `couchmix check` to check a build, and `couchmix push` to keep it in the
@@ -30,8 +31,142 @@ over SSH, and publish both builds on one GitHub Release.
 ## Game folder
 
 Every project needs one `couchmix.json` at the repository root, including
-for local playtesting. A single-game repository can keep all the files
-for its Linux build together at the root.
+for local playtesting. Each game declares one launch target, either
+`entry` for a [web game](#web-games) or `exec` for a [native game](#native-games).
+Put `cover.png`, `cover.jpg` or `cover.jpeg` in the game folder for its tile.
+
+The manifest holds up to 64 KiB of UTF-8 JSON. The `games` object maps
+1 to 64 **slugs** to game entries. Each slug starts with an ASCII letter
+or digit and can contain letters, digits, dots, underscores and hyphens,
+up to 128 characters. Couchmix lowercases slugs and rejects duplicate
+keys, including slugs that differ only by case. `init` and `new` use the
+folder name to generate a slug. Changing a slug gives the game a new
+identity and separate saves. You can change `title` freely. It defaults
+to the slug. Set `players` to a number from 1 to 8 (default 1).
+
+### Web games
+
+Export a static site with all the JavaScript, WebAssembly, fonts, sounds
+and assets the game needs offline. Couchmix supplies the browser, local
+server and controller support. You can use standard browser APIs without
+installing an SDK or creating an Electron project.
+
+```text
+star-haul/
+  index.html
+  game.js
+  assets/
+  couchmix.json
+  cover.png
+```
+
+Run `couchmix init --template web` in the game folder to generate the
+manifest and release workflow. A complete manifest for this game could
+look like this.
+
+```json
+{
+  "games": {
+    "star-haul": {
+      "title": "Star Haul",
+      "description": "A four-player crystal rush.",
+      "players": 4,
+      "entry": "index.html",
+      "internet": false
+    }
+  }
+}
+```
+
+Always set `entry`, even for `index.html`. It must name a regular `.html`
+file relative to the built game folder, such as `play/start.html`. Omit
+`exec` and `env`. Keep native ELF programs, shared libraries and links
+out of the web archive.
+
+Run these commands from the exported folder to validate it, play on a
+paired TV, and build a portable archive.
+
+```sh
+couchmix check --arch web
+couchmix dev
+# Press q to leave the playtest.
+couchmix pack --arch web
+```
+
+#### Browser APIs
+
+- **Graphics and sound.** Use Canvas, WebGL2 and Web Audio. The runtime
+  requires hardware WebGL2 and refuses software rendering. WebGPU is
+  unsupported. Test on the target device, especially for large textures
+  and video. Use Ogg Opus or Vorbis, PCM WAV, FLAC or MP3 for sound and
+  WebM with VP9 or AV1 for video. The bundled FFmpeg omits H.264 and AAC,
+  even if `canPlayType()` suggests otherwise.
+- **Controllers.** Make every screen playable with a controller. Poll
+  `navigator.getGamepads()` each frame. Slots 0–3 correspond to P1–P4 and
+  an empty slot is `null`. The standard mapping puts the bottom face button
+  at `buttons[0]`. Listen for `gamepadconnected` and `gamepaddisconnected`.
+  Home belongs to the console. Use `vibrationActuator` where available.
+  Rumble strength ranges from 0 to 1. The maximum duration is 5,000 ms.
+
+  ```js
+  function rumble(playerIndex) {
+    const pad = navigator.getGamepads()[playerIndex]
+    return pad?.vibrationActuator?.playEffect("dual-rumble", {
+      duration: 150, strongMagnitude: 0.6, weakMagnitude: 0.3
+    })
+  }
+  ```
+
+- **Saves.** Write progress to `localStorage` or IndexedDB during play.
+  Couchmix keeps the browser profile under `/save/webdata`, separately
+  for each game and player profile. The loopback origin stays the same
+  across launches, so saves survive closing and updating the game.
+  Local Dev and GitHub releases have separate saves.
+- **Loading assets.** The runtime serves the read-only game folder over
+  private loopback HTTP. Use relative URLs. Internet access defaults to
+  off. Responses set `Cross-Origin-Opener-Policy: same-origin` (COOP) and
+  `Cross-Origin-Embedder-Policy: require-corp` (COEP) for cross-origin
+  isolation. Even with internet enabled, remote resources need suitable
+  CORS or Cross-Origin-Resource-Policy headers.
+- **Browser restrictions.** The game runs in a single fullscreen window.
+  Node globals, popups, external navigation, downloads and file pickers
+  are unavailable. Use `console.log()` and `couchmix logs` for debugging.
+  Uncaught exceptions and unhandled rejections appear in the game log.
+
+The [web probe](../console/web-runtime/probe/) exercises rendering, sound,
+controller events, rumble and saves. Copy it outside this checkout so
+the kit reads the probe's own `couchmix.json`. It installs as
+`dev:web-probe`. On macOS or Linux, run these commands from the
+repository root.
+
+```sh
+probe=$(mktemp -d)
+cp -R console/web-runtime/probe/. "$probe/"
+couchmix push "$probe" --launch
+```
+
+#### First install and offline play
+
+The first web game installation downloads a shared Electron runtime to
+the console's persistent data partition. The current bundle takes about
+105 MiB to download and 295 MiB installed. Allow room for both during
+installation, in addition to the game and the 256 MiB free-space reserve.
+Other web games reuse the runtime. It changes only when a Couchmix OS
+release selects a new version. If the required version is missing after
+an OS update, the console downloads it on the next web install or launch.
+Connect once to finish that step before playing offline.
+
+A console without internet access can still receive the runtime from
+`couchmix dev`, `run` or `push` over the local network. The kit asks the
+console which release, architecture, size and SHA-256 it requires, checks
+the laptop cache, and downloads the bundle if needed. The console verifies
+the transfer before installation. If both devices are offline, the matching
+bundle must already be installed or cached. [Kit cache locations](../dev/README.md#web-games)
+
+### Native games
+
+A single-game repository can keep all the files for its Linux build
+together at the root.
 
 ```text
 my-game/
@@ -57,41 +192,26 @@ my-game/
 }
 ```
 
-The manifest holds up to 64 KiB of UTF-8 JSON. The `games` object maps
-1 to 64 **slugs** to game entries. Each slug starts with an ASCII letter
-or digit and can contain letters, digits, dots, underscores and hyphens,
-up to 128 characters. Couchmix lowercases slugs and rejects duplicate
-keys, including slugs that differ only by case. `init` and `new` use the
-folder name to generate a slug. Changing a slug gives the game a new
-identity and separate saves. You can change `title` freely. It defaults
-to the slug. Set `players` to a number from 1 to 8 (default 1).
-
 Each native game needs an `exec` array. The first item is the executable's path
 relative to the game folder, followed by any startup arguments. Mark
 the program executable. A startup script needs a Unix shebang and an
 interpreter available on the console. The executable and its bundled
 libraries must target the same architecture. Use `env` for game-specific
 variables. Couchmix supplies the session, library search paths, display,
-sound, and writable directories. Put `cover.png`, `cover.jpg` or
-`cover.jpeg` in the game folder for its tile.
-
-For a portable web package, use an explicit HTML `entry` such as
-`"entry": "index.html"` in the selected game. Omit `exec` and `env`.
-`couchmix init --template web` sets this up. Use `couchmix pack --arch web`
-to create `<slug>-web.tar.gz`. A console needs the web runtime to play it.
+sound, and writable directories.
 
 ### Several games in one repository
 
 Give each game a key in the same root manifest. Its `path` is a relative
 POSIX directory inside the repository and defaults to `.`. In this example,
 the first game's executable is `games/pong/bin/play` and its tile uses
-`games/pong/cover.png`.
+`games/pong/cover.png`. The second game starts at `games/snake/index.html`.
 
 ```json
 {
   "games": {
     "pong":  {"path": "games/pong",  "title": "Pong",  "players": 2, "exec": ["bin/play"]},
-    "snake": {"path": "games/snake", "title": "Snake", "players": 4, "exec": ["bin/snake"]}
+    "snake": {"path": "games/snake", "title": "Snake", "players": 4, "entry": "index.html"}
   }
 }
 ```
@@ -112,6 +232,7 @@ folder, the CLI lists their slugs and asks you to choose one.
 ```sh
 # From the repository root
 couchmix check --game pong
+couchmix pack --game snake --arch web
 couchmix pack --game pong --dir games/pong/dist
 
 # From the game folder
@@ -122,8 +243,10 @@ couchmix pack --dir dist
 
 ## Publish on GitHub
 
-Publish `my-game-linux-arm64.tar.gz` and `my-game-linux-amd64.tar.gz` on the
-same release in a public repository. Each console selects its native asset.
+Publish `<slug>-web.tar.gz` for both console architectures, or publish
+`<slug>-linux-arm64.tar.gz` and `<slug>-linux-amd64.tar.gz` for native
+games. Within a release the console prefers its native build and falls
+back to the web build for the same slug.
 
 1. Run `couchmix init` in the game's directory. It detects the kind of
    project and writes the manifest entry and a release workflow.
@@ -143,6 +266,7 @@ same release in a public repository. Each console selects its native asset.
    | `project.godot` | Godot 4 | A headless export with the matching Linux export preset |
    | `game.project` | Defold | `bob.jar` with the matching Linux platform |
    | `*.csproj` | .NET (MonoGame, FNA, Raylib-cs) | A self-contained publish for `linux-arm64` and `linux-x64` |
+   | Manifest `entry`, `index.html` or `package.json` | Web | One Linux runner packages the static folder or builds with npm and packages `dist/` |
    | anything else | A ready-to-run folder, LÖVE, scripts | Releases the folder as it is, or after `couchmix-dev.json`'s build |
 
    Choose one with `--template`. For Godot, add Linux export presets named `Linux ARM64` and
@@ -154,9 +278,8 @@ same release in a public repository. Each console selects its native asset.
    for keyword search and Discover. You can pass `--add-topic` to
    `couchmix release` to do this.
 3. Run `couchmix release v0.1.0`. It checks that the work is committed,
-   tags the commit, and pushes the tag. The workflow then builds the
-   game on native ARM64 and AMD64 runners, validates both archives, and
-   publishes the release. Without a release workflow, or with
+   tags the commit, and pushes the tag. The workflow then builds, validates
+   and publishes the game. Without a release workflow, or with
    `--upload`, the kit builds and uploads from your computer with the
    [GitHub CLI](https://cli.github.com). `--dry-run` shows what would
    happen.
@@ -174,36 +297,56 @@ shows all games in that repository. Direct lookups work without the topic.
 
 `couchmix pack` builds one game locally without publishing it. By default,
 it packages the selected game's files and writes
-`build/<slug>-linux-<arch>.tar.gz` in that game's directory. Use `--dir dist`
-to package the contents of a separate build folder. If that folder has no
-cover, the kit adds the cover from the game's directory. A repository
-that only publishes releases can keep just a cover in each game's folder
-and supply the exported builds with `--dir`.
+`build/<slug>-web.tar.gz` or `build/<slug>-linux-<arch>.tar.gz` in that
+game's directory. Use `--dir dist` to package a separate build folder.
+If that folder has no cover, the kit adds the cover from the game's
+directory. A repository that only publishes releases can keep just a cover
+in each game's folder and supply the exported builds with `--dir`.
 
 Both the archive and the Local Dev copy contain a root `couchmix.json`
 with just the selected entry. The kit drops the repository-relative
 `path` and replaces any manifest in the build folder. The unpacked
 folder is the game root, so you can run `couchmix check` there directly.
 The console checks that the archive contains exactly one game with the
-requested slug. Each native release asset must use the exact lowercase filename
-`<slug>-linux-arm64.tar.gz` or `<slug>-linux-amd64.tar.gz`.
+requested slug. Use the exact lowercase filenames shown above.
+The console also accepts `<slug>-html5.tar.gz` for a web game. If both
+web filenames are present, `<slug>-web.tar.gz` takes precedence.
 
 Packing checks the same files the console will install. It catches a
 wrong target architecture, an ARM64 program with only 4 KiB alignment,
 or a link outside the game. It writes a reproducible archive with
 executable permissions, including from Windows.
 
-Use `--arch arm64` or `--arch amd64` with `check`, `pack`, or
+Use `--arch web`, `--arch arm64` or `--arch amd64` with `check`, `pack` or
 `release --upload` to build and validate a specific target. The default,
-`auto`, infers the target from the built ELF files. For a script-only game,
-it uses `COUCHMIX_ARCH` or the host architecture. During `couchmix dev`,
-the CLI reads the console's architecture and sets `COUCHMIX_ARCH` for the build.
+`auto`, selects `web` for a manifest with `entry`. For native games, it
+inspects the built ELF files or uses `COUCHMIX_ARCH` or the host CPU for
+a script-only game. During `couchmix dev`, the CLI sets `COUCHMIX_ARCH`
+to the console's CPU architecture for the build.
 
 ### Release workflows
 
 Each workflow `couchmix init` writes is a GitHub Actions job that builds
-the game and ends with `couchmix/release-action@v1`. This example builds
-one game at the repository root.
+the game and ends with `couchmix/release-action@v1`.
+
+Web workflows run once with `arch: web`. For a `package.json` with a
+`build` script, the workflow runs `npm ci` if `package-lock.json` exists
+or `npm install` otherwise, then `npm run build`. The action packages
+`dist/` by default for these projects. Adjust `dir` if your bundler writes
+to another folder. The manifest's `entry` is relative to the contents of
+that folder. For example, use `"entry": "index.html"` for `dist/index.html`.
+
+To package a local npm build and then publish it directly from your
+computer, run the following commands from the game's folder.
+
+```sh
+npm run build
+couchmix pack --arch web --dir dist --no-build
+couchmix release v0.1.0 --upload --arch web --dir dist --no-build
+```
+
+Native workflows build for each CPU. This example uses CMake for a game
+at the repository root.
 
 ```yaml
 on:
@@ -238,7 +381,7 @@ The action checks the game as the console does, packs it, and publishes
 it on the tag's GitHub Release. It's a Docker action that runs in the
 Couchmix SDK image, so it follows any Linux job, whatever built the game.
 Its inputs are `game` (the slug), `dir` (defaults to the game's folder),
-`arch` (`auto`, `arm64`, or `amd64`), `tag` (the pushed tag by default),
+`arch` (`auto`, `web`, `arm64` or `amd64`), `tag` (the pushed tag by default),
 `prerelease` (`auto`, `true`, or `false`), `generate-notes`, and `token`.
 Its outputs are `tag`,
 `prerelease`, `url`, `asset`, and `sha256`. Re-running a failed job
@@ -254,8 +397,8 @@ For several games, choose how to tag your releases.
 - **Shared versions.** The shared `release.yml` workflow uses `v*` tags.
   Use `couchmix release v1.0.0` with this workflow. The CLI rejects
   scoped tags such as `pong/v1.0.0` before pushing.
-  For example, `v1.0.0` can include `pong-linux-arm64.tar.gz` and
-  `snake-linux-arm64.tar.gz` and their AMD64 counterparts. A game only
+  For example, `v1.0.0` can include `pong-linux-arm64.tar.gz`,
+  `pong-linux-amd64.tar.gz` and `snake-web.tar.gz`. A game only
   receives an update when the release includes its own matching asset.
 
 Pass `game` explicitly in a multi-game workflow. The action takes the
@@ -320,6 +463,9 @@ also stays on disk until the new one is ready. A release can contain up to
 
 ## Runtime libraries
 
+The following libraries are available to native games. Web games use the
+[browser APIs](#browser-apis) provided by the shared runtime.
+
 Couchmix provides Debian trixie's native SDL2, SDL3, EGL, GLES, desktop GL,
 Vulkan, GBM, OpenAL, PulseAudio, ALSA, and PipeWire libraries. SDL2 image,
 mixer, TTF and net and SDL3 image and TTF are included. Bundle additional
@@ -334,6 +480,9 @@ Normal launches use no preload. With developer backtraces enabled, the console
 can load its crash tracer into dynamically linked Local Dev games.
 
 ## Files, saves, and networking
+
+Native games can access these paths directly. Web games load assets by
+URL and use browser storage.
 
 | In the game | Lifetime and purpose |
 |---|---|
@@ -367,10 +516,13 @@ published release have separate identities.
 
 Console GPUs and memory budgets vary by device. A game scope
 reserves 512 MiB of system memory for the console and uses the remaining
-budget for the game. The supervisor exports `COUCHMIX_MEMORY_MAX` in bytes,
-`COUCHMIX_HARDWARE_TIER`, and `COUCHMIX_PREFERRED_GRAPHICS` so the game
-can choose quality settings. The headless simulator uses software rendering.
-Check performance on the target board and TV.
+budget for the game. For native games the supervisor exports
+`COUCHMIX_MEMORY_MAX` in bytes, `COUCHMIX_HARDWARE_TIER`, and
+`COUCHMIX_PREFERRED_GRAPHICS` so the game can choose quality settings.
+The headless simulator uses software rendering.
+Check performance on the target board and TV. Web games require hardware
+WebGL2. The hardware check understands `gles`, `gl` and `vulkan`. Omit
+`hardware.graphics` for web games unless you require a native graphics API.
 
 Optional `hardware` metadata in a game entry declares minimum memory and
 graphics APIs. The following game needs 768 MiB and supports either GLES 3.1
@@ -393,16 +545,18 @@ or Vulkan 1.2.
 
 ## Display, input, and lifecycle
 
-- Draw fullscreen through Wayland. On a 4K TV the regular game surface
+- Native games draw fullscreen through Wayland. On a 4K TV the regular game surface
   is 1920×1080. Draw at the reported window size.
 - Up to four controllers appear in player order. The bottom face button
-  is A. Use normal SDL controller and rumble APIs. Sound goes to
+  is A. Use SDL controller and rumble APIs in native games and the
+  Gamepad API in web games. Sound goes to
   PipeWire through its PulseAudio interface.
 - Home pauses the game and shows RoomGlass. A controller disconnect also
   pauses play. The console fades game audio and freezes the game processes.
   On resume, allow for time spent paused when computing elapsed time.
 - RoomGlass clears the launching screen when the game's first window maps.
   Players can cancel a slow launch with B or close a stalled game from Home.
-- On Close game, handle SDL's quit event or a window close, save, and
-  exit promptly. Test the save path by closing and relaunching, and test
+- On Close game, native games should handle SDL's quit event or a
+  window close, save, and exit promptly. Web games should commit progress
+  during play. Test the save path by closing and relaunching, and test
   Home and Resume with audio playing.

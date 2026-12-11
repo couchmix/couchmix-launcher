@@ -1,6 +1,6 @@
 # Couchmix console services
 
-The supervisor launches a native ARM64 or AMD64 game from its installed folder in
+The supervisor launches a web or native Linux game from its installed folder in
 a systemd scope using bubblewrap, seccomp, and a dedicated Wayland proxy. The
 library manages public GitHub releases and developer builds. Input and
 Bluetooth services route controllers and handle the Home button.
@@ -25,6 +25,15 @@ Saves and caches use the same game path under `saves/<profile>/` and
 for that game. Games in the same repository share a release-list request
 when polling for updates. Their installed versions, channels and data
 are independent.
+
+On the first web installation the library fetches the
+[runtime pinned by the OS](runner/web_runtime_pins.py) for the console CPU.
+It verifies the size and SHA-256 and installs the bundle under
+`runtimes/web/<release>-<first 12 digest characters>/` on the persistent
+partition. Only web launches mount this directory read-only at `/runtime`.
+The supervisor checks for the required version again on launch. Previous
+versions remain available during an A/B trial. See the
+[runtime build guide and hardware probe](web-runtime/README.md).
 
 Each game scope requests `TasksMax=15%` of the system-wide task limit.
 Each thread in the game, bubblewrap, and their helper processes counts
