@@ -1089,6 +1089,21 @@ class Launching(Base):
         self.connect(state="launching")  # the library comes in
         self.assertEqual(c.launch_view()["title"], "Starting Alpha...")
 
+    def test_runtime_progress_and_offline_launch(self):
+        c = self.connect()
+        self.press("confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.advance(1.1)
+        msg = {"event": "web_runtime", "state": "web_runtime", "got": 5, "total": 10}
+        c.on_sup(dict(msg, game="other"))
+        self.assertNotIn("progress", c.launch_view())
+        c.on_sup(dict(msg, game="a1"))
+        self.assertEqual(c.launch_view()["progress"], 0.5)
+        self.assertIn("web game runtime", c.launch_view()["note"])
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "web_runtime_offline"})
+        self.assertIn("Connect to the internet", c.toasts_said[-1])
+
     def test_a_refused_launch_shows_home_again(self):
         c = self.connect()
         self.press("confirm")

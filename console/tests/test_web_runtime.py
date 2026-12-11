@@ -1,0 +1,215 @@
+"""Exercise the pinned bootstrap through both GitHub and Local Dev."""
+import hashlib
+import io
+import json
+import os
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from pathlib import Path
+from unittest.mock import patch
+
+from test_github import GID, RELEASES, Network, Response, asset, zip_game
+from library import web_runtime
+from library.github import ReleaseError
+from library.store import Store
+from runner import architecture, web_runtime_pins as pins
+
+
+def bundle(extra=None):
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as archive:
+        for name in sorted(web_runtime.REQUIRED):
+            entry = tarfile.TarInfo(name)
+            entry.size = 1
+            archive.addfile(entry, io.BytesIO(b"x"))
+        if extra:
+            archive.addfile(extra)
+    return subprocess.check_output(["zstd", "-cq"], input=tar.getvalue())
+
+
+class WebRuntime(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        self.directory = self.root / "runtimes/web"
+        self.network = Network()
+        self.store.client.open = self.network.open
+        self.archive = self.root / "runtime.tar.zst"
+        self.pin = dict(pins.ASSETS[architecture.host_arch()], unpacked_size=len(web_runtime.REQUIRED))
+        self.set_bundle(bundle())
+        replace = patch.dict(pins.ASSETS, {architecture.host_arch(): self.pin})
+        replace.start()
+        self.addCleanup(replace.stop)
+        self.url = f"https://github.com/{pins.REPO}/releases/download/{pins.RELEASE}/{self.pin['asset']}"
+        self.network.routes[self.url] = self.archive.read_bytes()
+        self.web_game()
+
+    def web_game(self, data=None, name="sample-web.zip"):
+        data = data or zip_game(b"Hello", "site/index.html")
+        game = asset(data, name)
+        self.network.routes[RELEASES] = [{"tag_name": "v1", "assets": [game]}]
+        self.network.routes[game["browser_download_url"]] = data
+
+    def set_bundle(self, data):
+        self.archive.write_bytes(data)
+        self.pin.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+
+    def test_bootstrap_once_and_repair_missing_file_on_reinstall(self):
+        events = []
+        game = self.store.install(GID, lambda *args: events.append(args))
+        self.assertEqual(game["program"], "index.html")
+        dest = self.directory / f"{pins.RELEASE}-{self.pin['sha256'][:12]}"
+        self.assertEqual(self.store.web_runtime(), dest)
+        self.assertIn(("web_runtime", 0, self.pin["size"]), events)
+        self.assertIn(("web_runtime", self.pin["size"], self.pin["size"]), events)
+        for path in web_runtime.REQUIRED:
+            self.assertEqual(os.access(dest / path, os.X_OK), path in web_runtime.PROGRAMS)
+        self.assertGreaterEqual(self.store.storage()["runtimes_bytes"], self.pin["unpacked_size"])
+        self.store.install(GID)
+        self.assertEqual(self.network.calls.count(self.url), 1)
+        (dest / "electron").unlink()
+        self.assertIsNone(self.store.web_runtime())
+        self.store.install(GID)
+        self.assertEqual(self.network.calls.count(self.url), 2)
+        self.assertTrue((dest / "electron").exists())
+
+    def test_install_rejects_mislabeled_games_before_bootstrapping(self):
+        self.web_game(zip_game())
+        with self.assertRaisesRegex(ReleaseError, "web game needs"):
+            self.store.install(GID)
+        self.assertNotIn(self.url, self.network.calls)
+
+    def test_game_archive_cannot_disguise_a_link_as_the_entry(self):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as archive:
+            archive.addfile(tarfile.TarInfo("game.html"))
+            entry = tarfile.TarInfo("index.html")
+            entry.type, entry.linkname = tarfile.SYMTYPE, "game.html"
+            archive.addfile(entry)
+        self.web_game(data.getvalue(), "sample-html5.tar.gz")
+        with self.assertRaisesRegex(ReleaseError, "cannot contain links"):
+            self.store.install(GID)
+        self.assertNotIn(self.url, self.network.calls)
+
+    def test_resumes_partial_runtime_by_sha256(self):
+        data = self.archive.read_bytes()
+        self.directory.mkdir(parents=True)
+        part = self.directory / (self.pin["sha256"] + ".part")
+        part.write_bytes(data[:12])
+
+        def resume(request, timeout):
+            self.assertEqual(request.full_url, self.url)
+            self.assertEqual(request.get_header("Range"), "bytes=12-")
+            response = Response(data[12:])
+            response.status = 206
+            response.headers = {"Content-Range": f"bytes 12-{len(data) - 1}/{len(data)}"}
+            return response
+
+        self.store.client.open = resume
+        destination = self.store.ensure_web_runtime()
+        self.assertEqual(self.store.web_runtime(), destination)
+        self.assertFalse(part.exists())
+
+    def test_offline_bootstrap_does_not_publish_game(self):
+        self.network.routes[self.url] = ConnectionError("offline")
+        with patch("updater.releases.time.sleep") as delay, self.assertRaises(ReleaseError) as failure:
+            self.store.install(GID)
+        self.assertEqual(failure.exception.kind, "web_runtime_offline")
+        self.assertEqual(self.network.calls.count(self.url), 3)
+        self.assertEqual(delay.call_count, 2)
+        self.assertEqual(self.store.games(), [])
+        self.assertIsNone(self.store.web_runtime())
+
+    def test_digest_mismatch_never_publishes(self):
+        self.pin["sha256"] = "0" * 64
+        for source in (None, self.archive):
+            with self.subTest(source=source), self.assertRaisesRegex(ReleaseError, "checksum") as failure:
+                self.store.ensure_web_runtime(archive=source)
+            self.assertEqual(failure.exception.kind, "web_runtime_failed")
+            self.assertIsNone(self.store.web_runtime())
+            self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_preserves_disk_reserve_for_both_paths(self):
+        for source in (None, self.archive):
+            with patch("runner.saves._free_bytes", return_value=0), \
+                    patch("updater.releases.shutil.disk_usage") as space, self.assertRaises(ReleaseError) as failure:
+                space.return_value.free = web_runtime.saves.DISK_RESERVE + self.pin["size"]
+                self.store.ensure_web_runtime(archive=source)
+            self.assertEqual(failure.exception.kind, "no_space")
+        self.assertEqual(self.network.calls, [])
+
+    def test_cancelled_download_can_resume_under_the_same_digest(self):
+        def cancel(state, done, total):
+            if done:
+                raise ReleaseError("cancelled", "Cancelled")
+
+        with self.assertRaises(ReleaseError) as failure:
+            self.store.ensure_web_runtime(cancel)
+        self.assertEqual(failure.exception.kind, "cancelled")
+        self.assertIsNone(self.store.web_runtime())
+        self.assertIsNotNone(self.store.ensure_web_runtime())
+        self.assertEqual(self.network.calls.count(self.url), 1)
+
+    def test_local_push_and_concurrent_launch_share_a_single_runtime(self):
+        other = Store(self.root)
+        self.addCleanup(other.close)
+        other.client.open = self.network.open
+        with ThreadPoolExecutor(2) as pool:
+            push = pool.submit(self.store.ensure_web_runtime, archive=self.archive)
+            launch = pool.submit(other.ensure_web_runtime)
+            first, second = push.result(), launch.result()
+        self.assertEqual(first, second)
+        self.assertEqual(self.store.web_runtime(), first)
+        self.assertTrue(self.archive.exists())
+        self.assertLessEqual(self.network.calls.count(self.url), 1)
+
+    def test_local_dev_never_needs_a_network_and_rejects_linked_uploads(self):
+        link = self.root / "linked"
+        link.symlink_to(self.archive)
+        with self.assertRaises(ReleaseError):
+            self.store.ensure_web_runtime(archive=link)
+        self.store.ensure_web_runtime(archive=self.archive)
+        self.assertIsNotNone(self.store.web_runtime())
+        self.assertFalse(self.network.calls)
+
+    def test_even_pinned_archives_reject_links_traversal_and_wrong_sizes(self):
+        link = tarfile.TarInfo("alias")
+        link.type, link.linkname = tarfile.SYMTYPE, "electron"
+        for extra in (link, tarfile.TarInfo("../escape"), None):
+            self.set_bundle(bundle(extra))
+            if not extra:
+                self.pin["unpacked_size"] -= 1
+            with self.subTest(extra=extra), self.assertRaises(ReleaseError):
+                self.store.ensure_web_runtime(archive=self.archive)
+            self.assertFalse((self.directory / "escape").exists())
+            self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_only_matching_confirmed_slot_can_retire_a_previous_runtime(self):
+        with patch.object(pins, "RELEASE", "web-runtime-v0"):
+            old = self.store.ensure_web_runtime(archive=self.archive)
+        (self.root / "etc").mkdir()
+        (self.root / "etc/couchmix-release").write_text("LAYOUT=ab\nSLOT=B\nVERSION=1.0\nREVISION=abcd\n")
+        journal = self.root / "data/system/updater/state.json"
+        journal.parent.mkdir(parents=True)
+        trial = self.root / "run/couchmix-update-trial"
+        trial.parent.mkdir()
+        with patch.object(web_runtime, "_confirmed", partial(web_runtime._confirmed, self.root)):
+            active = self.store.ensure_web_runtime(archive=self.archive)
+            for state, slot in (("pending_boot", "B"), ("verifying", "B"), ("idle", "A"), ("idle", "B")):
+                journal.write_text(json.dumps(dict(state=state, target_slot=slot, target_version="1.0",
+                                                   target_revision="abcd")))
+                if state == "idle" and slot == "B":
+                    trial.touch()
+                self.store.reconcile()
+                self.assertTrue(old.exists())
+            trial.unlink()
+            self.store.reconcile()
+            self.assertFalse(old.exists())
+            self.assertEqual(self.store.web_runtime(), active)

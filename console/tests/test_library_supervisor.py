@@ -178,6 +178,40 @@ class GitHubReleases(unittest.TestCase):
         self.addCleanup(self.c.close)
         self.assertTrue(self.c.call("status")["ok"])
 
+    def test_pin_and_staged_runtime_install(self):
+        from runner import web_runtime_pins as pins
+        store = self.sup.library.store
+        reply = self.c.call("web_runtime")
+        self.assertEqual(reply["release"], pins.RELEASE)
+        self.assertEqual(reply["sha256"], pins.ASSETS[store.client.arch]["sha256"])
+        self.assertFalse(reply["installed"])
+        with mock.patch.object(store, "ensure_web_runtime") as install:
+            for invalid in ("..", "/tmp", "web-push-dir/file", [], None):
+                self.assertFalse(self.c.call("install_web_runtime", stage=invalid)["ok"])
+            stage = "web-push-e4w9_u12"
+            self.assertTrue(self.c.call("install_web_runtime", stage=stage)["installed"])
+            install.assert_called_once_with(archive=store.meta / stage / "bundle")
+
+    def test_web_launch_missing_new_slot_pin_can_retry(self):
+        from library.github import ReleaseError
+        store = self.sup.library.store
+        game = store.dev / "test-web"
+        game.mkdir()
+        (game / "index.html").write_text("<title>game</title>")
+        gid = self.c.call("dev_register", slug=game.name, title="Example", pinned=True)["id"]
+
+        def disconnected(progress):
+            progress("web_runtime", 5, 10)
+            raise ReleaseError("web_runtime_offline", "Offline")
+
+        with mock.patch.object(store, "ensure_web_runtime", side_effect=disconnected):
+            for _ in range(2):
+                mark = self.c.mark()
+                reply = self.c.call("launch", game=gid)
+                self.assertEqual(reply["reason"], "web_runtime_offline")
+                self.assertTrue(self.c.events("web_runtime", mark, game=gid, got=5))
+                self.assertEqual(self.c.call("status")["state"], "idle")
+
     def stop_server(self, server):
         self.sup.stopping = True
         self.sup.wake_serve()

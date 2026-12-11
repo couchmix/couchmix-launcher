@@ -1,4 +1,4 @@
-"""Extract a bounded native release into a private, newly created staging directory."""
+"""Extract a bounded game release into a private, newly created staging directory."""
 
 import errno
 import gzip
@@ -191,7 +191,7 @@ class TarEntry(tarfile.TarInfo):
         raise ValueError("Sparse files are unsupported.")
 
 
-def unpack(source, root, filename):
+def unpack(source, root, filename, *, allow_links=True):
     extraction = Extraction(root)
     if filename.lower().endswith(".zip"):
         check_directory_size(source)
@@ -244,4 +244,6 @@ def unpack(source, root, filename):
                     extraction.add(item.name, "file", item.size, item.mode & 0o111, archive.extractfile(item))
                 else:
                     raise ValueError("Unsupported tar entry type.")
+    if extraction.links and not allow_links:
+        raise ValueError("Web releases cannot contain links.")
     extraction.finish()

@@ -1,4 +1,4 @@
-"""Installed native game identities and metadata shared by both delivery paths."""
+"""Installed game identities and metadata shared by both delivery paths."""
 
 import json
 import os
@@ -79,16 +79,18 @@ class Record:
 
 
 def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, program=None,
-                     prerelease=False):
+                     prerelease=False, target=None):
     source, slug = parts(gid)
     if path.is_symlink() or not path.is_dir():
         raise ValueError("The game directory is missing.")
     try:
-        game = manifest.load_tree(path, title=title or slug.split("/")[-1], program=program)
+        game = manifest.load_tree(path, title=title or slug.split("/")[-1], program=program, arch=target)
     except manifest.Refused as exc:
         if exc.reason == "bad_exec" and len(exc.candidates) > 1:
             raise MultiplePrograms(str(exc), exc.candidates) from exc
         raise ValueError(str(exc)) from exc
+    if target is not None and target != game.arch:
+        raise ValueError("The game does not match its release target.")
     cover = (path / game.cover) if game.cover else None
     candidates = json.dumps(list(game.candidates)) if not game.explicit_exec and len(game.candidates) > 1 else "[]"
     return Record(

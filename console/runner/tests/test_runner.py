@@ -610,6 +610,29 @@ class Command(unittest.TestCase):
         setenv = {a[i + 1]: a[i + 2] for i, x in enumerate(a) if x == "--setenv"}
         self.assertEqual(setenv, j.env())
 
+    def test_web_runtime_is_private_to_web_games(self):
+        with tempfile.TemporaryDirectory() as game:
+            with open(os.path.join(game, "index.html"), "w") as f:
+                f.write("<canvas></canvas>")
+            web = manifest.load_tree(game)
+            with self.assertRaisesRegex(RuntimeError, "web runtime"):
+                jail.Jail(game, "/saves/x", web)
+            for network in (True, False):
+                j = jail.Jail(game, "/saves/x", web, network=network, web_runtime="/runtimes/web/pin",
+                              shim="/opt/shim.so", extra_env={"COUCHMIX_DEV_TRACE": "1"})
+                argv = j.argv(10, 11, 12, 13)
+                self.assertIn("--ro-bind /runtimes/web/pin /runtime", " ".join(argv))
+                self.assertIn("--unshare-net", argv)
+                self.assertEqual(argv[argv.index("--") + 1:], ["/runtime/couchmix-web", "/app/index.html"])
+                self.assertEqual(j.env()["LD_LIBRARY_PATH"], "/runtime/lib")
+                self.assertNotIn("LD_PRELOAD", j.env())
+                self.assertNotIn("COUCHMIX_DEV_TRACE", j.env())
+                self.assertNotIn(jail.JAIL_SHIM, argv)
+            native = jail.Jail(game, "/saves/x", manifest.Manifest({"exec": ["bin/game"]}),
+                               web_runtime="/runtimes/web/pin")
+            self.assertNotIn("/runtime", native.argv(10, 11, 12, 13))
+            self.assertEqual(native.env()["LD_LIBRARY_PATH"], "/app/lib")
+
     def test_tracer_is_loaded_only_for_a_requested_dev_trace(self):
         with tempfile.NamedTemporaryFile(suffix=".so") as custom:
             manifest_ = manifest.Manifest({"exec": ["play"]})

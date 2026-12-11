@@ -157,6 +157,9 @@ REASONS = {
     "malformed": "has invalid game files",
     "repeated_failures": "keeps failing, so it was blocked",
     "format_unsupported": "is in a format this console doesn't play",
+    "web_runtime_offline": "needs the web game runtime. Connect to the internet and try again",
+    "web_runtime_failed": "couldn't start because the web game runtime failed to install",
+    "no_space": "needs more storage space. Uninstall a game and try again",
     "runtime_unsupported": "was built for a different version of this console's software",
     "hardware_graphics": "can't run on this console's graphics hardware",
     "hardware_memory": "needs more memory than this console has for games",
@@ -2912,6 +2915,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             if self.starting is not None and self.state == "launching":
                 self.starting["loaded"] = True
             self.log("loaded_seen", game=msg.get("game"))
+        elif ev == "web_runtime":
+            if self.starting and self.starting.get("game") == msg.get("game"):
+                self.starting["web_runtime"] = msg
         elif ev == "download":
             self.on_download(msg)
         elif ev == "update_check":
@@ -3550,6 +3556,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         name = self.name_of(gid) if gid and self.game_rec(gid) else None
         slow = self.clock() - self.starting_since >= LAUNCH_SLOW_S
         art = (self.game_rec(gid) or {}).get("cover_file") if gid else None
+        if runtime := self.starting.get("web_runtime"):
+            fraction, note = lib.progress(runtime)
+            return {"title": safe(name or "Starting a game…", 200), "note": note,
+                    "cover": cover_view(gid, art) if name else {}, "name": safe(name or "", 120),
+                    "progress": fraction if fraction is not None else -1}
         return {"title": safe(f"Starting {name}..." if name else "Starting a game...", 200),
                 "cover": cover_view(gid, art) if name else {}, "name": safe(name or "", 120),
                 "note": "Some games take a while to start." if slow else ""}
@@ -4863,6 +4874,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         parts = number(st.get("downloads_bytes"))
         if parts:
             rows.append(R("info", "Unfinished downloads", size(parts)))
+        runtimes = number(st.get("runtimes_bytes"))
+        if runtimes:
+            rows.append(R("info", "Game runtimes", size(runtimes)))
         # Each game's shader cache, kept between launches
         # so it starts faster: up to 128 MiB a game, gone with the game.
         caches = number(st.get("caches_bytes"))

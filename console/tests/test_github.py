@@ -28,6 +28,7 @@ from runner.architecture import host_arch
 
 
 class Response(io.BytesIO):
+    status = 200
     headers = {}
 
 
@@ -198,6 +199,31 @@ class Discovery(unittest.TestCase):
                 candidates.append(asset(b"x", f"game-{platform}-{cpu}.zip"))
         release = {"assets": candidates + [asset(b"x", "game-x86_64.zip")]}
         self.assertEqual(github.assets_by_arch(release, REPO), {"arm64": native})
+
+    def test_native_precedes_web_on_each_release_including_cached_and_older_tags(self):
+        arm = asset(b"arm", "game-linux-arm64.zip", "v2")
+        web = asset(b"web", "game-web.tar.gz", "v2")
+        html = asset(b"html", "game-html5.zip")
+        self.network.routes[RELEASES] = [
+            {"tag_name": "v2", "assets": [web, arm]},
+            {"tag_name": "v1", "assets": [html, asset(b"x", "game-windows-web.tar.gz")]},
+        ]
+        for arch, chosen in (("arm64", arm), ("amd64", web)):
+            client = github.GitHub(self.tmp.name, self.network.open, arch=arch)
+            self.assertEqual(client.release(REPO)["asset"], chosen)
+            older = client.releases(REPO, tag="v1")
+            self.assertEqual(older["selected"]["asset"], html)
+            self.assertFalse(older["unsupported_arch"])
+        self.assertEqual(self.network.calls.count(RELEASES), 1)
+
+    def test_web_prerelease_does_not_report_a_missing_native_build_on_stable(self):
+        self.network.routes[RELEASES] = [
+            {"tag_name": "v2", "prerelease": True, "assets": [asset(b"x", "game-web.zip")]},
+        ]
+        found = self.client.releases(REPO)
+        self.assertIsNone(found["selected"])
+        self.assertTrue(found["has_prereleases"])
+        self.assertFalse(found["unsupported_arch"])
 
     def test_large_release_keeps_its_published_download_size(self):
         artifact = {**asset(b"x"), "size": (1 << 30) + 1}

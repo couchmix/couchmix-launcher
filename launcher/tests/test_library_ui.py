@@ -69,6 +69,14 @@ class States(unittest.TestCase):
 
 
 
+    def test_web_runtime_install(self):
+        msg = {"state": "web_runtime", "updating": True}
+        self.assertIn(msg["state"], lib.ACTIVE)
+        self.assertEqual(lib.row_status(msg), "Web runtime")
+        self.assertIsNone(lib.progress(msg)[0])
+        self.assertEqual(lib.progress(dict(msg, got=5, total=10))[0], 0.5)
+        self.assertIn("Installing", lib.progress(dict(msg, got=10, total=10))[1])
+
     def test_status_lines(self):
         self.assertEqual(lib.status({"state": "installed"})[:2], ("ok", "Ready to play."))
         tone, text, detail, frac = lib.status({"state": "failed", "error": {"kind": "not_found", "detail": "HTTP 404"}})

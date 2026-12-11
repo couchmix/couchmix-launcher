@@ -4,7 +4,7 @@ import datetime
 import math
 import time
 
-ACTIVE = ("connecting", "downloading", "verifying")
+ACTIVE = ("connecting", "downloading", "verifying", "web_runtime")
 NOT_PROVIDED = "Not provided"
 NOT_KNOWN = "Not known until it's downloaded"
 
@@ -22,7 +22,9 @@ ERRORS = {
     "forbidden": "GitHub refused access to this release.",
     "http_error": "GitHub couldn't serve this release.",
     "bad_archive": "The release archive couldn't be installed.",
-    "no_release": "This repository has no compatible Linux release.",
+    "no_release": "This repository has no compatible game release.",
+    "web_runtime_offline": "Connect to the internet to download the web game runtime, then try again.",
+    "web_runtime_failed": "The web game runtime could not be installed. Try again.",
     "rate_limited": "GitHub's request limit has been reached. Try again later.",
 }
 ERROR_DEFAULT = "The download didn't work."
@@ -477,6 +479,12 @@ def progress(dl):
     """(fraction or None, text) for a download in progress."""
     st = (dl or {}).get("state")
     got, total = (dl or {}).get("got") or 0, (dl or {}).get("total")
+    if st == "web_runtime":
+        if not total:
+            return None, "Preparing the web game runtime…"
+        if got >= total:
+            return 1.0, "Installing the web game runtime…"
+        return max(0.0, got / total), f"Downloading the web game runtime… {fmt_size(got)} of {fmt_size(total)}"
     if is_updating(dl):
         if st == "connecting":
             return None, "Connecting..."
@@ -532,6 +540,8 @@ def row_status(dl):
     if choosing_program(d):
         return "Choose program"
     upd = is_updating(d)
+    if d.get("state") == "web_runtime":
+        return "Web runtime"
     if d.get("state") == "downloading" and d.get("total"):
         pct = max(0, min(100, int(100 * (d.get("got") or 0) / d["total"])))
         return f"Updating {pct}%" if upd else f"Downloading {pct}%"

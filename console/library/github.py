@@ -1,4 +1,4 @@
-"""Anonymous, cached repository discovery and native GitHub Release downloads."""
+"""Anonymous, cached repository discovery and GitHub Release downloads."""
 
 import hashlib
 import json
@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from updater.artifacts import semver_key
-from runner.architecture import LINUX, asset_arch, host_arch, normalize_arch
+from runner.architecture import LINUX, asset_target, host_arch, normalize_arch
 from runner.saves import available_space
 
 from .registry import repository
@@ -84,7 +84,7 @@ def newer(a, b):
 
 
 def assets_by_arch(release, repo, *, allow_prerelease=False):
-    """The preferred uploaded archive for each supported architecture."""
+    """The preferred uploaded archive for each native target and for web."""
     if (not isinstance(release, dict) or release.get("draft")
             or (release.get("prerelease") and not allow_prerelease)
             or not isinstance(release.get("assets"), list)):
@@ -100,7 +100,7 @@ def assets_by_arch(release, repo, *, allow_prerelease=False):
                 or not name.lower().endswith((".tar.gz", ".zip"))
                 or type(asset.get("size")) is not int or asset["size"] <= 0):
             continue
-        arch = asset_arch(name)
+        arch = asset_target(name)
         if not arch:
             continue
         try:
@@ -121,7 +121,8 @@ def assets_by_arch(release, repo, *, allow_prerelease=False):
 
 def asset_for(release, repo, arch=None, *, allow_prerelease=False):
     arch = normalize_arch(arch) if arch is not None else host_arch()
-    return assets_by_arch(release, repo, allow_prerelease=allow_prerelease).get(arch)
+    assets = assets_by_arch(release, repo, allow_prerelease=allow_prerelease)
+    return assets.get(arch) or assets.get("web")
 
 
 def _tag(release):
@@ -132,7 +133,7 @@ def _tag(release):
 
 
 def release_entry(release, repo, order=0, *, arch=None):
-    """An installable release: its tag, pre-release flag and native asset, or None."""
+    """An installable release with its tag, pre-release flag and compatible asset, or None."""
     tag = _tag(release)
     asset = asset_for(release, repo, arch, allow_prerelease=True) if tag else None
     if not asset:
@@ -410,7 +411,7 @@ class GitHub:
         ahead = prerelease is not None and (stable is None or is_newer(prerelease, stable))
         if tag is not None:
             selected = next((e for e in entries if e["tag"] == tag), None)
-            # A listed release without a native build needs no second request.
+            # A listed release without a compatible build needs no second request.
             if selected is None and not any(_tag(r) == tag for r in listed):
                 release = release_api(f"/repos/{repo}/releases/tags/{quote(tag, safe='')}")
                 if _tag(release) == tag and not release.get("draft"):
@@ -429,7 +430,7 @@ class GitHub:
             for release in listed:
                 if _tag(release) and (tag is None or _tag(release) == tag):
                     available.update(assets_by_arch(release, repo, allow_prerelease=True))
-        unsupported = bool(available and self.arch not in available)
+        unsupported = bool(available and self.arch not in available and "web" not in available)
         return {
             "unsupported_arch": unsupported,
             "available_arches": sorted(available) if unsupported else [],
@@ -491,7 +492,7 @@ class GitHub:
             # A tag raw.githubusercontent.com can't address: the default branch's artwork.
             ref = "HEAD"
             base = raw_base(slug, ref)
-        # Optional artwork and descriptive metadata cannot make a native release uninstallable.
+        # Optional artwork and descriptive metadata cannot make a release uninstallable.
         try:
             raw = self.fetch(base + "/couchmix.json", limit=64 << 10, optional=True)
             info = json.loads(raw) if raw else {}
