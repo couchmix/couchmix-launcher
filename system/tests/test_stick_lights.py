@@ -185,6 +185,8 @@ class StickLightsControllerTests(unittest.TestCase):
                 self.assertEqual(sl.wire()["backend"], "fake-hid-rgb")
 
                 ok, err = sl.configure(enabled=True, color="#2e6bff", mode="breathe")
+                # Wait for the background save before the temporary directory is removed.
+                self.assertTrue(settings.flush())
                 self.assertTrue(ok)
                 self.assertIsNone(err)
                 self.assertEqual(fake.calls[-1], (True, (46, 107, 255), 50, "breathe"))
