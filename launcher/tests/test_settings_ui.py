@@ -33,6 +33,9 @@ from driver import Driver, CONSOLE, qt  # noqa: E402
 
 sys.path.insert(0, os.path.join(CONSOLE, "tests"))
 
+from unittest.mock import patch
+
+from couchmix_system import device, service  # noqa: E402
 from couchmix_system.service import Service  # noqa: E402
 from test_display import FakeRandr  # noqa: E402
 from test_sound import HDMI0, HDMI1, FakeAudio  # noqa: E402
@@ -364,6 +367,60 @@ class Headless(Driver, unittest.TestCase):
             self.on_screen("setPane")
             self.tap("b")
         self.view.resize(1920, 1080)
+
+    def test_stick_lights_settings_and_picker_render_on_screen(self):
+        """Settings > Controllers renders Stick lights swatches, slider, and picker
+        cleanly on screen even with four connected controllers."""
+        leds_dir = os.path.join(self.tmp, "leds")
+        profile = device.profile_for("odin2portal")
+        for name in profile["leds"]["stick_lights"]["devices"]:
+            d = os.path.join(leds_dir, name)
+            os.makedirs(d, exist_ok=True)
+            for fname, text in (("brightness", "0\n"), ("max_brightness", "255\n"),
+                                ("multi_index", "blue green red\n"), ("multi_intensity", "255 255 255\n")):
+                with open(os.path.join(d, fname), "w", encoding="utf-8") as f:
+                    f.write(text)
+
+        self.start_fake()
+        with patch.object(service, "load_profile", return_value=profile):
+            self.sys = System(self.tmp, self.sock, leds=leds_dir)
+        self.addCleanup(self.sys.close)
+        la = self.launcher(system_socket=self.sys.path)
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"
+                                  and la.sys.get("stick_lights") is not None, timeout=10))
+        # Simulate 4 connected controllers to stress-test vertical fit in Controllers.
+        la.pads = [{"key": f"pad{i}", "name": f"Controller {i + 1}", "slot": i} for i in range(4)]
+        la.open_settings("controllers")
+        self.pump(timeout=0.2)
+        self.on_screen("setPane")
+
+        # Enter Controllers -> move to Stick lights Color -> open picker.
+        self.tap("a")
+        for _ in range(10):
+            if any(r["focused"] and r["label"] == "Color" for g in la.settings_view()["groups"] for r in g["rows"]):
+                break
+            self.tap("down")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.picker_view().get("title") == "Stick lights", timeout=2))
+        self.on_screen("picker")
+        picker_swatches = [it for it, _ in self.drawn(self.item("picker")) if it.objectName() == "pickerSwatch"]
+        self.assertTrue(picker_swatches, "color rows draw swatches in the picker")
+
+        # Pick Orange -> lights turn on in sysfs, swatch & Brightness bar render on screen.
+        self.tap("down")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: (la.sys.get("stick_lights") or {}).get("enabled") is True, timeout=3))
+        self.on_screen("setPane")
+        row_swatches = [it for it, _ in self.drawn(self.item("setPane")) if it.objectName() == "setRowSwatch"]
+        self.assertEqual(len(row_swatches), 1)
+        with open(os.path.join(leds_dir, "rgb:l1", "multi_intensity"), encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), "44 107 255")
+
+        # Step brightness up -> updates sysfs and stays on screen.
+        self.tap("down")
+        self.tap("right")
+        self.assertTrue(self.pump(lambda: (la.sys.get("stick_lights") or {}).get("brightness") == 55, timeout=3))
+        self.on_screen("setPane")
 
 
 if __name__ == "__main__":
