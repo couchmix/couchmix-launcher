@@ -377,6 +377,8 @@ def _fastboot_flags(args):
         "keep_data": bool(getattr(args, "keep_data", False)),
         "repartition": bool(getattr(args, "repartition", False)),
         "bootstrap": getattr(args, "bootstrap", None),
+        "install_openabl": bool(getattr(args, "install_openabl", False)),
+        "panel": getattr(args, "panel", None),
     }
 
 
@@ -387,6 +389,8 @@ def _check_fastboot_flags(flags, *, is_fastboot, device=None):
         ("--keep-data", flags["keep_data"]),
         ("--repartition", flags["repartition"]),
         ("--bootstrap", flags["bootstrap"]),
+        ("--install-openabl", flags["install_openabl"]),
+        ("--panel", flags["panel"]),
     ) if val]
     if not is_fastboot:
         if used:
@@ -449,7 +453,16 @@ def _run_fastboot(args, command, pair_key, *, board, image_board, path, wifi, pr
 
         needs_openabl = target is not None and not target.is_openabl
         needs_repartition = flags["repartition"] or (target is not None and not target.has_couchmix_layout)
+        allowed_panels = flash_fastboot.PANELS_FOR_BOARD.get(board, ())
+        if flags["panel"] and flags["panel"] not in allowed_panels:
+            raise Fail(f"invalid --panel {flags['panel']!r} for {board}; choose from {', '.join(allowed_panels)}")
         if needs_openabl:
+            if args.yes and not flags["install_openabl"]:
+                raise Fail(
+                    "stock ABL detected; back up abl_a/abl_b and keep your stock EDL recovery package ready, "
+                    "then re-run interactively or pass --install-openabl alongside --yes"
+                )
+            flash_fastboot.check_abl_battery(target)
             flash_tools.resolve_openabl(board)
         if needs_repartition:
             if flags["keep_data"]:
@@ -460,16 +473,27 @@ def _run_fastboot(args, command, pair_key, *, board, image_board, path, wifi, pr
         ident = (f"{board} ({target.product}, serial {target.serial})" if target
                  else f"{board} ({console}" + (f", serial {console_serial}" if console_serial else "") + ")")
         lines = []
+        if (target is not None and target.board is None
+                and flash_fastboot.load_layout(target.serial) is None):
+            lines.append(
+                f"WARNING: OpenABL reports generic product {target.product!r}; verify this USB device "
+                f"(serial {target.serial}) really is a {board} before continuing."
+            )
         if needs_openabl:
-            lines.append(f"Install pinned OpenABL to abl_a and abl_b on {ident} (back up stock ABL first).")
+            lines.append(
+                f"Install pinned OpenABL to abl_a and abl_b on {ident} "
+                "(requires stock ABL backup and EDL recovery package in case of failure)."
+            )
         if needs_repartition:
             android_desc = (f"Android userdata will be WIPED and recreated at {keep_android_gib} GiB (factory reset)"
                             if keep_android_gib else "Android userdata will be WIPED and removed (0 GiB)")
             lines.append(f"Repartition internal UFS LUN 0 on {ident}: {android_desc}.")
         if flags["keep_data"]:
-            lines.append(f"Reflash COUCHMIX and ROOT_A on {ident} over Fastboot (keeping DATA).")
+            lines.append(f"Reflash ROOT_A and COUCHMIX on {ident} over Fastboot (keeping DATA).")
         else:
-            lines.append(f"Erase and replace COUCHMIX, ROOT_A, and DATA on {ident} over Fastboot.")
+            lines.append(f"Erase and replace ROOT_A, DATA, and COUCHMIX on {ident} over Fastboot.")
+        if flags["panel"]:
+            lines.append(f"Select {flags['panel']} OLED panel device tree in EFI/couchmix/slots.cfg.")
         if args.system:
             lines.append("Enable passwordless sudo on the console.")
         confirm_prompt(lines, "Proceed with Fastboot flash?", args.yes)
@@ -484,7 +508,8 @@ def _run_fastboot(args, command, pair_key, *, board, image_board, path, wifi, pr
             if not target.has_couchmix_layout and not needs_repartition:
                 raise Fail(f"{target.serial} does not have the Couchmix UFS partition layout; re-run with --repartition")
             if console_layout:
-                flash_fastboot.save_layout(target.serial, console_layout, board=board)
+                flash_fastboot.save_layout(target.serial, console_layout, board=board,
+                                           panel=flags["panel"] or console_layout.get("panel"))
 
         if not target.is_openabl:
             recovery, target = flash_fastboot.ensure_openabl(tools.executable, target, recovery, work, board=board)
@@ -496,14 +521,22 @@ def _run_fastboot(args, command, pair_key, *, board, image_board, path, wifi, pr
                 bootstrap_path=flags["bootstrap"],
             )
         layout = flash_fastboot.resolve_slot_layout(target, override_layout=new_layout or console_layout)
+        chosen_panel = flags["panel"] or layout.get("panel")
+        if chosen_panel and (flags["panel"] or layout.get("panel")):
+            if flash_fastboot.load_layout(target.serial) is not None or new_layout or console_layout:
+                flash_fastboot.save_layout(target.serial, layout, board=board, panel=chosen_panel)
         check_source()
-        provision = nullcontext((None, None)) if args.no_prepare else card.provision(
+        # With --keep-data, existing pairing/Wi-Fi/sudo already live on DATA;
+        # skip writing new provisioning files unless --wifi or --system was asked.
+        skip_provision = args.no_prepare or (flags["keep_data"] and wifi is None and not args.system)
+        provision = nullcontext((None, None)) if skip_provision else card.provision(
             part.board, *pair_key(), wifi, args.system)
         with provision as (_, files):
             flash_fastboot.flash_board(
                 tools.executable, target, recovery, work,
                 source=source, parts=parts, files=files, layout=layout,
-                keep_data=flags["keep_data"], check_source=check_source, board=board,
+                keep_data=flags["keep_data"], check_source=check_source,
+                board=board, panel=chosen_panel,
             )
     say(f"Flash complete. {board} is rebooting into Couchmix.")
     if not args.no_prepare:
@@ -537,6 +570,7 @@ def run(args, command, pair_key, *, console_factory=None):
     any_fastboot_flag = any((
         flags["console"], flags["keep_android"] is not None,
         flags["keep_data"], flags["repartition"], flags["bootstrap"],
+        flags["install_openabl"], flags["panel"],
     ))
     if selected_board and selected_board not in flash_image.FASTBOOT_BOARDS:
         _check_fastboot_flags(flags, is_fastboot=False, device=args.device)

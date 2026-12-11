@@ -734,6 +734,22 @@ class HandheldDisplay(unittest.TestCase):
         self.assertTrue(randr.outs[0].enabled)
         self.assertEqual(d.first().name, "DSI-1")
 
+    def test_docking_keeps_internal_panel_on_if_external_enable_fails(self):
+        randr = FakeRandr()
+        dsi = self._panel("90")
+        dp = Output("DP-1", make="LG", model="TV", enabled=False)
+        dp_mode = Mode(1920, 1080, 60000)
+        dp.add(dp_mode, preferred=True)
+        randr.outs = [dsi, dp]
+        real_set = randr.set_enabled
+        randr.set_enabled = lambda name, on: (False, "failed") if (name == "DP-1" and on) else real_set(name, on)
+        d = Display(randr, FakeSettings(), lambda *a, **kw: None, lambda: 10.0,
+                    scanout=FakeScanout(), internal_panel=True, dockable=True)
+        d.refresh("hotplug")
+        self.assertTrue(randr.outs[0].enabled)
+        self.assertFalse(randr.outs[1].enabled)
+        self.assertEqual(d.first().name, "DSI-1")
+
 
 if __name__ == "__main__":
     unittest.main()

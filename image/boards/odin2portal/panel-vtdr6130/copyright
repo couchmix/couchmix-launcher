@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: panel-visionox-vtdr6130-o2p
-Source: https://github.com/ROCKNIX/distribution/pull/3664
+Source: https://github.com/ROCKNIX/distribution/pull/3664 (commit 85048ac9c98d9adc2f65ca304f111e74408abbe2)
 
 Files: *
 Copyright: 2026 Teguh Sobirin <teguh@sobir.in>

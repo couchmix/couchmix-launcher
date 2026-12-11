@@ -190,6 +190,30 @@ class FastbootUnitTests(unittest.TestCase):
             ["-s", "496cb7ec", "reboot", "bootloader"],
         ])
 
+        low_soc = fb.FastbootTarget("496cb7ec", "Odin2Portal", True, "Odin2Portal10221218", 0x30000000, {},
+                                    battery_soc_ok=False, battery_mv=4100)
+        with self.assertRaisesRegex(Fail, "battery-soc-ok=no"):
+            fb.check_abl_battery(low_soc)
+        low_mv = fb.FastbootTarget("496cb7ec", "Odin2Portal", True, "Odin2Portal10221218", 0x30000000, {},
+                                   battery_soc_ok=True, battery_mv=3500)
+        with self.assertRaisesRegex(Fail, "voltage is too low"):
+            fb.check_abl_battery(low_mv)
+
+        # Cached bootstrap without a .sha256 sidecar or pinned digest must be refused.
+        cache_tools = self.root / "cache" / "flash-tools"
+        cache_tools.mkdir(parents=True, exist_ok=True)
+        cached_boot = cache_tools / "odin2portal-bootstrap.img"
+        cached_boot.write_bytes(_fake_bootimg("console=tty0"))
+        with self.assertRaisesRegex(Fail, "unverified cached bootstrap"):
+            fb.resolve_bootstrap("odin2portal")
+        import hashlib
+        digest = hashlib.sha256(cached_boot.read_bytes()).hexdigest()
+        (cache_tools / "odin2portal-bootstrap.img.sha256").write_text(f"{digest}  odin2portal-bootstrap.img\n")
+        self.assertEqual(fb.resolve_bootstrap("odin2portal"), cached_boot)
+        (cache_tools / "odin2portal-bootstrap.img.sha256").write_text(f"{'0' * 64}  odin2portal-bootstrap.img\n")
+        with self.assertRaisesRegex(Fail, "SHA-256 mismatch"):
+            fb.resolve_bootstrap("odin2portal")
+
         boot = self.root / "odin2portal-bootstrap.img"
         boot.write_bytes(_fake_bootimg("console=tty0"))
         calls.clear()
@@ -248,11 +272,11 @@ class FastbootUnitTests(unittest.TestCase):
         p_patch.assert_called_once()
         p_sub.assert_called_once()
         p_reset.assert_called_once()
-        self.assertEqual([name for name, _ in flashed], ["COUCHMIX", "ROOT_A", "DATA", "reboot"])
+        self.assertEqual([name for name, _ in flashed], ["ROOT_A", "DATA", "COUCHMIX", "reboot"])
         # Verify sparse-encoded ROOT_A decodes bit-identically back to the source slice.
         decoded = self.root / "decoded-root.img"
         simg_path = self.root / "root.simg"
-        simg_path.write_bytes(flashed[1][1])
+        simg_path.write_bytes(flashed[0][1])
         with decoded.open("wb") as out_fh:
             sparse.decode(simg_path, out_fh)
         self.assertEqual(decoded.read_bytes(), b"A" * 4096 + bytes(root_sz - 4096))
@@ -267,7 +291,7 @@ class FastbootUnitTests(unittest.TestCase):
                 source=io.BytesIO(raw_img), parts=parts, files=None,
                 layout=layout, keep_data=True,
             )
-        self.assertEqual([name for name, _ in flashed], ["COUCHMIX", "ROOT_A", "reboot"])
+        self.assertEqual([name for name, _ in flashed], ["ROOT_A", "COUCHMIX", "reboot"])
 
         # Now verify repair_slots flashes ROOT_B then ROOT_A and leaves COUCHMIX/DATA alone.
         slot_target = fb.FastbootTarget("496cb7ec", "Odin2Portal", True, "OpenABL-1.3", 0x30000000, {
@@ -295,7 +319,11 @@ class FastbootCliTests(unittest.TestCase):
         stack = self.stack = ExitStack()
         self.addCleanup(stack.close)
         self.home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        stack.enter_context(mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")}))
+        stack.enter_context(mock.patch.dict(os.environ, {
+            "XDG_CONFIG_HOME": str(self.home / "config"),
+            "XDG_CACHE_HOME": str(self.home / "cache"),
+        }))
+        stack.enter_context(mock.patch.object(fb, "cache_root", return_value=self.home / "cache" / "couchmix"))
         if hasattr(os, "geteuid"):
             stack.enter_context(mock.patch.object(os, "geteuid", return_value=1001))
         self.out = stack.enter_context(redirect_stdout(io.StringIO()))
@@ -315,11 +343,48 @@ class FastbootCliTests(unittest.TestCase):
     def test_fastboot_flag_validation(self):
         self.fail_cli("--board", "pi5", "--console", "1995", "--yes", text="only supported for Fastboot")
         self.fail_cli("--board", "pi5", "--keep-data", "--yes", text="only supported for Fastboot")
+        self.fail_cli("--board", "pi5", "--panel", "icna3512", "--yes", text="only supported for Fastboot")
+        self.fail_cli("--board", "pi5", "--install-openabl", "--yes", text="only supported for Fastboot")
         self.fail_cli("--board", "odin2portal", "--device", "/dev/sdb", "--yes", text="remove --device")
         self.fail_cli("--board", "odin2portal", "--keep-data", "--repartition", "--yes", text="cannot be combined")
         self.fail_cli("--board", "odin2portal", "--keep-android", "4G", "--yes", text="between 8G and 96G")
         self.fail_cli("--repair", "--board", "odin2portal", "--keep-data", "--yes", text="already preserves COUCHMIX and DATA")
+        self.fail_cli("--repair", "--board", "odin2portal", "--panel", "icna3512", "--yes", text="already preserves COUCHMIX and DATA")
         self.fail_cli("--repair", "--board", "pi5", "--console", "1995", "--yes", text="only supported for Fastboot")
+
+    def test_stock_abl_requires_explicit_install_openabl_under_yes_and_panel_flows(self):
+        img = self.home / "couchmix-launcher-odin2portal-test.img"
+        img.write_bytes(bytes(8192))
+        part = fat.Partition("odin2portal", 1, 2, True)
+        parts = {"COUCHMIX": part, "ROOT_A": fat.Partition("odin2portal", 3, 2, True),
+                 "DATA": fat.Partition("odin2portal", 5, 2, True)}
+        dev = flash_host.Recovery("fastboot", "usb1", True)
+        stock_target = fb.FastbootTarget("496cb7ec", "Odin2Portal", True, "Odin2Portal10221218", 0x30000000, {
+            "COUCHMIX": fb.MIN_ESP_SIZE, "ROOT_A": fb.ROOT_SLOT_SIZE,
+            "ROOT_B": fb.ROOT_SLOT_SIZE, "DATA": fb.MIN_DATA_SIZE,
+        }, battery_soc_ok=True, battery_mv=4200)
+        openabl_target = fb.FastbootTarget("496cb7ec", "OpenABL", True, "1.3", 0x30000000, stock_target.partitions,
+                                           battery_soc_ok=True, battery_mv=4200)
+        recorded = []
+        with mock.patch.object(flash_host, "recovery_devices", return_value=[dev]), \
+             mock.patch.object(flash.flash_tools, "resolve", return_value=mock.Mock(executable=Path("/bin/fastboot"))), \
+             mock.patch.object(flash.flash_tools, "resolve_openabl", return_value=self.home / "abl.elf"), \
+             mock.patch.object(fb, "probe", return_value=stock_target), \
+             mock.patch.object(fb, "ensure_openabl", return_value=(dev, openabl_target)) as install_abl, \
+             mock.patch.object(fb, "flash_board", side_effect=lambda *a, **kw: recorded.append(kw["panel"])), \
+             mock.patch.object(fat, "locate", return_value=part), \
+             mock.patch.object(fat, "locate_all", return_value=(part, parts)):
+            # --yes without --install-openabl refuses to flash bootloader partitions.
+            self.fail_cli("--board", "odin2portal", "--image", img, "--yes", text="--install-openabl")
+            install_abl.assert_not_called()
+            # With --install-openabl and --panel icna3512, OpenABL installs and panel propagates.
+            self.assertEqual(
+                self.run_cli("--board", "odin2portal", "--image", img, "--panel", "icna3512",
+                             "--install-openabl", "--yes"),
+                0,
+            )
+            install_abl.assert_called_once()
+            self.assertEqual(recorded, ["icna3512"])
 
     def test_console_handsfree_reflash_confirms_before_reboot(self):
         img = self.home / "couchmix-launcher-odin2portal-test.img"

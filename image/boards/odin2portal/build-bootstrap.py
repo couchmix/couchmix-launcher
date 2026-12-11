@@ -95,8 +95,18 @@ MISC_NUM=$(find_part_by_name misc || true)
 [ -n "$MISC_NUM" ] || fail "misc partition not found on /dev/sda"
 MISC_DEV="/dev/sda${MISC_NUM}"
 
-VBMETA_B_NUM=$(find_part_by_name vbmeta_system_b || true)
-[ "$VBMETA_B_NUM" = "16" ] || fail "expected vbmeta_system_b at /dev/sda16 (found '${VBMETA_B_NUM:-none}')"
+# Verify UFS LUN 0 geometry and Odin 2 Portal stock p1..p16 layout fingerprint
+# before modifying any GPT entries (protects non-Portal devices sharing OpenABL).
+LOGICAL_BS=$(cat /sys/block/sda/queue/logical_block_size 2>/dev/null || echo 0)
+[ "$LOGICAL_BS" = "4096" ] || fail "expected 4096-byte UFS logical sectors on /dev/sda (got $LOGICAL_BS)"
+SDA_SECTORS=$(cat /sys/block/sda/size 2>/dev/null || echo 0)
+[ "$SDA_SECTORS" -ge 134217728 ] || fail "/dev/sda smaller than 64 GiB ($SDA_SECTORS sectors)"
+for spec in 1:nvdata1 5:persist 12:misc 13:metadata 14:super 15:vbmeta_system_a 16:vbmeta_system_b; do
+    exp_num="${spec%%:*}"
+    exp_name="${spec#*:}"
+    got_num=$(find_part_by_name "$exp_name" || true)
+    [ "$got_num" = "$exp_num" ] || fail "partition layout mismatch: expected $exp_name at /dev/sda$exp_num (found '${got_num:-none}')"
+done
 
 echo "COUCHMIX-BOOTSTRAP: repartitioning /dev/sda (android_gib=${ANDROID_GIB})"
 

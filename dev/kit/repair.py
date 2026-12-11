@@ -424,8 +424,9 @@ def run(args, *, console_factory=None):
     if args.prerelease or args.no_prepare or args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin:
         raise Fail("Repair preserves existing provisioning. Use --version to choose a published release or --image for a local OTA bundle.")
     if (getattr(args, "keep_android", None) is not None or getattr(args, "keep_data", False)
-            or getattr(args, "repartition", False) or getattr(args, "bootstrap", None)):
-        raise Fail("Repair already preserves COUCHMIX and DATA; remove --keep-android, --keep-data, --repartition, and --bootstrap.")
+            or getattr(args, "repartition", False) or getattr(args, "bootstrap", None)
+            or getattr(args, "install_openabl", False) or getattr(args, "panel", None)):
+        raise Fail("Repair already preserves COUCHMIX and DATA; remove --keep-android, --keep-data, --repartition, --bootstrap, --install-openabl, and --panel.")
     signers = getattr(args, "repair_signers", None)
     if signers and not args.image:
         raise Fail("--repair-signers requires a local repair bundle supplied with --image")

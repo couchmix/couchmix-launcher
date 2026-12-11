@@ -165,7 +165,8 @@ time.sleep(30)
         entry = {"name": "Living room", "user": "couchmix", "addrs": ["192.168.1.10"], "port": 7979,
                  "key": "/tmp/id_ed25519", "paired_at": 1}
         store = {"default": ID, "consoles": {ID: entry}}
-        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, COUCHMIX_CONSOLE="", XDG_CONFIG_HOME=tmp), \
                 patch.object(cli, "load_consoles", return_value=store), \
                 patch.object(cli, "read_pins", return_value={ID: "ssh-ed25519 AAAA"}), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):

@@ -7,6 +7,9 @@ Build inputs:
   https://github.com/armbian/firmware/blob/2f289df00f10934c2fbbd60865ce3731fa3275b3/ath12k/WCN7850/hw2.0/board-2.bin
 - AYNTechnologies/alsa-ucm-conf (commit 39a2034f56bc990059cf20d3d6ef3e85fdb0e924)
   https://github.com/AYNTechnologies/alsa-ucm-conf/tree/39a2034f56bc990059cf20d3d6ef3e85fdb0e924
+- ROCKNIX/distribution PR #3664 Visionox VTDR6130 Odin 2 Portal panel reference
+  (head commit 85048ac9c98d9adc2f65ca304f111e74408abbe2)
+  https://github.com/ROCKNIX/distribution/pull/3664
 
 Extracted firmware blobs for local hardware testing:
 - qcom/a740_sqe.fw, qcom/gmu_gen70200.bin (Adreno 740 GPU microcode / GMU)

@@ -36,6 +36,11 @@ PRODUCTS_FOR_BOARD = {
 UNIQUE_BOARD_FOR_PRODUCT = {
     "Odin2Portal": "odin2portal",
 }
+PANELS_FOR_BOARD = {
+    "odin2portal": ("vtdr6130", "icna3512"),
+}
+BOOTSTRAP_SHA256 = {}  # Pinned SHA-256 digests once bootstrap images are published.
+MIN_ABL_BATTERY_MV = 3700
 REQUIRED_PARTITIONS = ("COUCHMIX", "ROOT_A", "ROOT_B", "DATA")
 
 # Deterministic partition UUIDs written by the Couchmix RAM repartition
@@ -52,6 +57,8 @@ class FastbootTarget:
     bootloader: str
     max_download_size: int
     partitions: dict  # partition name -> size in bytes
+    battery_soc_ok: bool | None = None
+    battery_mv: int | None = None
 
     @property
     def board(self):
@@ -117,6 +124,11 @@ def _validate_layout(entry):
     }
     if entry.get("board"):
         out["board"] = str(entry["board"])
+    if entry.get("panel"):
+        panel = str(entry["panel"]).strip().lower()
+        if not re.fullmatch(r"[a-z0-9_-]+", panel):
+            return None
+        out["panel"] = panel
     return out
 
 
@@ -129,10 +141,12 @@ def load_layout(serial):
     return _validate_layout((data.get("devices") or {}).get(serial)) if isinstance(data, dict) else None
 
 
-def save_layout(serial, layout, *, board=None):
+def save_layout(serial, layout, *, board=None, panel=None):
     merged = dict(layout) if isinstance(layout, dict) else {}
     if board:
         merged["board"] = board
+    if panel:
+        merged["panel"] = panel
     checked = _validate_layout(merged)
     if not checked or not serial:
         raise Fail("cannot store invalid fastboot slot layout")
@@ -178,7 +192,14 @@ def resolve_slot_layout(target, *, override_layout=None):
     stored = load_layout(target.serial)
     if stored:
         return stored
-    return default_layout(target)
+    layout = default_layout(target)
+    say(
+        f"Note: no cached UFS slot UUIDs for serial {target.serial}; assuming Couchmix "
+        f"bootstrapper defaults (ROOT_A=p{layout['root_a_part']}). Pass --console ID if "
+        "this device was partitioned manually.",
+        stream=sys.stderr,
+    )
+    return layout
 
 
 def run_fastboot(exe, args, device, work, *, capture=True, timeout=600):
@@ -300,7 +321,18 @@ def probe(exe, device, work, *, board=None, serial=None):
         max_dl = _parse_int(vars_map.get("max-download-size", "0x30000000"))
     except ValueError:
         max_dl = 0x30000000
-    return FastbootTarget(serial, product, unlocked, bootloader, max_dl, partitions)
+    soc_raw = vars_map.get("battery-soc-ok", "").strip().lower()
+    battery_soc_ok = True if soc_raw == "yes" else False if soc_raw == "no" else None
+    battery_mv = None
+    if "battery-voltage" in vars_map:
+        try:
+            mv = _parse_int(vars_map["battery-voltage"])
+            # Some bootloaders report microvolts (~4300000) instead of millivolts (~4300).
+            battery_mv = mv // 1000 if mv > 20000 else mv
+        except ValueError:
+            battery_mv = None
+    return FastbootTarget(serial, product, unlocked, bootloader, max_dl, partitions,
+                          battery_soc_ok=battery_soc_ok, battery_mv=battery_mv)
 
 
 _PERMANENT_PROBE_ERRORS = (
@@ -366,7 +398,7 @@ def patch_bootimg_cmdline(src, dst, extra_args):
 
 
 def read_console_layout(console):
-    """Read board, serial, and live UFS slot UUIDs over SSH without requiring sudo."""
+    """Read board, serial, panel, and live UFS slot UUIDs over SSH without requiring sudo."""
     script = r'''
 import json, pathlib, re, sys
 cmdline = pathlib.Path("/proc/cmdline").read_text()
@@ -379,6 +411,18 @@ if dev_json.is_file():
         board = str(json.loads(dev_json.read_text()).get("board") or "")
     except Exception:
         board = ""
+panel = ""
+for comp in pathlib.Path("/proc/device-tree").glob("soc@0/display-subsystem@*/dsi@*/panel@*/compatible"):
+    try:
+        text = comp.read_bytes().decode("ascii", "ignore").lower()
+    except OSError:
+        continue
+    if "vtdr6130" in text:
+        panel = "vtdr6130"
+        break
+    if "icna3512" in text:
+        panel = "icna3512"
+        break
 uuid_by_dev = {}
 partuuid_dir = pathlib.Path("/dev/disk/by-partuuid")
 if partuuid_dir.is_dir():
@@ -405,6 +449,7 @@ if "ROOT_A" not in found or "ROOT_B" not in found:
 print(json.dumps({
     "board": board,
     "serial": serial,
+    "panel": panel,
     "root_a_part": found["ROOT_A"][0],
     "root_b_part": found["ROOT_B"][0],
     "root_a_uuid": found["ROOT_A"][1],
@@ -419,11 +464,12 @@ print(json.dumps({
     info = json.loads(res.stdout)
     board = info.get("board") or None
     serial = info.get("serial") or None
+    panel = info.get("panel") or None
     layout = _validate_layout(info)
     if not layout:
         raise Fail(f"invalid UFS slot layout reported by {console}")
     if serial:
-        save_layout(serial, layout, board=board)
+        save_layout(serial, layout, board=board, panel=panel)
     return board, serial, layout
 
 
@@ -460,14 +506,26 @@ def probe_console_and_reboot(console):
     return serial, layout
 
 
+def check_abl_battery(target):
+    """Refuse to flash bootloader partitions when battery state is unsafe."""
+    if target.battery_soc_ok is False:
+        raise Fail("device reports battery-soc-ok=no; charge the handheld before flashing OpenABL")
+    if target.battery_mv is not None and target.battery_mv < MIN_ABL_BATTERY_MV:
+        raise Fail(
+            f"battery voltage is too low ({target.battery_mv} mV < {MIN_ABL_BATTERY_MV} mV); "
+            "charge the handheld before flashing OpenABL"
+        )
+
+
 def ensure_openabl(exe, target, device, work, *, board):
     """Flash pinned OpenABL v1.3 to abl_a and abl_b if the device still runs stock ABL."""
     if target.is_openabl:
         return device, target
+    check_abl_battery(target)
     abl = flash_tools.resolve_openabl(board)
     say(f"Installing verified OpenABL ({abl.name}) to abl_a and abl_b …")
-    run_fastboot(exe, ["-s", target.serial, "flash", "abl_a", abl], device, work, capture=False, timeout=60)
-    run_fastboot(exe, ["-s", target.serial, "flash", "abl_b", abl], device, work, capture=False, timeout=60)
+    run_fastboot(exe, ["-s", target.serial, "flash", "abl_a", abl], device, work, capture=False, timeout=180)
+    run_fastboot(exe, ["-s", target.serial, "flash", "abl_b", abl], device, work, capture=False, timeout=180)
     say("Rebooting into OpenABL Fastboot …")
     run_fastboot(exe, ["-s", target.serial, "reboot", "bootloader"], device, work, timeout=30)
     device, target = wait_for_fastboot(exe, work, board=board, serial=target.serial, timeout=60)
@@ -476,24 +534,46 @@ def ensure_openabl(exe, target, device, work, *, board):
     return device, target
 
 
+def _verify_bootstrap_file(path, *, expected_sha=None, require_digest=False):
+    from . import flash_image
+
+    with path.open("rb") as fh:
+        head = fh.read(8)
+    if head != b"ANDROID!":
+        raise Fail(f"{path} is not a valid Android boot image")
+    sidecar = path.with_name(path.name + ".sha256")
+    digest = expected_sha
+    if digest is None and sidecar.is_file():
+        digest = flash_image.checksum(sidecar.read_bytes()[:4097], path.name)
+    if require_digest and digest is None:
+        raise Fail(
+            f"unverified cached bootstrap image {path}: missing {sidecar.name} checksum "
+            "(pass --bootstrap PATH explicitly to use an unpinned local build)"
+        )
+    if digest is not None and flash_image.file_digest(path) != digest:
+        raise Fail(f"SHA-256 mismatch for bootstrap image {path.name}")
+    return path
+
+
 def resolve_bootstrap(board, explicit_path=None):
+    pinned = BOOTSTRAP_SHA256.get(board)
     if explicit_path:
         path = Path(explicit_path).expanduser().resolve()
         if not path.is_file():
             raise Fail(f"bootstrap image not found: {path}")
-        return path
+        return _verify_bootstrap_file(path, expected_sha=None, require_digest=False)
     override = os.environ.get("COUCHMIX_FLASH_TOOLS_DIR")
     if override:
         candidate = Path(override).expanduser().resolve() / f"{board}-bootstrap.img"
         if candidate.is_file():
-            return candidate
+            return _verify_bootstrap_file(candidate, expected_sha=pinned, require_digest=True)
     cached = cache_root() / "flash-tools" / f"{board}-bootstrap.img"
     if cached.is_file():
-        return cached
+        return _verify_bootstrap_file(cached, expected_sha=pinned, require_digest=True)
     raise Fail(
         f"internal UFS partitions (COUCHMIX/ROOT_A/ROOT_B/DATA) do not exist yet on {board}, "
-        f"and no RAM repartition bootstrap image was found. Pass --bootstrap PATH or place "
-        f"{board}-bootstrap.img in {cached.parent}."
+        f"and no verified RAM repartition bootstrap image was found. Build one with "
+        f"image/boards/{board}/build-bootstrap.py and pass --bootstrap PATH."
     )
 
 
@@ -539,8 +619,8 @@ def _progress_printer(label):
     return cb
 
 
-def flash_board(exe, target, device, work, *, source, parts, files, layout, keep_data=False, check_source=None, board=None):
-    """Provision COUCHMIX ESP and flash COUCHMIX, ROOT_A (and DATA unless keep_data) over Fastboot."""
+def flash_board(exe, target, device, work, *, source, parts, files, layout, keep_data=False, check_source=None, board=None, panel=None):
+    """Provision COUCHMIX ESP and flash ROOT_A, DATA (unless keep_data), then COUCHMIX over Fastboot."""
     from . import flash
 
     for name in ("COUCHMIX", "ROOT_A", "DATA"):
@@ -557,12 +637,16 @@ def flash_board(exe, target, device, work, *, source, parts, files, layout, keep
     if not keep_data and data_part.size > target.partitions["DATA"]:
         raise Fail("DATA image exceeds device partition size")
 
-    slots_block = fat.grub_env_block(
-        root_a_uuid=layout["root_a_uuid"],
-        root_b_uuid=layout["root_b_uuid"],
-        root_a_part=str(layout["root_a_part"]),
-        root_b_part=str(layout["root_b_part"]),
-    )
+    slot_vars = {
+        "root_a_uuid": layout["root_a_uuid"],
+        "root_b_uuid": layout["root_b_uuid"],
+        "root_a_part": str(layout["root_a_part"]),
+        "root_b_part": str(layout["root_b_part"]),
+    }
+    chosen_panel = panel or layout.get("panel")
+    if chosen_panel:
+        slot_vars["panel"] = chosen_panel
+    slots_block = fat.grub_env_block(**slot_vars)
 
     with flash.private_file(work, "esp.fat", scrub=bool(files)) as esp_path:
         if check_source:
@@ -597,9 +681,8 @@ def flash_board(exe, target, device, work, *, source, parts, files, layout, keep
         if check_source:
             check_source()
 
-        say(f"Flashing COUCHMIX ESP to {target.serial} …")
-        run_fastboot(exe, ["-s", target.serial, "flash", "COUCHMIX", esp_path],
-                     device, work, capture=False, timeout=180)
+        # Flash ROOT_A (and DATA) before COUCHMIX ESP so an interrupted transfer
+        # never leaves the boot selector pointing at a half-written slot.
         say(f"Flashing ROOT_A to {target.serial} …")
         run_fastboot(exe, ["-s", target.serial, "flash", "ROOT_A", rootfs_simg],
                      device, work, capture=False, timeout=900)
@@ -607,6 +690,9 @@ def flash_board(exe, target, device, work, *, source, parts, files, layout, keep
             say(f"Flashing DATA to {target.serial} …")
             run_fastboot(exe, ["-s", target.serial, "flash", "DATA", data_simg],
                          device, work, capture=False, timeout=300)
+        say(f"Flashing COUCHMIX ESP to {target.serial} …")
+        run_fastboot(exe, ["-s", target.serial, "flash", "COUCHMIX", esp_path],
+                     device, work, capture=False, timeout=180)
 
     label = board or target.board or target.product
     say(f"Rebooting {label} into Couchmix …")

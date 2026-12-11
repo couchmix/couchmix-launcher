@@ -52,7 +52,27 @@ class Sm8550Selector(unittest.TestCase):
         self.assertIn("efi=noruntime", cfg)
         self.assertNotIn("fbcon=rotate:", cfg)
         self.assertIn("couchmix.slot=A", cfg)
-        self.assertIn("devicetree /boot/dtb-6.18.67-current-sm8550/qcom/qcs8550-ayn-odin2portal.dtb", cfg)
+        self.assertIn("set cmx_dtb=/boot/dtb-6.18.67-current-sm8550/qcom/qcs8550-ayn-odin2portal.dtb", cfg)
+        self.assertIn("/boot/dtb-6.18.67-current-sm8550/qcom/qcs8550-ayn-odin2portal-$couchmix_panel.dtb", cfg)
+        self.assertIn('devicetree "$cmx_dtb"', cfg)
+        # GRUB2 script does not support POSIX && / || inside `if` headers.
+        grub_cfg = (REPO / "image/boards/sm8550/grub.cfg.in").read_text()
+        self.assertNotIn("&&", grub_cfg)
+        self.assertNotIn("||", grub_cfg)
+        self.assertNotIn("&&", cfg)
+        self.assertNotIn("||", cfg)
+        import shutil, subprocess
+        if shutil.which("grub-script-check"):
+            subprocess.run(["grub-script-check", str(REPO / "image/boards/sm8550/grub.cfg.in")], check=True)
+            subprocess.run(["grub-script-check", str(boot / "couchmix-slot.cfg")], check=True)
+
+        slot.set_panel(self.card, "icna3512")
+        self.assertEqual(slot.read_env(self.card / slot.STATE_DIR / "slots.cfg")["panel"], "icna3512")
+        self.assertEqual(slot.read_env(self.card / slot.STATE_DIR / "slots.cfg")["root_a_uuid"], a)
+        slot.set_panel(self.card, "default")
+        self.assertNotIn("panel", slot.read_env(self.card / slot.STATE_DIR / "slots.cfg"))
+        with self.assertRaises(ValueError):
+            slot.set_panel(self.card, "unknown-panel")
 
     def test_boot_status_supports_trailing_ufs_partition_numbers(self):
         a = "11111111-2222-3333-4444-555555555555"

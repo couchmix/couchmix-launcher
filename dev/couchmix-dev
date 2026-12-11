@@ -3218,6 +3218,10 @@ def main(argv=None):
                    help="re-run internal UFS repartitioning even if Couchmix partitions already exist")
     s.add_argument("--bootstrap", metavar="PATH",
                    help="local Android boot image for internal UFS repartitioning")
+    s.add_argument("--install-openabl", action="store_true",
+                   help="allow flashing pinned OpenABL to abl_a/abl_b when stock ABL is detected (with --yes)")
+    s.add_argument("--panel", choices=("vtdr6130", "icna3512"), default=None,
+                   help="OLED panel device tree for Odin 2 Portal (vtdr6130 for newer units, icna3512 for older units)")
     s.add_argument("--no-prepare", action="store_true", help="write the stock image without provisioning")
     preparation_flags(s)
     s.set_defaults(fn=cmd_flash)

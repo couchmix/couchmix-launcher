@@ -18,6 +18,9 @@ EFI_SOURCE = Path("usr/local/lib/couchmix-updater/BOOTAA64.EFI")
 BOARD_DTBS = {
     "odin2portal": "qcom/qcs8550-ayn-odin2portal.dtb",
 }
+BOARD_PANELS = {
+    "odin2portal": ("vtdr6130", "icna3512"),
+}
 BOARD_KARGS = {
     "odin2portal": (
         "clk_ignore_unused pd_ignore_unused arm64.nopauth efi=noruntime "
@@ -84,7 +87,7 @@ def refresh_menu(card):
             durable_write(dest, config)
 
 
-def init_card(card, root_a, root_b, root, *, root_a_part=2, root_b_part=3):
+def init_card(card, root_a, root_b, root, *, root_a_part=2, root_b_part=3, panel=None):
     root_a, root_b = str(UUID(root_a)), str(UUID(root_b))
     if root_a == root_b:
         raise ValueError("ROOT_A and ROOT_B require distinct GPT partition identifiers")
@@ -92,11 +95,36 @@ def init_card(card, root_a, root_b, root, *, root_a_part=2, root_b_part=3):
         raise ValueError("ROOT_A and ROOT_B must be consecutive GPT partition numbers after COUCHMIX")
     refresh_efi(card, root)
     state = card / STATE_DIR
-    write_env(state / "slots.cfg", root_a_uuid=root_a, root_b_uuid=root_b,
-              root_a_part=str(root_a_part), root_b_part=str(root_b_part))
+    slot_vars = {
+        "root_a_uuid": root_a,
+        "root_b_uuid": root_b,
+        "root_a_part": str(root_a_part),
+        "root_b_part": str(root_b_part),
+    }
+    if panel:
+        if not re.fullmatch(r"[a-z0-9_-]+", panel):
+            raise ValueError(f"invalid panel identifier {panel!r}")
+        slot_vars["panel"] = panel
+    write_env(state / "slots.cfg", **slot_vars)
     write_env(state / "backup.env", backup_record="CMXA")
     write_env(state / "grubenv", committed_slot="A", trial_slot="")
     refresh_menu(card)
+
+
+def set_panel(card, panel):
+    """Persist an alternate OLED panel DTB suffix (or clear for default) in slots.cfg."""
+    state = card / STATE_DIR
+    current = read_env(state / "slots.cfg")
+    if not current.get("root_a_uuid") or not current.get("root_b_uuid"):
+        raise ValueError("slots.cfg is missing ROOT_A/ROOT_B UUIDs")
+    if panel == "default":
+        current.pop("panel", None)
+    else:
+        allowed = {p for panels in BOARD_PANELS.values() for p in panels}
+        if panel not in allowed:
+            raise ValueError(f"unknown panel {panel!r}; expected default or one of {', '.join(sorted(allowed))}")
+        current["panel"] = panel
+    write_env(state / "slots.cfg", **current)
 
 
 def _board_for_boot(boot):
@@ -131,6 +159,7 @@ def configure_boot(boot, slot):
     else:
         raise ValueError(f"slot is missing device tree {dtb}")
     kargs = BOARD_KARGS.get(board, BOARD_KARGS["odin2portal"])
+    dtb_stem = dtb_rel[:-4] if dtb_rel.endswith(".dtb") else dtb_rel
     durable_write(
         boot / "couchmix-slot.cfg",
         (
@@ -138,7 +167,11 @@ def configure_boot(boot, slot):
             f"{kargs} couchmix.slot={slot} $couchmix_trial_arg\n"
             f'if [ "$?" = 0 ]; then\n'
             f"  if initrd /boot/initrd.img-{version}; then\n"
-            f"    if devicetree /boot/{dtb_rel}; then boot; fi\n"
+            f"    set cmx_dtb=/boot/{dtb_rel}\n"
+            f'    if [ -n "$couchmix_panel" -a -f "/boot/{dtb_stem}-$couchmix_panel.dtb" ]; then\n'
+            f'      set cmx_dtb="/boot/{dtb_stem}-$couchmix_panel.dtb"\n'
+            f"    fi\n"
+            f'    if devicetree "$cmx_dtb"; then boot; fi\n'
             f"  fi\n"
             f"fi\n"
             'if [ -n "$couchmix_trial_arg" ]; then reboot; fi\n'
@@ -277,6 +310,9 @@ def main():
     boot.add_argument("slot", choices=("A", "B"))
     for action in ("status", "trial", "confirm"):
         cmds.add_parser(action)
+    panel_cmd = cmds.add_parser("set-panel")
+    panel_cmd.add_argument("panel", help="panel variant (e.g. vtdr6130, icna3512, or default)")
+    panel_cmd.add_argument("--card", type=Path, default=CARD)
     args = parser.parse_args()
     try:
         if args.action == "init-card":
@@ -286,6 +322,8 @@ def main():
             refresh_efi(args.card, args.root)
         elif args.action == "configure-boot":
             configure_boot(args.boot, args.slot)
+        elif args.action == "set-panel":
+            set_panel(args.card, args.panel)
         else:
             run(args.action)
     except (OSError, ValueError, subprocess.SubprocessError) as error:

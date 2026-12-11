@@ -385,20 +385,32 @@ class Display:
             return outputs
         toggled = False
         if external:
+            external_active = any(o.enabled for o in external)
             for o in external:
                 if not o.enabled and not self.failed_lately(o, ("enabled", True)):
                     ok, err = self.randr.set_enabled(o.name, True)
                     self.log("dock_output", output=o.name, enabled=True, why=why, ok=ok, error=err)
                     toggled = True
-                    if not ok:
+                    if ok:
+                        external_active = True
+                    else:
                         self.failed[(o.fingerprint(), ("enabled", True))] = self.clock()
-            for o in internal:
-                if o.enabled and not self.failed_lately(o, ("enabled", False)):
-                    ok, err = self.randr.set_enabled(o.name, False)
-                    self.log("dock_output", output=o.name, enabled=False, why=why, ok=ok, error=err)
-                    toggled = True
-                    if not ok:
-                        self.failed[(o.fingerprint(), ("enabled", False))] = self.clock()
+            if external_active:
+                for o in internal:
+                    if o.enabled and not self.failed_lately(o, ("enabled", False)):
+                        ok, err = self.randr.set_enabled(o.name, False)
+                        self.log("dock_output", output=o.name, enabled=False, why=why, ok=ok, error=err)
+                        toggled = True
+                        if not ok:
+                            self.failed[(o.fingerprint(), ("enabled", False))] = self.clock()
+            else:
+                for o in internal:
+                    if not o.enabled and not self.failed_lately(o, ("enabled", True)):
+                        ok, err = self.randr.set_enabled(o.name, True)
+                        self.log("dock_output", output=o.name, enabled=True, why=why, ok=ok, error=err)
+                        toggled = True
+                        if not ok:
+                            self.failed[(o.fingerprint(), ("enabled", True))] = self.clock()
         else:
             for o in internal:
                 if not o.enabled and not self.failed_lately(o, ("enabled", True)):
