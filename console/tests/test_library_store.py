@@ -15,9 +15,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from library import github
-from library.store import MissingGame, ProgramChoiceRequired, Store, fsync_dir, remove_tree
-from test_github import GID, META, RELEASES, REPO, Network, asset, zip_game
+from library import github, registry
+from runner.architecture import host_arch
+from library.store import MissingGame, Store, fsync_dir, remove_tree
+from test_github import CATALOG, ENTRY, GID, MANIFEST, META, RELEASES, REPO, Network, asset, tar_files, tar_game
 
 
 class DirectoryGames(unittest.TestCase):
@@ -30,15 +31,18 @@ class DirectoryGames(unittest.TestCase):
         self.network = Network()
         self.store.client.open = self.network.open
         self.network.routes[github.API + "/repos/" + REPO] = META
+        self.network.routes[CATALOG] = MANIFEST
 
     def release(self, tag, data=None):
         return self.publish((tag, False, data))[0]
 
     def publish(self, *releases, repo=REPO):
         """GitHub's release list, newest first: (tag, prerelease, archive or None)."""
+        self.network.routes[github.API + "/repos/" + repo] = {**META, "full_name": repo}
+        self.network.routes[CATALOG.replace(REPO, repo, 1)] = MANIFEST
         listed, artifacts = [], []
         for tag, prerelease, data in releases:
-            data = zip_game() if data is None else data
+            data = tar_game() if data is None else data
             artifact = asset(data, tag=tag)
             artifact["browser_download_url"] = artifact["browser_download_url"].replace(REPO, repo, 1)
             listed.append({"tag_name": tag, "prerelease": prerelease, "assets": [artifact]})
@@ -62,7 +66,7 @@ class DirectoryGames(unittest.TestCase):
         (data / "map").touch()
         self.store.set_internet(GID, True)
         self.store.played(GID, started=True)
-        self.release("v2", zip_game(b"#!/bin/sh\nexit 1\n"))
+        self.release("v2", tar_game(b"#!/bin/sh\nexit 1\n"))
         self.assertTrue(self.store.preview(GID)["update_needed"])
 
         def worker():
@@ -86,12 +90,12 @@ class DirectoryGames(unittest.TestCase):
     def test_failed_update_keeps_old_generation_and_registered_metadata(self):
         self.release("v1")
         old = self.store.install(GID)
-        self.release("v2", zip_game(name="../invalid"))
+        self.release("v2", tar_game(name="../invalid"))
         with self.assertRaises(ValueError):
             self.store.install(GID)
         self.assertEqual(self.store.game(GID)["tag"], "v1")
         self.assertTrue(Path(old["install_dir"]).is_dir())
-        self.assertEqual(list((self.home / "github" / REPO).glob(".stage-*")), [])
+        self.assertEqual(list((self.home / "github" / REPO / "game").glob(".stage-*")), [])
 
     def test_wrong_digest_keeps_library_empty(self):
         artifact = self.release("v1")
@@ -135,6 +139,7 @@ class DirectoryGames(unittest.TestCase):
         (old_game / "unmapped").touch()
         game = other / "dev/demo"
         game.mkdir(parents=True)
+        (game / "couchmix.json").write_text(json.dumps({"games": {"demo": {"exec": ["play"]}}}))
         program = game / "play"
         program.write_text("#!/bin/sh\nexit 0\n")
         program.chmod(0o755)
@@ -150,6 +155,7 @@ class DirectoryGames(unittest.TestCase):
     def test_reclaims_staged_dev_trees_after_reload_and_uninstall(self):
         game = self.store.dev / "demo"
         game.mkdir()
+        (game / "couchmix.json").write_text(json.dumps({"games": {"demo": {"exec": ["play"]}}}))
         program = game / "play"
         program.write_text("#!/bin/sh\nexit 0\n")
         program.chmod(0o755)
@@ -173,6 +179,7 @@ class DirectoryGames(unittest.TestCase):
     def test_slow_stale_tree_deletion_does_not_block_immediate_uninstall(self):
         path = self.store.dev / "counter"
         path.mkdir()
+        (path / "couchmix.json").write_text(json.dumps({"games": {"counter": {"exec": ["play"]}}}))
         (path / "play").write_text("#!/bin/sh\nexit 0\n")
         (path / "play").chmod(0o755)
         gid = self.store.register("counter")
@@ -217,13 +224,13 @@ class DirectoryGames(unittest.TestCase):
 
     def test_mixed_case_uses_one_history_setting_and_install_key(self):
         self.release("v1")
-        mixed = "github:SamPle/Game"
+        mixed = "github:SamPle/Game/GaMe"
         progress = []
         game = self.store.install(mixed, lambda *args: progress.append(args))
         self.assertEqual(game["id"], GID)
         self.assertEqual([p[0] for p in progress], ["downloading", "downloading", "verifying"])
         self.assertEqual(progress[0][1], 0)
-        self.assertEqual(progress[-1][1:], (len(zip_game()), len(zip_game())))
+        self.assertEqual(progress[-1][1:], (len(tar_game()), len(tar_game())))
         self.store.played(mixed, 9, started=True)
         self.store.set_internet(mixed, True)
         self.assertTrue(self.store.internet(GID))
@@ -256,6 +263,7 @@ class DirectoryGames(unittest.TestCase):
     def test_stale_dev_registration_cannot_change_the_observed_generation(self):
         path = self.store.dev / "client"
         path.mkdir()
+        (path / "couchmix.json").write_text(json.dumps({"games": {"client": {"exec": ["run"]}}}))
         program = path / "run"
         program.write_text("#!/bin/sh\nexit 0\n")
         program.chmod(0o755)
@@ -274,7 +282,7 @@ class DirectoryGames(unittest.TestCase):
                          {"channel": "stable", "channel_override": None, "default_channel": "stable"})
         self.assertEqual(self.store.set_default_channel("prerelease"), {"default_channel": "prerelease"})
         self.assertEqual(self.store.effective_channel(GID), "prerelease")
-        result = self.store.set_channel("github:SamPle/Game", "stable")
+        result = self.store.set_channel("github:SamPle/Game/GaMe", "stable")
         self.assertEqual(result, {"id": GID, "channel": "stable", "channel_override": "stable",
                                   "default_channel": "prerelease"})
         self.assertEqual(self.store.channel_override(GID), "stable")
@@ -311,7 +319,7 @@ class DirectoryGames(unittest.TestCase):
         self.assertIsNone(reopened.next_due())
         reopened.set_default_channel("prerelease")
         self.assertFalse(reopened.games()[0]["update_needed"])
-        self.assertEqual(reopened.next_due(spacing=0), (GID, REPO, "prerelease"))
+        self.assertEqual(reopened.next_due(spacing=0), (REPO, ((GID, "prerelease"),)))
         reopened.set_channel(GID, "stable")
         self.assertTrue(reopened.games()[0]["update_needed"])
         self.assertTrue(reopened.record_check(GID, "stable", None))
@@ -321,16 +329,16 @@ class DirectoryGames(unittest.TestCase):
     def test_replaced_asset_changes_badge_and_successful_install_invalidates_the_check(self):
         self.release("v1")
         self.store.install(GID)
-        rebuilt = self.release("v1", zip_game(b"#!/bin/sh\nexit 1\n"))
+        rebuilt = self.release("v1", tar_game(b"#!/bin/sh\nexit 1\n"))
         chosen = {"tag": "v1", "asset": rebuilt}
         self.assertTrue(self.store.record_check(GID, "stable", chosen))
         self.assertFalse(self.store.record_check(GID, "stable", chosen))
         self.assertFalse(self.store.install(GID)["update_needed"])
-        self.assertEqual(self.store.next_due(), (GID, REPO, "stable"))
+        self.assertEqual(self.store.next_due(), (REPO, ((GID, "stable"),)))
         self.store.record_check(GID, "stable", chosen)
         self.assertIsNone(self.store.next_due(spacing=0))
         self.store.install(GID, tag="v1")  # Already-installed early return.
-        self.assertEqual(self.store.next_due(), (GID, REPO, "stable"))
+        self.assertEqual(self.store.next_due(), (REPO, ((GID, "stable"),)))
         self.store.record_check(GID, "stable", chosen)
         self.store.remove(GID)
         self.assertFalse(self.store.record_check(GID, "stable", chosen))
@@ -338,20 +346,20 @@ class DirectoryGames(unittest.TestCase):
 
     def test_poll_spacing_and_stalest_first_survive_a_clock_jump(self):
         other_repo = "sample/other"
-        other = "github:" + other_repo
+        other = "github:" + other_repo + "/game"
         for repo in (other_repo, REPO):
             self.publish(("v1", False, None), repo=repo)
-            self.store.install("github:" + repo)
-        self.assertEqual(self.store.next_due(100), (GID, REPO, "stable"))
+            self.store.install("github:" + repo + "/game")
+        self.assertEqual(self.store.next_due(100), (REPO, ((GID, "stable"),)))
         self.store.record_check(GID, "stable", None, now=100)
         self.assertIsNone(self.store.next_due(699))
-        self.assertEqual(self.store.next_due(700), (other, other_repo, "stable"))
+        self.assertEqual(self.store.next_due(700), (other_repo, ((other, "stable"),)))
         self.store.record_check(other, "stable", None, now=700)
         self.assertIsNone(self.store.next_due(100 + 8 * 3600 - 1))
-        self.assertEqual(self.store.next_due(700 + 8 * 3600), (GID, REPO, "stable"))
+        self.assertEqual(self.store.next_due(700 + 8 * 3600), (REPO, ((GID, "stable"),)))
         self.store.record_check(GID, "stable", None, now=100000)
         with patch("time.time", return_value=1300):
-            self.assertEqual(self.store.next_due(), (GID, REPO, "stable"))
+            self.assertEqual(self.store.next_due(), (REPO, ((GID, "stable"),)))
             self.store.record_check(GID, "stable", None)
             self.assertIsNone(self.store.next_due(spacing=0))
 
@@ -363,7 +371,7 @@ class DirectoryGames(unittest.TestCase):
         with patch("time.time", return_value=31000):
             self.network.routes[RELEASES] = ConnectionResetError()
             self.store.preview(GID)
-            self.assertEqual(self.store.next_due(), (GID, REPO, "stable"))
+            self.assertEqual(self.store.next_due(), (REPO, ((GID, "stable"),)))
             self.assertTrue(self.store.record_check(GID, "stable", {"tag": "v2", "asset": asset(b"new")}))
             page = self.store.preview(GID)  # Same offline fallback still points to v1.
             self.assertTrue(page["update_needed"])
@@ -387,7 +395,7 @@ class DirectoryGames(unittest.TestCase):
         self.assertEqual((beta["tag"], beta["prerelease"], beta["channel_override"]),
                          ("v0.2.0-beta.1", True, "prerelease"))
         self.assertFalse(Path(stable["install_dir"]).exists())
-        self.assertEqual(len(list((self.home / "github" / REPO).iterdir())), 1)
+        self.assertEqual(len(list((self.home / "github" / REPO / "game").iterdir())), 1)
         page = self.store.preview(GID)
         self.assertEqual((page["update_needed"], page["latest_prerelease"], page["latest_prerelease_tag"]),
                          (False, True, None))
@@ -443,114 +451,113 @@ class DirectoryGames(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "latest GitHub Release"):
             self.store.install(GID)
         self.assertEqual(self.store.games(), [])
-        self.assertEqual(len(self.network.calls), 1)
+        self.assertEqual(self.network.calls, [github.API + "/repos/" + REPO, CATALOG, RELEASES])
 
-    @staticmethod
-    def multi_zip(entries, manifest_obj=None):
-        import io
-        import zipfile
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
-            for name, body in entries.items():
-                info = zipfile.ZipInfo(name)
-                info.external_attr = 0o100755 << 16
-                z.writestr(info, body)
-            if manifest_obj is not None:
-                z.writestr("couchmix.json", json.dumps(manifest_obj))
-        return out.getvalue()
+    def test_only_three_part_github_ids_and_canonical_slug_keys(self):
+        for gid in ("github:sample/game", "github:sample/game/..", "github:sample/game/pong/oops",
+                    "github:sample/../game", "github:sample/game/.hidden", "github:sample/game/"):
+            with self.subTest(gid=gid), self.assertRaises(ValueError):
+                self.store.install(gid)
+        self.assertEqual(self.network.calls, [])
+        self.assertEqual(registry.github_target("github:SAMPLE/Game/PLAY"), (REPO, "play"))
+        self.assertEqual(registry.github_id(REPO, "PLAY"), "github:sample/game/play")
+        self.assertEqual(self.store._lock_path(GID).name, "sample:game:game.lock")
+        with self.store._publication(registry.github_id("a" * 39 + "/" + "b" * 100, "c" * 128)):
+            pass  # Still representable as a lock file on Linux.
 
-    def test_a_pre_release_that_waits_for_a_program_keeps_its_channel(self):
-        multi = self.multi_zip({"bin/editor": b"#!/bin/sh\nexit 1\n", "bin/play": b"#!/bin/sh\nexit 0\n"})
-        self.publish(("v0.2.0-beta.1", True, multi), ("v0.1.0", False, None))
-        self.store.install(GID)
-        self.store.preview(GID)
-        self.assertIsNone(self.store.next_due(spacing=0))
-        # Picked by hand from Switch version while the game follows stable.
-        with self.assertRaises(ProgramChoiceRequired) as needed:
-            self.store.install(GID, tag="v0.2.0-beta.1")
-        pending = needed.exception
-        self.assertEqual((pending.tag, pending.prerelease, pending.opt_in), ("v0.2.0-beta.1", True, True))
-        self.assertIsNone(self.store.channel_override(GID))
-        game = self.store.complete_pending(GID, pending.pending_dir, pending.tag, pending.asset_id, "bin/play",
-                                           prerelease=pending.prerelease, opt_in=pending.opt_in)
-        self.assertEqual((game["tag"], game["prerelease"], game["program"]), ("v0.2.0-beta.1", True, "bin/play"))
-        self.assertEqual((game["channel"], game["channel_override"]), ("prerelease", "prerelease"))
-        self.assertEqual(list(self.store.db.execute("SELECT game FROM game_updates")), [])
-
-    def test_multi_executable_install_cancel_complete_switch_and_updates(self):
-        # Initial install with two ARM64 candidates stages a pending tree and does not commit.
-        v1 = self.multi_zip({"bin/editor": b"#!/bin/sh\nexit 1\n", "bin/play": b"#!/bin/sh\nexit 0\n"})
-        self.release("v1", v1)
-        with self.assertRaises(ProgramChoiceRequired) as needed:
-            self.store.install(GID)
-        self.assertEqual(needed.exception.candidates, ("bin/editor", "bin/play"))
-        self.assertTrue(needed.exception.pending_dir.is_dir())
-        self.assertEqual(self.store.games(), [])
-
-        # Cancelling removes the staged pending tree cleanly.
-        retired = self.store.detach_pending(GID, needed.exception.pending_dir)
-        self.store.retire_detached(retired)
-        self.assertEqual(list((self.home / "github" / REPO).iterdir()), [])
-
-        # Re-install and pick bin/play; invalid choices leave the pending tree intact.
-        self.release("v1", v1)
-        with self.assertRaises(ProgramChoiceRequired) as needed:
-            self.store.install(GID)
-        with self.assertRaises(ValueError):
-            self.store.complete_pending(GID, needed.exception.pending_dir, needed.exception.tag,
-                                        needed.exception.asset_id, "bin/missing")
-        self.assertTrue(needed.exception.pending_dir.is_dir())
-        installed = self.store.complete_pending(GID, needed.exception.pending_dir, needed.exception.tag,
-                                                needed.exception.asset_id, "bin/play")
-        self.assertEqual((installed["program"], installed["candidates"]), ("bin/play", ["bin/editor", "bin/play"]))
-        self.assertEqual(self.store.program(GID), "bin/play")
-        self.assertFalse(needed.exception.pending_dir.exists())
-
-        # Switching launch program on an installed game persists and rejects invalid entries.
-        switched = self.store.set_program(GID, "bin/editor")
-        self.assertEqual(switched["program"], "bin/editor")
-        self.assertEqual(self.store.program(GID), "bin/editor")
-        self.assertEqual(self.store.game(GID)["program"], "bin/editor")
-        with self.assertRaises(ValueError):
-            self.store.set_program(GID, "../escape")
-
-        # Update v2 still containing bin/editor reuses the saved choice automatically.
-        v2 = self.multi_zip({"bin/editor": b"#!/bin/sh\nexit 2\n", "bin/play": b"#!/bin/sh\nexit 0\n"})
-        self.release("v2", v2)
-        updated = self.store.install(GID)
-        self.assertEqual((updated["tag"], updated["program"], updated["candidates"]),
-                         ("v2", "bin/editor", ["bin/editor", "bin/play"]))
-
-        # Update v3 renaming both executables prompts again while preserving v2 if cancelled.
-        v3 = self.multi_zip({"bin/client": b"#!/bin/sh\nexit 0\n", "bin/server": b"#!/bin/sh\nexit 1\n"})
-        self.release("v3", v3)
-        with self.assertRaises(ProgramChoiceRequired) as renamed:
-            self.store.install(GID)
-        self.assertEqual(renamed.exception.candidates, ("bin/client", "bin/server"))
-        self.assertEqual(self.store.game(GID)["tag"], "v2")
-        self.assertEqual(self.store.program(GID), "bin/editor")
-        # Orphaned .pending-* directories are reclaimed on reconcile.
+    def test_restart_ignores_old_install_without_purging_its_files_or_row(self):
+        old = self.home / "github" / REPO / "release-0123456789abcdef01234567"
+        asset = old / "release-assets"
+        asset.mkdir(parents=True)
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO games(id, source, title, install_dir, pinned, size) VALUES (?, 'github', 'Old', ?, 1, 0)",
+                ("github:" + REPO, str(old)),
+            )
         self.store.reconcile()
-        self.assertFalse(renamed.exception.pending_dir.exists())
+        self.assertTrue(asset.is_dir())
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM games").fetchone()[0], 1)
+        self.assertEqual(self.store.games(), [])
+        self.assertEqual(self.store.storage()["games"], 0)
+        self.assertIsNone(self.store.next_due())
 
-        # Update v4 adding explicit exec in couchmix.json supersedes and clears the saved override.
-        v4 = self.multi_zip({"bin/client": b"#!/bin/sh\nexit 0\n", "bin/server": b"#!/bin/sh\nexit 1\n"},
-                            manifest_obj={"title": "Multi", "exec": ["bin/client"]})
-        self.release("v4", v4)
-        fixed = self.store.install(GID)
-        self.assertEqual((fixed["tag"], fixed["program"], fixed["candidates"]), ("v4", "bin/client", []))
-        self.assertIsNone(self.store.program(GID))
-        with self.assertRaisesRegex(ValueError, "fixed"):
-            self.store.set_program(GID, "bin/server")
+    def test_install_requires_catalog_even_when_the_archive_is_valid(self):
+        for root in [404, ENTRY, {"games": {"sibling": ENTRY}}, {"games": {"game": {}}},
+                     json.dumps(MANIFEST).encode() + b" " * (64 << 10)]:
+            with self.subTest(root=root):
+                artifact = self.release("v1")
+                self.network.routes[CATALOG] = root
+                with self.assertRaises(github.ReleaseError) as exc:
+                    self.store.install(GID)
+                self.assertEqual(exc.exception.kind, "not_found")
+                self.assertNotIn(artifact["browser_download_url"], self.network.calls)
 
-        # Update v5 with a single renamed executable auto-detects without prompting.
-        self.store.remove(GID)
-        self.release("v1", v1)
-        with self.assertRaises(ProgramChoiceRequired) as again:
-            self.store.install(GID)
-        self.store.complete_pending(GID, again.exception.pending_dir, again.exception.tag,
-                                    again.exception.asset_id, "bin/play")
-        self.release("v5", zip_game(b"#!/bin/sh\nexit 0\n", name="bin/solo"))
-        solo = self.store.install(GID)
-        self.assertEqual((solo["tag"], solo["program"], solo["candidates"]), ("v5", "bin/solo", []))
-        self.assertIsNone(self.store.program(GID))
+    def test_archive_must_identify_exactly_the_requested_game_at_its_root(self):
+        self.release("v1")
+        current = self.store.install(GID)
+        wrapped = tar_files({"sub/couchmix.json": json.dumps(MANIFEST).encode(), "sub/bin/game": b"#!/bin/sh\n"})
+        for bad in (tar_game(manifest=None), tar_game(manifest=ENTRY), tar_game(manifest={"games": {"game": {}}}),
+                    tar_game(manifest={"games": {"other": ENTRY}}),
+                    tar_game(manifest={"games": {"game": ENTRY, "other": ENTRY}}), wrapped):
+            self.release("v2", bad)
+            with self.assertRaises(github.ReleaseError) as failure:
+                self.store.install(GID)
+            self.assertEqual(failure.exception.kind, "bad_archive")
+            self.assertEqual(self.store.game(GID)["install_dir"], current["install_dir"])
+            self.assertEqual(len(list(Path(current["install_dir"]).parent.iterdir())), 1)
+
+    def test_siblings_share_the_release_but_own_their_files_and_preferences(self):
+        sibling = GID + "-2"
+        self.network.routes[CATALOG] = {"games": {"game": ENTRY, "game-2": ENTRY}}
+        artifacts = []
+        for slug in ("game-2", "game"):
+            data = tar_game(manifest={"games": {slug: {**ENTRY, "title": slug, "path": "games/" + slug}}})
+            artifact = asset(data, f"{slug}-linux-{host_arch()}.tar.gz")
+            artifacts.append(artifact)
+            self.network.routes[artifact["browser_download_url"]] = data
+        self.network.routes[RELEASES] = [{"tag_name": "v1", "assets": artifacts}]
+        game = self.store.install(GID)
+        other = self.store.install(sibling)
+        self.assertEqual(self.network.calls.count(RELEASES), 1)
+        self.assertEqual(Path(game["install_dir"]).parent, self.home / "github" / REPO / "game")
+        self.assertEqual(Path(other["install_dir"]).parent, self.home / "github" / REPO / "game-2")
+        for folder in (self.store.save_dir, self.store.cache_dir, self.store.data_dir):
+            for gid in (GID, sibling):
+                path = folder(gid)
+                self.assertEqual(path.parts[-4:], ("github", "sample", "game", gid.rsplit("/", 1)[1]))
+                path.mkdir(parents=True)
+                (path / "owned").write_text(gid)
+        self.store.set_channel(GID, "prerelease")
+        self.store.set_internet(GID, True)
+        self.store.played(GID, started=True)
+        self.assertEqual(self.store.effective_channel(sibling), "stable")
+        self.assertFalse(self.store.internet(sibling))
+        with self.store._publication(GID):
+            self.store.reconcile()
+            self.assertTrue(Path(other["install_dir"]).exists())
+            self.store.clear_save(sibling)
+        self.assertEqual((self.store.save_dir(GID) / "owned").read_text(), GID)
+        self.store.remove(sibling)
+        self.store.reconcile()
+        self.assertEqual(self.store.games()[0]["play_count"], 1)
+        self.assertTrue(Path(game["install_dir"]).is_dir())
+        for folder in (self.store.save_dir, self.store.cache_dir, self.store.data_dir):
+            self.assertEqual((folder(GID) / "owned").read_text(), GID)
+
+    def test_registration_requires_matching_key_and_cleanup_respects_sibling_stages(self):
+        tree = self.store.dev / "game"
+        (tree / "bin").mkdir(parents=True)
+        (tree / "bin/game").write_bytes(b"#!/bin/sh\n")
+        (tree / "bin/game").chmod(0o755)
+        with self.assertRaises(ValueError):
+            self.store.register("game")
+        (tree / "couchmix.json").write_text(json.dumps({"games": {"other": ENTRY}}))
+        with self.assertRaises(ValueError):
+            self.store.register("game")
+        (tree / "couchmix.json").write_text(json.dumps(MANIFEST))
+        self.store.register("game")
+        sibling = self.store.dev / ".game.stage-two.stage-abcdefgh"
+        sibling.mkdir()
+        self.store.collect_dev_stages("dev:game")
+        self.store.remove("dev:game")
+        self.assertTrue(sibling.exists())

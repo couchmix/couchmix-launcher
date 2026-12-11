@@ -1,6 +1,12 @@
 {
-  "title": "Hello, Couch!",
-  "description": "Move, hop, and make confetti with everyone on the couch.",
-  "players": 4,
-  "exec": ["bin/game"]
+  "games": {
+    "game": {
+      "title": "Hello, Couch!",
+      "description": "Move, hop, and make confetti with everyone on the couch.",
+      "players": 4,
+      "exec": [
+        "bin/game"
+      ]
+    }
+  }
 }

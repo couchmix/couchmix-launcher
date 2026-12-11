@@ -9,7 +9,7 @@ from test_library_screens import Base, qt
 class GitHubGame(Base, unittest.TestCase):
     def test_preview_install_and_updates(self):
         c = self.start(seed="design")
-        gid = "github:studio/asteroids"
+        gid = "github:studio/asteroids/asteroids"
         c.start_search(repo=True)
         self.backend.wrap(c.type_text)("Studio/Asteroids", True)
         self.tap("start")
@@ -61,48 +61,40 @@ class NativeLibrary(Base, unittest.TestCase):
         client.call("quit")
         self.assertTrue(self.pump(lambda: c.state == "idle"))
 
-    def test_multi_executable_github_release_opens_picker_in_qml(self):
+    def test_shared_release_shows_one_tile_per_game_and_installs_the_selected_build(self):
         import io
         import json
         import threading
-        import zipfile
         from pathlib import Path
         from urllib.parse import parse_qs, urlsplit
         from supervisor import couchmix_supervisor
-        from game_fixture import Client
-
-        repo = "studio/multi-bin"
-        gid = "github:" + repo
-        api_repo = "https://api.github.com/repos/" + repo
+        from game_fixture import Client, release_archive
         from runner.architecture import host_arch
 
-        asset_name = f"multi-bin-linux-{host_arch()}.zip"
-        asset_url = f"https://github.com/{repo}/releases/download/v1/{asset_name}"
-        bundle = io.BytesIO()
-        with zipfile.ZipFile(bundle, "w") as archive:
-            for rel in ("bin/editor", "bin/game"):
-                info = zipfile.ZipInfo(rel)
-                info.external_attr = 0o100755 << 16
-                archive.writestr(info, "#!/bin/sh\nexit 0\n")
-        payload = bundle.getvalue()
-        responses = {
-            api_repo: {"full_name": repo, "name": "multi-bin"},
-            api_repo + "/releases?per_page=20": [{
-                "tag_name": "v1",
-                "assets": [{"id": "v1", "name": asset_name,
-                            "browser_download_url": asset_url, "size": len(payload)}],
-            }],
-            asset_url: payload,
-        }
+        repo = "studio/arcade"
+        gid = "github:" + repo + "/hop"
+        api_repo = "https://api.github.com/repos/" + repo
+        raw = "https://raw.githubusercontent.com/" + repo
+        games = {"hop": {"title": "Hop", "exec": ["bin/game"], "path": "games/hop"},
+                 "orbit": {"title": "Orbit", "exec": ["bin/game"], "path": "games/orbit"}}
         other = "arm64" if host_arch() == "amd64" else "amd64"
-        foreign_repo = "studio/single-arch"
-        foreign_api = "https://api.github.com/repos/" + foreign_repo
-        foreign_name = f"game-linux-{other}.zip"
-        responses[foreign_api] = {"full_name": foreign_repo, "name": "single-arch"}
-        responses[foreign_api + "/releases?per_page=20"] = [{
-            "tag_name": "v1", "assets": [{"name": foreign_name, "size": 12,
-                "browser_download_url": f"https://github.com/{foreign_repo}/releases/download/v1/{foreign_name}"}],
-        }]
+        asset_name = f"hop-linux-{host_arch()}.tar.gz"
+        foreign_name = f"orbit-linux-{other}.tar.gz"
+        base = f"https://github.com/{repo}/releases/download/v1/"
+        payload = release_archive("hop", games["hop"])
+        responses = {
+            api_repo: {"full_name": repo, "name": "arcade", "default_branch": "main"},
+            raw + "/main/couchmix.json": {"games": games},
+            raw + "/v1/couchmix.json": {"games": games},
+            api_repo + "/releases?per_page=100": [{
+                "tag_name": "v1",
+                "assets": [{"id": "hop", "name": asset_name,
+                            "browser_download_url": base + asset_name, "size": len(payload)},
+                           {"id": "orbit", "name": foreign_name,
+                            "browser_download_url": base + foreign_name, "size": 12}],
+            }],
+            base + asset_name: payload,
+        }
 
         def fake_open(request, timeout):
             url = request.full_url
@@ -153,43 +145,26 @@ class NativeLibrary(Base, unittest.TestCase):
 
         c = self.launcher()
         self.assertTrue(self.pump(lambda: c.has_library))
-        c.open_game("github:" + foreign_repo)
+        c.start_search(repo=True)
+        self.backend.wrap(c.type_text)(repo, True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: len(c.search_results) == 2))
+        self.assertEqual([g["id"] for g in c.search_results], [gid, "github:" + repo + "/orbit"])
+        self.tap("right")
+        self.tap("a")
         self.assertTrue(self.pump(lambda: c.page_rec.get("release_status") == "unsupported_arch"))
         self.draw()
         label = "ARM64" if other == "arm64" else "x86_64"
         self.assertEqual(self.item("pageState").property("text"), f"Available for {label} consoles only.")
         self.assertNotIn(("Install", "download"), c.page_actions())
-        c.open_game(gid)
-        self.assertTrue(self.pump(lambda: c.page == gid and c.page_rec.get("latest_tag") == "v1"))
-        self.assertEqual(c.page_actions(), [("Install", "download")])
-
-        # Install triggers the QML picker with subtitle and Cancel option.
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: c.picker_view().get("title") == "Choose launch program", timeout=10))
-        self.on_screen("picker")
-        self.assertEqual(self.item("pickerTitle").property("text"), "Choose launch program")
-        self.assertIn("Couldn't detect", self.item("pickerSubtitle").property("text"))
-        self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["bin/editor", "bin/game", "Cancel"])
-
-        # Backing out cancels cleanly and leaves nothing installed.
         self.tap("b")
-        self.assertTrue(self.pump(lambda: c.picker_view() == {} and c.page_actions() == [("Install", "download")],
-                                  timeout=10))
-
-        # Re-install and pick bin/game.
+        self.tap("left")
         self.tap("a")
-        self.assertTrue(self.pump(lambda: c.picker_view().get("title") == "Choose launch program", timeout=10))
-        self.tap("down")
+        self.assertTrue(self.pump(lambda: c.page == gid and c.page_rec.get("latest_tag") == "v1"))
+        self.draw()
+        self.assertEqual(self.item("pageSubtitle").property("text"), "studio/arcade/hop")
+        self.assertTrue(self.item("repoQr").isVisible())
+        self.assertEqual(c.page_actions(), [("Install", "download")])
         self.tap("a")
-        self.assertTrue(self.pump(lambda: c.page_rec.get("state") == "installed"
-                                  and c.page_rec.get("program") == "bin/game", timeout=10))
-        self.assertIn(("Change launch program", "change_program"), c.page_actions())
-
-        # Change launch program from Game info via the QML picker.
-        self.tap_to("Change launch program")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: c.picker_view().get("title") == "Launch program"))
-        self.on_screen("picker")
-        self.tap("up")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: c.page_rec.get("program") == "bin/editor", timeout=10))
+        self.assertTrue(self.pump(lambda: c.page_rec.get("state") == "installed" and c.known(gid), timeout=10))
+        self.assertEqual([g["id"] for g in c.games], [gid])

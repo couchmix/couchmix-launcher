@@ -82,7 +82,7 @@ class GameData:
             source, slug = gid.split(":", 1)
             self.usage(self.root / source / slug)
         retired = list(self.root.glob("dev/.trash-*"))
-        retired.extend(self.root.glob("github/*/.trash-*"))
+        retired.extend(self.root.glob("github/*/*/.trash-*"))
         with self.lock:
             for trash in retired:
                 self.jobs[trash] = None

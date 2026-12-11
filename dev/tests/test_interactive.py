@@ -145,14 +145,14 @@ time.sleep(30)
 
     def test_ctrl_c_while_choosing_a_tv_doesnt_say_the_game_runs(self):
         cli = load_tool()
-        with patch.object(cli, "find_project", return_value=None), \
+        with patch.object(cli, "Project"), \
                 patch.object(cli, "make_target", side_effect=KeyboardInterrupt), \
                 patch.object(cli, "say") as say, self.assertRaises(SystemExit) as stopped:
             cli.main(["run"])
         self.assertEqual(stopped.exception.code, 130)
         self.assertFalse(any("still running" in str(c.args[0]) for c in say.call_args_list), say.call_args_list)
         # Once there is a TV, the game keeps running on it.
-        with patch.object(cli, "find_project", return_value=None), \
+        with patch.object(cli, "Project"), \
                 patch.object(cli, "make_target", return_value=cli.Console("tv.local")), \
                 patch.object(cli, "cmd_run", side_effect=KeyboardInterrupt), \
                 patch.object(cli, "say") as say, self.assertRaises(SystemExit) as stopped:

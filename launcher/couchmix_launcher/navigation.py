@@ -130,8 +130,8 @@ class LauncherMenus(Console):
 
     def submit_search(self):
         query = self.search_keys.value()
-        if self.repo_search and (query.count("/") != 1 or not all(query.split("/")) or " " in query):
-            self.search_status = "Enter a repository as owner/repo."
+        if self.repo_search and (query.count("/") not in (1, 2) or not all(query.split("/")) or " " in query):
+            self.search_status = "Enter owner/repo or owner/repo/slug."
             self.search_results = []
             self.search_field, self.editing_search = True, False
             return
@@ -213,7 +213,7 @@ class LauncherMenus(Console):
         cards = self.cards(entries[first:first + 6], not self.editing_search)
         return {"browse": dict(title=title, cards=cards, index=self.item_index - first,
                                count=len(entries), query=kb.text, before=kb.before(), status=status,
-                               placeholder="Enter owner/repo" if self.repo_search else "Search GitHub",
+                               placeholder="Enter owner/repo or owner/repo/slug" if self.repo_search else "Search GitHub",
                                field=self.search_field, editing=self.editing_search,
                                keyRow=kb.row, keyCol=kb.focused().col if kb.focused() else -1, shift=kb.shift)}
 

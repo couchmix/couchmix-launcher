@@ -205,7 +205,6 @@ SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Control
             ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
-PICKER_CANCEL = ("cancel",)  # sentinel row id that can never collide with a game binary path
 GAME_PICKERS = ("channel", "version")  # the lists over Game info
 PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
@@ -317,13 +316,10 @@ def clean_download(d, gid):
     """A download event, or a record's download, with every field the views
     read of the type they expect."""
     err = d.get("error")
-    raw_candidates = d.get("candidates")
-    candidates = [c for c in raw_candidates if isinstance(c, str) and c] if isinstance(raw_candidates, list) else []
     return {**d, "id": gid, "state": string(d.get("state")), "got": number(d.get("got")),
             "total": number(d.get("total")), "rate": number(d.get("rate")),
             "checked": number(d.get("checked")), "to_check": number(d.get("to_check")),
             "updating": bool(d.get("updating")),
-            "candidates": candidates,
             "error": err if isinstance(err, dict) else None}
 
 
@@ -587,7 +583,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         # the game's "id": "channel" (its release channel) or "version"
         # (a release to install).
         self.picker = None
-        self.want_program_picker = None
         # The library's default release channel, "stable" or "prerelease":
         # a game follows it unless its page chose for itself.
         self.default_channel = "stable"
@@ -1190,7 +1185,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.opts = None
         self.confirm = None
         self.picker = None
-        self.want_program_picker = None
         self.pmenu = None
         if self.screen == "pairing":
             self.pair_return = "home"
@@ -1277,7 +1271,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         dl = self.downloads.get(gid)
         state = lib.state_of(rec, dl)
         self.log("tile_press", id=gid, state=state, blocked=gid in self.blocked)
-        if state == "installed" and gid not in self.blocked and not lib.choosing_program(dl):
+        if state == "installed" and gid not in self.blocked:
             if self.paused_key():
                 return self.ask_switch(key, self.name_of(gid))
             return self.start_play(gid)
@@ -1571,9 +1565,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.log("game_open", id=gid, state=rec.get("state"))
 
     def close_game(self):
-        if self.picker and self.picker.get("kind") in ("choose_program", "game_program", *GAME_PICKERS):
+        if self.picker and self.picker.get("kind") in GAME_PICKERS:
             self.picker = None
-        self.want_program_picker = None
         self.confirm = self.page = self.page_rec = None
         self.set_screen(self.page_from)
 
@@ -1632,36 +1625,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif cmd == "set_internet":
             if not self.send_game_cmd(cmd, gid, enabled=not self.page_rec["internet"]):
                 self.say(NOT_ANSWERING)
-        elif cmd == "choose_program":
-            if gid in self.pending.get("select_program", ()) or gid in self.pending.get("cancel_program", ()):
-                return
-            dl = self.downloads.get(gid)
-            if lib.choosing_program(dl):
-                if dl.get("candidates"):
-                    self.open_program_picker(gid, dl["candidates"], pending=True, updating=bool(dl.get("updating")))
-                else:
-                    self.want_program_picker = gid
-                    if not self.send_game_cmd("game", gid):
-                        self.want_program_picker = None
-                        self.say(NOT_ANSWERING)
-        elif cmd == "cancel_program":
-            if gid in self.pending.get("select_program", ()) or gid in self.pending.get("cancel_program", ()):
-                return
-            if not self.send_game_cmd("cancel_program", gid):
-                self.say(NOT_ANSWERING)
-        elif cmd == "change_program":
-            candidates = (self.page_rec or {}).get("candidates") or []
-            if len(candidates) > 1:
-                self.open_program_picker(gid, candidates, pending=False)
         elif cmd in lib.CONFIRM:
             self.ask_confirm(cmd, gid)
-
-    def open_program_picker(self, gid, candidates, *, pending, updating=False):
-        items = [c for c in candidates if isinstance(c, str) and c]
-        if not items:
-            return
-        self.open_picker("choose_program" if pending else "game_program",
-                         id=gid, candidates=items, updating=updating)
 
     def ask_confirm(self, cmd, gid):
         """Confirm destructive actions on this game."""
@@ -2798,9 +2763,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         # "downloading" would outrank the record forever.
         self.pending.clear()
         self.downloads.clear()
-        self.want_program_picker = None
-        if self.picker and self.picker.get("kind") in ("choose_program", "game_program"):
-            self.picker = None
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -2937,7 +2899,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.storage = msg
                 self.check_storage()
         elif rt in ("download", "remove", "clear_save", "clear_data", "set_internet",
-                    "check_update", "update", "select_program", "cancel_program", "set_program", "set_channel"):
+                    "check_update", "update", "set_channel"):
             self.on_done(msg)
         elif rt == "set_default_channel":
             self.on_default_channel(msg)
@@ -3002,35 +2964,23 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         games = msg.get("games")
         self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
         if isinstance(msg.get("downloads"), dict):
-            prev_downloads = self.downloads
             updated = {}
             for gid, event in msg["downloads"].items():
                 if isinstance(gid, str) and isinstance(event, dict):
-                    cleaned = clean_download(event, gid)
-                    prev = prev_downloads.get(gid)
-                    if (cleaned["state"] == "choose_program" and not cleaned["candidates"]
-                            and prev and prev.get("state") == "choose_program" and prev.get("candidates")):
-                        cleaned["candidates"] = list(prev["candidates"])
-                    updated[gid] = cleaned
+                    updated[gid] = clean_download(event, gid)
             self.downloads = updated
         for g in self.games:
             self.sync_download(g)
-        if (self.picker and self.picker.get("kind") == "choose_program"
-                and not lib.choosing_program(self.downloads.get(self.picker.get("id")))):
-            self.picker = None
         self.place_arrived()
 
     def sync_download(self, rec):
         """Recover downloads in progress when the launcher connects mid-install."""
         gid = rec.get("id")
         dl = rec.get("download")
-        cur = self.downloads.get(gid)
-        if not isinstance(dl, dict) or dl.get("state") not in (*lib.ACTIVE, "choose_program", "failed", "interrupted"):
+        if not isinstance(dl, dict) or dl.get("state") not in (*lib.ACTIVE, "failed", "interrupted"):
             return
-        cleaned = clean_download(dl, gid)
-        if not cur or (cur.get("state") == "choose_program" and not cur.get("candidates")
-                       and cleaned["state"] == "choose_program" and cleaned["candidates"]):
-            self.downloads[gid] = cleaned
+        if gid not in self.downloads:
+            self.downloads[gid] = clean_download(dl, gid)
 
     def on_game(self, msg):
         rec = msg.get("game")
@@ -3060,12 +3010,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.default_channel = rec["default_channel"]
         if gid == self.page:
             self.page_rec = rec
-            if self.want_program_picker == gid:
-                self.want_program_picker = None
-                dl = self.downloads.get(gid)
-                if lib.choosing_program(dl) and dl.get("candidates"):
-                    if not (self.prompt or self.devpair_shown() or self.power_menu or self.dialog_key()):
-                        self.open_program_picker(gid, dl["candidates"], pending=True, updating=bool(dl.get("updating")))
         if self.confirm and self.confirm.get("cmd") == "remove" and self.confirm.get("id") == gid:
             self.confirm["rec"] = rec
         for game in self.games:
@@ -3106,7 +3050,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.say(lib.command_error(msg, self.other_game))
             self.log("command_refused", cmd=cmd, id=gid, error=msg.get("error"), detail=msg.get("detail"))
             return
-        if cmd in ("download", "update", "select_program", "cancel_program"):
+        if cmd in ("download", "update"):
             return  # The download events carry the outcome.
         if cmd == "check_update" and isinstance(msg.get("game"), dict):
             self.apply_game(msg["game"])
@@ -3122,12 +3066,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.say("Save data cleared.")
         elif cmd == "set_internet" and isinstance(msg.get("internet"), bool):
             self.update_game_fields(gid, internet=msg["internet"])
-        elif cmd == "set_program" and string(msg.get("program")):
-            fields = {"program": msg["program"]}
-            if isinstance(msg.get("candidates"), list):
-                fields["candidates"] = [c for c in msg["candidates"] if isinstance(c, str) and c]
-            self.update_game_fields(gid, **fields)
-            self.say(f"Launch program set to {safe(msg['program'], 80)}.")
         elif cmd == "clear_data":
             self.update_game_fields(gid, data_bytes=0, has_data=False)
             self.say("Downloaded data cleared.")
@@ -3152,23 +3090,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         st = msg["state"]
         prev = self.downloads.get(gid)
         self.downloads[gid] = msg
-        if prev and prev.get("state") == st and (st != "choose_program" or prev.get("candidates") == msg.get("candidates")):
+        if prev and prev.get("state") == st:
             return
         err = msg["error"] or {}
         self.log("download_seen", id=gid, state=st, got=msg.get("got"), total=msg.get("total"),
                  error=err.get("kind"))
-        if st == "choose_program":
-            self.refresh_library()
-            if self.screen == "game" and self.page == gid:
-                if not (self.prompt or self.devpair_shown() or self.power_menu or self.dialog_key()):
-                    self.open_program_picker(gid, msg["candidates"], pending=True, updating=bool(msg.get("updating")))
-            else:
-                self.say(f"Choose a launch program for {self.name_of(gid)}.")
-            return
-        if self.picker and self.picker.get("kind") == "choose_program" and self.picker.get("id") == gid:
-            self.picker = None
-        if self.want_program_picker == gid:
-            self.want_program_picker = None
         if st in ("failed", "interrupted") and self.page == gid and self.screen == "game":
             self.log("error_shown", id=gid, error=err.get("kind") or st)
             self.say(safe(err.get("detail") or lib.error_sentence(err), 200))
@@ -3185,8 +3111,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                     self.say(f"{name} didn't {'update' if updating else 'download'}: there isn't enough free space.")
                 elif st != "cancelled":
                     self.say(f"{name} didn't {'update' if updating else 'download'}.")
-            elif st == "cancelled" and prev and prev.get("state") == "choose_program":
-                self.say("Update cancelled." if msg.get("updating") else "Install cancelled.")
 
     def on_saved(self, msg):
         gid = msg.get("game")
@@ -3213,8 +3137,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 frac, _ = lib.progress(dl)
                 t.update(badge=status, tone="sky", icon="busy",
                          progress=-1.0 if frac is None else float(frac))
-            elif st == "choose_program" or (st == "installed" and lib.choosing_program(dl)):
-                t.update(badge="Choose launch program", brief="Choose", tone="sky", icon="menu")
             elif st == "installed" and lib.failed_update(dl):
                 t.update(badge="Update failed", brief="Failed", tone="coral", icon="bad")
             elif st == "installed" and (rec.get("update_needed") or lib.update_info(rec).get("state") == "available"):
@@ -3384,7 +3306,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         rec = self.page_rec or {"id": self.page}
         dl = self.downloads.get(self.page)
         missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
-        repo = self.page.removeprefix("github:") if self.page.startswith("github:") else ""
+        repo, subtitle = "", "Local Dev"
+        if self.page.startswith("github:"):
+            target = self.page.removeprefix("github:")
+            repo, _, slug = target.rpartition("/")
+            subtitle = repo if slug == repo.rsplit("/", 1)[-1] else target
         installed = (rec.get("tag") or rec.get("version")) if rec.get("state") == "installed" else None
         latest = rec.get("latest_tag") or rec.get("release_tag")
         pre = " (Pre-release)"
@@ -3398,16 +3324,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                  ("Save data", lib.save_fact(rec))]
         if isinstance(rec.get("internet"), bool):
             facts.append(("Internet", "Allowed" if rec["internet"] else "Blocked"))
-        if (rec.get("state") == "installed" and isinstance(rec.get("candidates"), list)
-                and len(rec["candidates"]) > 1 and string(rec.get("program"))):
-            facts.append(("Program", rec["program"]))
         if rec.get("data_bytes"):
             facts.append(("Downloads", lib.fmt_size(rec["data_bytes"])))
         acts = self.page_actions()
         page_notes = [safe(n, 300) for n in lib.notes(rec, include_hardware=False)]
         return {
             "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec.get("cover_file")),
-            "subtitle": safe(repo or "Local Dev", 200), "qr": repo_qr(repo) if repo and repo.isascii() and len(repo) <= 140 else {},
+            "subtitle": safe(subtitle),
+            "qr": repo_qr(repo) if repo and repo.isascii() and len(repo) <= 140 else {},
             "description": safe(rec.get("description") or "", 300),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": page_notes, "hardwareNote": safe(" ".join(lib.hardware_warnings(rec)), 300),
@@ -4444,12 +4368,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.net_picker_items((self.picker or {}).get("ssid"))
         if kind in ("tzregion", "tzcity"):
             return self.tz_items(kind, (self.picker or {}).get("region"))
-        if kind == "choose_program":
-            p = self.picker or {}
-            return [(c, c, "") for c in p.get("candidates", [])] + [(PICKER_CANCEL, "Cancel", "")]
-        if kind == "game_program":
-            p = self.picker or {}
-            return [(c, c, "") for c in p.get("candidates", [])]
         o = self.output()
         if not o or not o["modes"]:
             return []
@@ -4484,11 +4402,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return sl.get("color") if sl.get("enabled") else "off"
         if kind == "stick_lights_mode":
             return (self.sys.get("stick_lights") or {}).get("mode")
-        if kind in ("pad", "net", "choose_program"):
+        if kind in ("pad", "net"):
             return None
-        if kind == "game_program":
-            gid = (self.picker or {}).get("id")
-            return (self.game_rec(gid) or {}).get("program") if gid else None
         if kind in ("tzregion", "tzcity"):
             return self.tz_chosen(kind)
         o = self.output() or {}
@@ -4532,11 +4447,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif action == "back" and self.picker["kind"] == "tzcity":
             self.log("picker_close", why="back", list="tzcity")
             self.tz_back(self.picker.get("region"))  # to the regions, on this one
-        elif action == "back" and self.picker["kind"] == "choose_program":
-            p, self.picker = self.picker, None
-            self.log("picker_close", why="cancel", list="choose_program")
-            if not self.send_game_cmd("cancel_program", p["id"]):
-                self.say(NOT_ANSWERING)
         elif action == "back":
             self.picker = None
             self.log("picker_close", why="back")
@@ -4544,8 +4454,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             ticked = self.picker_chosen()
             p, self.picker = self.picker, None
             chosen = items[i][0]
-            self.log("picker_close", why="chosen", list=p["kind"],
-                     chosen="cancel" if chosen == PICKER_CANCEL else chosen)
+            self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
             if p["kind"] == "update_channel":
                 self.sup.send(cmd="update_set_channel", channel=chosen)
             elif p["kind"] == "channel_default":
@@ -4586,16 +4495,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             elif p["kind"] == "pad":
                 self.confirm = {"cmd": "forget", "id": p["address"], "name": self.bt_name(p["address"])}
                 self.log("confirm_open", cmd="forget", id=p["address"])
-            elif p["kind"] == "choose_program":
-                if chosen == PICKER_CANCEL:
-                    if not self.send_game_cmd("cancel_program", p["id"]):
-                        self.say(NOT_ANSWERING)
-                elif not self.send_game_cmd("select_program", p["id"], program=chosen):
-                    self.say(NOT_ANSWERING)
-            elif p["kind"] == "game_program":
-                if chosen != (self.game_rec(p["id"]) or {}).get("program"):
-                    if not self.send_game_cmd("set_program", p["id"], program=chosen):
-                        self.say(NOT_ANSWERING)
             else:
                 self.send_system("set_mode", mode=chosen, output=self.output()["name"])
 
@@ -4621,10 +4520,6 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return "Time zone"
         if p.get("kind") == "tzcity":
             return safe(p.get("region") or "", 40)
-        if p.get("kind") == "choose_program":
-            return "Choose launch program"
-        if p.get("kind") == "game_program":
-            return "Launch program"
         if p.get("kind") == "update_channel":
             return "Console update channel"
         if p.get("kind") == "channel_default":
@@ -4637,25 +4532,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return "Display mode"
         return "TV mode"
 
-    def picker_subtitle(self):
-        p = self.picker or {}
-        if p.get("kind") == "choose_program":
-            name = self.name_of(p.get("id"))
-            return safe(f"Couldn't detect which program starts {name}. Pick one or cancel.", 160)
-        if p.get("kind") == "game_program":
-            return "Choose which program starts this game."
-        return ""
-
     def picker_on_screen(self):
         """Settings' lists over Settings (and the first-time TV setup);
         a game's over its own Game info, and only while it's up."""
         p = self.picker or {}
-        if p.get("kind") == "choose_program":
-            return (self.screen == "game" and self.page == p.get("id")
-                    and lib.choosing_program(self.downloads.get(p.get("id"))))
-        if p.get("kind") == "game_program":
-            return (self.screen == "game" and self.page == p.get("id")
-                    and (self.page_rec or {}).get("state") == "installed")
         if p.get("kind") in ("stick_lights_color", "stick_lights_mode"):
             return self.screen == "settings" and bool(self.sys.get("stick_lights"))
         if p.get("kind") in GAME_PICKERS:
@@ -4663,7 +4543,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         return self.screen in ("settings", "setuptv")
 
     def picker_view(self):
-        """{title, subtitle, rows: [{label, detail, check, focused}], more: "1-7 of
+        """{title, rows: [{label, detail, check, focused}], more: "1-7 of
         44"}, the rows cut to PICKER_SHOWN around the focus, or {}."""
         if not self.picker or not self.picker_on_screen() or not self.at_screens() or self.prompt or self.devpair_shown():
             return {}
@@ -4679,7 +4559,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         rows = [{"label": safe(name, 80), "detail": safe(detail, 80), "check": mid == chosen, "focused": k == i,
                  "swatch": mid if is_color and mid != "off" else ""}
                 for k, (mid, name, detail) in enumerate(items)][first:first + PICKER_SHOWN]
-        return {"title": self.picker_title(), "subtitle": self.picker_subtitle(), "rows": rows,
+        return {"title": self.picker_title(), "rows": rows,
                 "more": f"{first + 1}–{min(n, first + PICKER_SHOWN)} of {n}" if n > PICKER_SHOWN else ""}
 
     def set_background(self, scene):

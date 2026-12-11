@@ -71,16 +71,16 @@ class Pack(unittest.TestCase):
         self.addCleanup(os.chdir, self.cwd)
         self.root = Path(self.temp.name) / "moon-race"
         self.root.mkdir()
+        write(self.root / "couchmix.json", json.dumps({"games": {"moon-race": {"exec": ["bin/game"]}}}))
         env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(Path(self.temp.name) / "config")})
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("SOURCE_DATE_EPOCH", None)
 
-    def game(self, root=None, manifest_exec=True):
+    def game(self, root=None):
         root = root or self.root
         write(root / "bin/game", elf(), 0o755)
-        if manifest_exec:
-            write(root / "couchmix.json", json.dumps({"title": "Moon Race", "exec": ["bin/game"]}))
+        write(root / "couchmix.json", json.dumps({"games": {"moon-race": {"title": "Moon Race", "exec": ["bin/game"]}}}))
         write(root / "cover.png", b"\x89PNG\r\n\x1a\ncover")
         return root
 
@@ -90,6 +90,7 @@ class Pack(unittest.TestCase):
         return rc, report, err
 
     def test_portable_web_game_round_trip_and_repack(self):
+        write(self.root / "couchmix.json", '{"games":{"moon-race":{"entry":"index.html"}}}')
         write(self.root / "index.html", "<script src='main.js'></script>")
         write(self.root / "main.js", "navigator.getGamepads()")
         write(self.root / "engine.wasm", b"\0asm")
@@ -102,7 +103,7 @@ class Pack(unittest.TestCase):
             self.assertEqual(rc, 0, (report, err))
             self.assertEqual((report["asset"], report["arch"], report["entry"], report["exec"]),
                              ("moon-race-web.tar.gz", "web", "index.html", []))
-            self.assertEqual(sorted(members(report["path"])), ["engine.wasm", "index.html", "main.js"])
+            self.assertEqual(sorted(members(report["path"])), ["couchmix.json", "engine.wasm", "index.html", "main.js"])
         tree = Path(self.temp.name) / "installed"
         tree.mkdir()
         archives.unpack(report["path"], tree, report["asset"])
@@ -111,14 +112,14 @@ class Pack(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn("opens index.html", out)
 
-    def test_web_custom_asset_name_and_explicit_build_entry(self):
+    def test_web_canonical_asset_name_and_explicit_build_entry(self):
         write(self.root / "build/play.html", "<canvas>")
-        write(self.root / "couchmix.json", '{"entry":"build/play.html"}')
-        rc, report, err = self.pack_json("--asset-name", "custom-html5.tar.gz")
+        write(self.root / "couchmix.json", '{"games":{"moon-race":{"entry":"build/play.html"}}}')
+        rc, report, err = self.pack_json()
         self.assertEqual(rc, 0, (report, err))
         self.assertEqual(report["entry"], "build/play.html")
         self.assertEqual(sorted(members(report["path"])), ["build/play.html", "couchmix.json"])
-        for args in (("--asset-name", "game-linux-amd64.tar.gz"), ("--arch", "arm64")):
+        for args in (("-o", "game-linux-amd64.tar.gz"), ("--arch", "arm64")):
             rc, report, err = self.pack_json(*args)
             self.assertEqual(rc, 1, (report, err))
             self.assertIn("web", report["error"])
@@ -130,12 +131,13 @@ class Pack(unittest.TestCase):
         write(self.root / "bin/game", elf())
         rc, report, _ = self.pack_json("--arch", "web")
         self.assertEqual(rc, 1)
-        self.assertIn("index.html", report["error"])
+        self.assertIn("entry", report["error"])
         write(self.root / "index.html")
+        write(self.root / "couchmix.json", '{"games":{"moon-race":{"exec":["bin/game"],"entry":"index.html"}}}')
         rc, report, _ = self.pack_json()
         self.assertEqual(rc, 1)
         self.assertIn("exec", report["error"])
-        write(self.root / "couchmix.json", '{"entry":"index.html"}')
+        write(self.root / "couchmix.json", '{"games":{"moon-race":{"entry":"index.html"}}}')
         rc, report, _ = self.pack_json("--arch", "web")
         self.assertEqual(rc, 1)
         self.assertIn("ELF", report["error"])
@@ -145,7 +147,7 @@ class Pack(unittest.TestCase):
         dist = self.root / "dist"
         write(dist / "pages/index.html")
         (dist / "alias").symlink_to("pages", target_is_directory=True)
-        write(self.root / "couchmix.json", '{"entry":"alias/index.html"}')
+        write(self.root / "couchmix.json", '{"games":{"moon-race":{"entry":"alias/index.html"}}}')
         rc, report, _ = self.pack_json("--dir", "dist")
         self.assertEqual(rc, 1)
         self.assertIn("link", report["error"])
@@ -173,7 +175,6 @@ class Pack(unittest.TestCase):
         self.assertTrue(all(m.uid == 0 and m.gid == 0 and m.uname == "" for m in found.values()))
         self.assertEqual(report["files"], 5)
         self.assertEqual(report["size"], path.stat().st_size)
-        self.assertEqual(architecture.asset_arch(report["asset"]), "arm64")
         # The console's own unpacker and validator accept it.
         tree = Path(self.temp.name) / "installed"
         tree.mkdir()
@@ -186,7 +187,7 @@ class Pack(unittest.TestCase):
 
     def test_archives_are_identical_from_run_to_run(self):
         self.game()
-        first = Path(self.temp.name) / "one.tar.gz"
+        first = Path(self.temp.name) / "moon-race-linux-arm64.tar.gz"
         second = Path(self.temp.name) / "two" / "moon-race-linux-arm64.tar.gz"
         second.parent.mkdir()
         rc, a, err = self.pack_json("-o", str(first))
@@ -203,7 +204,7 @@ class Pack(unittest.TestCase):
 
     def test_build_folder_gets_store_metadata_from_the_repository_root(self):
         write(self.root / ".gitignore", "/dist/\n")
-        write(self.root / "couchmix.json", json.dumps({"title": "Moon Race", "players": 2, "exec": ["bin/game"]}))
+        write(self.root / "couchmix.json", json.dumps({"games": {"moon-race": {"title": "Moon Race", "players": 2, "exec": ["bin/game"]}}}))
         write(self.root / "cover.png", b"\x89PNG\r\n\x1a\ncover")
         write(self.root / "src/main.c", "int main(void) { return 0; }\n")
         dist = self.root / "dist"
@@ -218,7 +219,7 @@ class Pack(unittest.TestCase):
         self.assertEqual(sorted(found), ["assets/a.txt", "bin/game", "couchmix.json", "cover.png"])
         self.assertEqual(sorted(p.relative_to(dist).as_posix() for p in dist.rglob("*")), before)
         with tarfile.open(report["path"]) as tar:
-            self.assertEqual(json.load(tar.extractfile("couchmix.json"))["players"], 2)
+            self.assertEqual(json.load(tar.extractfile("couchmix.json"))["games"]["moon-race"]["players"], 2)
 
     def test_root_metadata_links_out_of_the_project_are_refused(self):
         dist = self.root / "dist"
@@ -230,13 +231,14 @@ class Pack(unittest.TestCase):
         self.assertIn("cover.png", report["error"])
         (self.root / "cover.png").unlink()
         outside = write(Path(self.temp.name) / "other.json", json.dumps({"title": "Other"}))
+        (self.root / "couchmix.json").unlink()
         (self.root / "couchmix.json").symlink_to(outside)
         rc, report, err = self.pack_json("--dir", "dist")
         self.assertEqual(rc, 1)
         self.assertIn("couchmix.json", report["error"])
 
-    def test_folder_with_its_own_metadata_keeps_it(self):
-        write(self.root / "couchmix.json", json.dumps({"title": "Root"}))
+    def test_folder_keeps_its_own_cover_but_repo_metadata_wins(self):
+        write(self.root / "couchmix.json", json.dumps({"games": {"moon-race": {"title": "Root", "exec": ["bin/game"]}}}))
         write(self.root / "cover.png", b"\x89PNG\r\n\x1a\nroot")
         dist = self.root / "dist"
         write(dist / "bin/game", elf(), 0o755)
@@ -245,7 +247,7 @@ class Pack(unittest.TestCase):
         rc, report, err = self.pack_json("--dir", "dist")
         self.assertEqual(rc, 0, err)
         self.assertEqual(sorted(members(report["path"])), ["bin/game", "couchmix.json", "cover.jpg"])
-        self.assertEqual(report["title"], "Built")
+        self.assertEqual(report["title"], "Root")
 
     def test_amd64_elf_is_named_by_its_machine_and_accepts_4k_pages(self):
         self.game()
@@ -315,39 +317,100 @@ class Pack(unittest.TestCase):
         self.assertEqual((found["bin/game"].mode, found["tools/run.sh"].mode, found["data.bin"].mode),
                          (0o755, 0o755, 0o644))
 
-    def test_several_programs_without_exec_let_players_choose(self):
-        write(self.root / "couchmix.json", json.dumps({"title": "Moon Race"}))
+    def test_missing_exec_and_missing_manifest_are_refused(self):
         write(self.root / "bin/game", elf(), 0o755)
         write(self.root / "bin/editor", elf(), 0o755)
+        path = self.root / "couchmix.json"
+        write(path, json.dumps({"games": {"moon-race": {"title": "Moon Race"}}}))
+        rc, report, _ = self.pack_json()
+        self.assertEqual(rc, 1)
+        self.assertIn("exec", report["error"])
+        path.unlink()
+        rc, report, _ = self.pack_json()
+        self.assertEqual(rc, 1)
+        self.assertIn("couchmix init", report["error"])
+        self.game()
         rc, report, err = self.pack_json()
-        self.assertEqual(rc, 0, err)
-        self.assertEqual((report["exec"], report["programs"]), ([], ["bin/editor", "bin/game"]))
-        self.assertEqual(len(report["warnings"]), 1)
-        self.assertIn("asks players", report["warnings"][0])
-        self.assertIn("Warning: The game has 2 launch programs", err)
-        # A program the console can't run isn't offered: the other one starts it.
-        write(self.root / "bin/editor", elf(align=0x1000), 0o755)
-        rc, report, err = self.pack_json()
-        self.assertEqual((rc, report["exec"], report["warnings"]), (0, ["bin/game"], []), err)
-        write(self.root / "bin/editor", elf(), 0o755)
-        write(self.root / "couchmix.json", json.dumps({"title": "Moon Race", "exec": ["bin/game"]}))
-        rc, report, err = self.pack_json()
-        self.assertEqual((rc, report["exec"], report["warnings"]), (0, ["bin/game"], []), err)
+        self.assertEqual((rc, report["exec"]), (0, ["bin/game"]), err)
 
-    def test_no_manifest_finds_the_program_and_suggests_init(self):
-        write(self.root / "bin/game", elf(), 0o755)
-        rc, report, err = self.pack_json()
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(report["exec"], ["bin/game"])
-        self.assertIn("couchmix init", err)
+    def test_nested_manifest_cannot_replace_missing_git_root_manifest(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        (self.root / "couchmix.json").unlink()
+        nested = self.game(self.root / "games/one")
+        for command in ("pack", "check", "dev", "push", "run"):
+            rc, out, err = run(command, cwd=nested)
+            self.assertEqual(rc, 1, (out, err))
+            self.assertIn(str(self.root / "couchmix.json"), err)
+
+    def test_monorepo_selection_and_contents(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        first = {"title": "Pong", "path": "games/one", "exec": ["bin/game", "-f"], "players": 2}
+        other = {"path": "games/two", "exec": ["bin/game"]}
+        original = {"games": {"Pong": first, "pong-2": other}}
+        write(self.root / "couchmix.json", json.dumps(original))
+        write(self.root / "cover.png", "unrelated")
+        one = self.root / "games/one"
+        write(one / "cover.jpeg", "pong cover")
+        write(one / "bin/game", elf())
+        write(one / "couchmix.json", "stale")
+        write(self.root / "games/two/bin/game", elf(machine=EM_X86_64))
+        write(self.root / "games/two/secret", "sibling")
+        for options in ((), ("--game", "missing")):
+            rc, report, _ = self.pack_json(*options)
+            self.assertEqual(rc, 1)
+            self.assertIn("pong, pong-2", report["error"])
+        rc, report, _ = self.pack_json("--game", "pong", "--dir", ".")
+        self.assertEqual(rc, 1)
+        self.assertIn("parent", report["error"])
+        for cwd, args in ((self.root, ["--game", "PONG"]), (one, [])):
+            rc, report, err = self.pack_json(*args, cwd=cwd)
+            self.assertEqual(rc, 0, (report, err))
+            self.assertEqual(report["asset"], "pong-linux-arm64.tar.gz")
+            with tarfile.open(report["path"]) as tar:
+                self.assertEqual(tar.getnames(), ["bin/game", "couchmix.json", "cover.jpeg"])
+                self.assertEqual(json.load(tar.extractfile("couchmix.json")), {"games": {"pong": first}})
+                self.assertEqual(tar.extractfile("cover.jpeg").read(), b"pong cover")
+        rc, report, _ = self.pack_json("--game", "pong-2", cwd=one)
+        self.assertEqual((rc, report["asset"]), (0, "pong-2-linux-amd64.tar.gz"))
+        self.assertNotIn("cover.png", members(report["path"]))
+        write(one / "dist/bin/game", elf())
+        write(one / "dist/couchmix.json", "stale build")
+        rc, report, err = self.pack_json("--game", "pong", "--dir", "games/one/dist")
+        self.assertEqual(rc, 0, (report, err))
+        with tarfile.open(report["path"]) as tar:
+            self.assertEqual(tar.getnames(), ["bin/game", "couchmix.json", "cover.jpeg"])
+            self.assertEqual(json.load(tar.extractfile("couchmix.json")), {"games": {"pong": first}})
+        self.assertEqual(json.loads((self.root / "couchmix.json").read_text()), original)
+        self.assertEqual((one / "dist/couchmix.json").read_text(), "stale build")
+
+    def test_sole_game_uses_its_own_build_directory_and_slug(self):
+        entry = {"path": "games/one", "exec": ["bin/game"]}
+        write(self.root / "couchmix.json", json.dumps({"games": {"paddle": entry}}))
+        write(self.root / "couchmix-dev.json", '{"build": "false"}')
+        write(self.root / "games/one/couchmix-dev.json", '{"build": "python3 build.py"}')
+        write(self.root / "games/one/build.py",
+              "from pathlib import Path\nPath('bin').mkdir()\n"
+              "Path('bin/game').write_text('#!/bin/sh\\nexit 0\\n')\n")
+        rc, out, err = run("check", "--json", cwd=self.root)
+        self.assertEqual((rc, json.loads(out).get("game")), (0, "dev:paddle"), (out, err))
+        self.assertTrue((self.root / "games/one/bin/game").is_file())
+        rc, report, _ = self.pack_json()
+        self.assertEqual((rc, report["exec"]), (0, ["bin/game"]))
+
+    def test_game_subdirectory_cannot_link_outside_repo(self):
+        entry = {"path": "outside", "exec": ["bin/game"]}
+        write(self.root / "couchmix.json", json.dumps({"games": {"paddle": entry}}))
+        (self.root / "outside").symlink_to(self.root.parent, target_is_directory=True)
+        rc, report, _ = self.pack_json()
+        self.assertEqual(rc, 1)
+        self.assertIn("leaves the repository", report["error"])
 
     def test_a_single_wrapper_folder_is_refused(self):
         dist = self.root / "dist"
         write(dist / "moon/bin/game", elf(), 0o755)
-        write(dist / "moon/couchmix.json", json.dumps({"exec": ["bin/game"]}))
         rc, report, err = self.pack_json("--dir", "dist")
         self.assertEqual(rc, 1)
-        self.assertIn("--dir moon", report["error"])
+        self.assertIn("bin/game", report["error"])
 
     def test_runs_the_projects_build_first(self):
         script = "import os, pathlib; p = pathlib.Path('bin/game'); p.parent.mkdir(exist_ok=True); " \
@@ -361,28 +424,13 @@ class Pack(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertFalse(json.loads(out)["ok"])
 
-    def test_asset_names_the_console_installs(self):
+    def test_asset_name_matches_slug_exactly(self):
         self.game()
-        rc, report, _ = self.pack_json("--asset-name=bin/game", "-o", str(self.root))
+        rc, report, _ = self.pack_json("-o", "other-linux-arm64.tar.gz")
         self.assertEqual(rc, 1)
-        self.assertIn("Invalid asset name", report["error"])
-        for bad in ("game-windows-arm64.tar.gz", "game-x86_64.tar.gz", "game-linux-arm64.zip", "../x-linux-arm64.tar.gz",
-                    "-linux-arm64.tar.gz"):
-            with self.subTest(bad=bad):
-                rc, report, err = self.pack_json(f"--asset-name={bad}")
-                self.assertEqual(rc, 1)
-                self.assertFalse(report["ok"])
-        rc, report, err = self.pack_json("--asset-name", "moon_aarch64-linux.tar.gz")
-        self.assertEqual((rc, report["asset"]), (0, "moon_aarch64-linux.tar.gz"), err)
-
-    def test_default_asset_name_leaves_out_other_platforms(self):
-        for slug, name in (("moon-race", "moon-race"), ("moon-race-windows", "moon-race"),
-                           ("win32_port.macos", "port"), ("ios", "game"), ("freebsd-pong", "pong"),
-                           ("pong+windows", "pong")):
-            with self.subTest(slug=slug):
-                asset = pack.asset_name(slug, "arm64")
-                self.assertEqual(asset, f"{name}-linux-arm64.tar.gz")
-                self.assertEqual(pack.check_asset_name(asset, "arm64"), asset)
+        self.assertIn("moon-race-linux-arm64.tar.gz", report["error"])
+        for slug in ("moon-race", "moon-race-windows", "win32_port.macos", "ios", "freebsd-pong"):
+            self.assertEqual(pack.asset_name(slug, "arm64"), f"{slug}-linux-arm64.tar.gz")
 
     def test_limits_match_the_console(self):
         self.assertEqual(pack.MAX_FILES, archives.MAX_FILES)
@@ -423,7 +471,7 @@ class Zipapp(unittest.TestCase):
             write(project / "bin/game", elf(), 0o755)
             cli("init", cwd=project)
             self.assertTrue((project / ".github/workflows/release.yml").is_file())
-            self.assertEqual(json.loads((project / "couchmix.json").read_text())["title"], "Space Game")
+            self.assertEqual(json.loads((project / "couchmix.json").read_text())["games"]["space-game"]["title"], "Space Game")
             self.assertTrue(json.loads(cli("check", "--json", cwd=project).stdout)["ok"])
             report = json.loads(cli("pack", "--no-build", "--json", cwd=project).stdout)
             self.assertEqual(sorted(members(report["path"])), ["bin/game", "couchmix.json"])

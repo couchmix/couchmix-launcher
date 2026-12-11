@@ -103,6 +103,34 @@ class Manifest(unittest.TestCase):
             with self.assertRaises(manifest.Refused):
                 manifest.loads(bad)
 
+    def test_games_preserves_entries_and_canonicalizes_slugs(self):
+        game = {"exec": ["bin/go", "arg"], "path": "Games/Two Words", "title": "Rally", "custom": 42}
+        catalog = {"RaLLy-v1.2_A": game, "Root": {"exec": ["go"], "path": "."}}
+        entries = manifest.games(json.dumps({"games": catalog}).encode())
+        self.assertEqual(entries, {"rally-v1.2_a": game, "root": catalog["Root"]})
+
+    def test_game_bounds_and_slug_collisions(self):
+        entry = {"exec": ["go"]}
+        games = {f"G{i}": entry for i in range(64)}
+        self.assertEqual(len(manifest.games(json.dumps({"games": games}).encode())), 64)
+        for value in (None, {}, [], {"a": []}, {"x": entry, "X": entry}, {**games, "extra": entry}):
+            with self.subTest(value=value), self.assertRaises(manifest.Refused):
+                manifest.games(json.dumps({"games": value}).encode())
+        for key in ("", ".", "..", ".x", "-x", "_x", "x/y", "a:b", "é", "x" * 129):
+            with self.subTest(key=key), self.assertRaisesRegex(manifest.Refused, "slug"):
+                manifest.games(json.dumps({"games": {key: entry}}).encode())
+        with self.assertRaisesRegex(manifest.Refused, "twice"):
+            manifest.games(b'{"games":{"pong":{"exec":["go"],"exec":["other"]}}}')
+
+    def test_games_validates_every_entry_and_repo_path(self):
+        entry = {"exec": ["go"]}
+        for bad in ({}, {"exec": []}, {**entry, "players": 9}, {**entry, "env": {"HOME": "/tmp"}}):
+            with self.subTest(bad=bad), self.assertRaises(manifest.Refused):
+                manifest.games(json.dumps({"games": {"a": entry, "b": bad}}).encode())
+        for bad in ("", "/a", "a/../b", "a/.", "a//b", "a/", "C:foo", r"a\b", "\0", "\ud800", [], None):
+            with self.subTest(path=bad), self.assertRaisesRegex(manifest.Refused, "path"):
+                manifest.games(json.dumps({"games": {"a": {**entry, "path": bad}}}).encode())
+
 
 class Elf(unittest.TestCase):
     def test_good(self):
@@ -162,15 +190,16 @@ class DirectoryGame(unittest.TestCase):
         return path
 
     def configure(self, **obj):
-        self.metadata.write_text(json.dumps(obj), encoding="utf-8")
+        self.metadata.write_text(json.dumps({"games": {"Blocks": obj}}), encoding="utf-8")
 
-    def test_zero_configuration_and_covers(self):
+    def test_defaults_and_covers_relative_to_installed_game(self):
+        self.configure(exec=["bin/blocks"], path="games/blocks")
         self.file("bin/blocks", elf(), 0o755)
         self.file("README", b"Blocks\n")
         self.file("lib/libengine.so.1", elf(interp=False), 0o755)
         self.file("assets/tools/utility", elf(), 0o755)
         game = manifest.load_tree(self.root, arch="arm64")
-        self.assertEqual((game.name, game.description, game.players), ("Blocks", "", 1))
+        self.assertEqual((game.slug, game.name, game.description, game.players), ("blocks", "blocks", "", 1))
         self.assertEqual((game.exec, game.host_exec()), (["bin/blocks"], ["/app/bin/blocks"]))
         self.assertEqual((game.env, game.hardware), ({}, None))
         self.assertFalse(game.static_elf)
@@ -181,13 +210,14 @@ class DirectoryGame(unittest.TestCase):
             self.assertEqual(manifest.load_tree(self.root, arch="arm64").cover, cover)
 
     def test_web_entry_is_portable_and_resolves_inside_the_jail(self):
+        self.configure(entry="index.html", path="games/blocks")
         self.file("index.html", b"<script src='main.js'></script>")
         self.file("assets/module.wasm", b"\x00asm")
         for arch in (None, "arm64", "amd64", "web", "auto"):
             with self.subTest(arch=arch):
                 game = manifest.load_tree(self.root, arch=arch)
                 self.assertEqual((game.arch, game.entry, game.program), ("web", "index.html", "index.html"))
-                self.assertEqual((game.exec, game.candidates, game.env), ([], (), {}))
+                self.assertEqual((game.exec, game.slug, game.env), ([], "blocks", {}))
                 self.assertEqual(game.host_exec(), ["/runtime/couchmix-web", "/app/index.html"])
         self.file("demo/Intro page.html", b"")
         self.file("cover.jpg", b"")
@@ -201,13 +231,25 @@ class DirectoryGame(unittest.TestCase):
         with self.assertRaisesRegex(manifest.Refused, "missing"):
             manifest.load_tree(self.root)
 
+    def test_web_requires_a_manifest_and_accepts_the_filtered_entry(self):
+        page = self.file("index.html", b"<title>Blocks</title>")
+        with self.assertRaisesRegex(manifest.Refused, "couchmix.json"):
+            manifest.load_tree(self.root)
+        games = manifest.games(b'{"games":{"blocks":{"entry":"index.html"},"native":{"exec":["play"]}}}')
+        meta = json.dumps({"games": {"blocks": games["blocks"]}}).encode()
+        files = {"index.html": page, "couchmix.json": meta}
+        self.assertEqual(manifest.load_tree(self.root, source_files=files).arch, "web")
+        files["bin/other"] = self.file("bin/other", elf())
+        with self.assertRaisesRegex(manifest.Refused, "ELF"):
+            manifest.load_tree(self.root, source_files=files)
+
     def test_web_and_native_entry_conflicts(self):
         self.file("index.html", b"")
         program = self.file("bin/game", elf(), 0o755)
+        self.configure()
         for arch in ("auto", "web", "amd64", "arm64"):
-            with self.assertRaisesRegex(manifest.Refused, "exec.*entry") as c:
+            with self.assertRaisesRegex(manifest.Refused, "exec.*entry"):
                 manifest.load_tree(self.root, arch=arch)
-            self.assertFalse(c.exception.candidates)
         self.configure(exec=["bin/game"])
         native = manifest.load_tree(self.root, arch="auto")
         self.assertIsNone(native.entry)
@@ -224,10 +266,11 @@ class DirectoryGame(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "creating Windows symlinks requires a host privilege")
     def test_web_entry_never_follows_a_link(self):
+        self.configure(entry="index.html")
         self.file("page.html", b"")
         alias = self.root / "index.html"
         alias.symlink_to("page.html")
-        for selection in (None, {"index.html": alias}):
+        for selection in (None, {"index.html": alias, "couchmix.json": self.metadata.read_bytes()}):
             with self.assertRaisesRegex(manifest.Refused, "link"):
                 manifest.load_tree(self.root, source_files=selection)
 
@@ -247,78 +290,43 @@ class DirectoryGame(unittest.TestCase):
 
     def test_static_program_detected_and_selected_explicitly(self):
         self.file("game", elf(interp=False, needed=(), elf_type=2), 0o755)
-        game = manifest.load_tree(self.root, arch="arm64")
-        self.assertEqual(game.program, "game")
-        self.assertTrue(game.static_elf)
         self.configure(exec=["game", "--play"])
         game = manifest.load_tree(self.root, arch="arm64")
         self.assertEqual(game.host_exec(), ["/app/game", "--play"])
         self.assertTrue(game.static_elf)
 
-    def test_discovery_selects_only_compatible_executables(self):
-        self.configure(title="Blocks 2")
-        self.file("blocks", b"#!/bin/sh\n", 0o755)
-        self.file("bin/other-platform", elf(machine=62), 0o755)
-        self.file("bin/resource", b"data", 0o755)
-        self.file("bin/libengine.so.1", elf(interp=False), 0o755)
-        with self.assertRaisesRegex(manifest.Refused, "bin/other-platform.*another machine"):
+    def test_requires_manifest_with_one_game_and_explicit_exec(self):
+        self.file("bin/game", elf(), 0o755)
+        with self.assertRaisesRegex(manifest.Refused, "couchmix.json.*missing"):
+            manifest.load_tree(self.root, arch="arm64")
+        self.metadata.write_bytes(b'{"exec":["bin/game"]}')
+        with self.assertRaisesRegex(manifest.Refused, "games"):
+            manifest.load_tree(self.root, arch="arm64")
+        self.configure(title="Blocks")
+        with self.assertRaisesRegex(manifest.Refused, "bad_exec"):
             manifest.load_tree(self.root, arch="arm64")
         self.file("bin/helper", elf(), 0o755)
-        with self.assertRaisesRegex(manifest.Refused, "multiple.*bin/helper.*blocks.*couchmix.json") as refused:
+        self.metadata.write_bytes(b'{"games":{"a":{"exec":["bin/game"]},"b":{"exec":["bin/helper"]}}}')
+        with self.assertRaisesRegex(manifest.Refused, "exactly one"):
             manifest.load_tree(self.root, arch="arm64")
-        self.assertEqual(refused.exception.candidates, ("bin/helper", "blocks"))
-        picked = manifest.load_tree(self.root, arch="arm64", program="bin/helper")
-        self.assertEqual((picked.program, picked.candidates, picked.explicit_exec),
-                         ("bin/helper", ("bin/helper", "blocks"), False))
-        with self.assertRaises(manifest.Refused) as bad_pick:
-            manifest.load_tree(self.root, arch="arm64", program="bin/other-platform")
-        self.assertEqual(bad_pick.exception.candidates, ("bin/helper", "blocks"))
-        with self.assertRaisesRegex(manifest.Refused, "relative path"):
-            manifest.load_tree(self.root, arch="arm64", program="../outside")
         self.configure(exec=["bin/helper"])
-        explicit = manifest.load_tree(self.root, arch="arm64", program="blocks")
-        self.assertEqual((explicit.program, explicit.candidates, explicit.explicit_exec), ("bin/helper", (), True))
+        self.assertEqual(manifest.load_tree(self.root, arch="arm64").program, "bin/helper")
 
-    def test_metadata_and_bundled_libs_fail_before_offering_program_candidates(self):
-        self.file("bin/play", elf(), 0o755)
-        self.file("bin/editor", elf(), 0o755)
-        self.file("lib/libbad.so.1", elf(machine=62))
-        with self.assertRaisesRegex(manifest.Refused, "lib/libbad.so.1.*aarch64") as bad_lib:
-            manifest.load_tree(self.root, arch="arm64")
-        self.assertEqual(bad_lib.exception.candidates, ())
-        (self.root / "lib/libbad.so.1").unlink()
-        self.configure(title=123)
-        with self.assertRaisesRegex(manifest.Refused, '"title"') as bad_meta:
-            manifest.load_tree(self.root, arch="arm64")
-        self.assertEqual(bad_meta.exception.candidates, ())
-
-    def test_invalid_candidate_paths_are_filtered_and_candidate_count_is_capped(self):
-        # An executable with a colon fails path_inside and must neither block
-        # a valid sibling nor appear in offered candidates.
-        self.file("bin/debug:legacy", b"#!/bin/sh\n", 0o755)
-        with self.assertRaisesRegex(manifest.Refused, "relative path"):
-            manifest.load_tree(self.root, arch="arm64")
-        self.file("bin/play", elf(), 0o755)
-        self.assertEqual(manifest.load_tree(self.root, arch="arm64").program, "bin/play")
-        self.file("bin/editor", elf(), 0o755)
-        with self.assertRaises(manifest.Refused) as multi:
-            manifest.load_tree(self.root, arch="arm64")
-        self.assertEqual(multi.exception.candidates, ("bin/editor", "bin/play"))
-        (self.root / "bin/debug:legacy").unlink()
-
-        for i in range(manifest.MAX_CANDIDATES + 1):
-            self.file(f"bin/prog-{i:03d}", b"#!/bin/sh\n", 0o755)
-        with self.assertRaisesRegex(manifest.Refused, "too many launch programs") as capped:
-            manifest.load_tree(self.root, arch="arm64")
-        self.assertEqual(capped.exception.candidates, ())
+    def test_source_files_can_supply_filtered_manifest_in_memory(self):
+        game = self.file("play", b"#!/bin/sh\n", 0o755)
+        self.configure(exec=["missing"])
+        sources = {"play": game, "couchmix.json": b'{"games":{"New":{"exec":["play"],"path":"src/new"}}}'}
+        loaded = manifest.load_tree(self.root, arch="arm64", source_files=sources)
+        self.assertEqual((loaded.program, loaded.slug), ("play", "new"))
+        sources["couchmix.json"] = b'{"games":{"a":{"exec":["play"]},"b":{"exec":["play"]}}}'
+        with self.assertRaisesRegex(manifest.Refused, "exactly one"):
+            manifest.load_tree(self.root, arch="arm64", source_files=sources)
 
     def test_actionable_errors_for_missing_or_unsupported_program(self):
-        with self.assertRaisesRegex(manifest.Refused, "aarch64.*bin/"):
-            manifest.load_tree(self.root, arch="arm64")
         self.configure(exec=["missing"])
         with self.assertRaisesRegex(manifest.Refused, "missing"):
             manifest.load_tree(self.root, arch="arm64")
-        self.metadata.unlink()
+        self.configure(exec=["blocks"])
         for content, message in ((elf(machine=62), "aarch64"), (elf(align=4096), "16 KiB"),
                                  (elf(interp="/lib/ld-musl-aarch64.so.1"), "loader /lib/ld-musl"),
                                  (b"#!/bin/sh\r\n", "Unix-style")):
@@ -326,12 +334,12 @@ class DirectoryGame(unittest.TestCase):
                 self.file("blocks", content, 0o755)
                 with self.assertRaisesRegex(manifest.Refused, message):
                     manifest.load_tree(self.root, arch="arm64")
-        self.configure(exec=["blocks"])
         self.file("blocks", b"ordinary data", 0o755)
         with self.assertRaisesRegex(manifest.Refused, "ELF.*#!"):
             manifest.load_tree(self.root, arch="arm64")
 
     def test_bundled_libraries_checked_for_both_script_and_elf_games(self):
+        self.configure(exec=["bin/go"])
         for game in (b"#!/bin/sh\n", elf()):
             self.file("bin/go", game, 0o755)
             for lib, message in ((elf(interp=False, align=4096), "16 KiB"), (elf(machine=62), "aarch64"),
@@ -350,11 +358,9 @@ class DirectoryGame(unittest.TestCase):
         else:
             with self.assertRaisesRegex(manifest.Refused, "chmod"):
                 manifest.load_tree(self.root, arch="arm64")
-            self.metadata.unlink()
-            with self.assertRaisesRegex(manifest.Refused, "executable"):
-                manifest.load_tree(self.root, arch="arm64")
 
     def test_amd64_uses_x86_loader_and_4k_pages(self):
+        self.configure(exec=["game"])
         loader = architecture.PROFILES["amd64"].interp
         self.file("game", elf(machine=62, interp=loader, align=4096), 0o755)
         self.file("lib/libsound.so", elf(machine=62, interp=False, align=4096))
@@ -390,56 +396,39 @@ class DirectoryGame(unittest.TestCase):
         with patch.object(architecture.platform, "machine", return_value="x86_64"):
             self.configure(exec=["launch"])
             self.assertEqual(manifest.load_tree(self.root, arch="auto").arch, "arm64")
-            self.metadata.unlink()
-            game = manifest.load_tree(self.root, arch="auto", program="launch")
-            self.assertEqual((game.arch, game.program), ("arm64", "launch"))
 
     def test_wrapped_foreign_and_misaligned_executable_refused_at_pack_time(self):
         script = self.file("launch", b"#!/bin/sh\nexec /app/bin/game\n", 0o755)
         helper = self.file("bin/game", elf(machine=62, interp=architecture.PROFILES["amd64"].interp), 0o755)
-        sources = {"launch": script, "bin/game": helper}
-        for explicit in (False, True):
-            if explicit:
-                self.configure(exec=["launch"])
-                sources["couchmix.json"] = self.metadata
-            helper.write_bytes(elf(machine=62, interp=architecture.PROFILES["amd64"].interp))
-            with self.assertRaisesRegex(manifest.Refused, "bin/game.*another machine"):
-                manifest.load_tree(self.root, arch="arm64", source_files=sources)
-            with self.assertRaisesRegex(manifest.Refused, "bin/game.*another machine"):
-                manifest.load_tree(self.root, arch="arm64")
-            helper.write_bytes(elf(align=4096))
-            with self.assertRaisesRegex(manifest.Refused, "bin/game.*16 KiB"):
-                manifest.load_tree(self.root, arch="auto", source_files=sources)
-            helper.write_bytes(b"\x7fELF12")
-            with self.assertRaisesRegex(manifest.Refused, "bin/game.*ELF"):
-                manifest.load_tree(self.root, arch="auto", source_files=sources)
+        self.configure(exec=["launch"])
+        sources = {"launch": script, "bin/game": helper, "couchmix.json": self.metadata}
+        with self.assertRaisesRegex(manifest.Refused, "bin/game.*another machine"):
+            manifest.load_tree(self.root, arch="arm64", source_files=sources)
+        with self.assertRaisesRegex(manifest.Refused, "bin/game.*another machine"):
+            manifest.load_tree(self.root, arch="arm64")
+        helper.write_bytes(elf(align=4096))
+        with self.assertRaisesRegex(manifest.Refused, "bin/game.*16 KiB"):
+            manifest.load_tree(self.root, arch="auto", source_files=sources)
+        helper.write_bytes(b"\x7fELF12")
+        with self.assertRaisesRegex(manifest.Refused, "bin/game.*ELF"):
+            manifest.load_tree(self.root, arch="auto", source_files=sources)
 
-    def test_wrappers_check_nested_elf_for_each_launch_path(self):
+    def test_wrappers_check_nested_elf(self):
         self.file("launch", b"#!/bin/sh\nexec /app/usr/bin/game\n", 0o755)
         foreign = self.file("usr/bin/game", elf(machine=62, interp=architecture.PROFILES["amd64"].interp), 0o755)
-        for selected in ({}, {"program": "launch"}):
-            self.assertEqual(manifest.load_tree(self.root, arch="auto", **selected).arch, "amd64")
-            with self.assertRaisesRegex(manifest.Refused, "usr/bin/game.*another machine"):
-                manifest.load_tree(self.root, arch="arm64", **selected)
-        self.file("bin/native", elf(), 0o755)
-        with self.assertRaisesRegex(manifest.Refused, "usr/bin/game.*another machine"):
-            manifest.load_tree(self.root, arch="arm64", program="launch")
         self.configure(exec=["launch"])
+        self.assertEqual(manifest.load_tree(self.root, arch="auto").arch, "amd64")
         with self.assertRaisesRegex(manifest.Refused, "usr/bin/game.*another machine"):
             manifest.load_tree(self.root, arch="arm64")
+        self.file("bin/native", elf(), 0o755)
+        with self.assertRaisesRegex(manifest.Refused, "multiple game architectures"):
+            manifest.load_tree(self.root, arch="auto")
         foreign.chmod(0o644)
         self.assertEqual(manifest.load_tree(self.root, arch="arm64").arch, "arm64")
 
-    def test_auto_with_mixed_discovery_needs_a_target(self):
-        self.file("a", elf(), 0o755)
-        self.file("b", elf(machine=62, interp=architecture.PROFILES["amd64"].interp), 0o755)
-        with self.assertRaisesRegex(manifest.Refused, "multiple game architectures"):
-            manifest.load_tree(self.root, arch="auto")
-        self.assertEqual(manifest.load_tree(self.root, arch="amd64").program, "b")
-
     def test_bounded_metadata(self):
         self.file("play", b"#!/bin/sh\n", 0o755)
-        self.metadata.write_bytes(b"{}".ljust(manifest.MANIFEST_MAX))
+        self.metadata.write_bytes(b'{"games":{"one":{"exec":["play"]}}}'.ljust(manifest.MANIFEST_MAX))
         self.assertEqual(manifest.load_tree(self.root, arch="arm64").program, "play")
         with self.metadata.open("ab") as stream:
             stream.write(b" ")
@@ -448,7 +437,7 @@ class DirectoryGame(unittest.TestCase):
         for obj in ({"internet": 1}, {"internet": None}, {"title": 7}, {"description": False},
                     {"players": 0}, {"players": True}, {"players": 9}, {"hardware": {"graphics": []}},
                     {"hardware": {"tier": "fast"}}, {"hardware": {"graphics": {"gl": 4}}}):
-            self.configure(**obj)
+            self.configure(exec=["play"], **obj)
             with self.subTest(obj=obj), self.assertRaises(manifest.Refused):
                 manifest.load_tree(self.root, arch="arm64")
 
@@ -465,26 +454,10 @@ class DirectoryGame(unittest.TestCase):
 
 
 class Architecture(unittest.TestCase):
-    def test_web_is_an_archive_target_only(self):
+    def test_web_is_not_a_native_abi(self):
         self.assertNotIn("web", architecture.PROFILES)
         with self.assertRaises(ValueError):
             architecture.normalize_arch("web")
-        for suffix in ("-web.tar.gz", "-web.zip", "-HTML5.zip", "-html5.TAR.GZ"):
-            self.assertEqual(architecture.asset_target("game" + suffix), "web")
-            self.assertIsNone(architecture.asset_arch("game" + suffix))
-        for name in (None, "game-webpage.zip", "web-game.zip", "game-web.exe", "game-web.zip.sig",
-                     "game-macos-web.tar.gz", "game-windows-html5.zip", "game-linux-arm64-web.zip"):
-            self.assertIsNone(architecture.asset_target(name))
-        self.assertEqual(architecture.asset_target("game-web-linux-amd64.tar.gz"), "amd64")
-
-    def test_platform_tokens_and_both_arches(self):
-        for name, expected in (("linux-arm64", "arm64"), ("aarch64", "arm64"), ("arm64-linux", "arm64"),
-                               ("linux-X64", "amd64"), ("x86_64", None), ("amd64-linux", "amd64"),
-                               ("linux_arm64-x86_64", None), ("linux-amd64.arm64", None),
-                               ("macos-linux-arm64", None), ("msvc-x86_64", None),
-                               ("linux-arm64be", None), ("win64-amd64", None), ("x64", None)):
-            with self.subTest(name=name):
-                self.assertEqual(architecture.asset_arch("mygame-" + name + ".tar.gz"), expected)
 
     def test_image_profiles_match_release_abi(self):
         boards = Path(__file__).resolve().parents[3] / "image/boards"

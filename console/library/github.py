@@ -7,7 +7,8 @@ import sqlite3
 import tempfile
 import threading
 import time
-from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, nullcontext
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -15,17 +16,19 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from updater.artifacts import semver_key
-from runner.architecture import LINUX, asset_arch, host_arch, normalize_arch
+from runner import manifest
+from runner.architecture import PROFILES, host_arch, normalize_arch
 from runner.saves import available_space
 
-from .registry import repository
+from .registry import github_id, github_target, repository
 
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
 CACHE_TTL = 900
 MAX_BACKOFF = 86400
 # One anonymous request lists this many recent releases for both channels.
-RELEASE_PAGE = 20
+RELEASE_PAGE = 100
+VERSION_CHOICES = 20
 CHANNELS = ("stable", "prerelease")
 RESOURCE_HOSTS = {
     "github.com",
@@ -75,66 +78,70 @@ class GitHubRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def version_key(tag):
+    return semver_key(tag.rsplit("/", 1)[-1]) if isinstance(tag, str) else None
+
+
 def newer(a, b):
     """Whether SemVer tag a ranks above b; None when either isn't SemVer."""
-    ka, kb = semver_key(a), semver_key(b)
+    ka, kb = version_key(a), version_key(b)
     if ka is None or kb is None:
         return None
     return ka > kb
 
 
-def assets_by_arch(release, repo, *, allow_prerelease=False):
-    """The preferred uploaded archive for each supported architecture."""
-    if (not isinstance(release, dict) or release.get("draft")
+def _tag(release):
+    tag = release.get("tag_name") if isinstance(release, dict) else None
+    if isinstance(tag, str) and 0 < len(tag) <= 257 and tag.isprintable():
+        return tag
+    return None
+
+
+def _game_tag(tag, slug):
+    if not isinstance(tag, str):
+        return False
+    prefix, sep, version = tag.rpartition("/")
+    return (not sep or prefix == slug) and version.startswith("v") and 1 < len(version) <= 128
+
+
+def assets_by_arch(release, gid, *, allow_prerelease=False):
+    """Only the exact Couchmix filenames for this game, even on a dedicated tag."""
+    repo, slug = github_target(gid)
+    if (not _game_tag(_tag(release), slug) or release.get("draft")
             or (release.get("prerelease") and not allow_prerelease)
             or not isinstance(release.get("assets"), list)):
         return {}
+    names = {f"{slug}-linux-{arch}.tar.gz": arch for arch in PROFILES}
     assets = {}
     for asset in release["assets"]:
         if not isinstance(asset, dict):
             continue
         name = asset.get("name")
         url = asset.get("browser_download_url")
-        if (not isinstance(name, str) or not isinstance(url, str)
+        if (not isinstance(name, str) or name not in names or not isinstance(url, str)
                 or asset.get("state", "uploaded") != "uploaded"
-                or not name.lower().endswith((".tar.gz", ".zip"))
                 or type(asset.get("size")) is not int or asset["size"] <= 0):
-            continue
-        arch = asset_arch(name)
-        if not arch:
             continue
         try:
             parsed = urlsplit(url)
         except ValueError:
             continue
         if (parsed.scheme != "https" or parsed.netloc != "github.com"
-                or not parsed.path.lower().startswith("/" + repo.lower() + "/releases/download/")):
+                or not parsed.path.lower().startswith("/" + repo + "/releases/download/")):
             continue
-        assets.setdefault(arch, []).append(asset)
-    # Prefer explicit Linux builds to legacy bare aarch64, then prefer tarballs.
-    def preference(asset):
-        name = asset["name"]
-        return not LINUX.search(name), not name.lower().endswith(".tar.gz"), name
-
-    return {arch: min(items, key=preference) for arch, items in assets.items()}
+        assets[names[name]] = asset
+    return assets
 
 
-def asset_for(release, repo, arch=None, *, allow_prerelease=False):
+def asset_for(release, gid, arch=None, *, allow_prerelease=False):
     arch = normalize_arch(arch) if arch is not None else host_arch()
-    return assets_by_arch(release, repo, allow_prerelease=allow_prerelease).get(arch)
+    return assets_by_arch(release, gid, allow_prerelease=allow_prerelease).get(arch)
 
 
-def _tag(release):
-    tag = release.get("tag_name") if isinstance(release, dict) else None
-    if isinstance(tag, str) and 0 < len(tag) <= 256 and tag.isprintable():
-        return tag
-    return None
-
-
-def release_entry(release, repo, order=0, *, arch=None):
+def release_entry(release, gid, order=0, *, arch=None):
     """An installable release: its tag, pre-release flag and native asset, or None."""
     tag = _tag(release)
-    asset = asset_for(release, repo, arch, allow_prerelease=True) if tag else None
+    asset = asset_for(release, gid, arch, allow_prerelease=True) if tag else None
     if not asset:
         return None
     published = release.get("published_at") or release.get("created_at") or ""
@@ -153,8 +160,8 @@ def newest_first(entries):
     first (GitHub's own list order breaking ties)."""
     by_list = sorted(entries, key=lambda e: e["order"])
     by_date = sorted(by_list, key=lambda e: e["published_at"], reverse=True)
-    if all(semver_key(e["tag"]) is not None for e in by_date):
-        return sorted(by_date, key=lambda e: semver_key(e["tag"]), reverse=True)
+    if all(version_key(e["tag"]) is not None for e in by_date):
+        return sorted(by_date, key=lambda e: version_key(e["tag"]), reverse=True)
     return by_date
 
 
@@ -187,24 +194,22 @@ def compact_releases(data):
     return json.dumps(out, separators=(",", ":")).encode()
 
 
-def tile(repo):
-    slug = repository(repo["full_name"])
-    name = repo.get("name") or slug.rsplit("/", 1)[1]
-    ref = repo.get("default_branch") or "HEAD"
+def tile(repo, ref, slug, entry):
+    title = entry.get("title", "").strip()[:256] or slug
     return dict(
-        id="github:" + slug,
+        id=github_id(repo, slug),
         source="github",
-        repo=slug,
-        name=name,
-        title=name,
-        description=(repo.get("description") or "")[:2000],
+        repo=repo,
+        name=title,
+        title=title,
+        description=entry.get("description", "").strip()[:2000],
         state="not_installed",
         tag=None,
         latest_tag=None,
         update_needed=False,
         cover=None,
         cover_file=None,
-        players=None,
+        players=entry.get("players", 1),
         cover_ref=ref,
     )
 
@@ -274,7 +279,9 @@ class GitHub:
         resource = "raw"
         if url.startswith(API + "/"):
             resource = "search" if "/search/repositories?" in url else "core"
-        with self.network_lock, closing(sqlite3.connect(self.database)) as db:
+        # API calls share a rate budget. Independent raw manifests load concurrently.
+        lock = self.network_lock if resource != "raw" else nullcontext()
+        with lock, closing(sqlite3.connect(self.database)) as db:
             now = time.time()
             old = db.execute("SELECT expires,body FROM responses WHERE url=?", (url,)).fetchone()
             if old:
@@ -343,30 +350,75 @@ class GitHub:
                 # Interactive requests can use the client while the poller waits.
                 before_next_request()
 
+    def _catalog(self, repo, ref, *, refresh=False):
+        try:
+            raw = self.fetch(raw_base(repo, ref) + "/couchmix.json", limit=manifest.MANIFEST_MAX,
+                             optional=True, refresh=refresh)
+            return manifest.games(raw) if raw is not None else {}
+        except ReleaseError:
+            raise
+        except ValueError as exc:
+            raise ReleaseError("not_found", f"Cannot read couchmix.json in {repo}: {exc}") from exc
+        except manifest.Refused as exc:
+            raise ReleaseError("not_found", f"Invalid couchmix.json in {repo}: {exc.detail}") from exc
+
+    def _tiles(self, metadata, tokens=(), *, exact=None):
+        if not isinstance(metadata, dict) or metadata.get("private"):
+            return []
+        try:
+            repo = repository(metadata.get("full_name"))
+            ref = metadata.get("default_branch") or "HEAD"
+            games = self._catalog(repo, ref)
+        except (ValueError, OSError):
+            # A single missing, invalid or unreachable catalog cannot break Discover.
+            return []
+        if exact is not None:
+            return [tile(repo, ref, exact, games[exact])] if exact in games else []
+        if tokens and len(games) > 1:
+            matches = {}
+            for slug, entry in games.items():
+                text = " ".join((slug, entry.get("title", ""), entry.get("description", ""))).casefold()
+                if all(token in text for token in tokens):
+                    matches[slug] = entry
+            if matches:
+                games = matches
+        return [tile(repo, ref, slug, entry) for slug, entry in games.items()]
+
     def search(self, query):
-        if not isinstance(query, str) or len(query) > 200:
+        if not isinstance(query, str) or len(query) > 269:
             raise ValueError("Invalid search query.")
         query = query.strip()
         if "/" in query:
-            repo = self.api("/repos/" + repository(query), optional=True)
-            return [tile(repo)] if repo else []
+            if query.count("/") == 1:
+                repo, slug = repository(query), None
+            else:
+                repo, slug = github_target("github:" + query)
+            return self._tiles(self.api("/repos/" + repo, optional=True), exact=slug)
         criteria = " ".join(filter(None, (query, "topic:couchmix-game", "archived:false")))
         result = self.api("/search/repositories?" + urlencode({"q": criteria, "per_page": 24}))
-        return [tile(r) for r in result["items"] if not r.get("private")]
+        tokens = query.casefold().split()
+        with ThreadPoolExecutor(max_workers=8, thread_name_prefix="catalog") as pool:
+            batches = pool.map(lambda meta: self._tiles(meta, tokens), result["items"][:24])
+            return [game for batch in batches for game in batch]
 
-    def releases(self, repo, *, channel="stable", tag=None, refresh=False, before_next_request=None, claim_request=None):
-        """List recent installable releases and select the channel's release or an explicit tag.
+    def default_game(self, gid, *, refresh=False):
+        """Require membership in the public repository, including for direct downloads."""
+        repo, slug = github_target(gid)
+        metadata = self.api("/repos/" + repo, optional=True)
+        if not metadata or metadata.get("private"):
+            raise ReleaseError("not_found", "Public GitHub repository not found.")
+        ref = metadata.get("default_branch") or "HEAD"
+        entry = self._catalog(repo, ref, refresh=refresh).get(slug)
+        if entry is None:
+            raise ReleaseError("not_found", f"Could not find {slug} in {repo}'s root couchmix.json.")
+        return ref, entry
 
-        A full page of prereleases can require a second request for Stable.
-        The poller waits for its next slot before any follow-up, including redirects,
-        and claims the slot only when the client is ready to send a request.
+    def release_page(self, repo, *, stable, tag=None, refresh=False, before_next_request=None, claim_request=None):
+        """Fetch one repository page shared by all its games and channels.
 
-        {"selected", "entries" (newest first), "stable", "prerelease" (the
-        newest of each), "has_prereleases", "latest_prerelease_tag",
-        "newest_tag" (any release, installable or not), "checked_at"
-        (the oldest response used to choose this release)}."""
-        if channel not in CHANNELS:
-            raise ValueError("The release channel must be stable or prerelease.")
+        Redirects and the rare Stable fallback each need their own background
+        request slot. Timestamp the result with the oldest response used.
+        """
         observations = []
 
         def release_api(path, **kwargs):
@@ -384,23 +436,21 @@ class GitHub:
             transform=compact_releases,
         )
         raw = raw if isinstance(raw, list) else []
-        entries = [e for i, r in enumerate(raw) for e in [release_entry(r, repo, i, arch=self.arch)] if e]
-        stables = [e for e in entries if not e["prerelease"]]
         listed = [r for r in raw if isinstance(r, dict) and not r.get("draft")]
-        if (
-            channel == "stable"
-            and tag is None
-            and len(raw) >= RELEASE_PAGE
-            and not any(not r.get("prerelease") for r in listed)
-        ):
-            # A busy pre-release stream can push every stable release off page one.
+        if tag is not None and not any(_tag(r) == tag for r in listed):
+            release = release_api(f"/repos/{repo}/releases/tags/{quote(tag, safe='')}")
+            if _tag(release) == tag and not release.get("draft"):
+                listed.append(release)
+        elif stable and tag is None and len(raw) >= RELEASE_PAGE and all(r.get("prerelease") for r in listed):
             latest = release_api(f"/repos/{repo}/releases/latest")
             if _tag(latest) and not latest.get("draft") and not latest.get("prerelease"):
                 listed.append(latest)
-            entry = release_entry(latest, repo, len(raw), arch=self.arch)
-            if entry and not entry["prerelease"]:
-                entries.append(entry)
-                stables.append(entry)
+        return listed, min(observations)
+
+    def select_release(self, gid, listed, *, channel, tag=None):
+        """Select among releases with this game's exact tag scope and native asset."""
+        entries = [e for i, r in enumerate(listed) if (e := release_entry(r, gid, i, arch=self.arch))]
+        stables = [e for e in entries if not e["prerelease"]]
         ordered = newest_first(entries)
         stable = (newest_first(stables) or [None])[0]
         prereleases = [e for e in ordered if e["prerelease"]]
@@ -410,56 +460,64 @@ class GitHub:
         ahead = prerelease is not None and (stable is None or is_newer(prerelease, stable))
         if tag is not None:
             selected = next((e for e in entries if e["tag"] == tag), None)
-            # A listed release without a native build needs no second request.
-            if selected is None and not any(_tag(r) == tag for r in listed):
-                release = release_api(f"/repos/{repo}/releases/tags/{quote(tag, safe='')}")
-                if _tag(release) == tag and not release.get("draft"):
-                    listed.append(release)
-                    selected = release_entry(release, repo, len(raw), arch=self.arch)
         elif channel == "stable":
             selected = stable
         else:
             selected = prerelease if ahead else stable
         pending = prerelease["tag"] if channel == "stable" and ahead else None
-        newest = next((t for r in listed for t in [_tag(r)] if t), None)
         # Cache the API response by URL. Resolve compatibility per console,
         # including for an explicitly requested older tag or a cached page.
         available = set()
         if selected is None:
             for release in listed:
                 if _tag(release) and (tag is None or _tag(release) == tag):
-                    available.update(assets_by_arch(release, repo, allow_prerelease=True))
+                    available.update(assets_by_arch(release, gid, allow_prerelease=True))
         unsupported = bool(available and self.arch not in available)
         return {
             "unsupported_arch": unsupported,
             "available_arches": sorted(available) if unsupported else [],
-            "checked_at": min(observations),
             "selected": selected,
             "entries": ordered,
             "stable": stable,
             "prerelease": prerelease,
             "has_prereleases": prerelease is not None,
             "latest_prerelease_tag": pending,
-            "newest_tag": newest,
         }
 
-    def release(self, repo, *, channel="stable", tag=None, refresh=False):
+    def releases(self, gid, *, channel="stable", tag=None, refresh=False, before_next_request=None):
+        repo, slug = github_target(gid)
+        if channel not in CHANNELS:
+            raise ValueError("The release channel must be stable or prerelease.")
+        if tag is not None and not _game_tag(tag, slug):
+            raise ReleaseError("not_found", f"Expected a v… or {slug}/v… release tag.")
+        listed, checked = self.release_page(repo, stable=channel == "stable", tag=tag, refresh=refresh,
+                                            before_next_request=before_next_request)
+        return {**self.select_release(gid, listed, channel=channel, tag=tag), "checked_at": checked}
+
+    def release(self, gid, *, channel="stable", tag=None, refresh=False):
         """The installable release for a channel or tag, as release_entry, or None."""
-        return self.releases(repo, channel=channel, tag=tag, refresh=refresh)["selected"]
+        return self.releases(gid, channel=channel, tag=tag, refresh=refresh)["selected"]
 
     @staticmethod
     def fingerprint(asset):
         return "|".join(str(asset.get(k, "")) for k in ("id", "updated_at", "size", "digest"))
 
-    def preview(self, repo, *, channel="stable", refresh=False):
-        metadata = self.api("/repos/" + repo, optional=True)
-        if not metadata:
-            raise ReleaseError("not_found", "Public GitHub repository not found.")
-        game = tile(metadata)
-        slug = game["repo"]
-        found = self.releases(slug, channel=channel, refresh=refresh)
+    def preview(self, gid, *, channel="stable", refresh=False):
+        repo, slug = github_target(gid)
+        ref, entry = self.default_game(gid, refresh=refresh)
+        found = self.releases(gid, channel=channel, refresh=refresh)
         chosen = found["selected"]
         asset = chosen["asset"] if chosen else None
+        # A prerelease-only game still shows its own title and artwork.
+        tag = chosen["tag"] if chosen else found["latest_prerelease_tag"]
+        if tag and tag != ref:
+            try:
+                tagged = self._catalog(repo, tag, refresh=refresh)
+            except (OSError, ValueError):
+                tagged = {}
+            if slug in tagged:
+                ref, entry = tag, tagged[slug]
+        game = tile(repo, ref, slug, entry)
         game.update(
             channel=channel,
             release_checked_at=found["checked_at"],
@@ -469,7 +527,7 @@ class GitHub:
             has_prereleases=found["has_prereleases"],
             releases=[
                 {k: e[k] for k in ("tag", "prerelease", "size", "published_at")}
-                for e in found["entries"][:RELEASE_PAGE]
+                for e in found["entries"][:VERSION_CHOICES]
             ],
             installable=asset is not None,
             release_status="unsupported_arch" if found["unsupported_arch"] else None,
@@ -477,47 +535,22 @@ class GitHub:
             download_total=asset["size"] if asset else 0,
             asset_id=self.fingerprint(asset) if asset else None,
         )
-        # A pre-release-only repository still shows its own title and artwork.
-        ref = (
-            game["latest_tag"]
-            or found["latest_prerelease_tag"]
-            or found["newest_tag"]
-            or metadata.get("default_branch")
-            or "HEAD"
-        )
-        try:
-            base = raw_base(slug, ref)
-        except ValueError:
-            # A tag raw.githubusercontent.com can't address: the default branch's artwork.
-            ref = "HEAD"
-            base = raw_base(slug, ref)
-        # Optional artwork and descriptive metadata cannot make a native release uninstallable.
-        try:
-            raw = self.fetch(base + "/couchmix.json", limit=64 << 10, optional=True)
-            info = json.loads(raw) if raw else {}
-            if isinstance(info, dict):
-                for field in ("title", "description"):
-                    value = info.get(field)
-                    if (
-                        isinstance(value, str)
-                        and value.strip()
-                        and len(value) <= (256 if field == "title" else 2000)
-                    ):
-                        game[field] = value.strip()
-                game["name"] = game["title"]
-                players = info.get("players")
-                if type(players) is int and 1 <= players <= 8:
-                    game["players"] = players
-        except (ValueError, OSError, RecursionError):
-            pass
-        cover = self.tile_cover(slug, ref)
+        cover = self._game_cover(repo, ref, entry)
         if cover:
             game["cover_file"] = game["cover"] = cover
         return game
 
-    def tile_cover(self, repo, ref):
+    def tile_cover(self, gid, ref):
+        repo, slug = github_target(gid)
+        entry = self._catalog(repo, ref).get(slug)
+        return self._game_cover(repo, ref, entry) if entry is not None else None
+
+    def _game_cover(self, repo, ref, entry):
         base = raw_base(repo, ref)
-        urls = [base + "/" + name for name in ("cover.png", "cover.jpg", "cover.jpeg")]
+        path = entry.get("path", ".")
+        if path != ".":
+            base += "/" + quote(path, safe="/")
+        urls = [base + "/" + name for name in manifest.COVERS]
         for url in urls:
             try:
                 path = self._cover(url)

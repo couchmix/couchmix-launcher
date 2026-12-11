@@ -336,7 +336,7 @@ class Projects(unittest.TestCase):
         self.dev = Path(tmp.name, "dev")
         self.src = Path(tmp.name, "build", "probe")
         self.src.mkdir(parents=True)
-        (self.src / "couchmix.json").write_text('{"exec":["game"]}')
+        (self.src / "couchmix.json").write_text('{"games":{"probe":{"exec":["game"]}}}')
         (self.src / "game").write_bytes(b"version one")
         self.games = {}
         self.con = mock.Mock()
@@ -358,6 +358,7 @@ class Projects(unittest.TestCase):
     def test_register_and_replace_the_built_folder(self):
         gid = soak.register_project(self.con, self.src, self.dev, "soak-probe")
         self.assertEqual(gid, "dev:soak-probe")
+        self.assertEqual(list(json.loads((self.games[gid] / "couchmix.json").read_text())["games"]), ["soak-probe"])
         self.assertEqual((self.games[gid] / "game").read_bytes(), b"version one")
         (self.src / "game").write_bytes(b"version two")
         soak.register_project(self.con, self.src, self.dev, "soak-probe")
@@ -908,11 +909,11 @@ time.sleep(30)
         other.mkdir()
         (mine / soak.SOAK_MARKER).touch()
         sup = FakeSupervisor(path, state="idle", games={"dev:soak-probe": "Probe",
-                            "dev:soak-player-project": "Test", "github:x/y": "Y"})
+                            "dev:soak-player-project": "Test", "github:x/y/y": "Y"})
         self.addCleanup(sup.close)
         with mock.patch("builtins.print"):
             soak.main(["clean", "--socket", path, "--dev", str(dev)])
-        self.assertEqual(set(sup.games), {"dev:soak-player-project", "github:x/y"})
+        self.assertEqual(set(sup.games), {"dev:soak-player-project", "github:x/y/y"})
 
     def test_recovery_without_a_pad_doesnt_end_the_run(self):
         hands = soak.Hands(random.Random(1))

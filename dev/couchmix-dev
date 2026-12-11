@@ -661,21 +661,15 @@ def refusal(r):
 # ─── Projects ─────────────────────────────────────────────────────────────
 
 
-def manifest_module():
-    from runner import manifest
-    return manifest
-
-
-class Project:
+class LocalConfig:
     def __init__(self, root):
-        from kit.new import game_title, slug
-        self.root = Path(root).resolve(strict=True)
+        from kit.new import game_title
+        self.root = Path(root).resolve()
         self.dir = str(self.root)
         self.path = self.root / PROJECT_FILE
         self.cfg = json.loads(self.path.read_text(encoding="utf-8-sig")) if self.path.exists() else {}
         if not isinstance(self.cfg, dict):
             raise Fail(f"{self.path} must contain a JSON object")
-        self.name = slug(self.root.name)
         self.title = self.cfg.get("name") or game_title(self.root.name)
         self.build_cmd = self.cfg.get("build", "")
         self.watch = self.cfg.get("watch") or ["**/*"]
@@ -684,10 +678,35 @@ class Project:
                 or not isinstance(self.cfg.get("console", ""), str)):
             raise Fail(f"Invalid name, build, console or watch in {self.path}")
         self.title = clean_text(self.title, 128)
+
+
+class Project(LocalConfig):
+    def __init__(self, start, game=None):
+        from kit import catalog
+        start = Path(start).resolve()
+        if not start.is_dir():
+            raise Fail(f"{start} isn't a game directory")
+        self.repo, self.name, root = catalog.select(start, game)
+        super().__init__(root)
+        self.manifest_path = self.repo / "couchmix.json"
         self.game = "dev:" + self.name
         self.arch = "auto"
         self.created_outputs = set() if self.build_cmd and self.watch == ["**/*"] else None
         self.watch_filter = None
+
+    def entry(self):
+        # Re-read on each sync so edits to the root manifest reach a running dev session.
+        from kit import catalog
+        entry = catalog.read(self.repo).get(self.name)
+        if not entry or catalog.game_root(self.repo, entry) != self.root:
+            raise Fail(f"{self.name} was removed or moved in couchmix.json. Restart the command.")
+        return entry
+
+    def game_files(self):
+        from kit import catalog
+        files = self.source_files()
+        files["couchmix.json"] = catalog.encode({self.name: self.entry()})
+        return files
 
     def build(self, tick=None, profile="dev"):
         if not self.build_cmd:
@@ -716,7 +735,7 @@ class Project:
                 if child.name in (".git", "__pycache__", ".DS_Store"):
                     continue
                 rel = child.relative_to(self.root).as_posix()
-                if rel == PROJECT_FILE or rel.startswith("build/screenshots/"):
+                if rel in (PROJECT_FILE, "couchmix.json") or rel.startswith("build/screenshots/"):
                     continue
                 if child.is_symlink():
                     try:
@@ -753,6 +772,7 @@ class Project:
                                                                  recursive=True, include_hidden=True)
                      if os.path.isfile(path)}
         files[PROJECT_FILE] = self.path
+        files["couchmix.json"] = self.manifest_path
         snapshot = {}
         for name, path in files.items():
             if name not in skip:
@@ -765,45 +785,33 @@ class Project:
 
 
 def find_project(start):
+    """Console-only commands can use local settings without selecting a game."""
     root = Path(start).resolve()
-    if not root.is_dir():
-        raise Fail(f"{root} isn't a game directory")
     for directory in (root, *root.parents):
-        if any((directory / name).is_file() for name in
-               (PROJECT_FILE, "couchmix.json")):
-            return Project(directory)
-    # Look only where an automatic entry point can live. Commands such as
-    # "stats" are often run from home and must not crawl that whole directory.
-    paths = {path.relative_to(root).as_posix(): path for folder in (root, root / "bin")
-             if folder.is_dir() for path in folder.iterdir() if path.is_file()}
-    try:
-        manifest_module().load_tree(root, source_files=paths, arch="auto")
-    except (OSError, ValueError, manifest_module().Refused):
-        return None
-    return Project(root)
-
-
-def game_project(start="."):
-    return find_project(start) or Project(start)
+        if (directory / PROJECT_FILE).is_file() or (directory / "couchmix.json").is_file():
+            return LocalConfig(directory)
+    return None
 
 
 def resolve_game(project, source=None):
+    from runner import manifest
     if source is None:
-        source = project.source_files()
-    if "couchmix.json" not in source and (project.root / "couchmix.json").exists():
-        raise Fail("couchmix.json is excluded by the project's ignore rules.")
+        source = project.game_files()
     try:
-        return manifest_module().load_tree(project.root, title=project.title, source_files=source, arch=project.arch)
-    except (ValueError, OSError, manifest_module().Refused) as error:
+        return manifest.load_tree(project.root, title=project.title, source_files=source, arch=project.arch)
+    except (ValueError, OSError, manifest.Refused) as error:
         raise Fail(str(error)) from error
 
 
 def sync_game(agent, project, pinned, tick=None):
-    source = project.source_files()
+    source = project.game_files()
     target = resolve_game(project, source)
     project.title = target.name
     specs = {}
     for name, path in source.items():
+        if isinstance(path, bytes):
+            specs[name] = (hashlib.sha256(path).hexdigest(), 0o644)
+            continue
         digest = hashlib.sha256()
         with path.open("rb") as stream:
             magic = stream.peek(4)[:4]
@@ -821,7 +829,10 @@ def sync_game(agent, project, pinned, tick=None):
         reply = agent.op("begin", slug=project.name, files=specs, timeout=180)
         for name in reply["missing"]:
             path = source[name]
-            agent.op("put", path=name, src=str(path), timeout=60 + path.stat().st_size / 1e6)
+            if isinstance(path, bytes):
+                agent.op("put", path=name, data=path)
+            else:
+                agent.op("put", path=name, src=str(path), timeout=60 + path.stat().st_size / 1e6)
         agent.op("publish", title=project.title, pinned=pinned, timeout=40)
     except BaseException:
         # The guest intentionally closes the transport when a put frame fails.
@@ -966,7 +977,7 @@ def cmd_completion(args, parser, commands):
 
 def cmd_init(args):
     from kit import scaffold
-    from kit.new import game_title, slug
+    from kit.new import game_title
     root = Path.cwd()
     path = root / PROJECT_FILE
     settings = {key: getattr(args, key) for key in ("name", "build", "watch", "console") if getattr(args, key)}
@@ -979,37 +990,32 @@ def cmd_init(args):
             raise Fail(f"{path} already exists. Use --force to replace it.")
     if args.console and not remembered(args.console, load_consoles()):
         check_console_host(args.console)
+    layout = scaffold.layout(root)
+    current = LocalConfig(root).cfg if exists and not args.force else settings
+    existing = layout.games.get(layout.slug)
+    template = scaffold.detect(root, entry=existing) if args.template == "auto" else args.template
+    plan = scaffold.plan(root, template, slug=layout.slug, subdir=layout.subdir,
+                         build=current.get("build"), entry=existing)
     wrote, kept = [], []
-    if not exists or args.force:
-        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-        wrote.append(PROJECT_FILE)
+    if layout.slug in layout.games and not args.force:
+        kept.append("couchmix.json")
     else:
-        kept.append(PROJECT_FILE)
-    project = Project(root)
-    template = scaffold.detect(root) if args.template == "auto" else args.template
-    program = None
-    # A single program the console finds on its own needs no "exec".
-    paths = {p.relative_to(root).as_posix(): p for folder in (root, root / "bin")
-             if folder.is_dir() for p in folder.iterdir() if p.is_file() and p.name != "couchmix.json"}
-    with suppress(OSError, ValueError, manifest_module().Refused):
-        program = manifest_module().load_tree(root, source_files=paths, arch="auto").exec
-    plan = scaffold.plan(root, template, slug=slug(root.name), build=project.build_cmd or None,
-                         detected_program=program)
-    if not args.no_manifest:
-        title = args.name or project.cfg.get("name") or plan.title or game_title(root.name)
-        text = scaffold.manifest(clean_text(title, 128), None if program and template == "generic" else plan.exec)
-        (wrote if scaffold.write(root / "couchmix.json", text, args.force) else kept).append("couchmix.json")
+        title = args.name or current.get("name") or plan.title or game_title(root.name)
+        launch = {"entry": plan.entry} if plan.entry else {"exec": plan.exec}
+        entry = {"title": clean_text(title, 128), "description": "", "players": 1, **launch}
+        scaffold.write(layout.repo / "couchmix.json", layout.merged(entry), force=True)
+        wrote.append("couchmix.json")
+    config = json.dumps(settings, indent=2) + "\n"
+    (wrote if scaffold.write(path, config, args.force) else kept).append(path.relative_to(layout.repo).as_posix())
     if not args.no_workflow:
-        workflow = scaffold.WORKFLOW.as_posix()
-        (wrote if scaffold.write(root / scaffold.WORKFLOW, plan.workflow, args.force) else kept).append(workflow)
+        changed = scaffold.write(layout.repo / layout.workflow, plan.workflow, args.force)
+        (wrote if changed else kept).append(layout.workflow.as_posix())
     if args.agents:
         init_agents(root)
     for name in wrote:
-        say(f"Wrote {root / name}")
+        say(f"Wrote {layout.repo / name}")
     for name in kept:
         say(f"Kept {name} (already there; --force replaces it)")
-    if args.no_workflow and args.no_manifest:
-        return
     say(f"This looks like {plan.label}." if args.template == "auto" else f"Set up for {plan.label} (--template).")
     notes = [n for n in plan.notes if n != scaffold.EXEC_NOTE or "couchmix.json" in wrote]
     steps = notes + [
@@ -1024,34 +1030,24 @@ def cmd_init(args):
 COMMAND_TOPIC = "couchmix-game"
 
 
-def pack_report(args, project, directory, output, name, log=None):
-    from kit import pack
-    return pack.pack(project, manifest_module(), directory=directory, output=output, name=name, log=log,
-                     arch=args.arch, slug=getattr(args, "asset_slug", None))
-
-
 def cmd_pack(args):
+    from kit import pack
     stream = sys.stderr if args.json else sys.stdout
     try:
-        project = game_project()
+        project = Project(".", args.game)
         project.arch = args.arch
         if not args.no_build:
             project.build(profile="release")
-        report = pack_report(args, project, args.pack_dir, args.output, args.asset_name,
-                             log=lambda msg: say(msg, sys.stderr))
+        report = pack.pack(project, directory=args.pack_dir, output=args.output)
     except (OSError, ValueError, Fail) as e:
         if not args.json:
             raise Fail(str(e)) from e
         say(json.dumps({"ok": False, "error": str(e)}))
         return 1
-    for warning in report.get("warnings", []):
-        say(f"Warning: {warning}", sys.stderr)
     if args.json:
         say(json.dumps(report))
     else:
-        runs = f"runs {' '.join(report['exec'])}" if report["exec"] else "players choose its program"
-        if report["entry"]:
-            runs = f"opens {report['entry']}"
+        runs = f"opens {report['entry']}" if report["entry"] else f"runs {' '.join(report['exec'])}"
         say(f"Packed {report['files']} files ({report['title']}, {runs}) into "
             f"{report['path']} ({report['size']:,} bytes)", stream)
         say(f"sha256 {report['sha256']}", stream)
@@ -1061,12 +1057,9 @@ def cmd_pack(args):
 def cmd_release(args):
     from kit import publish
     try:
-        project = game_project()
+        project = Project(".", args.game)
         project.arch = args.arch
-        release = publish.Release(
-            args, project, manifest=manifest_module(),
-            pack=lambda directory, output, name: pack_report(args, project, directory, output, name,
-                                                             log=lambda msg: say(msg, sys.stderr)))
+        release = publish.Release(args, project)
         report = release.run()
     except (OSError, ValueError, Fail) as e:
         if not args.json:
@@ -1087,13 +1080,9 @@ def cmd_github_action(args):
         argv = action.release_argv(env, arch=args.arch)
         action.credentials(env)
         release_args = args.release_parser.parse_args(argv)
-        release_args.asset_slug = action.repository_slug(env.get("GITHUB_REPOSITORY"))
-        project = game_project()
+        project = Project(".", release_args.game)
         project.arch = release_args.arch
-        release = publish.Release(
-            release_args, project, manifest=manifest_module(),
-            pack=lambda directory, output, name: pack_report(release_args, project, directory, output, name,
-                                                             log=lambda msg: say(msg, sys.stderr)))
+        release = publish.Release(release_args, project)
         report = release.run()
         action.write_outputs(report, env)
     except (OSError, ValueError, Fail) as e:
@@ -1399,7 +1388,7 @@ class DevQuit(Exception):
 
 def cmd_dev(args):
     dev_modules()
-    project = game_project()
+    project = Project(".", args.game)
     if not project.build_cmd and not project.source_files():
         raise Fail(f"No game files in this directory. Start a new game with {COMMAND} new my-game.")
     target = dev_target(args, project)
@@ -1427,6 +1416,8 @@ def project_watcher(project):
             external = True
             break
     extra = []
+    if getattr(project, "manifest_path", None) and project.manifest_path.parent != project.root:
+        extra.append(project.manifest_path)
     if not external:
         wf = getattr(project, "watch_filter", None)
         if wf is None and hasattr(project, "watch_filter"):
@@ -1803,7 +1794,7 @@ def cmd_screenshot(args, target, project):
 def cmd_check(args):
     from kit import pack
     try:
-        project = game_project()
+        project = Project(".", args.game)
         project.arch = args.arch
         project.build(profile="release")
         result = resolve_game(project)
@@ -3045,6 +3036,8 @@ def main(argv=None):
                         help="run as if from DIR")
     here = argparse.ArgumentParser(add_help=False)
     here.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS, help="run as if from DIR")
+    game = argparse.ArgumentParser(add_help=False)
+    game.add_argument("--game", metavar="SLUG", help="the game key in the repository's couchmix.json")
     p = argparse.ArgumentParser(prog=COMMAND, parents=[common],
                                 description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3065,8 +3058,7 @@ def main(argv=None):
     s.add_argument("--template", default="auto", choices=("auto", *scaffold.TEMPLATES),
                    help="the kind of project, for its release workflow (default: detected)")
     s.add_argument("--no-workflow", action="store_true",
-                   help="don't write .github/workflows/release.yml")
-    s.add_argument("--no-manifest", action="store_true", help="don't write couchmix.json")
+                   help="skip the GitHub release workflow")
     s.set_defaults(fn=cmd_init)
 
     s = sub.add_parser("new", parents=[here], help="start a new game from a starter")
@@ -3087,11 +3079,11 @@ def main(argv=None):
                            help="install completions for this shell (default: detected shells)")
     operation.add_argument("--consoles", action="store_true", help=argparse.SUPPRESS)
     operation.add_argument("--consoles-json", action="store_true", help=argparse.SUPPRESS)
-    s = sub.add_parser("dev", parents=[common], help="play the project on your paired TV, and watch it with logs and stats")
+    s = sub.add_parser("dev", parents=[game, common], help="play the project on your paired TV, and watch it with logs and stats")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_dev)
 
-    s = sub.add_parser("run", parents=[common], help="sync this game and play it")
+    s = sub.add_parser("run", parents=[game, common], help="sync this game and play it")
     s.add_argument("--watch", action="store_true", help="then rebuild and restart on every change")
     s.add_argument("--reset-save", action="store_true", help="start without the save (it's moved aside)")
     s.add_argument("-v", "--verbose", action="store_true", help="show the build's output when it works too")
@@ -3109,8 +3101,8 @@ def main(argv=None):
     s.set_defaults(fn=cmd_screenshot)
 
     arch_option = {"choices": ("arm64", "amd64", "web", "auto"), "default": "auto",
-                   "help": "release target (auto detects a native executable or HTML entry)"}
-    s = sub.add_parser("check", parents=[common], help="validate the native or web launch target locally")
+                  "help": "release target (auto detects a native executable or HTML entry)"}
+    s = sub.add_parser("check", parents=[game, common], help="validate the native or web launch target locally")
     s.add_argument("--arch", **arch_option)
     s.add_argument("--json", action="store_true")
     s.add_argument("--static", action="store_true", help=argparse.SUPPRESS)
@@ -3126,35 +3118,32 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_stats)
 
-    s = sub.add_parser("push", parents=[common], help="keep an unpacked game in the console library")
+    s = sub.add_parser("push", parents=[game, common], help="keep an unpacked game in the console library")
     s.add_argument("directory", nargs="?", default=".", help="the game folder (defaults to the current project)")
     s.add_argument("--launch", action="store_true", help="and play it")
     s.set_defaults(fn=cmd_push)
 
-    s = sub.add_parser("pack", parents=[here], help="build, check and archive the game for a GitHub Release")
+    s = sub.add_parser("pack", parents=[game, here], help="build, check and archive the game for a GitHub Release")
     s.add_argument("--arch", **arch_option)
     s.add_argument("--dir", dest="pack_dir", metavar="DIR",
                    help="the built game folder, like dist (default: the project, as couchmix dev syncs it)")
     s.add_argument("-o", "--output", metavar="PATH",
-                   help="the archive to write (default: under build/)")
-    asset_help = "the archive's file name (default: NAME-linux-ARCH.tar.gz or NAME-web.tar.gz)"
-    s.add_argument("--asset-name", metavar="NAME", help=asset_help)
+                   help="a directory or the canonical filename (default: build/SLUG-linux-ARCH.tar.gz or build/SLUG-web.tar.gz)")
     s.add_argument("--no-build", action="store_true", help="don't run couchmix-dev.json's build first")
     s.add_argument("--json", action="store_true", help="as JSON, for a program (or a coding agent)")
     s.set_defaults(fn=cmd_pack)
 
-    s = sub.add_parser("release", parents=[here],
+    s = sub.add_parser("release", parents=[game, here],
                        help="publish a version: push its tag to the release workflow, or upload it with gh")
     s.add_argument("--arch", **arch_option)
-    s.add_argument("tag", metavar="TAG", help="the version, like v0.1.0 (v0.2.0-beta.1 is a pre-release)")
+    s.add_argument("tag", metavar="TAG", help="v0.1.0 or SLUG/v0.1.0 (v0.2.0-beta.1 is a pre-release)")
     s.add_argument("--upload", action="store_true",
                    help="build, pack and upload here with gh, not in GitHub Actions")
     s.add_argument("--dir", dest="pack_dir", metavar="DIR", help="with --upload: the built game folder (as pack --dir)")
-    s.add_argument("--asset-name", metavar="NAME", help=asset_help)
     s.add_argument("-o", "--output", metavar="PATH", help="with --upload: keep the archive here")
     s.add_argument("--no-build", action="store_true", help="don't run couchmix-dev.json's build first")
     s.add_argument("--prerelease", action=argparse.BooleanOptionalAction, default=None,
-                   help="mark it a pre-release (default: when the tag has a dash, like v0.2.0-beta.1)")
+                   help="mark it a pre-release (default: when the version has a dash, like v0.2.0-beta.1)")
     notes = s.add_mutually_exclusive_group()
     notes.add_argument("--notes", metavar="TEXT", help="the release notes")
     notes.add_argument("--notes-file", metavar="PATH", help="the release notes, from a file")
@@ -3258,7 +3247,7 @@ def main(argv=None):
                        cmd_github_action, cmd_find, cmd_pair, cmd_flash, cmd_prepare_card, cmd_use, cmd_forget):
             return args.fn(args)
         if args.fn in (cmd_run, cmd_push):
-            project = game_project(getattr(args, "directory", "."))
+            project = Project(getattr(args, "directory", "."), args.game)
         else:
             project = find_project(".")
         target = make_target(args, project.cfg if project else {})

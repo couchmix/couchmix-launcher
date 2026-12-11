@@ -17,8 +17,8 @@ if qt:
     from couchmix_launcher import console
     from couchmix_launcher import library_ui as lib
 
-COMET = "github:example/comet"
-SPROUT = "github:example/sprout"
+COMET = "github:example/comet/comet"
+SPROUT = "github:example/sprout/sprout"
 
 
 @unittest.skipIf(qt is None, "needs PySide6")

@@ -56,29 +56,10 @@ Item {
             font.pixelSize: 28 * pick.u
         }
 
-        Text {
-            id: pickerSubtitle
-            objectName: "pickerSubtitle"
-            visible: text !== ""
-            x: panel.padding + 31 * pick.u
-            y: panel.padding + 76 * pick.u
-            width: panel.width - 2 * x
-            wrapMode: Text.WordWrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-            text: pick.info.subtitle || ""
-            color: Theme.muted
-            font.family: Theme.sans
-            font.weight: Theme.medium
-            font.pixelSize: 26 * pick.u
-        }
-
         Column {
             id: list
             x: panel.padding
-            y: pickerSubtitle.visible ? pickerSubtitle.y + pickerSubtitle.height + 20 * pick.u
-                                      : panel.padding + 84 * pick.u
+            y: panel.padding + 84 * pick.u
             width: panel.width - 2 * panel.padding
             spacing: 10 * pick.u
             Repeater {

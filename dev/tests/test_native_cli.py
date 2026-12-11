@@ -196,7 +196,7 @@ class NativeCLI(unittest.TestCase):
         self.assertNotIn("  build ", help_text)
         outside = subprocess.run([sys.executable, TOOL, "dev"], cwd=self.root, capture_output=True, text=True)
         self.assertNotEqual(outside.returncode, 0)
-        self.assertIn("couchmix-dev new", outside.stderr)
+        self.assertIn("couchmix init", outside.stderr)
 
     def test_pairing_and_discovery_show_the_installed_command(self):
         from test_pair import CLIENT_KEY, FakeConsole, ID
@@ -363,6 +363,7 @@ class NativeCLI(unittest.TestCase):
             self.assertEqual(filt.apply(snapshot), {"cache": 1})
 
     def test_static_check_builds_project_and_reports_failure(self):
+        (self.root / "couchmix.json").write_text('{"games":{"mygame":{"exec":["game"]}}}')
         (self.root / "couchmix-dev.json").write_text(json.dumps({
             "build": "python3 build.py"}))
         (self.root / "build.py").write_text('raise SystemExit("intentional build failure")')

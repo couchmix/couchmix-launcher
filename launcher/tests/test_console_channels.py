@@ -15,8 +15,8 @@ sys.path.insert(0, HERE)
 
 from test_console import NOW, Base, game  # noqa: E402
 
-COMET = "github:example/comet"
-SPROUT = "github:example/sprout"
+COMET = "github:example/comet/comet"
+SPROUT = "github:example/sprout/sprout"
 RELEASES = [{"tag": "v1.1.0-beta.1", "prerelease": True, "size": 5_200_000, "published_at": NOW - 86400},
             {"tag": "v1.0.0", "prerelease": False, "size": 5_000_000, "published_at": NOW - 2 * 86400},
             {"tag": "v0.9.0", "prerelease": False, "size": 4_800_000, "published_at": NOW - 3 * 86400}]
@@ -149,6 +149,15 @@ class StablePlayer(Page):
         self.press("confirm", "down", "confirm")
         self.assertEqual(self.sup.last("update"), {"cmd": "update", "id": COMET, "tag": "v0.9.0"})
         self.assertIsNone(c.picker)
+
+    def test_switch_version_distinguishes_a_shared_tag_from_a_game_tag(self):
+        c = self.open(comet(releases=[{"tag": "comet/v1.0.0"}, {"tag": "v1.0.0"}]))
+        self.to("Switch version")
+        self.press("confirm")
+        self.assertEqual([(r["label"], r["check"]) for r in c.picker_view()["rows"]],
+                         [("comet/v1.0.0", False), ("v1.0.0", True)])
+        self.press("up", "confirm")
+        self.assertEqual(self.sup.last("update"), {"cmd": "update", "id": COMET, "tag": "comet/v1.0.0"})
 
     def test_the_list_goes_with_the_page(self):
         c = self.open(comet())

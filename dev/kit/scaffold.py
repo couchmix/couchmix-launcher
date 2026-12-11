@@ -1,10 +1,15 @@
 """couchmix init: what kind of project this is, and the couchmix.json and
 GitHub release workflow that publish it for Couchmix."""
 from dataclasses import dataclass, field
+from functools import partial
 import json
 import os
 from pathlib import Path
 import re
+
+from cli_common import Fail
+from kit import catalog
+from runner import manifest
 
 try:
     import tomllib
@@ -29,13 +34,13 @@ EXEC_NOTE = ('Set "exec" in couchmix.json to the program that starts the game, '
 
 HEADER = """\
 # Publishes this game for Couchmix when you push a version tag:
-#   couchmix release v0.1.0   (or: git tag v0.1.0 && git push origin v0.1.0)
-# A tag with a dash, like v0.2.0-beta.1, publishes a pre-release, which
+#   couchmix release v0.1.0   (or: git tag {prefix}v0.1.0 && git push origin {prefix}v0.1.0)
+# A version with a dash, like v0.2.0-beta.1, publishes a pre-release, which
 # players get only when they opt in to pre-releases.
 name: Release
 on:
   push:
-    tags: ['v*']
+    tags: ['{prefix}v*']
 permissions:
   contents: write
 """
@@ -50,9 +55,10 @@ CHECKOUT = """\
 class Plan:
     template: str
     workflow: str
-    exec: list | None = None
+    exec: list | None
     notes: list = field(default_factory=list)
     title: str | None = None  # the engine project's own name for the game
+    entry: str | None = None  # relative HTML path for a web game
 
     @property
     def label(self):
@@ -84,11 +90,10 @@ def yaml_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def detect(root):
+def detect(root, entry=None):
     """The project's kind, by the first build file found."""
     root = Path(root)
-    metadata = _object(root / "couchmix.json")
-    if "entry" in metadata:
+    if entry and "entry" in entry:
         return "web"
     checks = (
         ("starter", ("build.py",)),
@@ -105,7 +110,7 @@ def detect(root):
             return template
     if any(root.glob("*.csproj")):
         return "dotnet"
-    if "exec" not in metadata and any((root / name).is_file() for name in ("index.html", "package.json")):
+    if not entry and any((root / name).is_file() for name in ("index.html", "package.json")):
         return "web"
     return "generic"
 
@@ -242,17 +247,19 @@ def block(text, indent):
     return "".join(pad + line if line.strip() else "\n" for line in text.strip("\n").splitlines(True)) + "\n"
 
 
-def sdk_job(script, directory="dist", comment=None):
-    """A build in the Couchmix SDK container: the console's own libraries,
-    and a native toolchain for each console architecture."""
-    return job(run_step("Build", script), container=SDK, directory=directory, comment=comment)
-
-
-def job(steps, *, container=None, env=None, directory="dist", comment=None):
-    out = HEADER + "jobs:\n  release:\n"
+def render_job(steps, *, slug, subdir, container=None, env=None, directory="dist", comment=None, web=False):
+    header = HEADER.format(prefix=f"{slug}/" if subdir else "")
+    out = header + "jobs:\n  release:\n"
+    if subdir:
+        out += f"    defaults:\n      run:\n        working-directory: {yaml_quote(subdir)}\n"
     if comment:
         out += block(comment, 4)
-    out += """    strategy:
+    if web:
+        arch = "web"
+        out += "    runs-on: ubuntu-24.04\n"
+    else:
+        arch = "${{ matrix.arch }}"
+        out += """    strategy:
       fail-fast: false
       matrix:
         include:
@@ -261,13 +268,17 @@ def job(steps, *, container=None, env=None, directory="dist", comment=None):
     runs-on: ${{ matrix.runner }}
 """
 
-    if container:
-        out += f"    container: {container}\n"
-    out += "    env:\n      COUCHMIX_ARCH: ${{ matrix.arch }}\n"
-    out += "".join(f"      {k}: {yaml_quote(v)}\n" for k, v in (env or {}).items())
+        if container:
+            out += f"    container: {container}\n"
+        out += "    env:\n      COUCHMIX_ARCH: ${{ matrix.arch }}\n"
+        out += "".join(f"      {k}: {yaml_quote(v)}\n" for k, v in (env or {}).items())
     out += "    steps:\n" + CHECKOUT + steps
     out += f"      - uses: {ACTION}\n"
-    out += "        with:\n          arch: ${{ matrix.arch }}\n"
+    out += f"        with:\n          arch: {arch}\n"
+    if subdir:
+        out += f"          game: {yaml_quote(slug)}\n"
+        # An action resolves its input from the checkout, regardless of defaults.run.
+        directory = yaml_quote((Path(subdir) / directory).as_posix())
     if directory != ".":
         out += f"          dir: {directory}\n"
     return out
@@ -291,35 +302,54 @@ if [ -d assets ]; then cp -R assets dist/; fi
 """
 
 
-def plan(root, template, *, slug, build=None, detected_program=None):
-    """What init writes for this kind of project. detected_program: the
-    launch program the console would find on its own, or None."""
+def prebuilt_program(root):
+    """Seed exec during init from a single prebuilt program, if present."""
+    programs = []
+    for folder in (root, root / "bin"):
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        for path in folder.iterdir():
+            if (path.is_symlink() or not path.is_file() or path.name.startswith(".")
+                    or path.name.endswith(".so") or ".so." in path.name):
+                continue
+            with path.open("rb") as stream:
+                magic = stream.read(4)
+            if magic == b"\x7fELF" or magic.startswith(b"#!"):
+                programs.append(path.relative_to(root).as_posix())
+    return programs[0] if len(programs) == 1 else None
+
+
+def plan(root, template, *, slug, subdir=None, build=None, entry=None):
+    """The release workflow and explicit launch target for this project."""
     root = Path(root)
     notes = []
+    job = partial(render_job, slug=slug, subdir=subdir)
+
+    def sdk_job(script, directory="dist", comment=None):
+        return job(run_step("Build", script), container=SDK, directory=directory, comment=comment)
+
     if template == "web":
+        html = (entry or {}).get("entry", "index.html")
         scripts = _object(root / "package.json").get("scripts")
         npm_build = isinstance(scripts, dict) and scripts.get("build")
-        workflow = HEADER + """jobs:
-  release:
-    runs-on: ubuntu-24.04
-    steps:
-""" + CHECKOUT
+        steps = ""
         if npm_build:
             install = "npm ci" if (root / "package-lock.json").is_file() else "npm install"
-            workflow += run_step("Install dependencies", install)
+            steps += run_step("Install dependencies", install)
         if build or npm_build:
-            workflow += run_step("Build", build or "npm run build")
-        workflow += f"      - uses: {ACTION}\n        with:\n          arch: web\n"
+            steps += run_step("Build", build or "npm run build")
         if npm_build:
-            workflow += "          dir: dist\n"
-            notes.append(f"Check that the web build writes dist/index.html. If needed, change dir in {WORKFLOW}.")
-        elif not (root / "index.html").is_file() and "entry" not in _object(root / "couchmix.json"):
-            notes.append('Add index.html or set "entry" in couchmix.json to the HTML file that starts the game.')
-        return Plan(template, workflow, notes=notes)
+            notes.append(f"Check that the web build writes dist/{html}. If needed, change dir in the release workflow.")
+        elif not (root / html).is_file():
+            notes.append(f'Add {html} or set "entry" in couchmix.json to the HTML file that starts the game.')
+        workflow = job(steps, web=True, directory="dist" if npm_build else ".")
+        return Plan(template, workflow, None, notes, entry=html)
     if template == "starter":
         starter = "--with" in _read(root / "build.py") and "native" in _read(root / "build.py")
         command = "python3 build.py --force --with native" if starter else "python3 build.py"
-        return Plan(template, sdk_job(command, "."), ["bin/game"] if starter else None, notes)
+        if not starter:
+            notes.append(EXEC_NOTE)
+        return Plan(template, sdk_job(command, "."), ["bin/game"], notes)
     if template == "cmake":
         name = safe_name(cmake_name(root), slug)
         script = f"""\
@@ -342,7 +372,7 @@ make -j"$(nproc)"
         if found != name or not found:
             comment = (f"# Couchmix guessed the Makefile builds a program called {name}.\n"
                        f"# If it's called something else, change {name} below and in couchmix.json.")
-            notes.append(f"Check the program name ({name}) in {WORKFLOW.as_posix()} and couchmix.json.")
+            notes.append(f"Check the program name ({name}) in the release workflow and couchmix.json.")
         return Plan(template, sdk_job(script, comment=comment), [f"bin/{name}"], notes)
     if template == "rust":
         name = safe_name(cargo_name(root), slug)
@@ -359,7 +389,8 @@ if [ -d assets ]; then cp -R assets dist/; fi
     if template == "go":
         target, found = go_target(root)
         name = safe_name(found, slug)
-        steps = ("      - uses: actions/setup-go@v5\n        with:\n          go-version-file: go.mod\n"
+        mod = yaml_quote(f"{subdir}/go.mod") if subdir else "go.mod"
+        steps = (f"      - uses: actions/setup-go@v5\n        with:\n          go-version-file: {mod}\n"
                  + run_step("Build", f"""\
 mkdir -p dist/bin
 go build -trimpath -ldflags='-extldflags={PAGES}' -o dist/bin/{name} {target}
@@ -374,7 +405,9 @@ if [ -d assets ]; then cp -R assets dist/; fi
 zig build -Dtarget="$(uname -m)-linux-gnu" -Doptimize=ReleaseFast --prefix dist
 if [ -d assets ] && [ ! -e dist/assets ]; then cp -R assets dist/; fi
 """)
-        return Plan(template, job(steps, container=SDK), [f"bin/{name}"] if name else None, notes)
+        if not name:
+            notes.append(EXEC_NOTE)
+        return Plan(template, job(steps, container=SDK), [f"bin/{name or slug}"], notes)
     if template == "godot":
         from kit.new import slug as to_slug
         game, version = godot_project(root)
@@ -429,9 +462,11 @@ game=$(find "$RUNNER_TEMP/bundle" -name game.projectc -print -quit)
 if [ -z "$game" ]; then echo "::error::Defold made no $machine-linux bundle"; exit 1; fi
 mkdir -p dist
 cp -R "$(dirname "$game")"/. dist/
+program=$(find dist -maxdepth 1 -type f -perm -u+x ! -name '*.so*' -print -quit)
+test -n "$program"
+if [ "$program" != dist/game ]; then mv "$program" dist/game; fi
 """)
-        # The bundle's one program is found by the console on its own.
-        return Plan(template, job(steps), None, notes, defold_title(root))
+        return Plan(template, job(steps), ["game"], notes, defold_title(root))
     if template == "dotnet":
         project, found, sdk = dotnet_project(root)
         name = safe_name(found, slug)
@@ -455,16 +490,57 @@ test -x dist/bin/{name}
                                                "(files your .gitignore lists are left out).")
     else:
         workflow = job("", directory=".")
-    if not detected_program:
+    program = prebuilt_program(root)
+    if not program:
         notes.append(EXEC_NOTE)
-    return Plan(template, workflow, None, notes)
+    return Plan(template, workflow, [program or "bin/game"], notes)
 
 
-def manifest(title, program=None):
-    data = {"title": title, "description": "", "players": 1}
-    if program:
-        data["exec"] = program
-    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+@dataclass
+class Layout:
+    repo: Path
+    subdir: str | None
+    slug: str
+    games: dict
+
+    @property
+    def workflow(self):
+        return WORKFLOW.with_name(f"release-{self.slug}.yml") if self.subdir else WORKFLOW
+
+    def merged(self, entry):
+        if self.subdir:
+            entry["path"] = self.subdir
+        games = {**self.games, self.slug: entry}
+        data = catalog.encode(games, pretty=True)
+        if len(data) > manifest.MANIFEST_MAX:
+            data = catalog.encode(games)
+        try:
+            manifest.games(data)
+        except manifest.Refused as error:
+            raise Fail(f"Can't write couchmix.json: {error}") from error
+        return data.decode("utf-8")
+
+
+def layout(root):
+    from kit.new import slug
+    repo = catalog.git_root(root) or root
+    subdir = root.relative_to(repo).as_posix() if root != repo else None
+    if subdir and ("${{" in subdir or not subdir.isprintable() or not manifest.path_inside(subdir)):
+        raise Fail("Choose a portable game folder name without GitHub Actions expressions.")
+    games = catalog.read(repo) if (repo / "couchmix.json").exists() else {}
+    matches = [name for name, entry in games.items() if entry.get("path", ".") == (subdir or ".")]
+    name = matches[0] if len(matches) == 1 else slug(root.name)
+    if subdir and (".." in name or name.endswith(".lock")):
+        if name in games:
+            raise Fail(f"Game key {name!r} cannot be a Git tag prefix. Use a shared v… release or rename the key.")
+        name = re.sub(r"\.{2,}", "-", name)
+        if name.endswith(".lock"):
+            name = name[:-5] + "-lock"
+    if name in games and name not in matches:
+        raise Fail(f"Game {name!r} already names a different folder in couchmix.json.")
+    if len(matches) > 1 and name not in matches:
+        raise Fail(f"Multiple games use this folder ({', '.join(matches)}). Edit couchmix.json directly.")
+    return Layout(repo, subdir, name, games)
 
 
 def write(path, text, force):

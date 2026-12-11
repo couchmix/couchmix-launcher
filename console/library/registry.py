@@ -1,6 +1,5 @@
 """Installed native game identities and metadata shared by both delivery paths."""
 
-import json
 import os
 import re
 from dataclasses import dataclass
@@ -8,17 +7,9 @@ from pathlib import Path
 
 from runner import manifest
 
-SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+SLUG = manifest.SLUG
 # A repository name may start with a dot (e.g. .github) but cannot be a path component.
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
-
-
-class MultiplePrograms(ValueError):
-    """The game directory has multiple launch programs and no manifest exec."""
-
-    def __init__(self, detail, candidates):
-        super().__init__(detail)
-        self.candidates = tuple(candidates)
 
 
 def repository(value):
@@ -27,13 +18,30 @@ def repository(value):
     return value.lower()
 
 
+def github_target(gid):
+    """Split a GitHub game ID into a repository and the game's manifest key."""
+    if isinstance(gid, str) and gid.startswith("github:"):
+        repo, _, slug = gid[7:].rpartition("/")
+        if SLUG.fullmatch(slug):
+            return repository(repo), slug.lower()
+    raise ValueError("Expected github:owner/repo/slug.")
+
+
+def github_id(repo, slug):
+    if not isinstance(slug, str) or not SLUG.fullmatch(slug):
+        raise ValueError("Invalid game slug.")
+    return f"github:{repository(repo)}/{slug.lower()}"
+
+
 def parts(gid):
+    """The source and its relative storage path, including the game slug."""
     if isinstance(gid, str):
         source, _, slug = gid.partition(":")
         if source == "github":
-            return source, repository(slug)
+            repo, game = github_target(gid)
+            return source, f"{repo}/{game}"
         if source == "dev" and SLUG.fullmatch(slug):
-            return source, slug
+            return source, slug.lower()
     raise ValueError("Invalid game ID.")
 
 
@@ -73,24 +81,21 @@ class Record:
     default_internet: bool
     tag: str | None
     asset_id: str | None
-    program: str | None = None
-    candidates: str = "[]"
     prerelease: bool = False
 
 
-def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, program=None,
-                     prerelease=False):
+def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, prerelease=False):
     source, slug = parts(gid)
     if path.is_symlink() or not path.is_dir():
         raise ValueError("The game directory is missing.")
+    expected = slug.rsplit("/", 1)[-1]
     try:
-        game = manifest.load_tree(path, title=title or slug.split("/")[-1], program=program)
+        game = manifest.load_tree(path, title=title or expected)
     except manifest.Refused as exc:
-        if exc.reason == "bad_exec" and len(exc.candidates) > 1:
-            raise MultiplePrograms(str(exc), exc.candidates) from exc
         raise ValueError(str(exc)) from exc
+    if game.slug != expected:
+        raise ValueError(f"Expected game {expected!r} in couchmix.json, found {game.slug!r}.")
     cover = (path / game.cover) if game.cover else None
-    candidates = json.dumps(list(game.candidates)) if not game.explicit_exec and len(game.candidates) > 1 else "[]"
     return Record(
         gid,
         source,
@@ -104,7 +109,5 @@ def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=N
         game.internet,
         tag,
         asset_id,
-        game.program,
-        candidates,
         bool(prerelease),
     )
