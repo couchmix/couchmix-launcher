@@ -3,7 +3,7 @@
   src: url("assets/figtree-semibold.woff") format("woff");
   font-weight: 600;
   font-style: normal;
-  font-display: swap;
+  font-display: optional;
 }
 
 @font-face {
@@ -11,7 +11,7 @@
   src: url("assets/figtree-bold.woff") format("woff");
   font-weight: 700;
   font-style: normal;
-  font-display: swap;
+  font-display: optional;
 }
 
 @font-face {
@@ -19,7 +19,7 @@
   src: url("assets/figtree-extrabold.woff") format("woff");
   font-weight: 800;
   font-style: normal;
-  font-display: swap;
+  font-display: optional;
 }
 
 :root {
@@ -311,6 +311,10 @@ a:focus-visible {
   color: var(--ink);
 }
 
+.card:focus-visible {
+  border-radius: var(--radius);
+}
+
 .card--silver {
   background: var(--surface);
   color: var(--ink);
@@ -565,14 +569,6 @@ a:focus-visible {
   border-radius: var(--radius);
   border: 1.5px solid var(--line);
   background: #ffffff;
-}
-
-.byoh-card__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 14px 24px;
 }
 
 .byoh-card__intro {

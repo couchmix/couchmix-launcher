@@ -6,9 +6,11 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#101527" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <meta name="description" content="Verified hardware setup guides for Couchmix: where to buy, required accessories, time estimates, and step-by-step instructions for every tested console.">
-  <title>Verified Hardware Guides — Couchmix</title>
-  <link rel="stylesheet" href="../style.css?v=4009b694">
+  <meta name="description" content="Install Couchmix on a Raspberry Pi 5, Radxa ROCK 5C, Orange Pi 5B, or wo-we H7 Mini PC.">
+  <title>Hardware setup guides — Couchmix</title>
+  <link rel="preload" href="../assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
+  <link rel="preload" href="../assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
+  <link rel="stylesheet" href="../style.css?v=07608e2b">
   <link rel="stylesheet" href="guide.css">
   <link rel="stylesheet" id="night-signal" href="../night-signal.css?v=f8972c3f" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="guide-dark.css" media="(prefers-color-scheme: dark)">
@@ -41,86 +43,47 @@
   </header>
 
   <main class="container hw-main" id="guides" tabindex="-1">
-    <nav class="crumb" aria-label="Breadcrumb">
-      <a href="../index.html">Home</a>
-      <span class="crumb__sep" aria-hidden="true">/</span>
-      <span aria-current="page">Hardware</span>
-    </nav>
+    <section class="hardware-directory" aria-labelledby="hub-title">
+      <header class="directory-cover card--pink">
+        <h1 id="hub-title">Hardware setup guides</h1>
+        <img src="../assets/hardware-clay.webp" alt="" width="1000" height="667">
+      </header>
 
-    <section class="hw-hero" aria-labelledby="hub-title">
-      <div class="hw-hero__badges">
-        <span class="pill pill--verified">4 verified consoles</span>
-      </div>
-      <h1 class="hw-hero__title" id="hub-title">Verified hardware guides.</h1>
-      <p class="hw-hero__lead">
-        Step-by-step shopping lists, required accessories, time estimates, and flashing walkthroughs for every console board and mini PC we’ve qualified on physical hardware.
-      </p>
-    </section>
+      <details class="device-family" open>
+        <summary>Single-board computers</summary>
+        <ul class="directory-links" role="list">
+          <li>
+            <a href="raspberry-pi-5/">
+              <strong>Raspberry Pi 5</strong>
+              <span>Write the microSD card through the Pi’s USB-C port or use a card reader.</span>
+            </a>
+          </li>
+          <li>
+            <a href="rock-5c/">
+              <strong>Radxa ROCK 5C</strong>
+              <span>Boot from a microSD card or a removable eMMC module.</span>
+            </a>
+          </li>
+          <li>
+            <a href="orange-pi-5b/">
+              <strong>Orange Pi 5B</strong>
+              <span>Install directly onto the board’s built-in storage over USB-C.</span>
+            </a>
+          </li>
+        </ul>
+      </details>
 
-    <section class="device-hub-grid" aria-label="Verified devices">
-      <a class="device-hub-card" href="raspberry-pi-5/index.html">
-        <div class="hw-hero__badges">
-          <span class="pill pill--verified">Verified</span>
-          <span class="pill pill--arch">ARM64</span>
-          <span class="pill pill--tier">2D &amp; Emulators</span>
-        </div>
-        <h2 class="device-hub-card__title">Raspberry Pi 5</h2>
-        <p class="device-hub-card__desc">Affordable living-room board with built-in Wi-Fi 5, Bluetooth 5.0, VideoCore VII graphics, and one-cable USB-C flashing.</p>
-        <div class="device-hub-card__meta">
-          <span>15–20 min</span>
-          <span>~$95–$130 total</span>
-          <span>board: pi5</span>
-        </div>
-        <span class="device-hub-card__cta">Open setup guide <span aria-hidden="true">&rarr;</span></span>
-      </a>
-
-      <a class="device-hub-card" href="rock-5c/index.html">
-        <div class="hw-hero__badges">
-          <span class="pill pill--verified">Verified</span>
-          <span class="pill pill--arch">ARM64</span>
-          <span class="pill pill--tier">2D &amp; Light 3D</span>
-        </div>
-        <h2 class="device-hub-card__title">Radxa ROCK 5C</h2>
-        <p class="device-hub-card__desc">RK3588S2 board with Mali-G610 MC4 (Panthor Vulkan 1.4), full-size HDMI 2.1, Wi-Fi 6 / BT 5.4, and microSD or eMMC boot.</p>
-        <div class="device-hub-card__meta">
-          <span>15–25 min</span>
-          <span>~$85–$145 total</span>
-          <span>board: rock5c</span>
-        </div>
-        <span class="device-hub-card__cta">Open setup guide <span aria-hidden="true">&rarr;</span></span>
-      </a>
-
-      <a class="device-hub-card" href="orange-pi-5b/index.html">
-        <div class="hw-hero__badges">
-          <span class="pill pill--verified">Verified</span>
-          <span class="pill pill--arch">ARM64</span>
-          <span class="pill pill--tier">2D &amp; Light 3D</span>
-        </div>
-        <h2 class="device-hub-card__title">Orange Pi 5B</h2>
-        <p class="device-hub-card__desc">RK3588S all-in-one board with built-in 64 GB eMMC, Wi-Fi 6 + BT 5.0 (AP6275P), and direct USB-C MaskROM flashing — no microSD needed.</p>
-        <div class="device-hub-card__meta">
-          <span>15–20 min</span>
-          <span>~$110–$170 total</span>
-          <span>board: opi5b</span>
-        </div>
-        <span class="device-hub-card__cta">Open setup guide <span aria-hidden="true">&rarr;</span></span>
-      </a>
-
-      <a class="device-hub-card" href="wo-we-h7/index.html">
-        <div class="hw-hero__badges">
-          <span class="pill pill--verified">Verified</span>
-          <span class="pill pill--arch">x86_64</span>
-          <span class="pill pill--tier">2D &amp; Light 3D</span>
-        </div>
-        <h2 class="device-hub-card__title">wo-we H7 Mini PC</h2>
-        <p class="device-hub-card__desc">Ready-assembled AMD Ryzen 3 3200G / Radeon Vega 8 mini PC with 256 GB NVMe SSD, MT7902 Wi-Fi 6E, and live USB &rarr; NVMe install.</p>
-        <div class="device-hub-card__meta">
-          <span>15–20 min</span>
-          <span>~$200–$235 total</span>
-          <span>board: x86_64</span>
-        </div>
-        <span class="device-hub-card__cta">Open setup guide <span aria-hidden="true">&rarr;</span></span>
-      </a>
+      <details class="device-family" open>
+        <summary>Mini PCs</summary>
+        <ul class="directory-links" role="list">
+          <li>
+            <a href="wo-we-h7/">
+              <strong>wo-we H7 Mini PC</strong>
+              <span>Try Couchmix from a USB stick, then install it on the internal SSD.</span>
+            </a>
+          </li>
+        </ul>
+      </details>
     </section>
   </main>
 

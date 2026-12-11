@@ -12,20 +12,14 @@
   color: var(--ink);
 }
 
-.crumb a:hover,
-.crumb [aria-current="page"] {
-  color: var(--headline);
-}
-
 .hw-hero,
-.hw-section,
-.device-hub-card {
+.hw-section {
   background: #171f35;
   border-color: var(--line);
 }
 
-.device-hub-card--soon {
-  background: #131a2d;
+.directory-cover {
+  color: #0a0a0c;
 }
 
 .fact,
@@ -40,8 +34,7 @@
   border-color: var(--line);
 }
 
-.vendor-card:hover,
-a.device-hub-card:hover {
+.vendor-card:hover {
   background: #232e4a;
   border-color: var(--sofa);
 }
@@ -175,10 +168,6 @@ a.device-hub-card:hover {
 
 .tested-table td {
   color: var(--headline);
-}
-
-.device-hub-card__cta {
-  color: var(--sofa);
 }
 
 .hw-main a:focus-visible {

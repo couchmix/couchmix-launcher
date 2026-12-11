@@ -8,7 +8,10 @@
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="description" content="A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV.">
   <title>Couchmix — Open Console</title>
-  <link rel="stylesheet" href="style.css?v=4009b694">
+  <link rel="preload" href="assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
+  <link rel="preload" href="assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
+  <link rel="preload" href="assets/figtree-bold.woff" as="font" type="font/woff" crossorigin>
+  <link rel="stylesheet" href="style.css?v=07608e2b">
   <link rel="stylesheet" id="night-signal" href="night-signal.css?v=f8972c3f" media="(prefers-color-scheme: dark)">
 </head>
 <body>
@@ -58,7 +61,7 @@
     <section class="bento" aria-label="Couchmix features">
       <!-- Row 1: Set up + Install -->
       <div class="bento__row">
-        <article class="card card--pink">
+        <a class="card card--pink" href="hardware/" aria-labelledby="setup-title">
           <div class="card__visual card__visual--hardware">
             <img
               class="hardware-img"
@@ -68,8 +71,8 @@
               height="204"
             >
           </div>
-          <h2 class="card__title">Set up your couchmix console in minutes.</h2>
-        </article>
+          <h2 class="card__title" id="setup-title">Set up your couchmix console in minutes.</h2>
+        </a>
 
         <article class="card card--emerald">
           <div class="card__visual card__visual--octocat" aria-hidden="true">
@@ -175,17 +178,27 @@
 
       <!-- Row 4: Bring Your Own Hardware Comparison -->
       <article class="byoh-card" id="hardware" aria-labelledby="byoh-title">
-        <div class="byoh-card__head">
-          <div class="byoh-card__intro">
-            <h2 class="byoh-card__title" id="byoh-title">Bring your own hardware.</h2>
-            <p class="byoh-card__desc">From budget retro boards to powerful mini PCs.</p>
+        <div class="byoh-card__intro">
+          <h2 class="byoh-card__title" id="byoh-title">Bring your own hardware.</h2>
+          <p class="byoh-card__desc">From budget retro boards to powerful mini PCs.</p>
+        </div>
+
+        <nav class="byoh-guides-bar" aria-label="Verified hardware setup guides">
+          <span class="byoh-guides-bar__label">Verified setup guides:</span>
+          <div class="byoh-guides-bar__links">
+            <a class="guide-chip" href="hardware/raspberry-pi-5/">Raspberry Pi 5</a>
+            <a class="guide-chip" href="hardware/rock-5c/">Radxa ROCK 5C</a>
+            <a class="guide-chip" href="hardware/orange-pi-5b/">Orange Pi 5B</a>
+            <a class="guide-chip" href="hardware/wo-we-h7/">wo-we H7</a>
+            <a class="guide-chip guide-chip--all" href="hardware/">All guides &rarr;</a>
           </div>
-          <div class="byoh-legend" role="group" aria-label="Filter hardware by category">
-            <button type="button" class="legend-item" data-filter="couchmix" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</button>
-            <button type="button" class="legend-item" data-filter="console" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--console"></span>Consoles</button>
-            <button type="button" class="legend-item" data-filter="handheld" aria-pressed="false" aria-controls="hw-chart hw-specs"><img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="">Handheld</button>
-            <button type="button" class="legend-item" data-filter="split" aria-pressed="false" aria-controls="hw-chart hw-specs" id="split-legend"><span class="legend-swatch legend-swatch--split"></span><span id="split-legend-label">Undocked / Docked</span></button>
-          </div>
+        </nav>
+
+        <div class="byoh-legend" role="group" aria-label="Filter hardware by category">
+          <button type="button" class="legend-item" data-filter="couchmix" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</button>
+          <button type="button" class="legend-item" data-filter="console" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--console"></span>Consoles</button>
+          <button type="button" class="legend-item" data-filter="handheld" aria-pressed="false" aria-controls="hw-chart hw-specs"><img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="">Handheld</button>
+          <button type="button" class="legend-item" data-filter="split" aria-pressed="false" aria-controls="hw-chart hw-specs" id="split-legend"><span class="legend-swatch legend-swatch--split"></span><span id="split-legend-label">Undocked / Docked</span></button>
         </div>
 
         <div class="byoh-controls" role="tablist" aria-label="Comparison metric">
@@ -472,17 +485,6 @@
             </table>
           </div>
         </details>
-
-        <div class="byoh-guides-bar" aria-label="Verified hardware setup guides">
-          <span class="byoh-guides-bar__label">Verified setup guides:</span>
-          <div class="byoh-guides-bar__links">
-            <a class="guide-chip" href="hardware/raspberry-pi-5/">Raspberry Pi 5</a>
-            <a class="guide-chip" href="hardware/rock-5c/">Radxa ROCK 5C</a>
-            <a class="guide-chip" href="hardware/orange-pi-5b/">Orange Pi 5B</a>
-            <a class="guide-chip" href="hardware/wo-we-h7/">wo-we H7</a>
-            <a class="guide-chip guide-chip--all" href="hardware/">All guides &rarr;</a>
-          </div>
-        </div>
 
         <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). *The wo-we H7 ships with single-channel memory (~25 GB/s). A second DDR4 stick brings bandwidth to ~47 GB/s. Prices reflect typical 2026 US retail / MSRP.</p>
       </article>
