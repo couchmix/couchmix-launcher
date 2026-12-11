@@ -1071,11 +1071,15 @@ class SpuriousResumeTests(unittest.TestCase):
             args = self._make_args(tmp, ps_dir, rtc_dir, irqs_path, drm_dir)
             cmds = []
             offset = [0.0]
+            poweroff_called = threading.Event()
 
             def fake_run(cmd, **kw):
                 cmds.append(list(cmd))
                 if cmd and cmd[0] == "wlopm":
                     return subprocess.CompletedProcess(cmd, 0, "DSI-1 on\n" if len(cmd) == 1 else "", "")
+                if cmd and cmd[0] == "systemctl" and "poweroff" in cmd:
+                    poweroff_called.set()
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
                     offset[0] += 300.0
                     _write(os.path.join(rtc_dir, "since_epoch"), "1700000300\n")
@@ -1113,6 +1117,7 @@ class SpuriousResumeTests(unittest.TestCase):
                               and (m.get("power") or {}).get("action") == "poweroff"
                               and (m.get("power") or {}).get("state") == "going")
                 self.assertIsNotNone(ev)
+                self.assertTrue(poweroff_called.wait(5.0))
                 self.assertIn(["systemctl", "--no-ask-password", "poweroff"], cmds)
                 self.assertNotIn(["wlopm", "--on", "HDMI-A-1"], cmds)
                 self.assertEqual(_read(os.path.join(rtc_dir, "wakealarm")), "0")
@@ -1230,11 +1235,15 @@ class SpuriousResumeTests(unittest.TestCase):
             offset = [0.0]
             epoch = [1700000000]
             suspends = [0]
+            poweroff_called = threading.Event()
 
             def fake_run(cmd, **kw):
                 cmds.append(list(cmd))
                 if cmd and cmd[0] == "wlopm":
                     return subprocess.CompletedProcess(cmd, 0, "DSI-1 on\n" if len(cmd) == 1 else "", "")
+                if cmd and cmd[0] == "systemctl" and "poweroff" in cmd:
+                    poweroff_called.set()
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
                     suspends[0] += 1
                     if suspends[0] == 1:
@@ -1289,6 +1298,7 @@ class SpuriousResumeTests(unittest.TestCase):
                                        and (m.get("power") or {}).get("action") == "poweroff"
                                        and (m.get("power") or {}).get("state") == "going", timeout=5.0)
                 self.assertIsNotNone(powered_off)
+                self.assertTrue(poweroff_called.wait(5.0))
                 self.assertEqual(suspends[0], 3)
                 self.assertIn(["systemctl", "--no-ask-password", "poweroff"], cmds)
                 self.assertNotIn(["wlopm", "--on", "HDMI-A-1"], cmds, "never turned screen on before timeout poweroff")
