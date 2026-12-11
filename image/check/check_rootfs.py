@@ -660,10 +660,14 @@ def check_vendor_inputs(img, repo, board, records):
         if record.is_file():
             with record.open() as stream:
                 rows = list(csv.DictReader(stream, delimiter="\t"))
+        mirror = meta.get("BSP_MIRROR", "")
+        if meta.get("RELEASE", "1") == "1":
+            check("release BSP mirror configured", bool(mirror))
         check("BSP input hashes and provenance", len(rows) == len(locked) and all(
             all(row.get(k) == v for k, v in lock.items())
             and (row.get("mirror"), row.get("obtained_from")) in (
-                ("", "cache"), ("", lock["upstream"]), (mirror_url(lock, meta["BSP_MIRROR"]),) * 2)
+                (("", "cache"), ("", lock["upstream"]))
+                + (((mirror_url(lock, mirror),) * 2,) if mirror else ()))
             for row, lock in zip(rows, locked)))
         policy = Path(records, "apt-policy.txt")
         check("APT exercised the vendor index and locked candidates", policy.is_file()

@@ -39,7 +39,7 @@
     ]
   },
   "gpu": {
-    "memory_accounting": "drm-fdinfo",
+    "memory_accounting": "cgroup",
     "env_prefixes": [
       "FD_",
       "TU_",

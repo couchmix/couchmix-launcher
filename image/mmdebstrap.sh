@@ -79,7 +79,7 @@ if [[ -n ${BSP_LOCK:-} ]]; then
     bsp=/work/bsp
     bsp_args=()
     [[ ${REQUIRE_BSP_MIRROR:-0} != 1 ]] || bsp_args+=(--require-mirror)
-    python3 "$repo/image/bsp.py" "$board_dir/$BSP_LOCK" /cache/bsp "$bsp" "$record/bsp.tsv" "${BSP_MIRROR:?}" "${bsp_args[@]}"
+    python3 "$repo/image/bsp.py" "$board_dir/$BSP_LOCK" /cache/bsp "$bsp" "$record/bsp.tsv" "${BSP_MIRROR:-}" "${bsp_args[@]}"
     if [[ -n ${BSP_PREPARE:-} ]]; then
         "$board_dir/$BSP_PREPARE" "$bsp"
     fi

@@ -305,10 +305,8 @@ def drm_driver_bytes(pid, accounting, proc_root="/proc", cgroup=None):
                     # Shared/imported BOs can appear in multiple clients.
                     shared = info.get("drm-shared-" + region, "")
                     total += max(0, fdinfo_bytes(resident) - fdinfo_bytes(shared))
-            elif accounting == "drm-fdinfo" and driver == "msm":
-                resident = info.get("drm-resident-memory", "")
-                shared = info.get("drm-shared-memory", "")
-                total += max(0, fdinfo_bytes(resident) - fdinfo_bytes(shared))
+            # msm (Adreno) GEM BOs are shmem-backed and already charged to the
+            # game's cgroup (like v3d); adding fdinfo would double-count them.
     return total
 
 

@@ -251,21 +251,30 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(sup_mod.drm_driver_bytes(7203, "panthor-fdinfo", self.proc_root), 0)
         self.check_watchdog("rock5c", scope_mib=900, driver_mib=140)
 
-    def test_msm_driver_memory_counts_resident_minus_shared_once(self):
+    def test_msm_memory_stays_in_cgroup_without_double_counting(self):
         fdinfo = os.path.join(self.proc_root, "7202", "fdinfo")
         os.makedirs(fdinfo)
-        for fd, client, body in (
-                ("10", 5, "drm-resident-memory:\t80 MiB\ndrm-shared-memory:\t10 MiB"),
-                ("11", 5, "drm-resident-memory:\t80 MiB\ndrm-shared-memory:\t10 MiB"),
-                ("12", 6, "drm-resident-memory:\t20480 KiB\ndrm-shared-memory:\t0 KiB"),
-        ):
-            with open(os.path.join(fdinfo, fd), "w") as f:
-                f.write(f"drm-driver:\tmsm\ndrm-client-id:\t{client}\n{body}\n")
+        with open(os.path.join(fdinfo, "10"), "w") as f:
+            f.write("drm-driver:\tmsm\ndrm-client-id:\t5\ndrm-resident-memory:\t140 MiB\ndrm-shared-memory:\t20 MiB\n")
         mode = sup_mod.device_profile.profile_for("odin2portal")["gpu"]["memory_accounting"]
-        self.assertEqual(mode, "drm-fdinfo")
-        self.assertEqual(sup_mod.drm_driver_bytes(7202, mode, self.proc_root), 90 << 20)
-        self.assertEqual(sup_mod.drm_driver_bytes(7202, "panthor-fdinfo", self.proc_root), 0)
-        self.check_watchdog("odin2portal", scope_mib=950, driver_mib=90)
+        self.assertEqual(mode, "cgroup")
+        self.assertEqual(sup_mod.drm_driver_bytes(7202, mode, self.proc_root), 0)
+        self.assertEqual(sup_mod.drm_driver_bytes(7202, "drm-fdinfo", self.proc_root), 0)
+        sup = self.make_supervisor()
+        sup.device = sup_mod.device_profile.profile_for("odin2portal")
+        sup.killed = None
+        sup.kill_game = lambda reason, detail: setattr(sup, "killed", (reason, detail))
+        g = types.SimpleNamespace(unit="couchmix-game-1.scope", game_pid=7202, gpu_check_at=0.0, cgroup=self.cgroup_dir,
+                                  preparing=False, proc=object(), exited=threading.Event(), network_starting=False,
+                                  kill_by=None, kill_reason=None, front_since=None, tasks_refused=0, pending=False, oom_kills=0, oom_base=0)
+        sup.game = g
+        sup.read_oom_kills = sup.read_mem_peak = sup.read_tasks = lambda game: None
+        with open(os.path.join(self.cgroup_dir, "memory.current"), "w") as f:
+            f.write(f"{950 << 20}\n")
+        with mock.patch.object(sup_mod, "drm_driver_bytes") as read_fdinfo:
+            sup.watchdog_tick(now=10.0)
+            read_fdinfo.assert_not_called()
+        self.assertIsNone(sup.killed)
 
     def check_watchdog(self, board, scope_mib, driver_mib):
         sup = self.make_supervisor()

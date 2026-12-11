@@ -86,3 +86,13 @@ class PinnedBsp(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "could not fetch verified"):
                 bsp.acquire(self.row, self.cache, self.mirror)
         self.assertFalse(any(self.cache.glob(".bsp-*")))
+
+    def test_empty_mirror_fetches_upstream_and_blocks_require_mirror(self):
+        self.mirror = ""
+        with mock.patch.object(bsp, "urlopen", return_value=Response(self.good)) as fetch:
+            result, = self.stage([self.row], "unmirrored")
+            fetch.assert_called_once_with(self.upstream, timeout=90)
+            self.assertEqual((result["obtained_from"], result["mirror"]), (self.upstream, ""))
+        with mock.patch.object(bsp, "urlopen", side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, "BSP mirror URL is required"):
+                self.stage([self.row], "unmirrored-strict", require_mirror=True)
