@@ -233,16 +233,6 @@
   color: var(--ink);
 }
 
-.part-name a {
-  color: inherit;
-  text-decoration-color: var(--muted);
-}
-
-.part-name a:is(:hover, :focus-visible) {
-  color: var(--cobalt);
-  text-decoration-color: currentColor;
-}
-
 .manual-tabs {
   display: flex;
   flex-wrap: wrap;
