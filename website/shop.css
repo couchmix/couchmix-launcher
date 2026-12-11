@@ -424,16 +424,73 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: .15rem .6rem;
+  gap: .25rem .75rem;
   min-height: 2.55rem;
+  padding-block: .25rem;
   color: var(--ink);
   font-size: .92rem;
 }
 
-.shop-stores a:hover > span:first-child {
+.shop-stores a:hover .shop-store-name > span:first-child {
   color: var(--cobalt);
   text-decoration: underline;
   text-underline-offset: .16em;
+}
+
+.shop-store-name {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .15rem .45rem;
+}
+
+.shop-store-variant {
+  color: var(--muted);
+  font-size: .82rem;
+  font-weight: 600;
+}
+
+.shop-store-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: .65rem;
+  margin-inline-start: auto;
+}
+
+.shop-store-offer {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .45rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.shop-store-price {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.shop-stores .is-out-of-stock .shop-store-price {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.shop-store-stock {
+  font-size: .8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.shop-store-stock--in_stock {
+  color: #0b7a4b;
+}
+
+.shop-store-stock--limited,
+.shop-store-stock--backorder {
+  color: #9a5400;
+}
+
+.shop-store-stock--out_of_stock {
+  color: var(--muted);
 }
 
 .shop-flags {
@@ -441,6 +498,13 @@
   align-items: center;
   gap: .35rem;
   font: 1.125rem/1 "Shop flags", "Apple Color Emoji", "Segoe UI Emoji", sans-serif;
+}
+
+.shop-footnote {
+  margin-top: 1.75rem;
+  color: var(--muted);
+  font-size: .84rem;
+  line-height: 1.5;
 }
 
 .shop-part-copy > small {
@@ -529,6 +593,15 @@
   .shop-price-track input::-webkit-slider-thumb,
   .shop-price-track input::-moz-range-thumb {
     background: #101527;
+  }
+
+  .shop-store-stock--in_stock {
+    color: #6ee7b7;
+  }
+
+  .shop-store-stock--limited,
+  .shop-store-stock--backorder {
+    color: #fcd34d;
   }
 }
 

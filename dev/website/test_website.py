@@ -1,0 +1,193 @@
+"""Unit tests for the website catalog, offer refresher, and static build."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+WEBSITE_DEV = Path(__file__).resolve().parent
+if str(WEBSITE_DEV) not in sys.path:
+    sys.path.insert(0, str(WEBSITE_DEV))
+
+import build
+import refresh_offers
+
+
+class OfferExtractionTests(unittest.TestCase):
+    def test_iter_retailer_entries_supports_string_dict_and_list(self):
+        entries = refresh_offers.iter_retailer_entries({
+            "Plain Store": "https://example.com/category",
+            "Single Store": {"url": "https://example.com/p?variant=123", "variant": "4 GB"},
+            "Multi Store": [
+                {"url": "https://example.com/p?variant=1", "variant": "2 GB", "variant_id": "1"},
+                {"url": "https://example.com/p?variant=2", "variant": "8 GB", "variant_id": "2"},
+            ],
+        })
+        self.assertEqual(len(entries), 4)
+        self.assertFalse(entries[0]["tracked"])
+        self.assertEqual(entries[0]["variant"], "")
+        self.assertTrue(entries[1]["tracked"])
+        self.assertEqual(entries[1]["variant_id"], "123")
+        self.assertEqual([(e["retailer"], e["variant"], e["variant_id"]) for e in entries[2:]], [
+            ("Multi Store", "2 GB", "1"),
+            ("Multi Store", "8 GB", "2"),
+        ])
+
+    def test_json_ld_matches_exact_variant_id(self):
+        html = """
+        <script type="application/ld+json">
+        {
+          "@type": "Product",
+          "name": "Raspberry Pi 5",
+          "offers": [
+            {"@type": "Offer", "price": 74.4, "priceCurrency": "GBP", "availability": "http://schema.org/OutOfStock", "url": "https://shop.example/p?variant=222"},
+            {"@type": "Offer", "price": 105.6, "priceCurrency": "GBP", "availability": "http://schema.org/InStock", "url": "https://shop.example/p?variant=444"}
+          ]
+        }
+        </script>
+        """
+        offer = refresh_offers.extract_offer_from_html(html, variant_id="444", variant="4 GB")
+        self.assertEqual(offer, {
+            "price": 105.6,
+            "currency": "GBP",
+            "availability": "in_stock",
+            "source": "json-ld",
+        })
+        self.assertIsNone(refresh_offers.extract_offer_from_html(html, variant_id="999", variant="16 GB"))
+
+    def test_json_ld_aggregate_offer_and_opengraph_fallback(self):
+        agg_html = """
+        <script type="application/ld+json">
+        {"@type": "Product", "offers": {"@type": "AggregateOffer", "lowPrice": 12.99, "highPrice": 15.99, "priceCurrency": "GBP", "availability": "https://schema.org/InStock"}}
+        </script>
+        """
+        self.assertEqual(
+            refresh_offers.extract_offer_from_html(agg_html),
+            {"price": 12.99, "currency": "GBP", "availability": "in_stock", "source": "json-ld"},
+        )
+
+        og_html = """
+        <meta property="og:price:amount" content="110.00">
+        <meta property="og:price:currency" content="USD">
+        """
+        self.assertEqual(
+            refresh_offers.extract_offer_from_html(og_html),
+            {"price": 110.0, "currency": "USD", "availability": "unknown", "source": "opengraph"},
+        )
+        # Multi-variant requests must not fall back to unspecific OpenGraph price.
+        self.assertIsNone(refresh_offers.extract_offer_from_html(og_html, variant_id="12345"))
+
+    def test_shopify_variant_extraction(self):
+        js_data = {
+            "variants": [
+                {"id": 101, "title": "2GB", "price": 10895, "available": True},
+                {"id": 202, "title": "8GB", "price": 24995, "available": False},
+            ]
+        }
+        self.assertEqual(
+            refresh_offers.extract_offer_from_shopify(js_data, variant_id="101", currency="USD"),
+            {"price": 108.95, "currency": "USD", "availability": "in_stock", "source": "shopify"},
+        )
+        self.assertEqual(
+            refresh_offers.extract_offer_from_shopify(js_data, variant_id="202", currency="USD"),
+            {"price": 249.95, "currency": "USD", "availability": "out_of_stock", "source": "shopify"},
+        )
+
+    def test_refresh_preserves_previous_offer_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            offers_file = Path(tmp) / "offers.json"
+            prev_key = refresh_offers.offer_key("device", "raspberry-pi-5", "Adafruit", "4 GB")
+            offers_file.write_text(json.dumps({
+                "schema_version": 1,
+                "updated_at": "2026-12-10T07:17:00Z",
+                "fx_usd": {"date": "2026-12-10", "rates": {"USD": 1.0, "GBP": 0.77}},
+                "offers": {
+                    prev_key: {
+                        "item_type": "device",
+                        "item_slug": "raspberry-pi-5",
+                        "retailer": "Adafruit",
+                        "variant": "4 GB",
+                        "url": "https://www.adafruit.com/product/5812",
+                        "price": 130.0,
+                        "currency": "USD",
+                        "price_usd": 130.0,
+                        "availability": "in_stock",
+                        "source": "json-ld",
+                        "checked_at": "2026-12-10T07:17:00Z",
+                    }
+                },
+            }), encoding="utf-8")
+
+            with (
+                mock.patch.object(refresh_offers, "OFFERS", offers_file),
+                mock.patch.object(refresh_offers, "fetch_fx_rates", return_value={"date": "2026-12-11", "rates": {"USD": 1.0, "GBP": 0.77}}),
+                mock.patch.object(refresh_offers, "fetch_offer", side_effect=OSError("simulated timeout")),
+            ):
+                refreshed, kept, failed = refresh_offers.refresh(only="raspberry-pi-5", delay=0)
+
+            self.assertEqual(refreshed, 0)
+            self.assertEqual(kept, 1)
+            self.assertGreater(failed, 0)
+            saved = json.loads(offers_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["offers"][prev_key]["price"], 130.0)
+            self.assertEqual(saved["offers"][prev_key]["checked_at"], "2026-12-10T07:17:00Z")
+
+
+class BuildIntegrationTests(unittest.TestCase):
+    def test_effective_price_prefers_available_primary_variant(self):
+        resolved = [
+            {"variant": "2 GB", "offer": {"price_usd": 69.0, "availability": "out_of_stock"}},
+            {"variant": "2 GB", "offer": {"price_usd": 108.95, "availability": "in_stock"}},
+            {"variant": "8 GB", "offer": {"price_usd": 249.95, "availability": "in_stock"}},
+        ]
+        self.assertEqual(build.compute_effective_price_usd(resolved, 100, primary_variant="2 GB"), 109)
+        # Falls back to cheapest matching offer when all are out of stock.
+        all_oos = [
+            {"variant": "2 GB", "offer": {"price_usd": 69.0, "availability": "out_of_stock"}},
+            {"variant": "2 GB", "offer": {"price_usd": 99.99, "availability": "out_of_stock"}},
+        ]
+        self.assertEqual(build.compute_effective_price_usd(all_oos, 100, primary_variant="2 GB"), 69)
+        # Falls back to catalog price_usd when no offers exist.
+        self.assertEqual(build.compute_effective_price_usd([{"variant": "", "offer": None}], 299), 299)
+
+    def test_prepare_chart_uses_designated_reference_offer_and_fallback(self):
+        sample = [{
+            "slug": "wo-we-h7",
+            "name": "wo-we H7",
+            "specs": {
+                "processor": "4c Zen+ @ 4.0 GHz",
+                "gpu": {"value": 1.28, "label": "1.28 TF"},
+                "cpu": {"value": 3300, "label": "3.3k GB6"},
+                "ram": {"value": 32, "label": "8–32 GB", "base": 8},
+                "bw": {"value": 47, "label": "25–47 GB/s*", "base": 25},
+                "price": {"value": 220, "label": "~$220"},
+            },
+            "comparison": {
+                "group": "couchmix",
+                "reference_offer": {"retailer": "wo-we", "variant": "8 GB / 256 GB"},
+            },
+        }]
+        offers = {
+            refresh_offers.offer_key("device", "wo-we-h7", "wo-we", "8 GB / 256 GB"): {
+                "price_usd": 239.99,
+            }
+        }
+        chart = build.prepare_chart([json.loads(json.dumps(sample[0]))], offers)
+        self.assertEqual(chart[0]["comparison"]["price"], {"value": 240, "label": "~$240"})
+        self.assertEqual(chart[0]["comparison"]["attributes"]["data-price"], 240)
+
+        fallback_chart = build.prepare_chart([json.loads(json.dumps(sample[0]))], {})
+        self.assertEqual(fallback_chart[0]["comparison"]["price"], {"value": 220, "label": "~$220"})
+
+    def test_catalog_unified_specs_and_build_check(self):
+        devices = build.load_devices()
+        for device in devices:
+            self.assertIn("specs", device)
+            self.assertTrue(device["specs"], f"{device['slug']} is missing [specs]")
+        self.assertTrue(build.build(check=True))
+
+
+if __name__ == "__main__":
+    unittest.main()

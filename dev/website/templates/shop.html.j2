@@ -7,14 +7,29 @@
 
 {% macro retailer_links(offers, id=none) %}
   <ul class="shop-stores"{% if id %} id="{{ id }}"{% endif %}>
-    {% for store, url in offers.items() %}
-    <li data-countries="{{ stores[store] | join(' ') }}">
-      <a href="{{ url }}" target="_blank" rel="noopener">
-        <span>{{ store }} <span aria-hidden="true">↗</span></span>
-        <span class="shop-flags">
-          {% for code in stores[store] %}
-          <span role="img" aria-label="{{ countries[code].name }}" title="{{ countries[code].name }}">{{ countries[code].flag }}</span>
-          {% endfor %}
+    {% for item in offers %}
+    <li data-countries="{{ stores[item.retailer] | join(' ') }}"{% if item.offer and item.offer.availability == "out_of_stock" %} class="is-out-of-stock"{% endif %}>
+      <a href="{{ item.url }}" target="_blank" rel="noopener">
+        <span class="shop-store-name">
+          <span>{{ item.retailer }} <span aria-hidden="true">↗</span></span>
+          {% if item.variant and item.variant != "Standard" %}
+          <span class="shop-store-variant">{{ item.variant }}</span>
+          {% endif %}
+        </span>
+        <span class="shop-store-meta">
+          {% if item.offer %}
+          <span class="shop-store-offer"{% if item.offer.checked_label %} title="Checked {{ item.offer.checked_label }}"{% endif %}>
+            <span class="shop-store-price">{{ item.offer.price_label }}</span>
+            {% if item.offer.availability_label %}
+            <span class="shop-store-stock shop-store-stock--{{ item.offer.availability }}">{{ item.offer.availability_label }}</span>
+            {% endif %}
+          </span>
+          {% endif %}
+          <span class="shop-flags">
+            {% for code in stores[item.retailer] %}
+            <span role="img" aria-label="{{ countries[code].name }}" title="{{ countries[code].name }}">{{ countries[code].flag }}</span>
+            {% endfor %}
+          </span>
         </span>
       </a>
     </li>
@@ -28,7 +43,7 @@
 {% endmacro %}
 
 {% macro device_info(device, slug) %}
-  {% set specs = device.comparison | default(device.specs | default({})) %}
+  {% set specs = device.specs %}
   <div class="shop-specs" id="info-{{ slug }}">
     <table>
       <caption class="sr-only">{{ device.name }} specifications</caption>
@@ -39,10 +54,10 @@
         <tr><th scope="row">Architecture</th><td>{{ "x86" if device.arch == "x86_64" else device.arch }}</td></tr>
         <tr><th scope="row">Memory</th><td>{{ specs.ram.label if specs.ram is defined else "Not listed" }}</td></tr>
         <tr><th scope="row">Bandwidth</th><td>{{ specs.bw.label if specs.bw is defined else "Not listed" }}</td></tr>
-        {% if specs.price is defined %}
-        <tr><th scope="row">Comparison price</th><td>{{ specs.price.label }}</td></tr>
+        {% if device.comparison is defined %}
+        <tr><th scope="row">Comparison price</th><td>{{ device.comparison.price.label }}</td></tr>
         {% endif %}
-        <tr><th scope="row">Shop estimate</th><td>~${{ device.shop.price_usd }}{% if device.shop.configuration is defined %} ({{ device.shop.configuration }}){% endif %}</td></tr>
+        <tr><th scope="row">Shop estimate</th><td>~${{ device.shop.effective_price_usd }}{% if device.shop.configuration is defined %} ({{ device.shop.configuration }}){% endif %}</td></tr>
       </tbody>
     </table>
     {% if specs.bw is defined and specs.bw.note is defined %}<p>*{{ specs.bw.note }}</p>{% endif %}
@@ -127,13 +142,13 @@
       <p id="shop-status" class="sr-only" role="status"></p>
       <section id="devices" class="shop-grid" aria-label="Tested devices">
         {% for slug, device in listings.items() %}
-        <article class="shop-product" data-models="{{ slug }}" data-price="{{ device.shop.price_usd }}">
+        <article class="shop-product" data-models="{{ slug }}" data-price="{{ device.shop.effective_price_usd }}">
           <div class="shop-photo">
             <img src="{{ root }}{{ asset('assets/' ~ device.guide.photo.file) }}" width="{{ device.guide.photo.width }}" height="{{ device.guide.photo.height }}" alt="">
           </div>
           <div class="shop-product-heading">
             <h2>{{ device.shop.title | default(device.full_name) }}</h2>
-            <span class="shop-price-tag" title="Estimated price in USD">~${{ device.shop.price_usd }}<span class="sr-only"> USD</span></span>
+            <span class="shop-price-tag" title="Estimated price in USD">~${{ device.shop.effective_price_usd }}<span class="sr-only"> USD</span></span>
           </div>
           <div class="shop-actions">
             {{ disclosure('Where to buy', 'the ' ~ device.name, 'retailers-' ~ slug, 'shop-buy') }}
@@ -149,7 +164,7 @@
               </a>
             </div>
           </div>
-          {{ retailer_links(device.shop.retailers, 'retailers-' ~ slug) }}
+          {{ retailer_links(device.shop.resolved_retailers, 'retailers-' ~ slug) }}
           {{ device_info(device, slug) }}
         </article>
         {% endfor %}
@@ -158,16 +173,16 @@
       <section id="accessories" aria-label="Compatible accessories">
         <h2 class="shop-accessories-title">Accessories</h2>
         {% for part in accessories %}
-        <article class="shop-part" data-models="{{ part.devices | join(' ') }}" data-price="{{ part.price_usd }}">
+        <article class="shop-part" data-models="{{ part.devices | join(' ') }}" data-price="{{ part.effective_price_usd }}">
           <div class="shop-part-copy">
             <div class="shop-part-heading">
               <h3>{{ part.name }}</h3>
-              <span class="shop-price-tag" title="Estimated price in USD">~${{ part.price_usd }}<span class="sr-only"> USD</span></span>
+              <span class="shop-price-tag" title="Estimated price in USD">~${{ part.effective_price_usd }}<span class="sr-only"> USD</span></span>
             </div>
             {% if part.note is defined %}<p>{{ part.note }}</p>{% endif %}
             <small>For {% for slug in part.devices %}{{ listings[slug].name }}{% if not loop.last %} · {% endif %}{% endfor %}</small>
           </div>
-          {{ retailer_links(part.retailers) }}
+          {{ retailer_links(part.resolved_retailers) }}
         </article>
         {% endfor %}
       </section>
@@ -177,6 +192,9 @@
         <p>Try a different filter.</p>
         <button type="button">Clear filters</button>
       </div>
+      {% if offers_updated_label %}
+      <p class="shop-footnote">Tracked prices and stock last checked {{ offers_updated_label }}. Non-USD offers are converted to USD for the price slider; category links open the store directly.</p>
+      {% endif %}
     </div>
   </main>
 {% endblock %}

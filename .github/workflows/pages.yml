@@ -7,10 +7,17 @@ on:
       - 'website/**'
       - 'dev/website/**'
       - '.github/workflows/pages.yml'
+  schedule:
+    - cron: '17 7 * * *'
   workflow_dispatch:
+    inputs:
+      refresh_offers:
+        description: Refresh retailer prices and stock before deploying
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -27,18 +34,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          persist-credentials: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_offers) }}
 
       - id: pages
         uses: actions/configure-pages@v5
 
-      - name: Build and stage website
-        env:
-          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+      - name: Set up website build environment
         run: |
           python3 -m venv "$RUNNER_TEMP/website-venv"
           "$RUNNER_TEMP/website-venv/bin/pip" install -r dev/website/requirements.txt
-          "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --check
+
+      - name: Refresh offers and commit catalog snapshot
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_offers) }}
+        run: |
+          "$RUNNER_TEMP/website-venv/bin/python" dev/website/refresh_offers.py
+          "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py
+          if ! git diff --quiet -- dev/website/offers.json website/; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- dev/website/offers.json website/
+            git commit -m "Refresh website shop offers"
+            # Push with GITHUB_TOKEN does not trigger push workflows; this job deploys Pages directly below.
+            git push origin HEAD:main || echo "::warning::Could not push refreshed offers back to main; deploying refreshed Pages artifact anyway."
+          fi
+
+      - name: Check generated website
+        if: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_offers)) }}
+        run: "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --check
+
+      - name: Stage website for Pages
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
           if [ -n "$PAGES_BASE_URL" ]; then
             "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --site-url "$PAGES_BASE_URL"
           fi

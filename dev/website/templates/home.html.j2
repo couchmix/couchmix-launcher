@@ -186,7 +186,8 @@
         <div class="bar-chart" id="hw-chart" role="tabpanel" aria-live="polite">
           {% for device in chart_devices %}
           {% set c = device.comparison %}
-          <div class="bar-row bar-row--{{ c.group }}{% if c.gpu.base is defined %} is-split{% endif %}" data-device="{{ device.slug }}" {{ c.attributes|xmlattr(false) }}>
+          {% set s = device.specs %}
+          <div class="bar-row bar-row--{{ c.group }}{% if s.gpu.base is defined %} is-split{% endif %}" data-device="{{ device.slug }}" {{ c.attributes|xmlattr(false) }}>
             <div class="bar-row__meta">
               <span class="bar-row__name">{{ device_name(device, "bar-row__link") }}</span>
               <span class="tier-tag{% if c.group == 'console' %} tier-tag--muted{% endif %}">{{ device.tier }}</span>
@@ -197,7 +198,7 @@
               <span class="bar-row__base" style="width: {{ c.base_width }}%"></span>
               {% endif %}
             </div>
-            <span class="bar-row__val">{{ c.gpu.label }}</span>
+            <span class="bar-row__val">{{ s.gpu.label }}</span>
           </div>
           {% endfor %}
         </div>
@@ -221,14 +222,15 @@
               <tbody>
                 {% for device in spec_devices %}
                 {% set c = device.comparison %}
+                {% set s = device.specs %}
                 <tr{% if c.group == 'couchmix' %} class="is-couchmix"{% endif %} data-device="{{ device.slug }}">
                   <th scope="row">{% if c.group == 'couchmix' %}<span class="row-dot"></span>{% endif %}{{ device_name(device, "hw-table__link") }}</th>
                   <td>{{ device.tier }}</td>
-                  <td class="num">{{ c.gpu.label }}</td>
-                  <td>{{ c.processor }}</td>
+                  <td class="num">{{ s.gpu.label }}</td>
+                  <td>{{ s.processor }}</td>
                   <td class="arch">{{ "x86" if device.arch == "x86_64" else device.arch }}</td>
-                  <td class="num">{{ c.ram.label }}</td>
-                  <td class="num">{{ c.bw.label }}</td>
+                  <td class="num">{{ s.ram.label }}</td>
+                  <td class="num">{{ s.bw.label }}</td>
                   <td class="num">{{ c.price.label }}</td>
                 </tr>
                 {% endfor %}
@@ -237,7 +239,7 @@
           </div>
         </details>
 
-        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). {% for device in spec_devices if device.comparison.bw.note is defined %}*{{ device.comparison.bw.note }} {% endfor %}Prices reflect typical 2026 US retail / MSRP.</p>
+        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). {% for device in spec_devices if device.specs.bw is defined and device.specs.bw.note is defined %}*{{ device.specs.bw.note }} {% endfor %}Prices reflect typical 2026 US retail / MSRP.</p>
       </article>
 
       <!-- Row 5: Free & Open Source -->

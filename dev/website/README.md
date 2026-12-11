@@ -28,18 +28,23 @@ terminal and the last successful render stays available.
   `templates/devices.html.j2` links to the shop and the setup guide directory
   in `templates/directory.html.j2`.
 - Edit shared device facts in `devices.toml`. The table key is the device’s URL slug.
-  A `guide` entry publishes a guide at `hardware/<slug>/` and adds its links to
-  the homepage and directory. A `comparison` entry adds the device to the chart
-  and specs table. Either entry can exist independently. Comparison price is the
-  device price; guide setup cost includes the accessories in the guide.
+  Every device keeps its hardware specs under `<slug>.specs` (CPU, GPU, memory,
+  bandwidth and fallback comparison price), which both the homepage comparison
+  and the shop Info panel read. A `guide` entry publishes a guide at
+  `hardware/<slug>/` and adds its links to the homepage and directory. A
+  `comparison` entry adds the device to the homepage chart and table, and can
+  name a `reference_offer` (`{ retailer, variant }`) so the BYOH price tracks a
+  specific configuration in `offers.json` without being skewed by other SKUs.
+  Guide `setup_cost` includes the accessories in the guide.
 - The shop lists devices with both a guide and a `shop` entry. Record the tested
-  configuration and retailer URLs there. The Info panel reads the homepage comparison
-  data. For devices outside the comparison, add available guide specs under `<slug>.specs`.
-  Store countries and compatible accessories
-  are listed in `shop.toml`. Each shop item’s `price_usd` is a rounded reference
-  price for that item or configuration. The slider uses these estimates across all
-  storefronts. Developer documentation
-  links live in `templates/developers.html.j2`.
+  configuration, fallback `price_usd`, `primary_variant` and retailer listings
+  there. Plain URL strings stay untracked "Where to buy" links (good for category
+  or search pages); structured `{ url, variant, variant_id }` entries (or a list
+  of variants for one store) are tracked in `offers.json`. Store countries and
+  compatible accessories live in `shop.toml`. Run `python dev/website/refresh_offers.py`
+  to refresh tracked prices and stock from structured vendor data (Shopify JSON,
+  Schema.org JSON-LD and OpenGraph) without wiping prior results on transient
+  errors. Developer documentation links live in `templates/developers.html.j2`.
 - For a new guide, add its intro, setup time and product photo to the catalog
   entry and create `templates/guides/<slug>.html.j2`. Extend `guide.html.j2`
   and fill its `accessories`, `setup`, `troubleshooting` and `tested`
@@ -56,7 +61,9 @@ that the public pages are current.
 ## Deployment
 
 `.github/workflows/pages.yml` deploys `website/` (excluding `website/concepts/`)
-to GitHub Pages on pushes to `main`. In GitHub repository settings, set
+to GitHub Pages on pushes to `main` and runs nightly on a schedule to refresh
+`dev/website/offers.json`, rebuild the static HTML, commit updates if changed,
+and deploy Pages directly in the same run. In GitHub repository settings, set
 **Pages → Build and deployment → Source** to **GitHub Actions**. The workflow
 passes your configured Pages base URL to `build.py --site-url`, so attaching a
 custom domain updates canonical, Open Graph and sitemap URLs automatically.

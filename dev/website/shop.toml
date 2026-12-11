@@ -29,75 +29,90 @@ Vilros = ["US"]
 wo-we = ["US"]
 
 [[accessories]]
+slug = "switch-pro-controller"
 name = "Nintendo Switch Pro Controller"
 price_usd = 80 # Nintendo US
 devices = ["raspberry-pi-5", "rock-5c", "orange-pi-5b", "wo-we-h7"]
 note = "Connect over USB or Bluetooth."
-retailers = { Nintendo = "https://www.nintendo.com/us/store/products/pro-controller/" }
+[accessories.retailers]
+Nintendo = { url = "https://www.nintendo.com/us/store/products/pro-controller/", variant = "Standard" }
 
 [[accessories]]
+slug = "pi5-27w-psu"
 name = "27 W USB-C power supply"
 price_usd = 14 # Adafruit
 devices = ["raspberry-pi-5"]
 note = "Delivers 5 A at 5.1 V."
 [accessories.retailers]
-Adafruit = "https://www.adafruit.com/product/5814"
-"PiShop.us" = "https://www.pishop.us/product/raspberry-pi-27w-usb-c-power-supply-black-us/"
+Adafruit = { url = "https://www.adafruit.com/product/5814", variant = "US plug" }
+"PiShop.us" = { url = "https://www.pishop.us/product/raspberry-pi-27w-usb-c-power-supply-black-us/", variant = "US plug" }
 
 [[accessories]]
+slug = "a2-microsd"
 name = "A2 microSD card"
-price_usd = 32 # Samy's Camera, SanDisk Extreme 64 GB
+price_usd = 32 # Fallback estimate for 64 GB
 devices = ["raspberry-pi-5", "rock-5c", "orange-pi-5b"]
 note = "Choose a card with at least 32 GB."
 [accessories.retailers]
-"The Pi Hut" = "https://thepihut.com/products/noobs-preinstalled-sd-card"
+"The Pi Hut" = { url = "https://thepihut.com/products/noobs-preinstalled-sd-card?variant=31604721287230", variant = "64 GB", variant_id = "31604721287230" }
 SanDisk = "https://www.sandisk.com/products/memory-cards/microsd-cards/sandisk-extreme-uhs-i-microsd?sku=SDSQXAH-064G-GN6MA"
 
 [[accessories]]
+slug = "micro-hdmi-cable"
 name = "Micro-HDMI to HDMI cable"
 price_usd = 12 # Adafruit
 devices = ["raspberry-pi-5"]
 [accessories.retailers]
-Adafruit = "https://www.adafruit.com/product/4302"
+Adafruit = { url = "https://www.adafruit.com/product/4302", variant = "Standard" }
 
 [[accessories]]
+slug = "pi5-active-cooler"
 name = "Raspberry Pi Active Cooler"
 price_usd = 14 # Adafruit
 devices = ["raspberry-pi-5"]
 note = "Clips onto the board."
 [accessories.retailers]
-Adafruit = "https://www.adafruit.com/product/5815"
-CanaKit = "https://www.canakit.com/raspberry-pi-5-active-cooler.html"
-"The Pi Hut" = "https://thepihut.com/products/active-cooler-for-raspberry-pi-5"
-BerryBase = "https://www.berrybase.de/en/raspberry-pi-active-cooler-luefter-fuer-raspberry-pi-5"
+Adafruit = { url = "https://www.adafruit.com/product/5815", variant = "Standard" }
+CanaKit = { url = "https://www.canakit.com/raspberry-pi-5-active-cooler.html", variant = "Standard" }
+"The Pi Hut" = { url = "https://thepihut.com/products/active-cooler-for-raspberry-pi-5", variant = "Standard", variant_id = "42531603906755" }
+BerryBase = { url = "https://www.berrybase.de/en/raspberry-pi-active-cooler-luefter-fuer-raspberry-pi-5", variant = "Standard" }
 
 [[accessories]]
+slug = "pi5-case-fan"
 name = "Raspberry Pi 5 case with fan"
 price_usd = 12 # Adafruit
 devices = ["raspberry-pi-5"]
-retailers = { Adafruit = "https://www.adafruit.com/product/5816" }
+[accessories.retailers]
+Adafruit = { url = "https://www.adafruit.com/product/5816", variant = "Standard" }
 
 [[accessories]]
+slug = "radxa-emmc"
 name = "Radxa eMMC module"
 price_usd = 55 # ameriDroid, 64 GB
 devices = ["rock-5c"]
 note = "Choose 32 GB or more for the ROCK 5C’s eMMC socket."
-retailers = { ameriDroid = "https://ameridroid.com/products/rock-64gb-emmc" }
+[accessories.retailers]
+ameriDroid = { url = "https://ameridroid.com/products/rock-64gb-emmc?variant=53075810779415", variant = "64 GB", variant_id = "53075810779415" }
 
 [[accessories]]
+slug = "radxa-30w-psu"
 name = "Radxa 30 W power adapter"
 price_usd = 11 # ALLNET China
 devices = ["rock-5c"]
 note = "Choose the plug that fits your outlet."
-retailers = { "ALLNET China" = "https://shop.allnetchina.cn/products/radxa-power-pd-30w" }
+[accessories.retailers]
+"ALLNET China" = { url = "https://shop.allnetchina.cn/products/radxa-power-pd-30w?variant=39929851936870", variant = "US plug", variant_id = "39929851936870" }
 
 [[accessories]]
+slug = "rock-5c-heatsink"
 name = "ROCK 5C heatsink and fan"
 price_usd = 7 # ALLNET China
 devices = ["rock-5c"]
-retailers = { "ALLNET China" = "https://shop.allnetchina.cn/products/rock-5c-5c-lite-heatsink" }
+[accessories.retailers]
+"ALLNET China" = { url = "https://shop.allnetchina.cn/products/rock-5c-5c-lite-heatsink", variant = "Standard", variant_id = "49179872330044" }
 
 [[accessories]]
+slug = "opi5b-5v-4a-psu"
 name = "5 V, 4 A USB-C power supply"
 price_usd = 20 # OrangePi.net
 devices = ["orange-pi-5b"]
@@ -107,31 +122,38 @@ note = "Plug a fixed 5 V supply into the 5B’s outer USB-C port."
 "Amazon US" = "https://www.amazon.com/s?k=Orange+Pi+5+5V+4A+USB-C+power+supply"
 
 [[accessories]]
+slug = "usb-c-data-cable"
 name = "USB-C data cable"
 price_usd = 10 # Adafruit
 devices = ["orange-pi-5b", "raspberry-pi-5"]
 note = "Connect a USB-C computer to the board to write Couchmix over USB."
-retailers = { Adafruit = "https://www.adafruit.com/product/4199" }
+[accessories.retailers]
+Adafruit = { url = "https://www.adafruit.com/product/4199", variant = "Standard" }
 
 [[accessories]]
+slug = "sandisk-ultra-fit-usb"
 name = "SanDisk Ultra Fit USB drive"
 price_usd = 17 # B&H, 32 GB
 devices = ["wo-we-h7"]
 note = "Write the H7 installer to a 32 GB stick and keep it for recovery."
-retailers = { SanDisk = "https://www.sandisk.com/products/usb-flash-drives/sandisk-ultra-fit-usb-3-1?sku=SDCZ430-032G-G46" }
+[accessories.retailers]
+SanDisk = "https://www.sandisk.com/products/usb-flash-drives/sandisk-ultra-fit-usb-3-1?sku=SDCZ430-032G-G46"
 
 [[accessories]]
+slug = "ddr4-3200-8gb-sodimm"
 name = "8 GB DDR4-3200 SO-DIMM"
 price_usd = 47 # Crucial CT8G4SFRA32A
 devices = ["wo-we-h7"]
 note = "An optional second memory module for a 16 GB dual-channel setup."
-retailers = { "B&H" = "https://www.bhphotovideo.com/c/product/1576454-REG/crucial_ct8g4sfra32a_8gb_ddr4_3200_mt_s.html" }
+[accessories.retailers]
+"B&H" = "https://www.bhphotovideo.com/c/product/1576454-REG/crucial_ct8g4sfra32a_8gb_ddr4_3200_mt_s.html"
 
 [[accessories]]
+slug = "wired-usb-keyboard"
 name = "Wired USB keyboard"
 price_usd = 15 # Logitech K120 MSRP
 devices = ["wo-we-h7"]
 note = "Use the keyboard to select the installer in the H7 boot menu."
 [accessories.retailers]
-"Logitech US" = "https://www.logitech.com/en-us/shop/p/k120-usb-standard-computer"
-"Logitech UK" = "https://www.logitech.com/en-gb/shop/p/k120-usb-standard-computer"
+"Logitech US" = { url = "https://www.logitech.com/en-us/shop/p/k120-usb-standard-computer", variant = "Standard" }
+"Logitech UK" = { url = "https://www.logitech.com/en-gb/shop/p/k120-usb-standard-computer", variant = "Standard" }
