@@ -37,7 +37,8 @@ class SettingsFile(unittest.TestCase):
         self.write(json.dumps({"sound": {"volume": 42, "muted": "yes"},
                                "display": {"overrides": {"TV": "1280x720@60000", "Bad": 5}}, "extra": 1}))
         self.assertEqual(load(self.path), {"display": {"overrides": {"TV": "1280x720@60000"},
-                                                       "screen_off_s": 900},
+                                                       "screen_off_s": 300},
+                                           "power": {"sleep_s": 900, "poweroff_s": 14400},
                                            "sound": {"volume": 40, "muted": False}})
         self.write(json.dumps({"sound": {"volume": 300, "muted": True}}))
         self.assertEqual(load(self.path)["sound"], {"volume": 80, "muted": True})
@@ -59,11 +60,21 @@ class SettingsFile(unittest.TestCase):
             self.write(json.dumps({"display": display}))
             d = load(self.path)["display"]
             return d["screen_off_s"]
-        self.assertEqual(screen({}), 900)
+        self.assertEqual(screen({}), 300)
         self.assertEqual(screen({"screen_off_s": 3600}), 3600)
         self.assertEqual(screen({"screen_off_s": 0}), 0, "never")
         for bad in (5, 86401, -1, 900.0, True, "900", None):
-            self.assertEqual(screen({"screen_off_s": bad}), 900, bad)
+            self.assertEqual(screen({"screen_off_s": bad}), 300, bad)
+
+    def test_idle_power_timers(self):
+        def power(p):
+            self.write(json.dumps({"power": p}))
+            return load(self.path)["power"]
+        self.assertEqual(power({}), {"sleep_s": 900, "poweroff_s": 14400})
+        self.assertEqual(power({"sleep_s": 1800, "poweroff_s": 7200}), {"sleep_s": 1800, "poweroff_s": 7200})
+        self.assertEqual(power({"sleep_s": 0, "poweroff_s": 0}), {"sleep_s": 0, "poweroff_s": 0})
+        for bad in (5, 86401, -1, 900.0, True, "900", None):
+            self.assertEqual(power({"sleep_s": bad, "poweroff_s": bad}), {"sleep_s": 900, "poweroff_s": 14400}, bad)
 
     def test_saved_and_read_back(self):
         s = Settings(self.path, lambda *a, **k: None)

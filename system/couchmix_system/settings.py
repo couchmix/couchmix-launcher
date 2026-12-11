@@ -1,11 +1,14 @@
 """~/couchmix/settings.json: what the player chose, kept across restarts.
 
   {"display": {"overrides": {"<EDID name>": "1280x720@60000"},
-               "screen_off_s": 900},
-   "sound": {"volume": 80, "muted": false}}
+               "screen_off_s": 300},
+   "sound": {"volume": 80, "muted": false},
+   "power": {"sleep_s": 900, "poweroff_s": 14400}}
 
-screen_off_s is how long the launcher waits with no press before the TV's
-output goes off (0: never).
+screen_off_s is how long the launcher waits with no press before the display's
+output goes off (0: never). power.sleep_s (handhelds with suspend) and
+power.poweroff_s (wired consoles) are the idle timeouts before sleeping or
+shutting down cleanly (0: never).
 
 Written atomically: a temporary file next to it, fsynced, renamed over it,
 and the directory fsynced. On a thread of its own, because an fsync can
@@ -20,8 +23,9 @@ import os
 import re
 import threading
 
-DEFAULTS = {"display": {"overrides": {}, "screen_off_s": 900},
-            "sound": {"volume": 80, "muted": False}}
+DEFAULTS = {"display": {"overrides": {}, "screen_off_s": 300},
+            "sound": {"volume": 80, "muted": False},
+            "power": {"sleep_s": 900, "poweroff_s": 14400}}
 
 
 def is_int(v):
@@ -66,6 +70,11 @@ def load(path, log=None):
         data["sound"]["volume"] = int(round(vol / 5)) * 5
     if isinstance(sound.get("muted"), bool):
         data["sound"]["muted"] = sound["muted"]
+    pwr = saved.get("power") if isinstance(saved.get("power"), dict) else {}
+    if screen_off_ok(pwr.get("sleep_s")):
+        data["power"]["sleep_s"] = pwr["sleep_s"]
+    if screen_off_ok(pwr.get("poweroff_s")):
+        data["power"]["poweroff_s"] = pwr["poweroff_s"]
     sl = saved.get("stick_lights")
     if isinstance(sl, dict):
         out = {}

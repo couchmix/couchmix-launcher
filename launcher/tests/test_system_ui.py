@@ -608,13 +608,13 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         v = self.backend.views["picker"]
         self.assertEqual((v["title"], [r["label"] for r in v["rows"] if r["check"]]),
-                         ("Screen off after", ["15 minutes"]))
+                         ("Screen off after", ["5 minutes"]))
         self.both("settings-screen-off-picker", lambda m: (self.inside("picker"), self.readable("picker")))
-        self.tap("up")
-        self.tap("a")  # 5 minutes
-        self.assertTrue(self.pump(lambda: la.screen_setting() == 300))
-        self.assertEqual(la.settings_view()["groups"][1]["rows"][0]["label"], "5 minutes")
-        self.assertEqual(la.sleep_times(), (120, 300))
+        self.tap("down")
+        self.tap("a")  # 15 minutes
+        self.assertTrue(self.pump(lambda: la.screen_setting() == 900))
+        self.assertEqual(la.settings_view()["groups"][1]["rows"][0]["label"], "15 minutes")
+        self.assertEqual(la.sleep_times(), (300, 900))
 
     def test_a_pads_test_and_forget(self):
         """A on a connected pad's row offers Test beside Forget; the test

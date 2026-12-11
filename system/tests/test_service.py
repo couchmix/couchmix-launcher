@@ -541,7 +541,7 @@ class Screen(Base):
     def test_the_setting_and_its_state(self):
         c = self.start()
         first = c.wait(lambda m: m.get("event") == "system")
-        self.assertEqual(first["display"]["screen"], {"off_s": 900, "power": "on"})
+        self.assertEqual(first["display"]["screen"], {"off_s": 300, "power": "on"})
         r = c.call("set_screen_off", seconds=60)
         self.assertEqual((r["ok"], r["seconds"]), (True, 60))
         self.assertTrue(c.state(lambda m: m["display"]["screen"] == {"off_s": 60, "power": "on"}))

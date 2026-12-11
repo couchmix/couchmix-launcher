@@ -68,7 +68,7 @@ patching labwc itself.
   connector's status or EDID
   changes, and every 30 s. A mode the player picks goes back after 15 s
   unless kept; a kept one is remembered per TV, by its EDID name.
-- **Screen:** off after 15 minutes with no press (`screen_off_s`: 900; 0 is
+- **Screen:** off after 5 minutes with no press (`screen_off_s`: 300; 0 is
   never), dimmed a third of the way in, at least 2 minutes.
   The launcher runs the timer and asks for the outputs off and on; this
   service keeps the setting and runs `wlopm` (Debian's `wlopm` package),
@@ -79,8 +79,14 @@ patching labwc itself.
   Steps of 5%. A volume change unmutes.
 - **Power:** a game in front is quit the way Quit does (it saves), with up to
   10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`, or
-  `reboot --firmware-setup` for `firmware_setup`).
-  `--power-dry-run` asks logind `CanReboot`/`CanPowerOff`/`CanRebootToFirmwareSetup` instead.
+  `reboot --firmware-setup` for `firmware_setup`). On suspend-capable
+  handhelds (`can_suspend`), `suspend` leaves paused games in RAM, blanks
+  the display and stick lights, calls `systemctl --no-ask-password suspend`,
+  and restores them on resume (detected via `CLOCK_BOOTTIME - CLOCK_MONOTONIC`).
+  Idle power defaults are auto-sleep after 15 minutes (`power.sleep_s`: 900)
+  on suspend-capable handhelds and auto-shut down after 4 hours
+  (`power.poweroff_s`: 14400) on wired consoles.
+  `--power-dry-run` asks logind `CanReboot`/`CanPowerOff`/`CanSuspend`/`CanRebootToFirmwareSetup` instead.
 - **Wi-Fi:** NetworkManager does it, through `nmcli`, as the console's user
   (the factory image supplies the polkit rule). A new
   network gets a connection of its own, autoconnect off until it works;

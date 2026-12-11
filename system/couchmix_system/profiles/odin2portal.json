@@ -30,7 +30,7 @@
   },
   "power": {
     "has_battery": true,
-    "can_suspend": false
+    "can_suspend": true
   },
   "input": {
     "builtin_pad": true,

@@ -21,11 +21,14 @@ from couchmix_launcher.console import Console  # noqa: E402
 from test_console import Base, Sock, game  # noqa: E402
 
 
-def screen(off_s=900, power="on", outputs=()):
+def screen(off_s=300, power="on", outputs=(), sleep_s=900, poweroff_s=14400, resume_seq=0):
     """couchmix-system's "system" event, with only what these read."""
+    idle_power = {"sleep_s": sleep_s, "poweroff_s": poweroff_s}
+    if resume_seq:
+        idle_power["resume_seq"] = resume_seq
     return {"event": "system", "display": {"outputs": list(outputs), "trial": None, "error": None,
                                            "screen": {"off_s": off_s, "power": power}},
-            "sound": {}, "power": None}
+            "sound": {}, "power": None, "idle_power": idle_power}
 
 
 class LivingBase(Base):
@@ -46,19 +49,19 @@ class LivingBase(Base):
 
 
 class Sleep(LivingBase):
-    """After 5 minutes with no press the screen dims, after 15 it goes off
+    """After 2 minutes with no press the screen dims, after 5 it goes off
     (the defaults); any press wakes it, and does nothing else."""
 
-    def test_dims_at_five_minutes_then_off_at_fifteen(self):
+    def test_dims_at_two_minutes_then_off_at_five(self):
         c = self.connect()
-        self.idle(299)
+        self.idle(119)
         self.assertEqual(c.sleep, "awake")
         self.idle(2)
         self.assertEqual(c.sleep, "dim")
-        self.assertAlmostEqual(self.kinds("screen_dim")[-1]["after_s"], 300, delta=1.1)
+        self.assertAlmostEqual(self.kinds("screen_dim")[-1]["after_s"], 120, delta=1.1)
         self.assertEqual(self.inp.last("screen"), {"cmd": "screen", "asleep": True},
                          "couchmix-input holds back the waking Home")
-        self.idle(598)
+        self.idle(178)
         self.assertEqual(c.sleep, "dim")
         self.idle(3)
         self.assertEqual(c.sleep, "off")
@@ -96,22 +99,22 @@ class Sleep(LivingBase):
 
     def test_presses_put_it_off(self):
         c = self.connect()
-        self.idle(240)
+        self.idle(100)
         self.pad("right")
-        self.idle(240)
-        self.assertEqual(c.sleep, "awake", "five minutes from the last press")
-        self.idle(61)
+        self.idle(100)
+        self.assertEqual(c.sleep, "awake", "two minutes from the last press")
+        self.idle(21)
         self.assertEqual(c.sleep, "dim")
 
     def test_never_over_a_game_and_counted_again_after_it(self):
         c = self.connect()
-        self.idle(200)
+        self.idle(100)
         c.on_sup({"event": "state", "state": "launching", "game": "a1"})
         c.on_sup({"event": "state", "state": "running", "game": "a1"})
         self.idle(1800)
         self.assertEqual((c.sleep, self.kinds("screen_dim")), ("awake", []))
         c.on_sup({"event": "state", "state": "idle"})
-        self.idle(299)
+        self.idle(119)
         self.assertEqual(c.sleep, "awake", "from when the screens came back")
         self.idle(2)
         self.assertEqual(c.sleep, "dim")
@@ -119,7 +122,7 @@ class Sleep(LivingBase):
     def test_a_suspended_game_counts_as_idle(self):
         c = self.connect(state="running")
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        self.idle(301)
+        self.idle(121)
         self.assertEqual(c.sleep, "dim")
 
     def test_home_on_a_suspended_game_only_wakes(self):
@@ -153,11 +156,11 @@ class Sleep(LivingBase):
 
     def test_a_pad_connecting_wakes_it(self):
         c = self.connect()
-        self.idle(301)
+        self.idle(121)
         c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"},
                                               {"key": "p1", "slot": 1, "name": "Pad"}]})
         self.assertEqual((c.sleep, self.kinds("screen_wake")[-1]["source"]), ("awake", "pad_connected"))
-        self.idle(301)
+        self.idle(121)
         c.on_input({"event": "pads", "pads": [{"key": "p1", "slot": 1, "name": "Pad"}]})
         self.assertEqual(c.sleep, "dim", "one going doesn't")
 
@@ -188,9 +191,23 @@ class Sleep(LivingBase):
 
     def test_never(self):
         c = self.connect()
-        c.on_system(screen(off_s=0))
+        c.on_system(screen(off_s=0, poweroff_s=0))
         self.idle(7200, step=60)
         self.assertEqual(c.sleep, "awake")
+
+    def test_auto_poweroff_after_four_hours_even_with_screen_off_never(self):
+        c = self.connect()
+        c.on_system(screen(off_s=0, poweroff_s=14400))
+        self.idle(14390, step=60)
+        self.assertIsNone(self.system.last("power"))
+        self.idle(15, step=5)
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "poweroff"})
+
+    def test_auto_poweroff_never_fires_over_a_running_game(self):
+        c = self.connect(state="running")
+        c.on_system(screen(off_s=300, poweroff_s=14400))
+        self.idle(20000, step=60)
+        self.assertIsNone(self.system.last("power"))
 
     def test_left_off_by_a_launcher_before(self):
         c = self.connect()
@@ -277,17 +294,17 @@ class Sleep(LivingBase):
         self.assertEqual(c.screen, "pairing")
         c.on_bt_up()
         c.on_bt({"reply_to": "pair_start", "ok": True, "session": {"id": 7}})
-        self.idle(301)
+        self.idle(121)
         self.assertEqual(c.sleep, "dim", "the pairing screen with nobody there dims")
         c.on_bt({"event": "pairing", "session": 7, "address": "AA:02", "name": "8BitDo"})
         self.assertEqual((c.sleep, self.kinds("screen_wake")[-1]["source"]), ("awake", "pairing"))
-        self.idle(301)
+        self.idle(121)
         c.on_bt({"event": "pairing", "session": 7, "address": "AA:02", "name": "8BitDo"})
         self.assertEqual(c.sleep, "dim", "only a pad that's new to the screen")
 
     def test_toasts_and_screens_change_under_it_but_it_stays_dark(self):
         c = self.connect()
-        self.idle(301)
+        self.idle(121)
         c.on_sup({"event": "download", "id": "b2", "state": "installed"})
         self.assertEqual(c.sleep, "dim")
 
@@ -320,17 +337,17 @@ class Sleep(LivingBase):
         self.advance(4)
         c.on_bt_up()
         c.on_bt({"reply_to": "pair_start", "ok": True, "session": {"id": 1}})
-        self.idle(240)
+        self.idle(100)
         c.on_system(screen(outputs=[{"name": "HDMI-A-1", "display": "LG TV"}]))
         self.assertEqual([m for m in self.bt.sent if m["cmd"] == "pair_liven"], [{"cmd": "pair_liven"}])
-        self.idle(120)
+        self.idle(80)
         self.assertEqual(c.sleep, "awake", "idle timer restarted on hotplug")
 
     def test_same_display_on_system_reconnect_does_not_wake_but_replug_does(self):
         tv = [{"name": "HDMI-A-1", "display": "LG TV"}]
         c = self.connect()
         c.on_system(screen(outputs=tv))
-        self.idle(301)
+        self.idle(121)
         self.assertEqual(c.sleep, "dim")
         c.on_system_down()
         c.on_system(screen(outputs=tv))
@@ -606,12 +623,12 @@ class PadTest(LivingBase):
             c.on_input({"event": "pad_state", "key": "aa:00", "buttons": [],
                         "axes": {"lx": lx, "ly": 0, "rx": 0, "ry": 0, "lt": lt, "rt": 0}})
 
-        for i in range(200):
+        for i in range(100):
             state(lx=i % 3)
             self.advance(1)
         state(lt=30000)  # a trigger pulled is someone using it
         state()
-        for i in range(299):
+        for i in range(119):
             state(lx=i % 3)
             self.advance(1)
         self.assertEqual(c.sleep, "awake")
@@ -642,9 +659,9 @@ class PadTest(LivingBase):
         self.press("confirm")
         c.on_pad_state({"event": "pad_state", "key": "aa:00", "buttons": [],
                         "axes": {"lx": 0, "ly": 0, "rx": 0, "ry": 0, "lt": 32767, "rt": 0}})
-        self.idle(5 * 60 + 1)
+        self.idle(2 * 60 + 1)
         self.assertEqual((c.sleep, c.screen), ("dim", "padtest"))
-        self.idle(10 * 60)
+        self.idle(3 * 60)
         self.assertEqual(c.sleep, "off")
         self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": None})
         self.assertNotEqual(c.screen, "padtest")
@@ -673,14 +690,14 @@ class ScreenOffSetting(LivingBase):
         c = self.settings()
         g = c.settings_view()["groups"][1]
         self.assertEqual((g["label"], [(r["kind"], r["label"], r["focused"]) for r in g["rows"]]),
-                         ("Screen off after", [("picker", "15 minutes", True)]))
+                         ("Screen off after", [("picker", "5 minutes", True)]))
         self.press("confirm")
         v = c.picker_view()
         self.assertEqual((v["title"], [r["label"] for r in v["rows"]]),
                          ("Screen off after", ["5 minutes", "15 minutes", "30 minutes", "1 hour", "Never"]))
-        self.assertEqual([r["label"] for r in v["rows"] if r["check"]], ["15 minutes"])
-        self.assertEqual([r["label"] for r in v["rows"] if r["focused"]], ["15 minutes"])
-        self.press("down", "down", "down", "confirm")
+        self.assertEqual([r["label"] for r in v["rows"] if r["check"]], ["5 minutes"])
+        self.assertEqual([r["label"] for r in v["rows"] if r["focused"]], ["5 minutes"])
+        self.press("down", "down", "down", "down", "confirm")
         self.assertEqual(self.system.last("set_screen_off"), {"cmd": "set_screen_off", "seconds": 0})
         self.assertEqual(c.picker_view(), {})
         c.on_system(screen(off_s=0))

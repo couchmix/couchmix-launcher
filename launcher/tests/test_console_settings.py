@@ -127,7 +127,7 @@ class SettingsScreen(SystemBase):
         self.press("left")
         self.assertFalse(c.pane)
         self.press("confirm", "down")
-        self.assertEqual(self.focused(), "15 minutes")
+        self.assertEqual(self.focused(), "5 minutes")
         self.press("back")
         self.assertEqual((c.screen, c.pane, c.set_sel), ("settings", False, 0))
         self.press("back")
@@ -283,10 +283,18 @@ class SettingsScreen(SystemBase):
     def test_power(self):
         c = self.settings()
         self.to("power")
-        self.assertEqual(self.rows(), {"Restart": "", "Shut down": ""})
+        self.assertEqual(self.rows(0), {"Restart": "", "Shut down": ""})
+        self.assertEqual(c.settings_view()["groups"][1]["label"], "Auto shut down")
+        self.assertEqual(self.rows(1), {"4 hours": ""})
         self.to("power", "Shut down")
         self.press("confirm")
         self.assertEqual((c.power_ask, c.dialog_view()["focus"]), ("poweroff", "no"))
+        self.press("back")
+        self.to("power", "4 hours")
+        self.press("confirm")
+        self.assertEqual(c.picker_view()["title"], "Auto shut down")
+        self.press("up", "confirm")  # 2 hours
+        self.assertEqual(self.system.last("set_auto_poweroff"), {"cmd": "set_auto_poweroff", "seconds": 7200})
 
     def test_without_couchmix_system(self):
         self.system.up = False
@@ -340,7 +348,7 @@ class DisplayModes(SystemBase):
     def test_display_settings_fit_below_the_mode_picker(self):
         c = self.settings()
         self.press("confirm", "down")
-        self.assertEqual(self.focused(), "15 minutes")
+        self.assertEqual(self.focused(), "5 minutes")
         self.assertEqual([g["label"] for g in c.settings_view()["groups"]], ["TV mode", "Screen off after", "Room background"])
 
     def test_choose_then_keep(self):
@@ -772,10 +780,10 @@ class Restarting(SystemBase):
     def test_firmware_setup_shown_only_when_supported_and_confirmed(self):
         c = self.settings()
         self.to("power")
-        rows = [r["label"] for g in c.settings_view()["groups"] for r in g["rows"]]
+        rows = [r["label"] for r in c.settings_view()["groups"][0]["rows"]]
         self.assertEqual(rows, ["Restart", "Shut down"])
         c.on_system({**system_state(), "device": {"power": {"can_firmware_setup": True}}})
-        rows = [r["label"] for g in c.settings_view()["groups"] for r in g["rows"]]
+        rows = [r["label"] for r in c.settings_view()["groups"][0]["rows"]]
         self.assertEqual(rows, ["Restart", "Shut down", "Restart to BIOS / UEFI"])
         self.to("power", "Restart to BIOS / UEFI")
         self.press("confirm")

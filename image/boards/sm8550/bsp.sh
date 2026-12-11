@@ -45,6 +45,4 @@ qcom_q6v5_pas
 qcom_battmgr
 pwm-fan
 MODS
-    # Suspend is unsupported by current mainline SM8550 drivers on Armbian 6.18.
-    ln -sf /dev/null /etc/systemd/system/suspend.target
 }

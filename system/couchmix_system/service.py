@@ -231,6 +231,8 @@ LOG_MAX = 8 << 20  # system.jsonl rotates to system.jsonl.1 past this
 QUIT_WAIT_S = 10.0
 QUIT_MARGIN_S = 2.0
 QUIT_WAIT_MAX_S = 60.0
+SUSPEND_WATCH_S = 20.0
+SUSPEND_POLL_S = 0.25
 SUP_RETRY_S = 1.0
 DRM_EVERY_S = 1.0
 HOTPLUG_CHECKS_S = (0.5, 2.0, 5.0)  # labwc takes a moment to bring an output up
@@ -243,6 +245,13 @@ NETWORK_EVERY_S = 60.0  # the network read again this often, besides what nmcli 
 NETWORK_SETTLE_S = 0.5  # nmcli monitor's lines come in bursts
 TIME_ZONE_EVERY_S = 30.0  # a look at whether the time zone's look-up is due, besides the network's news
 CLIENT_BACKLOG = 1 << 20
+
+
+def boottime_offset():
+    """Cumulative seconds spent suspended since boot (CLOCK_BOOTTIME - CLOCK_MONOTONIC)."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+    return 0.0
 
 
 def sd_notify(msg):
@@ -393,9 +402,12 @@ class JsonLog:
 
 
 class Service:
-    def __init__(self, args, randr=None, audio=None, run=subprocess.run, announcer=None):
+    def __init__(self, args, randr=None, audio=None, run=subprocess.run, announcer=None, boot_offset=None):
         self.args = args
         self.run = run
+        self.boot_offset = boot_offset or boottime_offset
+        self.last_boot_offset = self.boot_offset()
+        self.resume_seq = 0
         os.makedirs(args.results, exist_ok=True)
         # Before anything logs: the settings' load does, for a file it can't
         # read.
@@ -555,7 +567,11 @@ class Service:
     def state(self):
         p = self.power
         d = self.settings.data["display"]
+        pwr = self.settings.data["power"]
         screen = {"off_s": d["screen_off_s"], "power": self.screen_power}
+        idle_power = {"sleep_s": pwr["sleep_s"], "poweroff_s": pwr["poweroff_s"]}
+        if self.resume_seq:
+            idle_power["resume_seq"] = self.resume_seq
         disp = {**self.display.wire(), "screen": screen}
         br = self.backlight.wire()
         if br is not None:
@@ -565,6 +581,7 @@ class Service:
             snd = {**snd, "key_seq": self.volume_key_seq}
         st = {"device": self.device_state(), "display": disp, "sound": snd,
               "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
+              "idle_power": idle_power,
               "network": self.network.wire(), "wifi_country": self.country.wire(),
               "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
               "devmode": self.devmode.wire(), "identity": self.identity(), "installer": self.installer.wire()}
@@ -859,12 +876,19 @@ class Service:
     def power_start(self, action):
         if self.installer.wire()["phase"] == "installing":
             return {"ok": False, "error": "Disk installation is in progress."}
-        if action not in ("reboot", "poweroff", "firmware_setup"):
-            return {"ok": False, "error": "action is reboot, poweroff, or firmware_setup"}
+        if action not in ("reboot", "poweroff", "firmware_setup", "suspend"):
+            return {"ok": False, "error": "action is reboot, poweroff, firmware_setup, or suspend"}
+        if action == "suspend" and not self.profile["power"].get("can_suspend"):
+            return {"ok": False, "error": "This console doesn't support sleep."}
         if self.power and self.power["state"] in ("quitting", "going"):
             return {"ok": False, "error": "busy", "detail": f"already doing {self.power['action']}"}
         self.power_n += 1
         n = self.power_n
+        if action == "suspend":
+            self.power = {"action": action, "state": "quitting", "detail": None, "n": n}
+            self.log("power", action=action, game_state=self.sup_state, dry_run=self.args.power_dry_run)
+            self.after(0, lambda: self.power_go(n, "suspend"))
+            return {"ok": True}
         # Connected, but its status hasn't come back yet (this service just
         # started, or the supervisor did): a game may be in front, so it's
         # asked to quit anyway. With none, it says so and power goes on.
@@ -897,20 +921,71 @@ class Service:
         self.log("power_go", action=p["action"], why=why)
         self.publish()
         self.settings.flush()
+        pre_offset = self.boot_offset()
+        blanked_for_suspend = False
+        if p["action"] == "suspend" and not self.args.power_dry_run:
+            self.stick_lights.suspend()
+            if self.screen_power != "off":
+                self.set_screen_power(False, "suspend")
+                blanked_for_suspend = True
         ok, detail = self.logind(p["action"])
         p["state"] = "dry_run" if self.args.power_dry_run else "going" if ok else "failed"
         p["detail"] = detail
         self.log("power_called", action=p["action"], ok=ok, state=p["state"], detail=detail)
         self.publish()
         if p["state"] != "going":
+            if p["action"] == "suspend" and not self.args.power_dry_run:
+                if blanked_for_suspend:
+                    self.set_screen_power(True, "suspend_failed")
+                else:
+                    self.stick_lights.resume()
             self.power = None  # said once: not news to whoever connects next
+        elif p["action"] == "suspend":
+            deadline = time.monotonic() + SUSPEND_WATCH_S
+            self.after(SUSPEND_POLL_S, lambda: self._watch_resume(n, pre_offset, deadline))
+
+    def _watch_resume(self, n, pre_offset, deadline):
+        p = self.power
+        if not p or p["n"] != n or p["action"] != "suspend":
+            return
+        slept = self.boot_offset() - pre_offset
+        if slept >= 0.25:
+            self._finish_resume(slept, why="resumed")
+            return
+        if time.monotonic() >= deadline:
+            self._finish_resume(0.0, why="timeout")
+            return
+        self.after(SUSPEND_POLL_S, lambda: self._watch_resume(n, pre_offset, deadline))
+
+    def _finish_resume(self, slept_s, why):
+        self.last_boot_offset = self.boot_offset()
+        self.resume_seq += 1
+        if self.power and self.power["action"] == "suspend":
+            self.power = None
+        self.log("power_resumed", slept_s=round(slept_s, 2), why=why, seq=self.resume_seq)
+        if self.screen_power != "on":
+            err = self.set_screen_power(True, "resume")
+            if err is not None:
+                if self.backlight.enabled:
+                    self.backlight.refresh(apply_saved=True)
+                self.stick_lights.resume()
+        else:
+            if self.backlight.enabled:
+                self.backlight.refresh(apply_saved=True)
+            self.stick_lights.resume()
+        if self.battery.enabled:
+            self.battery.refresh()
+        self.sound_soon()
+        self.network_soon()
+        self.publish()
 
     def logind(self, action):
         """(ok, detail). systemctl asks logind over D-Bus; polkit lets the
-        user of the active seat session reboot, power off, and enter UEFI setup."""
+        user of the active seat session reboot, power off, suspend, and enter UEFI setup."""
         if self.args.power_dry_run:
             method = {"reboot": "CanReboot", "poweroff": "CanPowerOff",
-                      "firmware_setup": "CanRebootToFirmwareSetup"}[action]
+                      "firmware_setup": "CanRebootToFirmwareSetup",
+                      "suspend": "CanSuspend"}[action]
             out = info.run_text(self.run, ["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
                                            "org.freedesktop.login1.Manager", method])
             m = re.search(r'"([\w-]+)"', out or "")
@@ -1086,10 +1161,28 @@ class Service:
             self.settings.save()
             self.log("screen_off_set", off_s=off)
             return {"ok": True, "seconds": off}
+        if cmd == "set_auto_sleep":
+            off = msg.get("seconds")
+            if not screen_off_ok(off):
+                return {"ok": False, "error": "seconds is 0 (never) or 10 to 86400"}
+            self.settings.data["power"]["sleep_s"] = off
+            self.settings.save()
+            self.log("auto_sleep_set", sleep_s=off)
+            return {"ok": True, "seconds": off}
+        if cmd == "set_auto_poweroff":
+            off = msg.get("seconds")
+            if not screen_off_ok(off):
+                return {"ok": False, "error": "seconds is 0 (never) or 10 to 86400"}
+            self.settings.data["power"]["poweroff_s"] = off
+            self.settings.save()
+            self.log("auto_poweroff_set", poweroff_s=off)
+            return {"ok": True, "seconds": off}
         if cmd == "screen_power":
             on = msg.get("on")
             if not isinstance(on, bool):
                 return {"ok": False, "error": "on is true or false"}
+            if on and self.power and self.power["action"] == "suspend" and self.power["state"] in ("quitting", "going"):
+                return {"ok": False, "error": "suspending", "power": self.screen_power}
             if not on and self.sup_state in FRONT_STATES:
                 return {"ok": False, "error": "a game is in front", "power": self.screen_power}
             err = self.set_screen_power(on, "asked")
@@ -1278,6 +1371,10 @@ class Service:
                 except Exception as e:  # noqa: BLE001
                     self.log("error", error=repr(e), trace=traceback.format_exc()[-2000:])
         now = time.monotonic()
+        if not (self.power and self.power["action"] == "suspend"):
+            slept = self.boot_offset() - self.last_boot_offset
+            if slept >= 1.0:
+                self._finish_resume(slept, why="external")
         while self.timers and self.timers[0][0] <= now:
             _, _, fn = heapq.heappop(self.timers)
             try:

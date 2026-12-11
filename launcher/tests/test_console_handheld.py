@@ -20,7 +20,7 @@ ODIN_DEVICE = {
     "board": "odin2portal",
     "form_factor": "handheld",
     "model": "AYN Odin 2 Portal",
-    "power": {"has_battery": True, "can_suspend": False, "power_button_names": ["pmic_pwrkey"],
+    "power": {"has_battery": True, "can_suspend": True, "power_button_names": ["pmic_pwrkey"],
               "can_firmware_setup": False},
     "display": {"internal_panel": True, "dockable": True, "internal_transform": "90", "outputs": ["DSI-1"]},
     "input": {"builtin_pad": True},
@@ -41,7 +41,7 @@ ODIN_DSI_DISPLAY = {
     }],
     "trial": None,
     "error": None,
-    "screen": {"off_s": 900, "power": "on"},
+    "screen": {"off_s": 300, "power": "on"},
     "brightness": {"percent": 70, "writable": True},
 }
 
@@ -275,6 +275,86 @@ class HandheldFirstSetup(NetBase):
 
         self.assertEqual(c.screen, "setuptv")
         self.assertEqual(c.header_view()["step"], "Step 1 of 3")
+
+
+class HandheldSleepAndPower(SystemBase):
+    def odin_state(self, **extra):
+        return {**system_state(), "device": ODIN_DEVICE, "display": ODIN_DSI_DISPLAY,
+                "idle_power": {"sleep_s": 900, "poweroff_s": 14400}, **extra}
+
+    def idle(self, seconds, step=5.0):
+        end = self.clock() + seconds
+        while self.clock() < end:
+            self.advance(min(step, end - self.clock()))
+
+    def test_power_menu_sleep_and_clean_resume(self):
+        c = self.connect()
+        c.on_system(self.odin_state())
+        c.power_pressed("button")
+        pv = c.power_view()
+        self.assertEqual(pv["items"], ["Sleep", "Restart", "Shut down", "Cancel"])
+        self.assertEqual(pv["focus"], 3)
+
+        # Navigate up to Sleep and press confirm -> suspends immediately without confirmation dialog.
+        self.press("up", "up", "up", "confirm")
+        self.assertEqual(c.dialog_view(), {})
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "suspend"})
+        self.assertEqual(c.powering, "suspend")
+        self.assertEqual(c.sleep, "off", "wake power press will not pop the Power menu")
+
+        # System announces going -> then resumes with resume_seq=1: wakes silently with no error toast.
+        c.on_system(self.odin_state(power={"action": "suspend", "state": "going", "detail": None}))
+        c.on_system(self.odin_state(power=None, idle_power={"sleep_s": 900, "poweroff_s": 14400, "resume_seq": 1}))
+        self.assertIsNone(c.powering)
+        self.assertEqual(c.sleep, "awake")
+        self.assertEqual(c.toasts_said, [])
+
+    def test_external_suspend_does_not_trigger_was_off_wake(self):
+        c = self.connect()
+        c.on_system(self.odin_state())
+        self.system.sent.clear()
+        off_disp = {**ODIN_DSI_DISPLAY, "screen": {"off_s": 300, "power": "off"}}
+        c.on_system(self.odin_state(display=off_disp, power={"action": "suspend", "state": "going", "detail": None}))
+        self.assertEqual([m for m in self.system.sent if m["cmd"] == "screen_power"], [])
+        c.on_system(self.odin_state(power=None, idle_power={"sleep_s": 900, "poweroff_s": 14400, "resume_seq": 1}))
+        self.assertIsNone(c.powering)
+        self.assertEqual(c.sleep, "awake")
+
+    def test_settings_power_shows_sleep_and_auto_sleep_picker(self):
+        c = self.connect()
+        c.on_system(self.odin_state())
+        self.press(*TO_GEAR, "confirm")
+        self.to("power")
+        groups = c.settings_view()["groups"]
+        self.assertEqual([r["label"] for r in groups[0]["rows"]], ["Sleep", "Restart", "Shut down"])
+        self.assertEqual(groups[1]["label"], "Auto sleep")
+        self.assertEqual([r["label"] for r in groups[1]["rows"]], ["15 minutes"])
+
+        self.to("power", "15 minutes")
+        self.press("confirm")
+        self.assertEqual(c.picker_view()["title"], "Auto sleep")
+        self.press("down", "confirm")  # 30 minutes
+        self.assertEqual(self.system.last("set_auto_sleep"), {"cmd": "set_auto_sleep", "seconds": 1800})
+
+    def test_idle_auto_sleep_timeline_and_game_guard(self):
+        c = self.connect()
+        c.on_system(self.odin_state())
+        self.idle(121)
+        self.assertEqual(c.sleep, "dim")
+        self.idle(180)
+        self.assertEqual(c.sleep, "off")
+        self.assertIsNone(self.system.last("power"))
+        self.idle(590)
+        self.assertIsNone(self.system.last("power"))
+        self.idle(15)
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "suspend"})
+
+        # Resume resets idle clock; a running game blocks auto sleep indefinitely.
+        c.on_system(self.odin_state(power=None, idle_power={"sleep_s": 900, "poweroff_s": 14400, "resume_seq": 1}))
+        self.system.sent.clear()
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.idle(3600, step=60)
+        self.assertIsNone(self.system.last("power"))
 
 
 if __name__ == "__main__":

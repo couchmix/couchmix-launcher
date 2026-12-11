@@ -4,6 +4,7 @@ battery sysfs, internal panel backlight, hardware volume keys, and Service wirin
 """
 
 import argparse
+import json
 import os
 import selectors
 import socket
@@ -383,6 +384,204 @@ class HandheldServiceTests(unittest.TestCase):
                 svc.request_stop()
                 th.join(5.0)
                 s_w.close()
+
+    def test_idle_power_commands_and_handheld_suspend_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bl_dir = os.path.join(tmp, "backlight")
+            _write(os.path.join(bl_dir, "ae96000.dsi.0", "max_brightness"), "3413\n")
+            _write(os.path.join(bl_dir, "ae96000.dsi.0", "brightness"), "2400\n")
+
+            args = argparse.Namespace(
+                listen=os.path.join(tmp, "system.sock"),
+                socket=os.path.join(tmp, "sup.sock"),
+                results=os.path.join(tmp, "results"),
+                settings=os.path.join(tmp, "settings.json"),
+                wlr_randr="wlr-randr",
+                wlopm="wlopm",
+                drm=os.path.join(tmp, "no-drm"),
+                kernel_cmdline=os.path.join(tmp, "no-cmdline"),
+                power_supply=os.path.join(tmp, "no-ps"),
+                backlight=bl_dir,
+                input_dir=os.path.join(tmp, "no-input"),
+                sys_input=os.path.join(tmp, "no-sys-input"),
+                power_dry_run=False,
+                launcher_dir=tmp,
+                console_dir=tmp,
+                runner_stamp=os.path.join(tmp, "no-stamp"),
+                nmcli="no-nmcli",
+                way_back=os.path.join(tmp, "way-back.json"),
+                setup_marker=os.path.join(tmp, "first-setup"),
+                iw="no-iw",
+                boot_cmdline=os.path.join(tmp, "no-boot-cmdline"),
+                iso3166=os.path.join(tmp, "no-iso"),
+                regdb=os.path.join(tmp, "no-regdb"),
+                time_zone_marker=os.path.join(tmp, "no-tz-marker"),
+                time_zone_how=os.path.join(tmp, "tz.json"),
+                timedatectl="no-timedatectl",
+                time_zone_url="",
+                localtime=os.path.join(tmp, "no-localtime"),
+                zoneinfo=os.path.join(tmp, "no-zoneinfo"),
+                machine_id=os.path.join(tmp, "no-machine-id"),
+                devmode_root=tmp,
+                devmode_port=0,
+                devmode_keys=os.path.join(tmp, "auth_keys"),
+                devmode_host_key=os.path.join(tmp, "host_key"),
+                devmode_helper=os.path.join(tmp, "no-helper"),
+                devmode_groups=(),
+                mdns_publish=None,
+            )
+
+            cmds = []
+            offset = [0.0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    if len(cmd) == 1:
+                        return subprocess.CompletedProcess(cmd, 0, "HDMI-A-1 on\n", "")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    # Simulate kernel waking after 5s of suspend.
+                    offset[0] += 5.0
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            self.assertTrue(profile["power"]["can_suspend"])
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0])
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.02)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                first = cli.wait(lambda m: m.get("event") == "system")
+                self.assertTrue(first["device"]["power"]["can_suspend"])
+                self.assertEqual(first["idle_power"], {"sleep_s": 900, "poweroff_s": 14400})
+
+                # Set auto sleep and auto poweroff, validate bad values, verify persistence.
+                self.assertEqual(cli.call("set_auto_sleep", seconds=1800),
+                                 {"ok": True, "seconds": 1800, "reply_to": "set_auto_sleep"})
+                self.assertEqual(cli.call("set_auto_poweroff", seconds=0),
+                                 {"ok": True, "seconds": 0, "reply_to": "set_auto_poweroff"})
+                ev = cli.state(lambda m: m["idle_power"] == {"sleep_s": 1800, "poweroff_s": 0})
+                self.assertIsNotNone(ev)
+                self.assertFalse(cli.call("set_auto_sleep", seconds=5)["ok"])
+                self.assertFalse(cli.call("set_auto_poweroff", seconds=True)["ok"])
+                self.assertEqual(cli.call("status")["idle_power"], {"sleep_s": 1800, "poweroff_s": 0})
+                svc.settings.flush()
+                with open(args.settings) as f:
+                    self.assertEqual(json.load(f)["power"], {"sleep_s": 1800, "poweroff_s": 0})
+
+                # Suspend with a paused game in memory: does not quit the game, blanks display,
+                # calls systemctl suspend, detects boottime jump, restores display & increments resume_seq.
+                svc.sup_state = "paused"
+                sup_sent = []
+                svc.to_sup = lambda **m: (sup_sent.append(m), True)[1]
+                r = cli.call("power", action="suspend")
+                self.assertEqual(r, {"ok": True, "reply_to": "power"})
+                resumed = cli.wait(lambda m: m.get("event") == "system"
+                                   and m.get("idle_power", {}).get("resume_seq") == 1
+                                   and m.get("power") is None)
+                self.assertIsNotNone(resumed)
+                self.assertEqual(sup_sent, [], "suspend leaves paused game in RAM")
+                self.assertEqual(resumed["display"]["screen"]["power"], "on")
+                self.assertIn(["wlopm", "--off", "HDMI-A-1"], cmds)
+                self.assertIn(["systemctl", "--no-ask-password", "suspend"], cmds)
+                self.assertIn(["wlopm", "--on", "HDMI-A-1"], cmds)
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+    def test_suspend_refused_on_non_suspendable_console(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = argparse.Namespace(
+                listen=os.path.join(tmp, "system.sock"),
+                socket=os.path.join(tmp, "sup.sock"),
+                results=os.path.join(tmp, "results"),
+                settings=os.path.join(tmp, "settings.json"),
+                wlr_randr="wlr-randr",
+                wlopm="wlopm",
+                drm=os.path.join(tmp, "no-drm"),
+                kernel_cmdline=os.path.join(tmp, "no-cmdline"),
+                power_supply=os.path.join(tmp, "no-ps"),
+                backlight=os.path.join(tmp, "no-bl"),
+                input_dir=os.path.join(tmp, "no-input"),
+                sys_input=os.path.join(tmp, "no-sys-input"),
+                power_dry_run=True,
+                launcher_dir=tmp,
+                console_dir=tmp,
+                runner_stamp=os.path.join(tmp, "no-stamp"),
+                nmcli="no-nmcli",
+                way_back=os.path.join(tmp, "way-back.json"),
+                setup_marker=os.path.join(tmp, "first-setup"),
+                iw="no-iw",
+                boot_cmdline=os.path.join(tmp, "no-boot-cmdline"),
+                iso3166=os.path.join(tmp, "no-iso"),
+                regdb=os.path.join(tmp, "no-regdb"),
+                time_zone_marker=os.path.join(tmp, "no-tz-marker"),
+                time_zone_how=os.path.join(tmp, "tz.json"),
+                timedatectl="no-timedatectl",
+                time_zone_url="",
+                localtime=os.path.join(tmp, "no-localtime"),
+                zoneinfo=os.path.join(tmp, "no-zoneinfo"),
+                machine_id=os.path.join(tmp, "no-machine-id"),
+                devmode_root=tmp,
+                devmode_port=0,
+                devmode_keys=os.path.join(tmp, "auth_keys"),
+                devmode_host_key=os.path.join(tmp, "host_key"),
+                devmode_helper=os.path.join(tmp, "no-helper"),
+                devmode_groups=(),
+                mdns_publish=None,
+            )
+            profile = device.profile_for("pi5")
+            self.assertFalse(profile["power"]["can_suspend"])
+            audio = FakeAudio([Sink(55, "alsa_output.hdmi", "HDMI", "Audio")], default="alsa_output.hdmi")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+                                      announcer=FakeAnnouncer())
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.05)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                r = cli.call("power", action="suspend")
+                self.assertFalse(r["ok"])
+                self.assertIn("doesn't support sleep", r["error"])
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
 
 
 if __name__ == "__main__":

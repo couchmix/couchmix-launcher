@@ -216,6 +216,7 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 DESTRUCTIVE = ("update_apply", "update_rollback", "remove", "clear_save", "clear_data", "forget", "delete_profile", "forget_net",
                "devmode_off", "install", "repair")
 POWER_WORDS = {
+    "suspend": ("Sleep", "Going to sleep..."),
     "reboot": ("Restart", "Restarting..."),
     "poweroff": ("Shut down", "Shutting down..."),
     "firmware_setup": ("Restart to BIOS / UEFI", "Restarting to BIOS / UEFI..."),
@@ -229,7 +230,13 @@ NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now
 # couchmix-system in settings.json; 0 is Never.
 SCREEN_OFF_CHOICES = [(300, "5 minutes"), (900, "15 minutes"), (1800, "30 minutes"), (3600, "1 hour"),
                       (0, "Never")]
-SCREEN_OFF_DEFAULT = 900
+SCREEN_OFF_DEFAULT = 300
+AUTO_SLEEP_CHOICES = [(300, "5 minutes"), (600, "10 minutes"), (900, "15 minutes"), (1800, "30 minutes"),
+                      (3600, "1 hour"), (0, "Never")]
+AUTO_SLEEP_DEFAULT = 900
+AUTO_POWEROFF_CHOICES = [(1800, "30 minutes"), (3600, "1 hour"), (7200, "2 hours"), (14400, "4 hours"),
+                         (0, "Never")]
+AUTO_POWEROFF_DEFAULT = 14400
 DIM_FLOOR_S = 120  # dimming comes a third of the way in, but not before this
 SLEEP_LEVELS = ("awake", "dim", "off")
 # couchmix-system couldn't turn the output on (wlopm failed or hung): asked
@@ -623,6 +630,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.power_last = None  # (when, via) of the last power press, for its echo
         self.low_storage = False  # said, until there's room again
         self.low_battery = False  # said, until charged or above hysteresis threshold
+        self.resume_seq = 0  # last seen suspend-resume sequence from couchmix-system
+        self.idle_power_sent = False  # idle suspend/poweroff already sent for this idle period
         # Home's place and the room background, kept in launcher-state.json
         # across restarts.
         self.place_path = place_path
@@ -3550,6 +3559,28 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         screen = (self.sys.get("display") or {}).get("screen") or {}
         return screen.get("off_s", SCREEN_OFF_DEFAULT)
 
+    def can_suspend(self):
+        return bool((self.sys.get("device") or {}).get("can_suspend"))
+
+    def auto_sleep_setting(self):
+        idle = self.sys.get("idle_power") or {}
+        return idle.get("sleep_s", AUTO_SLEEP_DEFAULT)
+
+    def auto_poweroff_setting(self):
+        idle = self.sys.get("idle_power") or {}
+        return idle.get("poweroff_s", AUTO_POWEROFF_DEFAULT)
+
+    def idle_power_setting(self):
+        """(action, seconds) for idle sleep (handhelds with suspend) or idle
+        poweroff (wired consoles), or (None, None) when disabled/unavailable."""
+        if not self.system.up:
+            return None, None
+        if self.can_suspend():
+            s = self.auto_sleep_setting()
+            return ("suspend", s) if s else (None, None)
+        s = self.auto_poweroff_setting()
+        return ("poweroff", s) if s else (None, None)
+
     def sleep_times(self):
         """(dim after, off after): seconds with no press. Dimming comes a
         third of the way in, at least DIM_FLOOR_S, and not at all if that's
@@ -3569,29 +3600,49 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def check_sleep(self):
         """After whatever changes what's in front or the setting, and on its
-        own timer: dim, then off, once nothing has been pressed for long
-        enough, counting from the last press or from when the screens came
-        back. It only ever goes deeper here; a press wakes it (woken_by). A
-        game in front wakes it at once. One timer at a time, a check at
-        most every 30 s: Qt's coarse timers can be 5% late."""
+        own timer: dim, then off, then auto sleep / auto shut down once nothing
+        has been pressed for long enough, counting from the last press or from
+        when the screens came back. It only ever goes deeper here; a press wakes
+        it (woken_by). A game in front wakes it at once. One timer at a time, a
+        check at most every 30 s: Qt's coarse timers can be 5% late."""
         now = self.clock()
         if not self.idle_applies():
             self.idle_since = None
+            self.idle_power_sent = False
             if self.sleep != "awake":
                 self.wake("game" if self.state in GAME_FRONT else "screens", None)
             return
         if self.idle_since is None:
             self.idle_since = now
+            self.idle_power_sent = False
         dim, off = self.sleep_times()
-        if off is None:
+        idle_action, idle_after = self.idle_power_setting()
+        if off is None and idle_after is None:
             return
         since = max(self.active_at, self.idle_since)
-        want = "off" if now - since >= off else "dim" if dim is not None and now - since >= dim else "awake"
-        if SLEEP_LEVELS.index(want) > SLEEP_LEVELS.index(self.sleep):
-            self.go_dark(want, now - since)
-        nxt = {"awake": dim if dim is not None else off, "dim": off}.get(self.sleep)
-        if nxt is not None:
-            due = since + nxt
+        elapsed = now - since
+        if off is not None:
+            want = "off" if elapsed >= off else "dim" if dim is not None and elapsed >= dim else "awake"
+            if SLEEP_LEVELS.index(want) > SLEEP_LEVELS.index(self.sleep):
+                self.go_dark(want, elapsed)
+        if idle_after is not None and not self.idle_power_sent and elapsed >= idle_after:
+            self.idle_power_sent = True
+            self.log("idle_" + idle_action, after_s=round(elapsed, 1), state=self.state, screen=self.screen)
+            if idle_action == "suspend":
+                self.do_suspend(idle=True)
+            else:
+                self.start_powering("poweroff")
+                self.system.send(cmd="power", action="poweroff")
+            return
+        candidates = []
+        if off is not None:
+            nxt_screen = {"awake": dim if dim is not None else off, "dim": off}.get(self.sleep)
+            if nxt_screen is not None:
+                candidates.append(nxt_screen)
+        if idle_after is not None and not self.idle_power_sent:
+            candidates.append(idle_after)
+        if candidates:
+            due = since + min(candidates)
             if self.sleep_timer is None or due < self.sleep_timer:
                 self.sleep_timer = due
                 self.timer(min(max(0.0, due - now) + 0.06, 30.0), lambda: self.sleep_due(due))
@@ -3633,6 +3684,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if not repeat:
             self.wake_hold = False
         self.active_at = self.clock()
+        self.idle_power_sent = False
         if self.sleep == "awake":
             if self.output_dark() and self.clock() - (self.screen_on_asked or -1e9) >= SCREEN_ON_PRESS_S:
                 self.screen_on("press")  # still dark from an on that failed: try again
@@ -3664,6 +3716,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def output_dark(self):
         """The output is off, and we want it on."""
+        p = self.sys.get("power") or {}
+        if self.powering == "suspend" or (p.get("action") == "suspend" and p.get("state") in ("quitting", "going")):
+            return False
         return self.sleep != "off" and self.output_power() == "off"
 
     def screen_on(self, why):
@@ -3720,6 +3775,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.sound_key_seq = 0
         self.volume_toast = None
         self.low_battery = False
+        self.resume_seq = 0
+        self.idle_power_sent = False
         self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
         self.devpair_answered = None
         self.devpair_since = None
@@ -3742,16 +3799,22 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if ev == "system":
             power = msg.get("power")
             sound = self.clean_sound(msg.get("sound"))
+            idle_power = self.clean_idle_power(msg.get("idle_power"))
             self.sys = {"device": self.clean_device(msg.get("device")),
                         "display": self.clean_display(msg.get("display")),
                         "sound": sound,
                         "battery": self.clean_battery(msg.get("battery")),
                         "stick_lights": self.clean_stick_lights(msg.get("stick_lights")),
+                        "idle_power": idle_power,
                         "power": power if isinstance(power, dict) else None}
             key_seq = sound.get("key_seq") or 0
             if key_seq > self.sound_key_seq:
                 self.sound_key_seq = key_seq
                 self.on_volume_key_state(sound)
+            rseq = idle_power.get("resume_seq") or 0
+            if rseq > self.resume_seq:
+                self.resume_seq = rseq
+                self.on_resume()
             now_displays = {(o["name"], o["display"]) for o in self.sys["display"]["outputs"]}
             new_display = self.seen_displays is not None and bool(now_displays - self.seen_displays)
             self.seen_displays = now_displays
@@ -3782,7 +3845,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.on_country_reply(msg)
         elif rt == "time_zone":
             self.on_tz_reply(msg)
-        elif rt == "set_screen_off" and not msg.get("ok"):
+        elif rt in ("set_screen_off", "set_auto_sleep", "set_auto_poweroff") and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))
         elif rt in ("set_mode", "keep_mode", "revert_mode", "volume", "mute", "brightness", "stick_lights", "power") and not msg.get("ok"):
@@ -3793,6 +3856,20 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.say(f"The console couldn't {verb} right now.")
             else:
                 self.say(safe(msg.get("error") or "That didn't work.", 200))
+
+    def on_resume(self):
+        """The console woke from real suspend: clear Going to sleep, reset the
+        idle timer, and wake the UI without popping up the Power menu."""
+        if self.powering == "suspend":
+            self.powering = None
+            self.power_seen = False
+            self.sync_pairing()
+        self.active_at = self.clock()
+        self.idle_since = None
+        self.idle_power_sent = False
+        self.log("power_resumed", seq=self.resume_seq)
+        if self.sleep != "awake":
+            self.wake("resume", None)
 
     def check_battery(self):
         """A toast once when handheld battery drops to low (<=15% discharging),
@@ -3846,6 +3923,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             device["can_firmware_setup"] = power["can_firmware_setup"]
         if isinstance(power, dict) and isinstance(power.get("has_battery"), bool):
             device["has_battery"] = power["has_battery"]
+        if isinstance(power, dict) and isinstance(power.get("can_suspend"), bool):
+            device["can_suspend"] = power["can_suspend"]
         if isinstance(disp, dict) and isinstance(disp.get("internal_panel"), bool):
             device["internal_panel"] = disp["internal_panel"]
         if isinstance(inp, dict) and isinstance(inp.get("builtin_pad"), bool):
@@ -3853,6 +3932,18 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if isinstance(diagnostics, dict) and isinstance(diagnostics.get("has_throttle_sensor"), bool):
             device["has_throttle_sensor"] = diagnostics["has_throttle_sensor"]
         return device
+
+    @staticmethod
+    def clean_idle_power(p):
+        p = p if isinstance(p, dict) else {}
+        def secs(v, default):
+            return v if isinstance(v, int) and not isinstance(v, bool) and (v == 0 or 10 <= v <= 86400) else default
+        seq = p.get("resume_seq")
+        return {
+            "sleep_s": secs(p.get("sleep_s"), AUTO_SLEEP_DEFAULT),
+            "poweroff_s": secs(p.get("poweroff_s"), AUTO_POWEROFF_DEFAULT),
+            "resume_seq": seq if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0 else 0,
+        }
 
     @staticmethod
     def clean_battery(b):
@@ -3995,17 +4086,24 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif self.state not in GAME_FRONT or self.clock() > self.power_wait_until:
             self.power_wait_until = None
 
+    def power_menu_items(self):
+        if self.can_suspend():
+            return [("Sleep", "suspend"), *POWER_MENU]
+        return list(POWER_MENU)
+
     def open_power_menu(self, why):
         """It stays until it's answered or cancelled, from any pad or the
         keyboard. A BlueZ prompt shows over it (power_view)."""
         if self.powering or self.install_busy() or self.state not in ("idle", "paused") or self.look() not in SCREENS:
             return
         if not self.power_menu:
-            self.power_menu, self.power_sel = True, POWER_CANCEL
+            items = self.power_menu_items()
+            self.power_menu, self.power_sel = True, len(items) - 1
         self.log("power_menu", why=why, state=self.state)
 
     def press_power_menu(self, action):
-        n = len(POWER_MENU)
+        items = self.power_menu_items()
+        n = len(items)
         if action in ("up", "left"):
             self.power_sel = (self.power_sel - 1) % n
         elif action in ("down", "right"):
@@ -4014,9 +4112,21 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.power_menu = False
         elif action == "confirm":
             self.power_menu = False
-            what = POWER_MENU[self.power_sel][1]
-            if what in POWER_WORDS:
+            what = items[self.power_sel][1]
+            if what == "suspend":
+                self.do_suspend()
+            elif what in POWER_WORDS:
                 self.ask_power(what)
+
+    def do_suspend(self, *, idle=False):
+        """Put a suspend-capable console to sleep without quitting a paused game."""
+        self.power_menu, self.power_ask = False, None
+        if self.sleep != "off":
+            self.go_dark("off", 0)
+        self.start_powering("suspend")
+        if not self.send_system("power", action="suspend"):
+            self.powering = None
+            self.wake("suspend_failed", None)
 
     def ask_power(self, action):
         """The confirm, with the focus on Cancel: Restart or Shut down is
@@ -4056,10 +4166,13 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def power_done(self, state, detail, n=None):
         if not self.powering or n is not None and n != self.power_n:
             return
-        verb = POWER_WORDS[self.powering][0].lower()
+        was = self.powering
+        verb = POWER_WORDS[was][0].lower()
         self.powering = None
         self.log("power_stopped", state=state, detail=detail)
         self.sync_pairing()
+        if was == "suspend" and self.sleep != "awake":
+            self.wake("power_stopped", None)
         if state == "dry_run":
             self.say(f"Dry run, so no {verb}: {detail}.", quiet=True)
         elif detail:
@@ -4103,12 +4216,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if self.powering:
             quitting = (self.sys.get("power") or {}).get("state") == "quitting"
             return {"going": True, "title": POWER_WORDS[self.powering][1],
-                    "detail": "Saving and closing the game first." if quitting else ""}
+                    "detail": "Saving and closing the game first." if quitting and self.powering != "suspend" else ""}
         # A pairing prompt (a pad's, or a computer's) takes the keys over
         # the menu (press), so it's on screen instead; the menu comes back
         # once it's answered.
         if self.power_menu and not self.prompt and not self.devpair_shown():
-            return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel}
+            items = self.power_menu_items()
+            return {"menu": True, "title": "Power", "items": [m[0] for m in items],
+                    "focus": min(self.power_sel, len(items) - 1)}
         return {}
 
     # Settings, from the top bar's gear: the
@@ -4211,8 +4326,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif what in ("update_check", "update_cancel", "update_ack_rollback"):
             if not self.sup.send(cmd=what):
                 self.say(NOT_ANSWERING)
-        elif what in ("modes", "screen_off", "background", "channel_default", "update_channel",
-                      "stick_lights_color", "stick_lights_mode"):
+        elif what in ("modes", "screen_off", "auto_sleep", "auto_poweroff", "background", "channel_default",
+                      "update_channel", "stick_lights_color", "stick_lights_mode"):
             self.open_picker(what)
         elif what == "padmenu":
             self.open_picker("pad", address=act[1], key=act[2])
@@ -4228,7 +4343,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.confirm = {"cmd": "forget", "id": act[1], "name": self.bt_name(act[1])}
             self.log("confirm_open", cmd="forget", id=act[1])
         elif what == "power":
-            self.ask_power(act[1])
+            if act[1] == "suspend":
+                self.do_suspend()
+            else:
+                self.ask_power(act[1])
         elif what == "netmenu":
             self.open_picker("net", ssid=act[1])
         elif what == "devmode":
@@ -4276,6 +4394,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
             return [(s, label, "") for s, label in SCREEN_OFF_CHOICES]
+        if kind == "auto_sleep":
+            return [(s, label, "") for s, label in AUTO_SLEEP_CHOICES]
+        if kind == "auto_poweroff":
+            return [(s, label, "") for s, label in AUTO_POWEROFF_CHOICES]
         if kind == "stick_lights_color":
             items = [("off", "Off", "")] + [(hex_code, name, "") for hex_code, name in STICK_LIGHT_COLORS]
             sl = self.sys.get("stick_lights") or {}
@@ -4325,6 +4447,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.background
         if kind == "screen_off":
             return self.screen_setting()
+        if kind == "auto_sleep":
+            return self.auto_sleep_setting()
+        if kind == "auto_poweroff":
+            return self.auto_poweroff_setting()
         if kind == "stick_lights_color":
             sl = self.sys.get("stick_lights") or {}
             return sl.get("color") if sl.get("enabled") else "off"
@@ -4406,6 +4532,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
+            elif p["kind"] == "auto_sleep":
+                self.send_system("set_auto_sleep", seconds=chosen)
+            elif p["kind"] == "auto_poweroff":
+                self.send_system("set_auto_poweroff", seconds=chosen)
             elif p["kind"] == "stick_lights_color":
                 if chosen == "off":
                     self.send_system("stick_lights", enabled=False)
@@ -4447,6 +4577,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return "Room background"
         if p.get("kind") == "screen_off":
             return "Screen off after"
+        if p.get("kind") == "auto_sleep":
+            return "Auto sleep"
+        if p.get("kind") == "auto_poweroff":
+            return "Auto shut down"
         if p.get("kind") == "stick_lights_color":
             return "Stick lights"
         if p.get("kind") == "stick_lights_mode":
@@ -4755,12 +4889,28 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 G(rows=ident + [R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
                                   tone="" if isinstance(val, str) and val else "muted") for k, val in facts])]
 
+    @staticmethod
+    def idle_duration_label(seconds, choices):
+        found = dict(choices).get(seconds)
+        if found:
+            return found
+        if seconds % 3600 == 0:
+            return lib.plural(seconds // 3600, "hour")
+        return lib.plural(max(1, round(seconds / 60)), "minute")
+
     def power_groups(self):
         R, G = self.setting_row, self.setting_group
-        actions = ["reboot", "poweroff"]
+        actions = (["suspend"] if self.can_suspend() else []) + ["reboot", "poweroff"]
         if self.sys.get("device", {}).get("can_firmware_setup"):
             actions.append("firmware_setup")
-        return [G(rows=[R("action", POWER_WORDS[a][0], act=("power", a)) for a in actions])]
+        out = [G(rows=[R("action", POWER_WORDS[a][0], act=("power", a)) for a in actions])]
+        if self.can_suspend():
+            label = self.idle_duration_label(self.auto_sleep_setting(), AUTO_SLEEP_CHOICES)
+            out.append(G("Auto sleep", [R("picker", label, "", ("auto_sleep",))]))
+        else:
+            label = self.idle_duration_label(self.auto_poweroff_setting(), AUTO_POWEROFF_CHOICES)
+            out.append(G("Auto shut down", [R("picker", label, "", ("auto_poweroff",))]))
+        return out
 
     def settings_view(self):
         """Settings: the sections, the focused one, and its settings, the
