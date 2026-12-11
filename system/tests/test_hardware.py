@@ -68,6 +68,18 @@ class Graphics(unittest.TestCase):
         self.gpu("msm_dpu", 0, render=True, connected=True)
         self.assertEqual(self.inventory("odin2portal")["warnings"], [])
 
+    def test_device_firmware_missing_warning(self):
+        self.gpu("msm_dpu", 0, render=True, connected=True)
+        run_dir = self.root / "run"
+        run_dir.mkdir()
+        (run_dir / "couchmix-firmware-error").write_text(
+            "couchmix-odin2portal-firmware: missing super partition\n"
+        )
+        result = hardware.classify(profile_for("odin2portal"),
+                                   sys_root=self.root, dev_root=self.root, run_root=run_dir)
+        self.assertEqual([w["code"] for w in result["warnings"]], ["device_firmware_missing"])
+        self.assertIn("missing super partition", result["warnings"][0]["action"])
+
     def test_handheld_diagnostics_checks_speakers_and_qcom_firmware(self):
         sink = {"id": 42, "type": "PipeWire:Interface:Node",
                 "info": {"props": {"media.class": "Audio/Sink",

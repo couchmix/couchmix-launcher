@@ -323,6 +323,21 @@ class OdinFirmwareExtractorTests(unittest.TestCase):
         (dest / "cdsp.mbn").unlink()
         self.assertFalse(fw.is_extracted(dest))
 
+    def test_main_writes_and_clears_error_status_file(self):
+        dest = self.root / "dest"
+        err_file = self.root / "couchmix-firmware-error"
+        with patch.object(fw, "DEFAULT_DEST", dest), patch.object(fw, "ERROR_STATUS_PATH", err_file):
+            with patch.object(fw, "extract_firmware", side_effect=RuntimeError("no super partition")):
+                rc = fw.main(["--dest", str(dest), "--extract-only"])
+            self.assertEqual(rc, 1)
+            self.assertTrue(err_file.exists())
+            self.assertIn("no super partition", err_file.read_text())
+
+            with patch.object(fw, "extract_firmware", return_value=False):
+                rc = fw.main(["--dest", str(dest), "--extract-only"])
+            self.assertEqual(rc, 0)
+            self.assertFalse(err_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

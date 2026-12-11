@@ -106,7 +106,7 @@ def _graphics(sys_root, dev_root):
     return list(devices.values())
 
 
-def classify(profile, *, sys_root="/sys", dev_root="/dev"):
+def classify(profile, *, sys_root="/sys", dev_root="/dev", run_root="/run"):
     """Inventory attached GPUs and explain unusable TV ports. On SoCs the scanout
     controller (vc4, Rockchip VOP) is usually separate from the render device."""
     sys_root, dev_root = Path(sys_root), Path(dev_root)
@@ -130,11 +130,16 @@ def classify(profile, *, sys_root="/sys", dev_root="/dev"):
     if profile["boot"]["backend"] == "uefi-grub" and (not efi.is_dir() or read(efi / "fw_platform_size") == "32"):
         warnings.append({"code": "not_uefi", "summary": "64-bit UEFI boot is required.",
                          "action": "Start the USB in UEFI mode."})
+    fw_err = read(Path(run_root) / "couchmix-firmware-error")
+    if fw_err:
+        warnings.append({"code": "device_firmware_missing",
+                         "summary": "Device firmware extraction failed on boot.",
+                         "action": fw_err[:200]})
     return {"gpus": gpus, "warnings": warnings}
 
 
-def snapshot(profile, model, has_throttle_sensor, *, sys_root="/sys", dev_root="/dev"):
-    graphics = classify(profile, sys_root=sys_root, dev_root=dev_root)
+def snapshot(profile, model, has_throttle_sensor, *, sys_root="/sys", dev_root="/dev", run_root="/run"):
+    graphics = classify(profile, sys_root=sys_root, dev_root=dev_root, run_root=run_root)
     return {key: profile[key] for key in ("board", "family", "arch", "form_factor", "audio", "display")} | {
         "model": model, "install_method": profile["install"]["method"],
         "input": {"builtin_pad": profile["input"]["builtin_pad"]},

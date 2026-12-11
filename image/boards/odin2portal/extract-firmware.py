@@ -23,6 +23,7 @@ import time
 
 DEFAULT_DEST = Path("/data/system/firmware/qcom/sm8550/ayn")
 DEFAULT_PARTLABEL_DIR = Path("/dev/disk/by-partlabel")
+ERROR_STATUS_PATH = Path("/run/couchmix-firmware-error")
 STAMP_NAME = ".extracted-v1"
 
 LP_GEOMETRY_MAGIC = 0x616C4467  # "gDla"
@@ -465,8 +466,16 @@ def main(argv=None):
             print(f"Extracted Odin 2 Portal device firmware into {args.dest}")
         if not args.extract_only:
             load_dsp_modules()
+        if args.dest == DEFAULT_DEST:
+            ERROR_STATUS_PATH.unlink(missing_ok=True)
     except Exception as exc:
-        print(f"couchmix-odin2portal-firmware: {exc}", file=sys.stderr)
+        msg = f"couchmix-odin2portal-firmware: {exc}"
+        print(msg, file=sys.stderr)
+        if args.dest == DEFAULT_DEST:
+            try:
+                _atomic_write_bytes(ERROR_STATUS_PATH, (msg + "\n").encode("utf-8"), mode=0o644)
+            except OSError:
+                pass
         return 1
     return 0
 

@@ -56,6 +56,7 @@ Before=multi-user.target getty@tty1.service sound.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+StandardError=journal+console
 ExecStart=/usr/local/libexec/couchmix-odin2portal-firmware
 
 [Install]
