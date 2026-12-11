@@ -6,9 +6,10 @@ Canvas {
     property bool shadeTitle: false
     property bool hasArtwork: false
     property real detailOpacity: 1
-    readonly property url texture: spec.image && spec.image.startsWith("file:") ? spec.image : ""
+    readonly property url texture: spec && spec.image && spec.image.startsWith("file:") ? spec.image : ""
     readonly property color paper: Theme.ground
     property url loadedTexture
+    property string specKey: ""
     antialiasing: true
 
     onTextureChanged: {
@@ -27,7 +28,13 @@ Canvas {
     }
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
-    onSpecChanged: requestPaint()
+    onSpecChanged: {
+        const next = JSON.stringify(spec || {})
+        if (next === specKey)
+            return
+        specKey = next
+        requestPaint()
+    }
     onPaperChanged: requestPaint()
     onShadeTitleChanged: requestPaint()
     onDetailOpacityChanged: requestPaint()

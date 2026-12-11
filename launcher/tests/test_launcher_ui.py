@@ -222,6 +222,78 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.shelf_cards()[la.row_index()]["badge"], "")
         self.assertEqual(self.logged("hidden_frame"), [])
 
+    def test_home_and_focus_do_not_repaint_cached_canvases(self):
+        """RoomGlass and unchanged Cover canvases stay cached across focus
+        moves and Home/Resume cycles, while unused glass stays lazy and theme
+        changes still repaint."""
+        self.start_fake(play_seconds=30)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.draw()
+
+        dialog_box = self.item("dialogBox")
+        self.assertFalse(dialog_box.property("activated"))
+        self.assertEqual(dialog_box.property("texture").toString(), "")
+
+        paints = {"glass": 0, "cover": 0}
+        connected = set()
+
+        def watch(item):
+            if item is None:
+                return
+            cls = item.metaObject().className().split("_")[0]
+            if id(item) not in connected and hasattr(item, "painted"):
+                if cls in ("RoomGlass", "MainPaneGlass"):
+                    connected.add(id(item))
+                    item.painted.connect(lambda: paints.__setitem__("glass", paints["glass"] + 1))
+                elif cls == "Cover":
+                    connected.add(id(item))
+                    item.painted.connect(lambda: paints.__setitem__("cover", paints["cover"] + 1))
+            for child in item.childItems():
+                watch(child)
+
+        watch(self.view.rootObject())
+        self.assertGreater(len(connected), 0)
+
+        # Moving focus on Home scales tiles without repainting covers or glass.
+        paints.update(glass=0, cover=0)
+        self.tap("right")
+        self.draw()
+        self.tap("left")
+        self.draw()
+        self.assertEqual(paints, {"glass": 0, "cover": 0})
+
+        # First Home after launching the already-first game only adds the
+        # Suspended badge: neither glass nor unchanged covers repaint.
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        paints.update(glass=0, cover=0)
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.logged("painted")
+                                  and self.logged("painted")[-1]["state"] == "paused"))
+        self.draw()
+        self.assertEqual(paints, {"glass": 0, "cover": 0})
+
+        # Second Home after Resume also repaints neither glass nor covers.
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        paints.update(glass=0, cover=0)
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content"))
+        self.draw()
+        self.assertEqual(paints, {"glass": 0, "cover": 0})
+
+        # Switching room scenes still repaints active glass panels.
+        paints.update(glass=0, cover=0)
+        self.look("light")
+        self.draw()
+        self.assertGreater(paints["glass"], 0)
+        self.assertFalse(dialog_box.property("activated"))
+
+        self.fake_call({"cmd": "quit"})
+        self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
+        self.assertEqual(self.logged("hidden_frame"), [])
+
     def test_another_game_over_a_suspended_one(self):
         """A on another game while one is suspended asks to close it first,
         then starts the other."""

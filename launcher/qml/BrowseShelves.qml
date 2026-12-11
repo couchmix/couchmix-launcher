@@ -103,6 +103,7 @@ Item {
                     visible: entry.jacket
                     anchors.centerIn: parent
                     target: entry.selected ? 258 * browse.u : browse.cardSide
+                    side: 258 * browse.u
                     kind: entry.modelData.kind
                     ring: entry.selected && !browse.optionsOpen
                     detailOpacity: strip.detailOpacity

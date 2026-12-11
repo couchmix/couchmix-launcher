@@ -7,7 +7,10 @@ Canvas {
     enum EdgeFade { NoFade, FadeTop, FadeBottom }
     property int edgeFade: RoomGlass.NoFade
     onEdgeFadeChanged: requestPaint()
-    readonly property url texture: visible ? root.glassTexture : ""
+    property bool activated: false
+    onVisibleChanged: if (visible && !activated) activated = true
+    Component.onCompleted: if (visible && !activated) activated = true
+    readonly property url texture: activated ? root.glassTexture : ""
     property url loadedTexture
     readonly property color tint: Theme.ground
     readonly property bool light: Theme.light
@@ -17,6 +20,8 @@ Canvas {
     readonly property real padding: 48 * u
 
     function updateTexture() {
+        if (texture === loadedTexture)
+            return
         if (loadedTexture.toString())
             unloadImage(loadedTexture)
         loadedTexture = texture
