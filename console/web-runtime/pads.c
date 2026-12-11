@@ -108,6 +108,9 @@ static void rumble(const char *line)
     if (sscanf(line, "%u %d %u %u %u", &slot, &id, &low, &high, &ms) != 5 ||
         slot >= SLOTS || low > 65535 || high > 65535 || ms > 5000)
         return;
+    /* Never pass an unbounded effect to the clone, even for malformed IPC. */
+    if (!ms)
+        low = high = 0;
     struct pad *p = &pads[slot];
     if (p->gc && p->id == id && SDL_GameControllerRumble(p->gc, low, high, ms) < 0)
         fprintf(stderr, "pads: P%u rumble: %s\n", slot + 1, SDL_GetError());

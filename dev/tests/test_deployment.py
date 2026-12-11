@@ -176,6 +176,41 @@ class DirectoryDeployment(unittest.TestCase):
         self.assertFalse(list(self.server.database.parent.glob("web-push-*")))
         self.assertNotIn("install_web_runtime", self.server.commands)
 
+    def test_runtime_upload_and_system_update_exclude_each_other_until_finish(self):
+        import fcntl
+        meta = self.server.database.parent
+        upload = dict(data=b"bundle", sha256=hashlib.sha256(b"bundle").hexdigest())
+        with (meta / "update-install.lock").open("a+b") as update:
+            self.agent.op("put_runtime", **upload)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(update, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.agent.op("finish")
+            fcntl.flock(update, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(cmdev.Fail, "installing a system update"):
+                self.agent.op("put_runtime", **upload)
+        self.assertFalse(list(meta.glob("web-push-*")))
+
+    def test_runtime_upload_reaps_killed_agent_but_preserves_active_uploads(self):
+        meta = self.server.database.parent
+        upload = dict(data=b"bundle", sha256=hashlib.sha256(b"bundle").hexdigest())
+        unrelated = meta / "web-push-unrelated"
+        unrelated.mkdir()
+        link = meta / "web-push-abcdefgh"
+        link.symlink_to(unrelated)
+        active = meta / self.agent.op("put_runtime", **upload)["stage"]
+        with closing(cmdev.Agent(self.agent.target)) as other:
+            orphan = meta / other.op("put_runtime", **upload)["stage"]
+            other.p.kill()
+        self.assertTrue((orphan / "bundle").exists())
+        with closing(cmdev.Agent(self.agent.target)) as next_agent:
+            next_agent.op("put_runtime", **upload)
+            self.assertFalse(orphan.exists())
+            self.assertEqual((active / "bundle").read_bytes(), upload["data"])
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(unrelated.is_dir())
+        self.agent.op("finish")
+        self.assertFalse(active.exists())
+
     def test_remote_arch_reaches_the_build_before_upload(self):
         class SystemPeer(socketserver.StreamRequestHandler):
             def handle(self):

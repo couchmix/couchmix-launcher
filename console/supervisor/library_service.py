@@ -3,12 +3,12 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-import re
 import shutil
 import sqlite3
 import threading
 import time
 
+from library import web_runtime
 from library.github import CHANNELS, ReleaseError
 from library.registry import parts
 from library.store import MissingGame, ProgramChoiceRequired, Store
@@ -254,7 +254,7 @@ class LibraryService:
                         "installed": self.store.web_runtime() is not None}
             if cmd == "install_web_runtime":
                 stage = msg.get("stage")
-                if not isinstance(stage, str) or not re.fullmatch(r"web-push-[a-z0-9_]{8}", stage):
+                if not isinstance(stage, str) or not web_runtime.UPLOAD.fullmatch(stage):
                     return bad_request("Invalid runtime upload.")
                 return self.submit(cmd, msg, conn)
             if cmd == "dev_register":
@@ -390,7 +390,9 @@ class LibraryService:
 
         try:
             progress("web_runtime", 0, 0)
-            return self.store.ensure_web_runtime(progress=progress)
+            runtime = self.store.ensure_web_runtime(progress=progress)
+            progress("ready", 0, 0)
+            return runtime
         finally:
             self.store.close()
 

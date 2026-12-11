@@ -31,6 +31,28 @@ class DirectoryGames(unittest.TestCase):
         self.store.client.open = self.network.open
         self.network.routes[github.API + "/repos/" + REPO] = META
 
+    def test_reconcile_only_reclaims_abandoned_runtime_uploads(self):
+        stage = self.store.meta / "web-push-1234abcd"
+        stage.mkdir()
+        upload = stage / "bundle"
+        upload.write_bytes(b"partial")
+        other = self.store.meta / "web-push-keep"
+        other.mkdir()
+        link = self.store.meta / "web-push-abcdefgh"
+        link.symlink_to(other)
+        for directory in (self.store.meta, stage):
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.store.reconcile()
+                self.assertTrue(upload.exists())
+            finally:
+                os.close(fd)
+        self.store.reconcile()
+        self.assertFalse(stage.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(other.is_dir())
+
     def release(self, tag, data=None):
         return self.publish((tag, False, data))[0]
 

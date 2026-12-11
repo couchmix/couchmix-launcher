@@ -23,7 +23,7 @@ sys.path.insert(0, "/opt/couchmix/console")
 SHM_BYTES = 256 << 20
 FAILURES = {"missing": "HTTP 404", "nogpu": "Hardware WebGL2 is unavailable",
             "crash": "reason: 'killed'", "gpucrash": "type: 'GPU'"}
-MODES = ("term", "close", "pause", "network", *FAILURES)
+MODES = ("term", "close", "pause", "network", "redirect", *FAILURES)
 
 
 def check(ok, message):
@@ -145,7 +145,7 @@ def run(args, mode, profile, previous):
     print(f"Running {mode} with {profile}", flush=True)
     save = profile / "save"
     save.mkdir(parents=True, exist_ok=True)
-    entry = "missing.html" if mode == "missing" else "index.html"
+    entry = mode + ".html" if mode in ("missing", "redirect") else "index.html"
     legacy = "web_runtime" not in inspect.signature(jail.Jail).parameters
     if legacy:
         # Test a candidate on a console that predates web support.

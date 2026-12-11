@@ -29,16 +29,18 @@ function install(rumble) {
 
   function actuator(index, instance) {
     let timer, playing
+    function preempt(stop) {
+      if (!playing) return
+      clearTimeout(timer)
+      playing('preempted')
+      playing = null
+      if (stop) rumble(index, instance, 0, 0, 0)
+    }
     return {
       type: 'dual-rumble',
       effects: ['dual-rumble'],
       async reset() {
-        if (playing) {
-          clearTimeout(timer)
-          playing('preempted')
-          playing = null
-          rumble(index, instance, 0, 0, 0)
-        }
+        preempt(true)
         return 'complete'
       },
       async playEffect(type, { strongMagnitude = 0, weakMagnitude = 0, duration = 0, startDelay = 0 } = {}) {
@@ -48,15 +50,20 @@ function install(rumble) {
           throw new TypeError('Invalid rumble parameters')
         }
         if (pads[index]?.vibrationActuator !== this) return 'preempted'
-        this.reset()
+        // SDL replaces the running effect. Silence it first only if there's
+        // a delay before the new one, to avoid a gap on every refresh.
+        preempt(startDelay > 0)
+        // The console treats nonzero motors with a zero duration as an
+        // indefinite effect. A web effect rounding to zero is a stop.
+        const ms = Math.round(duration)
         return new Promise(resolve => {
           playing = resolve
           function start() {
-            rumble(index, instance, strongMagnitude, weakMagnitude, Math.round(duration))
+            rumble(index, instance, ms ? strongMagnitude : 0, ms ? weakMagnitude : 0, ms)
             timer = setTimeout(() => {
               playing = null
               resolve('complete')
-            }, duration)
+            }, ms)
           }
           if (startDelay) timer = setTimeout(start, startDelay)
           else start()

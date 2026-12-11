@@ -11,6 +11,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -25,6 +26,7 @@ PROGRAMS = {"couchmix-web", "electron", "chrome_crashpad_handler", "resources/ap
 REQUIRED = PROGRAMS | {"libffmpeg.so", "resources/app/package.json", "resources/app/main.cjs",
                        "resources/app/server.cjs", "resources/app/pads.cjs", "resources/app/preload.cjs"}
 MARKER = ".sha256"
+UPLOAD = re.compile(r"web-push-[a-z0-9_]{8}")
 
 
 def _pin():
@@ -33,6 +35,10 @@ def _pin():
 
 def _destination(directory):
     return directory / f"{pins.RELEASE}-{_pin()['sha256'][:12]}"
+
+
+def _partial(directory):
+    return directory / (_pin()["sha256"] + ".part")
 
 
 def _check_files(path):
@@ -79,36 +85,74 @@ def _confirmed(system=Path("/")):
 
 
 @contextmanager
-def _lock(directory, *, wait):
+def _lock(directory, *, wait, progress=None):
     # A Local Dev upload and a supervisor download can be separate processes.
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        flags = fcntl.LOCK_EX | (0 if wait and not progress else fcntl.LOCK_NB)
+        while True:
+            try:
+                fcntl.flock(fd, flags)
+                break
+            except BlockingIOError:
+                if not wait:
+                    raise
+                # A queued launch can be cancelled while another download runs.
+                progress("web_runtime", 0, _pin()["size"])
+                time.sleep(0.25)
         yield
     finally:
         os.close(fd)
+
+
+def _collect_locked(directory):
+    """Reclaim space before reserving it for the new pin, even on a first launch."""
+    active = _destination(directory)
+    partial = _partial(directory)
+    retire = _confirmed()
+    for path in directory.iterdir():
+        if path.is_symlink() or path == active:
+            continue
+        if path.name.startswith(".stage-") and path.is_dir():
+            remove_tree(path)
+        elif (retire and re.fullmatch(r"web-runtime-v[0-9]+-[0-9a-f]{12}", path.name)
+              and (path / MARKER).is_file()):
+            remove_tree(path)
+        elif path == partial:
+            # A crash after publication can leave the verified archive behind.
+            if path.is_file() and installed(directory):
+                path.unlink()
+        elif retire and re.fullmatch(r"[0-9a-f]{64}\.part", path.name) and path.is_file():
+            path.unlink()
 
 
 def collect(directory):
     """Recover abandoned stages and retire superseded pins outside a trial."""
     try:
         with _lock(directory, wait=False):
-            active = installed(directory)
-            retire = active is not None and _confirmed()
-            for path in directory.iterdir():
-                if path.is_symlink() or path == active:
-                    continue
-                if path.name.startswith(".stage-") and path.is_dir():
-                    remove_tree(path)
-                elif (retire and re.fullmatch(r"web-runtime-v[0-9]+-[0-9a-f]{12}", path.name)
-                      and (path / MARKER).is_file()):
-                    remove_tree(path)
-                elif retire and re.fullmatch(r"[0-9a-f]{64}\.part", path.name):
-                    path.unlink()
+            _collect_locked(directory)
     except (BlockingIOError, FileNotFoundError):
         pass
     except OSError as error:
         logging.warning("Could not clean up old web runtimes: %s", error)
+
+
+def collect_uploads(meta):
+    """The guest locks meta while creating its stage, then the stage until finish."""
+    try:
+        with _lock(meta, wait=False):
+            for path in meta.glob("web-push-*"):
+                if not UPLOAD.fullmatch(path.name) or path.is_symlink() or not path.is_dir():
+                    continue
+                try:
+                    with _lock(path, wait=False):
+                        remove_tree(path)
+                except (BlockingIOError, FileNotFoundError):
+                    continue
+    except BlockingIOError:
+        pass  # The guest already runs this cleanup while holding the parent lock.
+    except OSError as error:
+        logging.warning("Could not clean up web runtime uploads: %s", error)
 
 
 def _extract(source, stage, pin):
@@ -163,11 +207,13 @@ def _install(directory, client, progress, archive):
                 raise ValueError("Invalid web runtime file or size.")
             if archive is not None and hashlib.file_digest(stream, "sha256").hexdigest() != pin["sha256"]:
                 raise ValueError("Web runtime checksum mismatch.")
+            # A complete partial produces no transfer callbacks. Check for
+            # cancellation before starting the more expensive extraction.
+            report(1)
             stream.seek(0)
             _extract(stream, stage, pin)
             if os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns:
                 raise ValueError("The runtime bundle changed during installation.")
-        report(1)
         if destination.is_symlink() or destination.is_file():
             destination.unlink()
         elif destination.exists():
@@ -175,18 +221,17 @@ def _install(directory, client, progress, archive):
         os.replace(stage, destination)
         for path in (directory, directory.parent, directory.parent.parent):
             saves.fsync_dir(path)
-    if archive is None:
-        source.unlink()
+    # A Local Dev push can complete a previously interrupted console download.
+    _partial(directory).unlink(missing_ok=True)
     return destination
 
 
 def ensure(directory, client, progress=None, *, archive=None):
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        with _lock(directory, wait=True):
-            path = installed(directory) or _install(directory, client, progress, archive)
-        collect(directory)
-        return path
+        with _lock(directory, wait=True, progress=progress):
+            _collect_locked(directory)
+            return installed(directory) or _install(directory, client, progress, archive)
     except ReleaseError as error:
         if error.kind == "cancelled":
             raise

@@ -1,5 +1,5 @@
 """One SSH session for supervisor messages and transactional file-level delta sync."""
-from contextlib import closing, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 import ctypes
 import fcntl
 import hashlib
@@ -270,15 +270,36 @@ def reuse_file(root, relative, target, digest, mode):
         return True
 
 
-def discard_unused(directory):
-    """A running game's bind mount pins this inode. The supervisor holds a shared lock."""
+def lock_directory(directory, *, wait=False):
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return
+        fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd)
+        raise
+
+
+def discard_unused(directory):
+    """Skip directories held by a running game or another runtime upload."""
+    try:
+        fd = lock_directory(directory)
+    except BlockingIOError:
+        return
+    try:
         shutil.rmtree(directory)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def runtime_meta():
+    # Serialize sweep and creation with supervisor reconciliation until the
+    # stage has its own lock. Never hold this lock while streaming the bundle.
+    meta = CM / "meta"
+    fd = lock_directory(meta, wait=True)
+    try:
+        yield meta
     finally:
         os.close(fd)
 
@@ -288,9 +309,18 @@ class Sync:
         self.stage = None
         self.lock = None
         self.update_lock = None
+        self.runtime_fd = None
         self.keep_stage = False
         self.accepted = False
         self.missing = {}
+
+    def lock_updates(self):
+        self.update_lock = (CM / "meta/update-install.lock").open("a+b")
+        try:
+            fcntl.flock(self.update_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.close()
+            raise ValueError("The console is installing a system update.") from None
 
     def begin(self, slug, files):
         if self.stage or self.lock or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
@@ -299,12 +329,7 @@ class Sync:
         root.mkdir(parents=True, exist_ok=True)
         locks = CM / "meta/dev-locks"
         locks.mkdir(parents=True, exist_ok=True)
-        self.update_lock = (CM / "meta/update-install.lock").open("a+b")
-        try:
-            fcntl.flock(self.update_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            self.close()
-            raise ValueError("The console is installing a system update.") from None
+        self.lock_updates()
         self.lock = (locks / (slug + ".lock")).open("a+b")
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -339,7 +364,15 @@ class Sync:
         if (self.stage or self.lock or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                 or type(msg["size"]) is not int or not 0 < msg["size"] <= 512 << 20):
             raise ValueError("Invalid runtime transfer.")
-        self.stage = Path(tempfile.mkdtemp(prefix="web-push-", dir=CM / "meta"))
+        self.lock_updates()
+        with runtime_meta() as meta:
+            for stale in meta.glob("web-push-*"):
+                if (re.fullmatch(r"web-push-[a-z0-9_]{8}", stale.name)
+                        and not stale.is_symlink() and stale.is_dir()):
+                    discard_unused(stale)
+            stage = Path(tempfile.mkdtemp(prefix="web-push-", dir=meta))
+            self.runtime_fd = lock_directory(stage)
+            self.stage = stage
         self.missing["bundle"] = (digest, 0o600)
         self.put({**msg, "path": "bundle"}, stream)
         return {"stage": self.stage.name}
@@ -446,17 +479,26 @@ class Sync:
         self.keep_stage = False
 
     def close(self):
-        if self.stage and not self.keep_stage and self.stage.exists():
-            discard_unused(self.stage)
-        if self.lock:
-            self.lock.close()
-        if self.update_lock:
-            self.update_lock.close()
-            self.update_lock = None
-        self.stage = self.lock = None
-        self.keep_stage = False
-        self.accepted = False
-        self.missing.clear()
+        try:
+            if self.runtime_fd is not None:
+                with runtime_meta():
+                    if self.stage.exists():
+                        shutil.rmtree(self.stage)
+            elif self.stage and not self.keep_stage and self.stage.exists():
+                discard_unused(self.stage)
+        finally:
+            if self.runtime_fd is not None:
+                os.close(self.runtime_fd)
+                self.runtime_fd = None
+            if self.lock:
+                self.lock.close()
+            if self.update_lock:
+                self.update_lock.close()
+                self.update_lock = None
+            self.stage = self.lock = None
+            self.keep_stage = False
+            self.accepted = False
+            self.missing.clear()
 
 
 def main():

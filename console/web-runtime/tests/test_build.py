@@ -21,6 +21,16 @@ class RuntimeBuild(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "SHA-256 mismatch"):
                 build.fetch("https://example.org/input.zip", "1" * 64, path.parent)
 
+    def test_unresolved_dependencies_are_fatal_even_if_loader_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "electron").write_bytes(b"\x7fELF")
+            with patch.object(build.architecture, "host_arch", return_value="amd64"), \
+                    patch.object(build.manifest, "elf_info"), \
+                    patch.object(build.subprocess, "check_output", return_value="libfoo.so.1 => not found\n"):
+                with self.assertRaisesRegex(SystemExit, "unresolved dependency: libfoo"):
+                    build.verify("arm64", root, root / "base")
+
     def test_pack_is_deterministic_and_matches_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

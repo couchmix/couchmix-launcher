@@ -1101,6 +1101,9 @@ class Launching(Base):
         c.on_sup(dict(msg, game="a1"))
         self.assertEqual(c.launch_view()["progress"], 0.5)
         self.assertIn("web game runtime", c.launch_view()["note"])
+        c.on_sup(dict(msg, game="a1", state="ready"))
+        self.assertNotIn("progress", c.launch_view())
+        self.assertEqual(c.launch_view()["title"], "Starting Alpha...")
         c.on_sup({"event": "rejected", "game": "a1", "reason": "web_runtime_offline",
                   "detail": "Connect to the internet to download the web runtime."})
         self.assertEqual(c.toasts_said[-1].count("Connect to the internet"), 1)

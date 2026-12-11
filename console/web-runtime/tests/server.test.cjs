@@ -6,7 +6,15 @@ const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
 const {once} = require('node:events')
-const {handler} = require('../server.cjs')
+const {handler, origin, sameOrigin} = require('../server.cjs')
+
+test('redirects stay on the local game server', () => {
+  assert.ok(sameOrigin(origin + '/game.html?level=1'))
+  for (const url of ['not a URL', 'https://other.invalid/', 'file:///app/index.html',
+    'http://127.0.0.1:1/', 'blob:' + origin + '/id']) {
+    assert.equal(sameOrigin(url), false)
+  }
+})
 
 async function setup(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-web-'))
