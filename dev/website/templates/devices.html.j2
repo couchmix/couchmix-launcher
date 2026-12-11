@@ -1,0 +1,21 @@
+{% extends "base.html.j2" %}
+{% set title = "Devices — Couchmix" %}
+{% set description = "Find a device tested with Couchmix or set up one you already own." %}
+{% block content %}
+  <main class="container hw-main" id="devices" tabindex="-1">
+    <header class="directory-cover card--cobalt">
+      <h1>Devices</h1>
+      <img src="{{ root }}{{ asset('assets/hardware-clay.webp') }}" alt="" width="1000" height="667" fetchpriority="high">
+    </header>
+    <nav class="resource-grid" aria-label="Device options">
+      <a class="hw-section device-choice" href="{{ root }}shop/">
+        <h2 class="hw-section__title">I need a device <span aria-hidden="true">→</span></h2>
+        <p class="hw-section__desc">Browse tested models and see where to buy them.</p>
+      </a>
+      <a class="hw-section device-choice" href="{{ guides_url }}">
+        <h2 class="hw-section__title">I have a device <span aria-hidden="true">→</span></h2>
+        <p class="hw-section__desc">Pick your model to open its setup guide.</p>
+      </a>
+    </nav>
+  </main>
+{% endblock %}

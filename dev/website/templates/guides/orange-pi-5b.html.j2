@@ -3,18 +3,21 @@
 {% block accessories %}
 <dl class="manual-parts manual-kit">
   <div><dt>Board</dt><dd>
-    <span class="part-name"><a href="https://orangepi.net/product/orange-pi-5b-rk3588s-8-core-64-bit-single-board-computer">Orange Pi 5B</a></span>
-    The 5B has onboard eMMC and Wi-Fi. Check the B in the model name when ordering. The Orange Pi 5 uses a different device tree. <a href="#buy">Local retailers</a>
+    <span class="part-name"><a href="{{ shop_url }}">Orange Pi 5B</a></span>
+    The 5B has onboard storage and Wi-Fi. Check the B in the model name when ordering. The Orange Pi 5 uses a different device tree.
   </dd></div>
   <div><dt>Power</dt><dd>
-    <span class="part-name"><a href="https://www.amazon.com/s?k=Orange+Pi+5+5V+4A+USB-C+power+supply">Fixed 5 V, 4 A USB-C power supply</a></span>
+    <span class="part-name"><a href="https://www.amazon.com/s?k=Orange+Pi+5+5V+4A+USB-C+power+supply" target="_blank" rel="noopener">Fixed 5 V, 4 A USB-C power supply</a></span>
     The board takes fixed 5 V through its outer USB-C port and does not negotiate higher USB-PD voltages. Check the supply’s current rating at 5 V.
   </dd></div>
-  <div><dt>Storage</dt><dd><span class="part-name">Built-in eMMC</span>You can install directly on the board. To leave the eMMC untouched, use a 32 GB or larger microSD card and a card reader instead.</dd></div>
-  <div><dt>Computer</dt><dd><span class="part-name">USB-C data cable</span>Connect the board’s middle USB-C port to a macOS, Linux or Windows computer. For eMMC flashing, allow about 9 GiB of temporary space for the unpacked image.</dd></div>
+  <div><dt>Storage</dt><dd><span class="part-name">Onboard storage</span>You can install directly on the board. To keep the current installation, use a 32 GB or larger microSD card and a card reader instead.</dd></div>
+  <div><dt>Computer</dt><dd><span class="part-name">USB-C data cable</span>Connect the board’s middle USB-C port to a macOS, Linux or Windows computer. For a USB-C installation, allow about 9 GiB of temporary space on your computer for the unpacked image.</dd></div>
   <div><dt>TV</dt><dd><span class="part-name">Full-size HDMI cable</span>Use a standard Type A cable from the board to your TV.</dd></div>
   <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work. Setup supports the on-screen keyboard.</dd></div>
 </dl>
+{% endblock %}
+
+{% block accessory_notes %}
 <p>Fit a heatsink or an aluminium cooling case for sustained play. If an IPEX antenna came in the box, connect it before closing the case for better Wi-Fi and Bluetooth range. Ethernet is optional.</p>
 {% endblock %}
 
@@ -27,12 +30,12 @@
 {{ cli_installers() }}
 <div data-tabs>
   <div class="manual-tabs" role="tablist" aria-label="Storage to write">
-    <button type="button" role="tab" data-tab="emmc" id="emmc-tab" aria-controls="emmc-panel" aria-selected="true">Built-in eMMC</button>
+    <button type="button" role="tab" data-tab="emmc" id="emmc-tab" aria-controls="emmc-panel" aria-selected="true">Onboard storage</button>
     <button type="button" role="tab" data-tab="sd" id="sd-tab" aria-controls="sd-panel" aria-selected="false" tabindex="-1">microSD card</button>
   </div>
   <div role="tabpanel" data-panel="emmc" id="emmc-panel" aria-labelledby="emmc-tab" tabindex="0">
-    <p><strong>Writing to eMMC replaces the factory Android installation.</strong> Back up anything you want to keep. Use <code>--board opi5b</code> because the ROCK 5C reports the same Rockchip USB ID.</p>
-    {{ command('Write the onboard eMMC', 'couchmix flash --board ' ~ device.guide.board ~ ' --no-prepare') }}
+    <p><strong>Writing to onboard storage replaces the factory Android installation.</strong> Back up anything you want to keep. Use <code>--board opi5b</code> because the ROCK 5C reports the same Rockchip USB ID.</p>
+    {{ command('Write to onboard storage', 'couchmix flash --board ' ~ device.guide.board ~ ' --no-prepare') }}
     <ol>
       <li>With power disconnected and the microSD slot empty, run the command. Press <strong>Enter</strong> to wait for a board over USB.</li>
       <li>Connect your computer to the <strong>middle USB-C data port</strong>. Hold down <strong>MaskROM</strong> and plug the 5 V supply into the <strong>outer USB-C power port</strong>. Both cables are needed.</li>
@@ -40,7 +43,7 @@
     </ol>
   </div>
   <div role="tabpanel" data-panel="sd" id="sd-panel" aria-labelledby="sd-tab" tabindex="0" hidden>
-    <p>Put a spare microSD card in the reader on your computer. <strong>The card will be erased.</strong> The built-in eMMC keeps its existing installation.</p>
+    <p>Put a spare microSD card in the reader on your computer. <strong>The card will be erased.</strong> Your existing installation stays on the board.</p>
     {{ command('Write the microSD card', 'couchmix flash --board ' ~ device.guide.board ~ ' --no-prepare') }}
     <p>Select the reader from the numbered list. Verify the card’s capacity before confirming. Once the write completes, eject the card and insert it into the slot underneath the board.</p>
   </div>
@@ -49,16 +52,8 @@
 
 <h3 id="connect-tv">3. Connect the TV and power on</h3>
 <p>Disconnect the flashing cables. Connect HDMI and select that input on your TV. Connect any Ethernet cable or wired controller, then plug the 5 V supply into the outer USB-C port.</p>
-<p>Leave the board powered for 60–90 seconds while Couchmix expands its data partition, creates its keys and restarts once. On the tested 64 GB eMMC, the data partition occupied about 50 GiB.</p>
-
-<h3 id="first-game">4. Pair a controller and play</h3>
-<ol>
-  <li>{{ pair_controller() }}</li>
-  <li>Confirm the display mode. Couchmix defaults to 1080p at 60 Hz with HDMI stereo audio. If you haven’t connected Ethernet or set up Wi-Fi already, pick your network and enter its password.</li>
-  <li>Create a profile on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or search for a GitHub <code>owner/repo</code> to install a <code>linux-arm64</code> game.</li>
-</ol>
-<p>Press <strong>Home</strong> during play to return to the launcher. Press the board’s power button to sleep, restart or shut down.</p>
-{{ playtest() }}
+<p>Leave the board powered for 60–90 seconds while Couchmix expands its data partition, creates its keys and restarts once. On our board with 64 GB of onboard storage, the data partition occupied about 50 GiB.</p>
+<p>When the welcome screen appears on your TV, the Orange Pi is ready for setup.</p>
 {% endblock %}
 
 {% block troubleshooting %}
@@ -71,27 +66,19 @@
   <p>A mistyped password on a WPA2/WPA3 network can appear as a timeout. Retry once, choose <strong>Enter password</strong> when prompted and enter the password again to replace the saved connection.</p>
 </details>
 <details>
-  <summary>Repair the eMMC installation and keep your saves</summary>
+  <summary>Repair Couchmix on the board and keep your saves</summary>
   <p>Connect the middle USB-C data cable, hold MaskROM and apply 5 V power as in the installation steps. Run the repair command to restore both system slots while preserving games, profiles, settings and saves.</p>
   {{ command('Repair the Orange Pi 5B', 'couchmix flash --repair --board ' ~ device.guide.board) }}
 </details>
 {% endblock %}
 
-{% block buy %}
-<p>Check both RAM and eMMC capacity when comparing listings. We used the 8 GB RAM model with 64 GB eMMC. Other configurations range from 4 GB RAM with 32 GB eMMC to 16 GB RAM with 256 GB eMMC.</p>
-<dl class="manual-parts">
-  <div><dt>Worldwide</dt><dd><a href="https://orangepi.net/product/orange-pi-5b-rk3588s-8-core-64-bit-single-board-computer">OrangePi.net</a> lists boards and accessories. The <a href="https://www.aliexpress.com/store/1553371">Orange Pi store on AliExpress</a> also sells kits with cases and power supplies.</dd></div>
-  <div><dt>Regional sellers</dt><dd>Compare <a href="https://www.amazon.com/s?k=Orange+Pi+5B">Amazon</a> and <a href="https://www.aliexpress.com/w/wholesale-orange-pi-5b.html">AliExpress listings</a>.</dd></div>
-</dl>
-{% endblock %}
-
 {% block tested %}
-<p>We tested the 8 GB board with Couchmix installed on its 64 GB eMMC, connected to a Samsung 4K TV and a wireless Switch Pro Controller.</p>
+<p>We tested the 8 GB board with Couchmix installed on its 64 GB of onboard storage, connected to a Samsung 4K TV and a wireless Switch Pro Controller.</p>
 <table class="tested-table" aria-label="{{ device.full_name }} test configuration">
   <tbody>
     <tr>
       <th scope="row">Board model</th>
-      <td>Orange Pi 5B (8 GB RAM + 64 GB onboard eMMC variant)</td>
+      <td>Orange Pi 5B (8 GB RAM, 64 GB onboard storage)</td>
     </tr>
     <tr>
       <th scope="row">Memory tested</th>
@@ -115,7 +102,7 @@
     </tr>
     <tr>
       <th scope="row">Storage tested</th>
-      <td>Onboard 64 GB eMMC (<code>mmcblk0</code>, 58.2 GiB usable; flashed via USB-C MaskROM; A/B slots <code>ROOT_A/B</code> + 50.2 GiB persistent <code>DATA</code>)</td>
+      <td>64 GB onboard storage (<code>mmcblk0</code>, 58.2 GiB usable; flashed via USB-C MaskROM; A/B slots <code>ROOT_A/B</code> + 50.2 GiB persistent <code>DATA</code>)</td>
     </tr>
     <tr>
       <th scope="row">Display &amp; Audio tested</th>
@@ -131,6 +118,6 @@
     </tr>
   </tbody>
 </table>
-<p>We verified USB-C eMMC flashing, Vulkan and GPU memory tracking, simultaneous Wi-Fi and Bluetooth, HDMI volume and mute, display recovery and the physical power menu. All 56 soak-test actions passed at 32 °C with no file descriptor leaks.</p>
-<p class="manual-credit">Product image from <a href="https://static.maritex.eu/file/display/NrLfJ6uDALH1WqKHfwXkzjaDRhkgdVuF/ORANGE-PI-5B-R8G.pdf">the Orange Pi 5B user manual</a>.</p>
+<p>We verified writing to onboard storage over USB-C, Vulkan and GPU memory tracking, simultaneous Wi-Fi and Bluetooth, HDMI volume and mute, display recovery and the physical power menu. All 56 soak-test actions passed at 32 °C with no file descriptor leaks.</p>
+<p class="manual-credit">Product image from <a href="https://static.maritex.eu/file/display/NrLfJ6uDALH1WqKHfwXkzjaDRhkgdVuF/ORANGE-PI-5B-R8G.pdf" target="_blank" rel="noopener">the Orange Pi 5B user manual</a>.</p>
 {% endblock %}

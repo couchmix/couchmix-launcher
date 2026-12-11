@@ -22,12 +22,6 @@
   font-display: optional;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  @view-transition {
-    navigation: auto;
-  }
-}
-
 :root {
   color-scheme: light;
   --bg: #ffffff;
@@ -54,6 +48,7 @@
 
 html {
   background: var(--bg);
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -369,6 +364,11 @@ a:focus-visible {
 
 .card--yellow {
   background: var(--yellow);
+  color: var(--ink);
+}
+
+.card--tangerine {
+  background: var(--tangerine);
   color: var(--ink);
 }
 

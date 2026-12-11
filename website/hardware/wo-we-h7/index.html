@@ -29,11 +29,11 @@
   <link rel="preload" href="../../assets/figtree-extrabold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../../assets/figtree-semibold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../../assets/figtree-bold.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../../style.css?v=711e50f9">
-  <link rel="stylesheet" href="../../hardware/guide.css?v=485384a7">
+  <link rel="stylesheet" href="../../style.css?v=eeb9e2cd">
+  <link rel="stylesheet" href="../../hardware/guide.css?v=343f70e4">
   <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="../../hardware/guide-dark.css?v=329535f3" media="(prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="../../hardware-manual.css?v=22efb739">
+  <link rel="stylesheet" href="../../hardware/guide-dark.css?v=d0c3454e" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="../../hardware-manual.css?v=2382cf0f">
 </head>
 <body>
   <a class="skip" href="#guide">Skip to setup guide</a>
@@ -44,15 +44,15 @@
         <img src="../../assets/couchmix-horizontal.webp?v=0a3bae7a" alt="Couchmix" width="926" height="117">
       </a>
       <nav class="topnav" aria-label="Primary">
-        <a href="../">Hardware</a>
-        <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Builders</a>
+        <a href="../../hardware/">Devices</a>
+        <a href="../../developers/">Developers</a>
         <div class="topnav__icons">
-          <a class="icon-link" href="https://discord.gg/couchmix" aria-label="Couchmix on Discord">
+          <a class="icon-link" href="https://discord.gg/couchmix" target="_blank" rel="noopener" aria-label="Couchmix on Discord">
             <svg aria-hidden="true" viewBox="0 0 127.14 96.36" width="23" height="18" fill="currentColor">
               <path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/>
             </svg>
           </a>
-          <a class="icon-link icon-link--github" href="https://github.com/couchmix/couchmix-launcher" aria-label="Couchmix on GitHub">
+          <a class="icon-link icon-link--github" href="https://github.com/couchmix/couchmix-launcher" target="_blank" rel="noopener" aria-label="Couchmix on GitHub">
             <svg aria-hidden="true" viewBox="0 0 16 16" width="22" height="22" fill="currentColor">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
             </svg>
@@ -71,7 +71,7 @@
           <div><dt>Setup time</dt><dd>15–20 minutes</dd></div>
         </dl>
       </div>
-      <img src="../../assets/wo-we-h7.webp?v=d3dce80f" width="900" height="600" alt="Silver wo-we H7 mini PC viewed from the front, with the power button and USB ports visible." fetchpriority="high">
+      <img src="../../assets/wo-we-h7.webp?v=0f67a308" width="900" height="600" alt="Silver wo-we H7 mini PC viewed from the front, with the power button and USB ports visible." fetchpriority="high">
     </header>
 
     <div class="manual-layout">
@@ -82,8 +82,8 @@
   <li><a href="#accessories">What you need</a></li>
   <li><a href="#setup">Install Couchmix</a></li>
   <li><a href="#troubleshooting">Troubleshooting</a></li>
-  <li><a href="#buy">Where to buy</a></li>
   <li><a href="#tested">Tested hardware</a></li>
+  <li><a href="../../shop/?device=wo-we-h7">Shop this device <span aria-hidden="true">→</span></a></li>
 </ul>
 
         </div>
@@ -93,8 +93,8 @@
   <li><a href="#accessories">What you need</a></li>
   <li><a href="#setup">Install Couchmix</a></li>
   <li><a href="#troubleshooting">Troubleshooting</a></li>
-  <li><a href="#buy">Where to buy</a></li>
   <li><a href="#tested">Tested hardware</a></li>
+  <li><a href="../../shop/?device=wo-we-h7">Shop this device <span aria-hidden="true">→</span></a></li>
 </ul>
 
         </details>
@@ -104,17 +104,21 @@
         <section id="accessories" aria-labelledby="accessories-title">
           <h2 id="accessories-title">What you need</h2>
 <dl class="manual-parts manual-kit">
-  <div><dt>Mini PC</dt><dd><span class="part-name"><a href="https://www.amazon.com/dp/B0HKHFWRQ8">wo-we H7 with Ryzen 3 3200G</a></span>The H7 comes assembled with a cooler, power adapter, HDMI cable and internal SSD. <a href="#buy">Where to buy</a></dd></div>
-  <div><dt>USB stick</dt><dd><span class="part-name">USB 3.0 drive, 16 GB or larger</span>A <a href="https://www.amazon.com/s?k=SanDisk+Ultra+Fit+USB+32GB">32 GB SanDisk drive</a> is one option. The download is about 1.3 GB and expands to about 9 GB. Keep the stick after installation for offline recovery.</dd></div>
+  <div><dt>Mini PC</dt><dd><span class="part-name"><a href="../../shop/?device=wo-we-h7">wo-we H7 with Ryzen 3 3200G</a></span>The H7 comes assembled with a cooler, power adapter, HDMI cable and internal SSD.</dd></div>
+  <div><dt>USB stick</dt><dd><span class="part-name">USB 3.0 drive, 16 GB or larger</span>A <a href="https://www.amazon.com/s?k=SanDisk+Ultra+Fit+USB+32GB" target="_blank" rel="noopener">32 GB SanDisk drive</a> is one option. The download is about 1.3 GB and expands to about 9 GB. Keep the stick after installation for offline recovery.</dd></div>
   <div><dt>Computer</dt><dd><span class="part-name">macOS, Linux or Windows computer</span>You can write the stick from the H7’s preinstalled Windows before restarting it.</dd></div>
   <div><dt>Keyboard</dt><dd><span class="part-name">Wired USB keyboard</span>You’ll use it to select the USB stick in the boot menu. A basic keyboard is ready in time for the H7’s short startup prompt.</dd></div>
-  <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work with the on-TV installer.</dd></div>
   <div><dt>TV</dt><dd><span class="part-name">HDMI display</span>Use the included cable for video and stereo sound. For networking, choose built-in Wi-Fi 6E or either 2.5 Gb Ethernet port.</dd></div>
+  <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work with the on-TV installer.</dd></div>
 </dl>
-<p>The tested model has one 8 GB DDR4-3200 SO-DIMM. A <a href="https://www.amazon.com/s?k=8GB+DDR4+3200+SODIMM+laptop+RAM">matching second module</a> gives you 16 GB and dual-channel memory for the integrated Radeon graphics.</p>
+<p>The tested model has one 8 GB DDR4-3200 SO-DIMM. A <a href="https://www.amazon.com/s?k=8GB+DDR4+3200+SODIMM+laptop+RAM" target="_blank" rel="noopener">matching second module</a> gives you 16 GB and dual-channel memory for the integrated Radeon graphics.</p>
+          <div id="buy" class="manual-tip manual-tip--shop" role="note">
+            <strong>Missing something?</strong>
+            <p><a href="../../shop/?device=wo-we-h7">Shop the wo-we H7</a> or <a href="../../shop/?device=wo-we-h7&amp;items=accessories#catalog">browse compatible accessories</a>.</p>
+          </div>
         </section>
 
-        <section id="setup" aria-labelledby="setup-title">
+        <section id="setup" class="manual-panel" aria-labelledby="setup-title">
           <h2 id="setup-title">Install Couchmix</h2>
 <h3 id="write-usb">1. Make a Couchmix USB stick</h3>
 <p><strong>Writing the installer erases the USB stick.</strong> Check the drive model and capacity before you confirm. The H7’s internal SSD is a separate installation step.</p>
@@ -184,7 +188,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 </details>
   </div>
   <div role="tabpanel" data-panel="gui" id="gui-panel" aria-labelledby="gui-tab" tabindex="0" hidden>
-    <p>Download <code>couchmix-launcher-x86_64-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest">latest Couchmix release</a>. Open balenaEtcher or Rufus, select the image and your USB stick, and write it. Choose <strong>DD Image mode</strong> if Rufus asks. Eject the stick when it finishes.</p>
+    <p>Download <code>couchmix-launcher-x86_64-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest" target="_blank" rel="noopener">latest Couchmix release</a>. Open balenaEtcher or Rufus, select the image and your USB stick, and write it. Choose <strong>DD Image mode</strong> if Rufus asks. Eject the stick when it finishes.</p>
   </div>
 </div>
 
@@ -198,44 +202,15 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   <summary>UEFI blocks the boot entry</summary>
   <p>Couchmix uses Debian’s signed shim, GRUB and kernel. For Secure Boot, enable the Microsoft third-party UEFI CA in firmware. Couchmix can also boot with Secure Boot disabled.</p>
 </details>
-
-<h3 id="install-ssd">3. Try Couchmix or install it on the SSD</h3>
-<div>Plug in a USB controller, or use the buttons shown below to pair over Bluetooth. Press <strong>A</strong> once connected.
-<div class="pairing-controllers">
-  <figure>
-    <img src="../../assets/pairing-switch-pro.webp?v=4dcd0261" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The small round Sync button is circled just to the right of the USB-C port.">
-    <figcaption><strong>Nintendo Switch Pro Controller</strong>Press and hold the sync button beside the USB-c port on the top of the controller until the player lights flash.</figcaption>
-  </figure>
-  <figure>
-    <img src="../../assets/pairing-xbox-wireless.webp?v=25bca009" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The round Pair button beside the wireless symbol is circled above and to the right of the USB port.">
-    <figcaption><strong>Xbox Wireless Controller</strong>With controller on, hold Pair on the top edge until the Xbox button flashes.</figcaption>
-  </figure>
-  <figure>
-    <img src="../../assets/pairing-dualsense.webp?v=75dc6004" width="900" height="600" loading="lazy" decoding="async" alt="Front view. Create is circled just left of the touchpad. The PS button is circled between the thumbsticks.">
-    <figcaption><strong>PlayStation DualSense</strong>With the controller off, hold Create and PS together until the light bar blinks.</figcaption>
-  </figure>
-</div></div>
-<p>On the <strong>Install Couchmix</strong> screen, choose what you want to do.</p>
-<ul>
-  <li><strong>Try from USB</strong> runs Couchmix from the stick and leaves Windows on the SSD. Use this to check your TV, sound, network and controller. You can install later from Settings. Controller pairings, Wi-Fi and country settings carry over.</li>
-  <li><strong>Install Couchmix to this PC</strong> writes Couchmix to an internal drive. <strong>Erase and install removes everything on the selected drive, including Windows.</strong> Back up anything you want to keep and check the SSD’s model and capacity. On the tested H7 it was a 256 GB NVMe drive. Installation took about two minutes.</li>
-</ul>
-<p>After installing to the SSD, wait for the restart prompt, remove the USB stick and select <strong>Restart</strong>.</p>
-
-<h3 id="first-game">4. Set up your player and play</h3>
-<p>Confirm the display mode (normally 1080p at 60 Hz), connect to Wi-Fi or Ethernet and create your profile on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or enter a GitHub <code>owner/repo</code> in <strong>Search</strong>. Couchmix selects the <code>linux-amd64</code> release for the Ryzen processor.</p>
-<p>To return to firmware settings later, select <strong>Settings → Power → Restart to BIOS / UEFI</strong> with your controller.</p>
-<details>
-  <summary>Playtest your own game</summary>
-  <p>Enable <strong>Settings → Developer mode</strong> on the TV. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest on the TV. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
-</details>
+<p id="install-ssd">Keep the USB stick plugged in when Couchmix appears on the TV. After connecting your controller, you’ll choose whether to try Couchmix from USB or install it on the SSD.</p>
+          <a id="first-game" class="manual-next" href="../../first-time-setup/">Next: Pair a controller and install your first game <span aria-hidden="true">→</span></a>
         </section>
 
-        <section id="troubleshooting" aria-labelledby="troubleshooting-title">
+        <section id="troubleshooting" class="manual-panel" aria-labelledby="troubleshooting-title">
           <h2 id="troubleshooting-title">Troubleshooting</h2>
 <details>
   <summary>The H7 starts Windows instead of the USB installer</summary>
-  <p>Plug in a basic wired keyboard before powering on and immediately tap F7. Some keyboards finish starting up after the boot prompt has passed. From Windows you can also select <strong>Settings → System → Recovery → Advanced startup → Restart now</strong>, then <strong>Use a device</strong> and choose the USB stick.</p>
+  <p>Plug in a basic wired keyboard before powering on and immediately tap F7. Some keyboards finish starting up after the boot prompt has passed. From Windows you can also select <strong>Settings → System → Recovery → Advanced startup → Restart now</strong>, then <strong>Use a device</strong> and choose the USB stick. From Couchmix, use <strong>Settings → Power → Restart to BIOS / UEFI</strong> to return to firmware settings.</p>
 </details>
 <details>
   <summary>No Wi-Fi networks appear</summary>
@@ -243,16 +218,8 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 </details>
 <details>
   <summary>Repair Couchmix on the SSD and keep your saves</summary>
-  <p>Boot the Couchmix USB stick again and select <strong>Repair Couchmix</strong> for the existing installation. This restores system slot A and preserves the data partition with your games, profiles and saves. Remove the stick at the restart prompt.</p>
+  <p>Boot the Couchmix USB stick again and select <strong>Repair Couchmix</strong> for the existing installation. This restores system slot A and preserves the data partition with your games, profiles and saves. When repair finishes, select <strong>Shut down</strong>. Once the H7 is off, remove the stick and power it back on.</p>
 </details>
-        </section>
-
-        <section id="buy" aria-labelledby="buy-title">
-          <h2 id="buy-title">Where to buy</h2>
-<dl class="manual-parts">
-  <div><dt>Manufacturer</dt><dd><a href="https://www.wo-we.com/products/wo-we-am4-upgradeable-cpu-h7-mini-pc-amd-ryzen-3-3200g-8gb-256gb-2-2-5g-lan-triple-display-4k-60hz-full-65w-power-4c-4t-3200mhz-ddr4-nvme-ssd-wifi-6e-bt-5-2-hdmi-dp-usb-c-compact-mini-computer">wo-we’s H7 listing</a> covers the AM4 socket, power adapter, ports and warranty support.</dd></div>
-  <div><dt>United States</dt><dd>The <a href="https://www.amazon.com/dp/B0HKHFWRQ8">Ryzen 3 3200G model on Amazon</a> has 8 GB RAM and a 256 GB NVMe drive. Check the RAM and SSD size when comparing <a href="https://www.amazon.com/s?k=wo-we+H7+mini+pc">other H7 listings</a>.</dd></div>
-</dl>
         </section>
 
         <section id="tested" aria-labelledby="tested-title">
@@ -302,7 +269,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </tbody>
 </table>
 <p>We verified live USB boot and installation to NVMe, Wi-Fi and Bluetooth, Vulkan and OpenGL, GPU memory accounting and the out-of-memory guard, HDMI volume and mute, display mode changes and the chassis power menu.</p>
-<p class="manual-credit">Product image from <a href="https://www.starryhope.com/minipcs/models/wo-we-h7/">Starry Hope’s wo-we H7 hardware profile</a>.</p>
+<p class="manual-credit">Product image from <a href="https://www.starryhope.com/minipcs/models/wo-we-h7/" target="_blank" rel="noopener">Starry Hope’s wo-we H7 hardware profile</a>.</p>
           </details>
         </section>
       </div>
@@ -322,25 +289,26 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--tangerine" aria-hidden="true"></span>Players</h3>
           <ul class="footer-col__list">
-            <li><a href="../">Setup guides</a></li>
+            <li><a href="../../hardware/guides/">Setup guides</a></li>
+            <li><a href="../../shop/">Shop devices</a></li>
             <li><a href="../../#hardware">Hardware comparison</a></li>
-            <li><a href="https://github.com/topics/couchmix-game">Browse games</a></li>
+            <li><a href="https://github.com/topics/couchmix-game" target="_blank" rel="noopener">Browse games</a></li>
           </ul>
         </div>
         <div class="footer-col">
-          <h3 class="footer-col__title"><span class="footer-dot footer-dot--cobalt" aria-hidden="true"></span>Builders</h3>
+          <h3 class="footer-col__title"><span class="footer-dot footer-dot--cobalt" aria-hidden="true"></span>Developers</h3>
           <ul class="footer-col__list">
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Developer guide</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/dev">Dev kit &amp; CLI</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#publish-on-github">Publish a game</a></li>
+            <li><a href="../../developers/">Developer guides</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/dev" target="_blank" rel="noopener">Dev kit &amp; CLI</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#publish-on-github" target="_blank" rel="noopener">Publish a game</a></li>
           </ul>
         </div>
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--mint" aria-hidden="true"></span>Community</h3>
           <ul class="footer-col__list">
-            <li><a href="https://github.com/couchmix/couchmix-launcher">GitHub</a></li>
-            <li><a href="https://discord.gg/couchmix">Discord</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE">MIT License</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher" target="_blank" rel="noopener">GitHub</a></li>
+            <li><a href="https://discord.gg/couchmix" target="_blank" rel="noopener">Discord</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
           </ul>
         </div>
       </nav>

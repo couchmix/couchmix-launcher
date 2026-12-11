@@ -2,14 +2,17 @@
 
 {% block accessories %}
 <dl class="manual-parts manual-kit">
-  <div><dt>Mini PC</dt><dd><span class="part-name"><a href="https://www.amazon.com/dp/B0HKHFWRQ8">wo-we H7 with Ryzen 3 3200G</a></span>The H7 comes assembled with a cooler, power adapter, HDMI cable and internal SSD. <a href="#buy">Where to buy</a></dd></div>
-  <div><dt>USB stick</dt><dd><span class="part-name">USB 3.0 drive, 16 GB or larger</span>A <a href="https://www.amazon.com/s?k=SanDisk+Ultra+Fit+USB+32GB">32 GB SanDisk drive</a> is one option. The download is about 1.3 GB and expands to about 9 GB. Keep the stick after installation for offline recovery.</dd></div>
+  <div><dt>Mini PC</dt><dd><span class="part-name"><a href="{{ shop_url }}">wo-we H7 with Ryzen 3 3200G</a></span>The H7 comes assembled with a cooler, power adapter, HDMI cable and internal SSD.</dd></div>
+  <div><dt>USB stick</dt><dd><span class="part-name">USB 3.0 drive, 16 GB or larger</span>A <a href="https://www.amazon.com/s?k=SanDisk+Ultra+Fit+USB+32GB" target="_blank" rel="noopener">32 GB SanDisk drive</a> is one option. The download is about 1.3 GB and expands to about 9 GB. Keep the stick after installation for offline recovery.</dd></div>
   <div><dt>Computer</dt><dd><span class="part-name">macOS, Linux or Windows computer</span>You can write the stick from the H7’s preinstalled Windows before restarting it.</dd></div>
   <div><dt>Keyboard</dt><dd><span class="part-name">Wired USB keyboard</span>You’ll use it to select the USB stick in the boot menu. A basic keyboard is ready in time for the H7’s short startup prompt.</dd></div>
-  <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work with the on-TV installer.</dd></div>
   <div><dt>TV</dt><dd><span class="part-name">HDMI display</span>Use the included cable for video and stereo sound. For networking, choose built-in Wi-Fi 6E or either 2.5 Gb Ethernet port.</dd></div>
+  <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work with the on-TV installer.</dd></div>
 </dl>
-<p>The tested model has one 8 GB DDR4-3200 SO-DIMM. A <a href="https://www.amazon.com/s?k=8GB+DDR4+3200+SODIMM+laptop+RAM">matching second module</a> gives you 16 GB and dual-channel memory for the integrated Radeon graphics.</p>
+{% endblock %}
+
+{% block accessory_notes %}
+<p>The tested model has one 8 GB DDR4-3200 SO-DIMM. A <a href="https://www.amazon.com/s?k=8GB+DDR4+3200+SODIMM+laptop+RAM" target="_blank" rel="noopener">matching second module</a> gives you 16 GB and dual-channel memory for the integrated Radeon graphics.</p>
 {% endblock %}
 
 {% block setup %}
@@ -28,7 +31,7 @@
     {{ wifi_setup() }}
   </div>
   <div role="tabpanel" data-panel="gui" id="gui-panel" aria-labelledby="gui-tab" tabindex="0" hidden>
-    <p>Download <code>couchmix-launcher-x86_64-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest">latest Couchmix release</a>. Open balenaEtcher or Rufus, select the image and your USB stick, and write it. Choose <strong>DD Image mode</strong> if Rufus asks. Eject the stick when it finishes.</p>
+    <p>Download <code>couchmix-launcher-x86_64-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest" target="_blank" rel="noopener">latest Couchmix release</a>. Open balenaEtcher or Rufus, select the image and your USB stick, and write it. Choose <strong>DD Image mode</strong> if Rufus asks. Eject the stick when it finishes.</p>
   </div>
 </div>
 
@@ -42,26 +45,13 @@
   <summary>UEFI blocks the boot entry</summary>
   <p>Couchmix uses Debian’s signed shim, GRUB and kernel. For Secure Boot, enable the Microsoft third-party UEFI CA in firmware. Couchmix can also boot with Secure Boot disabled.</p>
 </details>
-
-<h3 id="install-ssd">3. Try Couchmix or install it on the SSD</h3>
-<div>{{ pair_controller() }}</div>
-<p>On the <strong>Install Couchmix</strong> screen, choose what you want to do.</p>
-<ul>
-  <li><strong>Try from USB</strong> runs Couchmix from the stick and leaves Windows on the SSD. Use this to check your TV, sound, network and controller. You can install later from Settings. Controller pairings, Wi-Fi and country settings carry over.</li>
-  <li><strong>Install Couchmix to this PC</strong> writes Couchmix to an internal drive. <strong>Erase and install removes everything on the selected drive, including Windows.</strong> Back up anything you want to keep and check the SSD’s model and capacity. On the tested H7 it was a 256 GB NVMe drive. Installation took about two minutes.</li>
-</ul>
-<p>After installing to the SSD, wait for the restart prompt, remove the USB stick and select <strong>Restart</strong>.</p>
-
-<h3 id="first-game">4. Set up your player and play</h3>
-<p>Confirm the display mode (normally 1080p at 60 Hz), connect to Wi-Fi or Ethernet and create your profile on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or enter a GitHub <code>owner/repo</code> in <strong>Search</strong>. Couchmix selects the <code>linux-amd64</code> release for the Ryzen processor.</p>
-<p>To return to firmware settings later, select <strong>Settings → Power → Restart to BIOS / UEFI</strong> with your controller.</p>
-{{ playtest() }}
+<p id="install-ssd">Keep the USB stick plugged in when Couchmix appears on the TV. After connecting your controller, you’ll choose whether to try Couchmix from USB or install it on the SSD.</p>
 {% endblock %}
 
 {% block troubleshooting %}
 <details>
   <summary>The H7 starts Windows instead of the USB installer</summary>
-  <p>Plug in a basic wired keyboard before powering on and immediately tap F7. Some keyboards finish starting up after the boot prompt has passed. From Windows you can also select <strong>Settings → System → Recovery → Advanced startup → Restart now</strong>, then <strong>Use a device</strong> and choose the USB stick.</p>
+  <p>Plug in a basic wired keyboard before powering on and immediately tap F7. Some keyboards finish starting up after the boot prompt has passed. From Windows you can also select <strong>Settings → System → Recovery → Advanced startup → Restart now</strong>, then <strong>Use a device</strong> and choose the USB stick. From Couchmix, use <strong>Settings → Power → Restart to BIOS / UEFI</strong> to return to firmware settings.</p>
 </details>
 <details>
   <summary>No Wi-Fi networks appear</summary>
@@ -69,15 +59,8 @@
 </details>
 <details>
   <summary>Repair Couchmix on the SSD and keep your saves</summary>
-  <p>Boot the Couchmix USB stick again and select <strong>Repair Couchmix</strong> for the existing installation. This restores system slot A and preserves the data partition with your games, profiles and saves. Remove the stick at the restart prompt.</p>
+  <p>Boot the Couchmix USB stick again and select <strong>Repair Couchmix</strong> for the existing installation. This restores system slot A and preserves the data partition with your games, profiles and saves. When repair finishes, select <strong>Shut down</strong>. Once the H7 is off, remove the stick and power it back on.</p>
 </details>
-{% endblock %}
-
-{% block buy %}
-<dl class="manual-parts">
-  <div><dt>Manufacturer</dt><dd><a href="https://www.wo-we.com/products/wo-we-am4-upgradeable-cpu-h7-mini-pc-amd-ryzen-3-3200g-8gb-256gb-2-2-5g-lan-triple-display-4k-60hz-full-65w-power-4c-4t-3200mhz-ddr4-nvme-ssd-wifi-6e-bt-5-2-hdmi-dp-usb-c-compact-mini-computer">wo-we’s H7 listing</a> covers the AM4 socket, power adapter, ports and warranty support.</dd></div>
-  <div><dt>United States</dt><dd>The <a href="https://www.amazon.com/dp/B0HKHFWRQ8">Ryzen 3 3200G model on Amazon</a> has 8 GB RAM and a 256 GB NVMe drive. Check the RAM and SSD size when comparing <a href="https://www.amazon.com/s?k=wo-we+H7+mini+pc">other H7 listings</a>.</dd></div>
-</dl>
 {% endblock %}
 
 {% block tested %}
@@ -123,5 +106,5 @@
   </tbody>
 </table>
 <p>We verified live USB boot and installation to NVMe, Wi-Fi and Bluetooth, Vulkan and OpenGL, GPU memory accounting and the out-of-memory guard, HDMI volume and mute, display mode changes and the chassis power menu.</p>
-<p class="manual-credit">Product image from <a href="https://www.starryhope.com/minipcs/models/wo-we-h7/">Starry Hope’s wo-we H7 hardware profile</a>.</p>
+<p class="manual-credit">Product image from <a href="https://www.starryhope.com/minipcs/models/wo-we-h7/" target="_blank" rel="noopener">Starry Hope’s wo-we H7 hardware profile</a>.</p>
 {% endblock %}

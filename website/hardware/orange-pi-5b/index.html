@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#101527" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <meta name="description" content="Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, direct USB-C MaskROM eMMC flashing instructions, and tested hardware details.">
+  <meta name="description" content="Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, instructions for writing to onboard storage over USB-C, and tested hardware details.">
   <title>Orange Pi 5B Setup Guide — Couchmix</title>
   <link rel="canonical" href="https://couchmix.github.io/couchmix-launcher/hardware/orange-pi-5b/">
   <link rel="icon" href="../../favicon.ico" sizes="any">
@@ -16,7 +16,7 @@
   <meta property="og:site_name" content="Couchmix">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Orange Pi 5B Setup Guide — Couchmix">
-  <meta property="og:description" content="Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, direct USB-C MaskROM eMMC flashing instructions, and tested hardware details.">
+  <meta property="og:description" content="Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, instructions for writing to onboard storage over USB-C, and tested hardware details.">
   <meta property="og:url" content="https://couchmix.github.io/couchmix-launcher/hardware/orange-pi-5b/">
   <meta property="og:image" content="https://couchmix.github.io/couchmix-launcher/assets/og-card.png?v=ac52c5c6">
   <meta property="og:image:width" content="1200">
@@ -24,16 +24,16 @@
   <meta property="og:image:alt" content="Couchmix — A modern, open console for players and builders.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Orange Pi 5B Setup Guide — Couchmix">
-  <meta name="twitter:description" content="Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, direct USB-C MaskROM eMMC flashing instructions, and tested hardware details.">
+  <meta name="twitter:description" content="Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, instructions for writing to onboard storage over USB-C, and tested hardware details.">
   <meta name="twitter:image" content="https://couchmix.github.io/couchmix-launcher/assets/og-card.png?v=ac52c5c6">
   <link rel="preload" href="../../assets/figtree-extrabold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../../assets/figtree-semibold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../../assets/figtree-bold.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../../style.css?v=711e50f9">
-  <link rel="stylesheet" href="../../hardware/guide.css?v=485384a7">
+  <link rel="stylesheet" href="../../style.css?v=eeb9e2cd">
+  <link rel="stylesheet" href="../../hardware/guide.css?v=343f70e4">
   <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="../../hardware/guide-dark.css?v=329535f3" media="(prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="../../hardware-manual.css?v=22efb739">
+  <link rel="stylesheet" href="../../hardware/guide-dark.css?v=d0c3454e" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="../../hardware-manual.css?v=2382cf0f">
 </head>
 <body>
   <a class="skip" href="#guide">Skip to setup guide</a>
@@ -44,15 +44,15 @@
         <img src="../../assets/couchmix-horizontal.webp?v=0a3bae7a" alt="Couchmix" width="926" height="117">
       </a>
       <nav class="topnav" aria-label="Primary">
-        <a href="../">Hardware</a>
-        <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Builders</a>
+        <a href="../../hardware/">Devices</a>
+        <a href="../../developers/">Developers</a>
         <div class="topnav__icons">
-          <a class="icon-link" href="https://discord.gg/couchmix" aria-label="Couchmix on Discord">
+          <a class="icon-link" href="https://discord.gg/couchmix" target="_blank" rel="noopener" aria-label="Couchmix on Discord">
             <svg aria-hidden="true" viewBox="0 0 127.14 96.36" width="23" height="18" fill="currentColor">
               <path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/>
             </svg>
           </a>
-          <a class="icon-link icon-link--github" href="https://github.com/couchmix/couchmix-launcher" aria-label="Couchmix on GitHub">
+          <a class="icon-link icon-link--github" href="https://github.com/couchmix/couchmix-launcher" target="_blank" rel="noopener" aria-label="Couchmix on GitHub">
             <svg aria-hidden="true" viewBox="0 0 16 16" width="22" height="22" fill="currentColor">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
             </svg>
@@ -66,7 +66,7 @@
     <header class="manual-intro">
       <div>
         <h1 id="device-title">Set up your<br>Orange Pi 5B</h1>
-        <p>Install Couchmix on the board’s built-in storage over USB-C. You can also try it from a microSD card before writing to eMMC.</p>
+        <p>Install Couchmix on the onboard storage over USB-C, or try it from a microSD card first.</p>
         <dl class="manual-facts">
           <div><dt>Setup time</dt><dd>15–20 minutes</dd></div>
         </dl>
@@ -82,8 +82,8 @@
   <li><a href="#accessories">What you need</a></li>
   <li><a href="#setup">Install Couchmix</a></li>
   <li><a href="#troubleshooting">Troubleshooting</a></li>
-  <li><a href="#buy">Where to buy</a></li>
   <li><a href="#tested">Tested hardware</a></li>
+  <li><a href="../../shop/?device=orange-pi-5b">Shop this device <span aria-hidden="true">→</span></a></li>
 </ul>
 
         </div>
@@ -93,8 +93,8 @@
   <li><a href="#accessories">What you need</a></li>
   <li><a href="#setup">Install Couchmix</a></li>
   <li><a href="#troubleshooting">Troubleshooting</a></li>
-  <li><a href="#buy">Where to buy</a></li>
   <li><a href="#tested">Tested hardware</a></li>
+  <li><a href="../../shop/?device=orange-pi-5b">Shop this device <span aria-hidden="true">→</span></a></li>
 </ul>
 
         </details>
@@ -105,22 +105,26 @@
           <h2 id="accessories-title">What you need</h2>
 <dl class="manual-parts manual-kit">
   <div><dt>Board</dt><dd>
-    <span class="part-name"><a href="https://orangepi.net/product/orange-pi-5b-rk3588s-8-core-64-bit-single-board-computer">Orange Pi 5B</a></span>
-    The 5B has onboard eMMC and Wi-Fi. Check the B in the model name when ordering. The Orange Pi 5 uses a different device tree. <a href="#buy">Local retailers</a>
+    <span class="part-name"><a href="../../shop/?device=orange-pi-5b">Orange Pi 5B</a></span>
+    The 5B has onboard storage and Wi-Fi. Check the B in the model name when ordering. The Orange Pi 5 uses a different device tree.
   </dd></div>
   <div><dt>Power</dt><dd>
-    <span class="part-name"><a href="https://www.amazon.com/s?k=Orange+Pi+5+5V+4A+USB-C+power+supply">Fixed 5 V, 4 A USB-C power supply</a></span>
+    <span class="part-name"><a href="https://www.amazon.com/s?k=Orange+Pi+5+5V+4A+USB-C+power+supply" target="_blank" rel="noopener">Fixed 5 V, 4 A USB-C power supply</a></span>
     The board takes fixed 5 V through its outer USB-C port and does not negotiate higher USB-PD voltages. Check the supply’s current rating at 5 V.
   </dd></div>
-  <div><dt>Storage</dt><dd><span class="part-name">Built-in eMMC</span>You can install directly on the board. To leave the eMMC untouched, use a 32 GB or larger microSD card and a card reader instead.</dd></div>
-  <div><dt>Computer</dt><dd><span class="part-name">USB-C data cable</span>Connect the board’s middle USB-C port to a macOS, Linux or Windows computer. For eMMC flashing, allow about 9 GiB of temporary space for the unpacked image.</dd></div>
+  <div><dt>Storage</dt><dd><span class="part-name">Onboard storage</span>You can install directly on the board. To keep the current installation, use a 32 GB or larger microSD card and a card reader instead.</dd></div>
+  <div><dt>Computer</dt><dd><span class="part-name">USB-C data cable</span>Connect the board’s middle USB-C port to a macOS, Linux or Windows computer. For a USB-C installation, allow about 9 GiB of temporary space on your computer for the unpacked image.</dd></div>
   <div><dt>TV</dt><dd><span class="part-name">Full-size HDMI cable</span>Use a standard Type A cable from the board to your TV.</dd></div>
   <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work. Setup supports the on-screen keyboard.</dd></div>
 </dl>
 <p>Fit a heatsink or an aluminium cooling case for sustained play. If an IPEX antenna came in the box, connect it before closing the case for better Wi-Fi and Bluetooth range. Ethernet is optional.</p>
+          <div id="buy" class="manual-tip manual-tip--shop" role="note">
+            <strong>Missing something?</strong>
+            <p><a href="../../shop/?device=orange-pi-5b">Shop the Orange Pi 5B</a> or <a href="../../shop/?device=orange-pi-5b&amp;items=accessories#catalog">browse compatible accessories</a>.</p>
+          </div>
         </section>
 
-        <section id="setup" aria-labelledby="setup-title">
+        <section id="setup" class="manual-panel" aria-labelledby="setup-title">
           <h2 id="setup-title">Install Couchmix</h2>
 <h3 id="assemble">1. Prepare the board</h3>
 <p>Disconnect power before fitting the heatsink and antenna. Locate the small button marked <strong>MaskROM</strong> and keep it accessible until flashing is complete. The separate power button opens the power menu once Couchmix is running.</p>
@@ -161,13 +165,13 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 </details>
 <div data-tabs>
   <div class="manual-tabs" role="tablist" aria-label="Storage to write">
-    <button type="button" role="tab" data-tab="emmc" id="emmc-tab" aria-controls="emmc-panel" aria-selected="true">Built-in eMMC</button>
+    <button type="button" role="tab" data-tab="emmc" id="emmc-tab" aria-controls="emmc-panel" aria-selected="true">Onboard storage</button>
     <button type="button" role="tab" data-tab="sd" id="sd-tab" aria-controls="sd-panel" aria-selected="false" tabindex="-1">microSD card</button>
   </div>
   <div role="tabpanel" data-panel="emmc" id="emmc-panel" aria-labelledby="emmc-tab" tabindex="0">
-    <p><strong>Writing to eMMC replaces the factory Android installation.</strong> Back up anything you want to keep. Use <code>--board opi5b</code> because the ROCK 5C reports the same Rockchip USB ID.</p>
+    <p><strong>Writing to onboard storage replaces the factory Android installation.</strong> Back up anything you want to keep. Use <code>--board opi5b</code> because the ROCK 5C reports the same Rockchip USB ID.</p>
     <div class="code-block">
-  <div class="code-block__head"><span>Write the onboard eMMC</span><button class="copy-btn" type="button" aria-label="Copy Write the onboard eMMC" title="Copy Write the onboard eMMC">
+  <div class="code-block__head"><span>Write to onboard storage</span><button class="copy-btn" type="button" aria-label="Copy Write to onboard storage" title="Copy Write to onboard storage">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -183,7 +187,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
     </ol>
   </div>
   <div role="tabpanel" data-panel="sd" id="sd-panel" aria-labelledby="sd-tab" tabindex="0" hidden>
-    <p>Put a spare microSD card in the reader on your computer. <strong>The card will be erased.</strong> The built-in eMMC keeps its existing installation.</p>
+    <p>Put a spare microSD card in the reader on your computer. <strong>The card will be erased.</strong> Your existing installation stays on the board.</p>
     <div class="code-block">
   <div class="code-block__head"><span>Write the microSD card</span><button class="copy-btn" type="button" aria-label="Copy Write the microSD card" title="Copy Write the microSD card">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -214,36 +218,12 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 
 <h3 id="connect-tv">3. Connect the TV and power on</h3>
 <p>Disconnect the flashing cables. Connect HDMI and select that input on your TV. Connect any Ethernet cable or wired controller, then plug the 5 V supply into the outer USB-C port.</p>
-<p>Leave the board powered for 60–90 seconds while Couchmix expands its data partition, creates its keys and restarts once. On the tested 64 GB eMMC, the data partition occupied about 50 GiB.</p>
-
-<h3 id="first-game">4. Pair a controller and play</h3>
-<ol>
-  <li>Plug in a USB controller, or use the buttons shown below to pair over Bluetooth. Press <strong>A</strong> once connected.
-<div class="pairing-controllers">
-  <figure>
-    <img src="../../assets/pairing-switch-pro.webp?v=4dcd0261" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The small round Sync button is circled just to the right of the USB-C port.">
-    <figcaption><strong>Nintendo Switch Pro Controller</strong>Press and hold the sync button beside the USB-c port on the top of the controller until the player lights flash.</figcaption>
-  </figure>
-  <figure>
-    <img src="../../assets/pairing-xbox-wireless.webp?v=25bca009" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The round Pair button beside the wireless symbol is circled above and to the right of the USB port.">
-    <figcaption><strong>Xbox Wireless Controller</strong>With controller on, hold Pair on the top edge until the Xbox button flashes.</figcaption>
-  </figure>
-  <figure>
-    <img src="../../assets/pairing-dualsense.webp?v=75dc6004" width="900" height="600" loading="lazy" decoding="async" alt="Front view. Create is circled just left of the touchpad. The PS button is circled between the thumbsticks.">
-    <figcaption><strong>PlayStation DualSense</strong>With the controller off, hold Create and PS together until the light bar blinks.</figcaption>
-  </figure>
-</div></li>
-  <li>Confirm the display mode. Couchmix defaults to 1080p at 60 Hz with HDMI stereo audio. If you haven’t connected Ethernet or set up Wi-Fi already, pick your network and enter its password.</li>
-  <li>Create a profile on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or search for a GitHub <code>owner/repo</code> to install a <code>linux-arm64</code> game.</li>
-</ol>
-<p>Press <strong>Home</strong> during play to return to the launcher. Press the board’s power button to sleep, restart or shut down.</p>
-<details>
-  <summary>Playtest your own game</summary>
-  <p>Enable <strong>Settings → Developer mode</strong> on the TV. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest on the TV. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
-</details>
+<p>Leave the board powered for 60–90 seconds while Couchmix expands its data partition, creates its keys and restarts once. On our board with 64 GB of onboard storage, the data partition occupied about 50 GiB.</p>
+<p>When the welcome screen appears on your TV, the Orange Pi is ready for setup.</p>
+          <a id="first-game" class="manual-next" href="../../first-time-setup/">Next: Pair a controller and install your first game <span aria-hidden="true">→</span></a>
         </section>
 
-        <section id="troubleshooting" aria-labelledby="troubleshooting-title">
+        <section id="troubleshooting" class="manual-panel" aria-labelledby="troubleshooting-title">
           <h2 id="troubleshooting-title">Troubleshooting</h2>
 <details>
   <summary>The computer sees Android instead of MaskROM</summary>
@@ -254,7 +234,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   <p>A mistyped password on a WPA2/WPA3 network can appear as a timeout. Retry once, choose <strong>Enter password</strong> when prompted and enter the password again to replace the saved connection.</p>
 </details>
 <details>
-  <summary>Repair the eMMC installation and keep your saves</summary>
+  <summary>Repair Couchmix on the board and keep your saves</summary>
   <p>Connect the middle USB-C data cable, hold MaskROM and apply 5 V power as in the installation steps. Run the repair command to restore both system slots while preserving games, profiles, settings and saves.</p>
   <div class="code-block">
   <div class="code-block__head"><span>Repair the Orange Pi 5B</span><button class="copy-btn" type="button" aria-label="Copy Repair the Orange Pi 5B" title="Copy Repair the Orange Pi 5B">
@@ -269,26 +249,17 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 </details>
         </section>
 
-        <section id="buy" aria-labelledby="buy-title">
-          <h2 id="buy-title">Where to buy</h2>
-<p>Check both RAM and eMMC capacity when comparing listings. We used the 8 GB RAM model with 64 GB eMMC. Other configurations range from 4 GB RAM with 32 GB eMMC to 16 GB RAM with 256 GB eMMC.</p>
-<dl class="manual-parts">
-  <div><dt>Worldwide</dt><dd><a href="https://orangepi.net/product/orange-pi-5b-rk3588s-8-core-64-bit-single-board-computer">OrangePi.net</a> lists boards and accessories. The <a href="https://www.aliexpress.com/store/1553371">Orange Pi store on AliExpress</a> also sells kits with cases and power supplies.</dd></div>
-  <div><dt>Regional sellers</dt><dd>Compare <a href="https://www.amazon.com/s?k=Orange+Pi+5B">Amazon</a> and <a href="https://www.aliexpress.com/w/wholesale-orange-pi-5b.html">AliExpress listings</a>.</dd></div>
-</dl>
-        </section>
-
         <section id="tested" aria-labelledby="tested-title">
           <details>
             <summary>
               <h2 id="tested-title">Tested hardware</h2>
             </summary>
-<p>We tested the 8 GB board with Couchmix installed on its 64 GB eMMC, connected to a Samsung 4K TV and a wireless Switch Pro Controller.</p>
+<p>We tested the 8 GB board with Couchmix installed on its 64 GB of onboard storage, connected to a Samsung 4K TV and a wireless Switch Pro Controller.</p>
 <table class="tested-table" aria-label="Orange Pi 5B test configuration">
   <tbody>
     <tr>
       <th scope="row">Board model</th>
-      <td>Orange Pi 5B (8 GB RAM + 64 GB onboard eMMC variant)</td>
+      <td>Orange Pi 5B (8 GB RAM, 64 GB onboard storage)</td>
     </tr>
     <tr>
       <th scope="row">Memory tested</th>
@@ -312,7 +283,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
     </tr>
     <tr>
       <th scope="row">Storage tested</th>
-      <td>Onboard 64 GB eMMC (<code>mmcblk0</code>, 58.2 GiB usable; flashed via USB-C MaskROM; A/B slots <code>ROOT_A/B</code> + 50.2 GiB persistent <code>DATA</code>)</td>
+      <td>64 GB onboard storage (<code>mmcblk0</code>, 58.2 GiB usable; flashed via USB-C MaskROM; A/B slots <code>ROOT_A/B</code> + 50.2 GiB persistent <code>DATA</code>)</td>
     </tr>
     <tr>
       <th scope="row">Display &amp; Audio tested</th>
@@ -328,8 +299,8 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
     </tr>
   </tbody>
 </table>
-<p>We verified USB-C eMMC flashing, Vulkan and GPU memory tracking, simultaneous Wi-Fi and Bluetooth, HDMI volume and mute, display recovery and the physical power menu. All 56 soak-test actions passed at 32 °C with no file descriptor leaks.</p>
-<p class="manual-credit">Product image from <a href="https://static.maritex.eu/file/display/NrLfJ6uDALH1WqKHfwXkzjaDRhkgdVuF/ORANGE-PI-5B-R8G.pdf">the Orange Pi 5B user manual</a>.</p>
+<p>We verified writing to onboard storage over USB-C, Vulkan and GPU memory tracking, simultaneous Wi-Fi and Bluetooth, HDMI volume and mute, display recovery and the physical power menu. All 56 soak-test actions passed at 32 °C with no file descriptor leaks.</p>
+<p class="manual-credit">Product image from <a href="https://static.maritex.eu/file/display/NrLfJ6uDALH1WqKHfwXkzjaDRhkgdVuF/ORANGE-PI-5B-R8G.pdf" target="_blank" rel="noopener">the Orange Pi 5B user manual</a>.</p>
           </details>
         </section>
       </div>
@@ -349,25 +320,26 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--tangerine" aria-hidden="true"></span>Players</h3>
           <ul class="footer-col__list">
-            <li><a href="../">Setup guides</a></li>
+            <li><a href="../../hardware/guides/">Setup guides</a></li>
+            <li><a href="../../shop/">Shop devices</a></li>
             <li><a href="../../#hardware">Hardware comparison</a></li>
-            <li><a href="https://github.com/topics/couchmix-game">Browse games</a></li>
+            <li><a href="https://github.com/topics/couchmix-game" target="_blank" rel="noopener">Browse games</a></li>
           </ul>
         </div>
         <div class="footer-col">
-          <h3 class="footer-col__title"><span class="footer-dot footer-dot--cobalt" aria-hidden="true"></span>Builders</h3>
+          <h3 class="footer-col__title"><span class="footer-dot footer-dot--cobalt" aria-hidden="true"></span>Developers</h3>
           <ul class="footer-col__list">
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Developer guide</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/dev">Dev kit &amp; CLI</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#publish-on-github">Publish a game</a></li>
+            <li><a href="../../developers/">Developer guides</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/dev" target="_blank" rel="noopener">Dev kit &amp; CLI</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#publish-on-github" target="_blank" rel="noopener">Publish a game</a></li>
           </ul>
         </div>
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--mint" aria-hidden="true"></span>Community</h3>
           <ul class="footer-col__list">
-            <li><a href="https://github.com/couchmix/couchmix-launcher">GitHub</a></li>
-            <li><a href="https://discord.gg/couchmix">Discord</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE">MIT License</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher" target="_blank" rel="noopener">GitHub</a></li>
+            <li><a href="https://discord.gg/couchmix" target="_blank" rel="noopener">Discord</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
           </ul>
         </div>
       </nav>

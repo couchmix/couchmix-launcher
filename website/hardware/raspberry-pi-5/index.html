@@ -29,11 +29,11 @@
   <link rel="preload" href="../../assets/figtree-extrabold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../../assets/figtree-semibold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../../assets/figtree-bold.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../../style.css?v=711e50f9">
-  <link rel="stylesheet" href="../../hardware/guide.css?v=485384a7">
+  <link rel="stylesheet" href="../../style.css?v=eeb9e2cd">
+  <link rel="stylesheet" href="../../hardware/guide.css?v=343f70e4">
   <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="../../hardware/guide-dark.css?v=329535f3" media="(prefers-color-scheme: dark)">
-  <link rel="stylesheet" href="../../hardware-manual.css?v=22efb739">
+  <link rel="stylesheet" href="../../hardware/guide-dark.css?v=d0c3454e" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="../../hardware-manual.css?v=2382cf0f">
 </head>
 <body>
   <a class="skip" href="#guide">Skip to setup guide</a>
@@ -44,15 +44,15 @@
         <img src="../../assets/couchmix-horizontal.webp?v=0a3bae7a" alt="Couchmix" width="926" height="117">
       </a>
       <nav class="topnav" aria-label="Primary">
-        <a href="../">Hardware</a>
-        <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Builders</a>
+        <a href="../../hardware/">Devices</a>
+        <a href="../../developers/">Developers</a>
         <div class="topnav__icons">
-          <a class="icon-link" href="https://discord.gg/couchmix" aria-label="Couchmix on Discord">
+          <a class="icon-link" href="https://discord.gg/couchmix" target="_blank" rel="noopener" aria-label="Couchmix on Discord">
             <svg aria-hidden="true" viewBox="0 0 127.14 96.36" width="23" height="18" fill="currentColor">
               <path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/>
             </svg>
           </a>
-          <a class="icon-link icon-link--github" href="https://github.com/couchmix/couchmix-launcher" aria-label="Couchmix on GitHub">
+          <a class="icon-link icon-link--github" href="https://github.com/couchmix/couchmix-launcher" target="_blank" rel="noopener" aria-label="Couchmix on GitHub">
             <svg aria-hidden="true" viewBox="0 0 16 16" width="22" height="22" fill="currentColor">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
             </svg>
@@ -71,7 +71,7 @@
           <div><dt>Setup time</dt><dd>15–20 minutes</dd></div>
         </dl>
       </div>
-      <img src="../../assets/raspberry-pi-5.webp?v=dafc045b" width="900" height="600" alt="Raspberry Pi 5 with the USB-C power port and two micro-HDMI sockets along the near edge." fetchpriority="high">
+      <img src="../../assets/raspberry-pi-5.webp?v=5085b9c1" width="900" height="600" alt="Raspberry Pi 5 with the USB-C power port and two micro-HDMI sockets along the near edge." fetchpriority="high">
     </header>
 
     <div class="manual-layout">
@@ -82,8 +82,8 @@
   <li><a href="#accessories">What you need</a></li>
   <li><a href="#setup">Install Couchmix</a></li>
   <li><a href="#troubleshooting">Troubleshooting</a></li>
-  <li><a href="#buy">Where to buy</a></li>
   <li><a href="#tested">Tested hardware</a></li>
+  <li><a href="../../shop/?device=raspberry-pi-5">Shop this device <span aria-hidden="true">→</span></a></li>
 </ul>
 
         </div>
@@ -93,8 +93,8 @@
   <li><a href="#accessories">What you need</a></li>
   <li><a href="#setup">Install Couchmix</a></li>
   <li><a href="#troubleshooting">Troubleshooting</a></li>
-  <li><a href="#buy">Where to buy</a></li>
   <li><a href="#tested">Tested hardware</a></li>
+  <li><a href="../../shop/?device=raspberry-pi-5">Shop this device <span aria-hidden="true">→</span></a></li>
 </ul>
 
         </details>
@@ -107,35 +107,35 @@
   <div>
     <dt>Board</dt>
     <dd>
-      <span class="part-name"><a href="https://www.raspberrypi.com/products/raspberry-pi-5/">Raspberry Pi 5</a></span>
-      The 2, 4, 8 and 16 GB models use the same image. <a href="#buy">Local retailers</a>
+      <span class="part-name"><a href="https://www.raspberrypi.com/products/raspberry-pi-5/" target="_blank" rel="noopener">Raspberry Pi 5</a></span>
+      The 2, 4, 8 and 16 GB models use the same image.
     </dd>
   </div>
   <div>
     <dt>Power</dt>
     <dd>
-      <span class="part-name"><a href="https://www.raspberrypi.com/products/27w-power-supply/">27 W USB-C power supply</a></span>
+      <span class="part-name"><a href="https://www.raspberrypi.com/products/27w-power-supply/" target="_blank" rel="noopener">27 W USB-C power supply</a></span>
       The official supply delivers 5.1 V at 5 A. A 15 W phone charger limits USB power and can cause shutdowns during play.
     </dd>
   </div>
   <div>
     <dt>Storage</dt>
     <dd>
-      <span class="part-name"><a href="https://www.raspberrypi.com/products/sd-cards/">microSD card</a></span>
+      <span class="part-name"><a href="https://www.raspberrypi.com/products/sd-cards/" target="_blank" rel="noopener">microSD card</a></span>
       Choose a UHS-I A2 card with at least 32 GB.
     </dd>
   </div>
   <div>
     <dt>TV</dt>
     <dd>
-      <span class="part-name"><a href="https://www.raspberrypi.com/products/micro-hdmi-to-standard-hdmi-a-cable/">Micro-HDMI to HDMI cable</a> or <a href="https://thepihut.com/products/235mm-micro-hdmi-to-hdmi-adapter-cable">micro-HDMI adapter</a></span>
+      <span class="part-name"><a href="https://www.raspberrypi.com/products/micro-hdmi-to-standard-hdmi-a-cable/" target="_blank" rel="noopener">Micro-HDMI to HDMI cable</a> or <a href="https://thepihut.com/products/235mm-micro-hdmi-to-hdmi-adapter-cable" target="_blank" rel="noopener">micro-HDMI adapter</a></span>
       The adapter lets you reuse your existing HDMI cable.
     </dd>
   </div>
   <div>
     <dt>Computer</dt>
     <dd>
-      <span class="part-name"><a href="https://www.adafruit.com/product/4199">USB-C to USB-C data cable</a> or <a href="https://www.kingston.com/en/memory-card-readers/mobilelite-plus-microsd-reader">USB-A microSD reader</a></span>
+      <span class="part-name"><a href="https://www.adafruit.com/product/4199" target="_blank" rel="noopener">USB-C to USB-C data cable</a> or <a href="https://www.kingston.com/en/memory-card-readers/mobilelite-plus-microsd-reader" target="_blank" rel="noopener">USB-A microSD reader</a></span>
       Use either with macOS, Linux or Windows. You can also use your computer’s built-in card reader. For a full-size SD slot, like the one on some MacBook Pro models, use a microSD-to-SD adapter.
     </dd>
   </div>
@@ -143,20 +143,24 @@
     <dt>Controller</dt>
     <dd>
       <span class="part-name">USB or Bluetooth gamepad</span>
-      Compatible models include the <a href="https://www.nintendo.com/us/store/products/pro-controller/">Nintendo Switch Pro Controller</a>, Xbox Wireless Controller, DualSense and DualShock 4.
+      Compatible models include the <a href="https://www.nintendo.com/us/store/products/pro-controller/" target="_blank" rel="noopener">Nintendo Switch Pro Controller</a>, Xbox Wireless Controller, DualSense and DualShock 4.
     </dd>
   </div>
 </dl>
-<p>For longer play sessions, fit the <a href="https://www.raspberrypi.com/products/active-cooler/">Active Cooler</a> or the <a href="https://www.raspberrypi.com/products/raspberry-pi-5-case/">Pi 5 case with a fan</a> to prevent throttling. Ethernet is optional. The Pi has built-in Wi-Fi 5.</p>
+<p>For longer play sessions, fit the <a href="https://www.raspberrypi.com/products/active-cooler/" target="_blank" rel="noopener">Active Cooler</a> or the <a href="https://www.raspberrypi.com/products/raspberry-pi-5-case/" target="_blank" rel="noopener">Pi 5 case with a fan</a> to prevent throttling. Ethernet is optional. The Pi has built-in Wi-Fi 5.</p>
+          <div id="buy" class="manual-tip manual-tip--shop" role="note">
+            <strong>Missing something?</strong>
+            <p><a href="../../shop/?device=raspberry-pi-5">Shop the Raspberry Pi 5</a> or <a href="../../shop/?device=raspberry-pi-5&amp;items=accessories#catalog">browse compatible accessories</a>.</p>
+          </div>
         </section>
 
-        <section id="setup" aria-labelledby="setup-title">
+        <section id="setup" class="manual-panel" aria-labelledby="setup-title">
           <h2 id="setup-title">Install Couchmix</h2>
 <h3 id="assemble">1. Assemble the Pi</h3>
 <p><strong>Leave the Pi unplugged while you assemble it.</strong> The first three steps are for the Raspberry Pi Active Cooler. If your case has its own cooling system, follow its instructions and skip to <a href="#fit-case">fitting the case</a>.</p>
 <div class="manual-tip" role="note">
   <strong>Tip</strong>
-  <p><a href="https://www.youtube.com/watch?v=uRvfN6HL6Tw">Watch the cooler and case installation on YouTube</a>.</p>
+  <p><a href="https://www.youtube.com/watch?v=uRvfN6HL6Tw" target="_blank" rel="noopener">Watch the cooler and case installation on YouTube</a>.</p>
 </div>
 <ol>
   <li><strong>Peel the thermal pad liners.</strong> Turn the cooler over. Lift the protective film off each thermal pad, leaving the pads attached to the metal base.</li>
@@ -236,7 +240,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
     <h4>Using the Pi’s USB-C port</h4>
     <ol>
       <li>Leave the Pi’s power supply unplugged. With the card in the Pi, press <strong>Enter</strong> at the CLI prompt to wait for a board.</li>
-      <li>Hold the Pi’s power button and connect the USB-C data cable from your computer. Release the button when the CLI detects the board. <a href="https://github.com/raspberrypi/usbboot#raspberry-pi-5-pi-500-and-pi-500">See the USB boot photos</a>.</li>
+      <li>Hold the Pi’s power button and connect the USB-C data cable from your computer. Release the button when the CLI detects the board. <a href="https://github.com/raspberrypi/usbboot#raspberry-pi-5-pi-500-and-pi-500" target="_blank" rel="noopener">See the USB boot photos</a>.</li>
       <li>Check the card shown, confirm the erase prompt and allow 2–4 minutes for writing and verification. Disconnect the data cable when it finishes.</li>
     </ol>
     <p>The first USB flash downloads and verifies Raspberry Pi’s <code>rpiboot</code> tool. Allow the administrator prompt to write the disk. Windows may also ask to install Raspberry Pi’s signed WinUSB driver.</p>
@@ -245,7 +249,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </div>
   <div role="tabpanel" data-panel="imager" id="imager-panel" aria-labelledby="imager-tab" tabindex="0" hidden>
     <ol>
-      <li>Download <code>couchmix-launcher-pi5-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest">latest Couchmix release</a> and insert the card into your reader.</li>
+      <li>Download <code>couchmix-launcher-pi5-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest" target="_blank" rel="noopener">latest Couchmix release</a> and insert the card into your reader.</li>
       <li>Open Raspberry Pi Imager. Select <strong>Raspberry Pi 5</strong> as the device and <strong>Use custom</strong> as the operating system. Choose the downloaded image.</li>
       <li>Select the microSD card and check its capacity. If Imager asks to apply OS customisation, choose <strong>No</strong>. Couchmix handles Wi-Fi and region settings on the TV.</li>
       <li>Write and verify the image, eject the card and insert it into the Pi.</li>
@@ -256,37 +260,10 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <h3 id="connect-tv">3. Connect the TV and power on</h3>
 <p>Use <strong>HDMI 0</strong>, the micro-HDMI port nearest the USB-C power connector. Connect it to the TV and select that HDMI input on your TV. Plug in Ethernet or a wired controller if you’re using one.</p>
 <p>Plug in the 27 W power supply. On first boot, Couchmix expands the data partition, creates console keys and restarts once. <strong>Leave it powered for 60–90 seconds</strong> until the welcome screen appears.</p>
-
-<h3 id="first-game">4. Pair a controller and play</h3>
-<ol>
-  <li>Plug in a USB controller, or use the buttons shown below to pair over Bluetooth. Press <strong>A</strong> once connected.
-<div class="pairing-controllers">
-  <figure>
-    <img src="../../assets/pairing-switch-pro.webp?v=4dcd0261" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The small round Sync button is circled just to the right of the USB-C port.">
-    <figcaption><strong>Nintendo Switch Pro Controller</strong>Press and hold the sync button beside the USB-c port on the top of the controller until the player lights flash.</figcaption>
-  </figure>
-  <figure>
-    <img src="../../assets/pairing-xbox-wireless.webp?v=25bca009" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The round Pair button beside the wireless symbol is circled above and to the right of the USB port.">
-    <figcaption><strong>Xbox Wireless Controller</strong>With controller on, hold Pair on the top edge until the Xbox button flashes.</figcaption>
-  </figure>
-  <figure>
-    <img src="../../assets/pairing-dualsense.webp?v=75dc6004" width="900" height="600" loading="lazy" decoding="async" alt="Front view. Create is circled just left of the touchpad. The PS button is circled between the thumbsticks.">
-    <figcaption><strong>PlayStation DualSense</strong>With the controller off, hold Create and PS together until the light bar blinks.</figcaption>
-  </figure>
-</div>
-  </li>
-  <li>Confirm the display mode. Couchmix defaults to 1080p at 60 Hz. If prompted, select your region and Wi-Fi network, then enter the password with the on-screen keyboard. Ethernet and preconfigured Wi-Fi skip this step.</li>
-  <li>Name your player on the <strong>Who’s playing</strong> screen. Each profile keeps its own saves.</li>
-  <li>Open <strong>Discover</strong> to install a game, or enter its GitHub <code>owner/repo</code> in <strong>Search</strong>. Couchmix picks the <code>linux-arm64</code> release for the Pi.</li>
-</ol>
-<p>Press <strong>Home</strong> to leave a game for the launcher. The Pi’s physical power button opens the sleep, restart and shutdown menu.</p>
-<details>
-  <summary>Playtest your own game</summary>
-  <p>Enable <strong>Settings → Developer mode</strong> on the TV. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest on the TV. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
-</details>
+          <a id="first-game" class="manual-next" href="../../first-time-setup/">Next: Pair a controller and install your first game <span aria-hidden="true">→</span></a>
         </section>
 
-        <section id="troubleshooting" aria-labelledby="troubleshooting-title">
+        <section id="troubleshooting" class="manual-panel" aria-labelledby="troubleshooting-title">
           <h2 id="troubleshooting-title">Troubleshooting</h2>
 <details>
   <summary>The computer can’t find the Pi over USB</summary>
@@ -314,17 +291,6 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   <pre data-copy="couchmix flash --repair --board pi5"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--repair</span><span class="w"> </span><span class="na">--board</span><span class="w"> </span>pi5</code></pre>
 </div>
 </details>
-        </section>
-
-        <section id="buy" aria-labelledby="buy-title">
-          <h2 id="buy-title">Where to buy</h2>
-<p>If you buy a starter kit, check whether it includes the power supply, cooler, microSD card and HDMI cable.</p>
-<dl class="manual-parts">
-  <div><dt>Worldwide</dt><dd><a href="https://www.raspberrypi.com/products/raspberry-pi-5/">Find an authorised reseller</a> through Raspberry Pi and check availability on the retailer’s site.</dd></div>
-  <div><dt>US and Canada</dt><dd><a href="https://www.canakit.com/raspberry-pi-5.html">CanaKit</a> sells kits and standalone boards in <a href="https://www.canakit.com/raspberry-pi-5-4gb.html">4 GB</a> and <a href="https://www.canakit.com/raspberry-pi-5-8gb.html">8 GB</a>. In the US, try Adafruit (<a href="https://www.adafruit.com/product/5812">4 GB</a> or <a href="https://www.adafruit.com/product/5813">8 GB</a>), <a href="https://www.pishop.us/product-category/raspberry-pi/raspberry-pi-5/">PiShop.us</a> or <a href="https://vilros.com/collections/raspberry-pi-5">Vilros</a>.</dd></div>
-  <div><dt>UK and EU</dt><dd><a href="https://thepihut.com/products/raspberry-pi-5">The Pi Hut</a> and <a href="https://shop.pimoroni.com/products/raspberry-pi-5">Pimoroni</a> carry boards and accessories.</dd></div>
-  <div><dt>Accessories</dt><dd>Get the 27 W supply from <a href="https://www.adafruit.com/product/5814">Adafruit</a> or <a href="https://www.pishop.us/product/raspberry-pi-27w-usb-c-power-supply-black-us/">PiShop.us</a>. Adafruit also sells the <a href="https://www.adafruit.com/product/4302">1 m micro-HDMI cable</a>, <a href="https://www.adafruit.com/product/5815">Active Cooler</a> and <a href="https://www.adafruit.com/product/5816">case with fan</a>. <a href="https://thepihut.com/products/active-cooler-for-raspberry-pi-5">The Pi Hut carries the cooler</a> in the UK.</dd></div>
-</dl>
         </section>
 
         <section id="tested" aria-labelledby="tested-title">
@@ -378,7 +344,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </tbody>
 </table>
 <p>On this board we tested native ARM64 games with 16 KiB pages, saves across relaunches, simultaneous Bluetooth and Wi-Fi, HDMI volume and mute, display mode changes and the power menu. An extended controller test completed without leaks.</p>
-<p class="manual-credit">Board photograph by <a href="https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/sbcs/images/rpi5.jpg">Raspberry Pi</a>, used under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+<p class="manual-credit">Board photograph by <a href="https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/sbcs/images/rpi5.jpg" target="_blank" rel="noopener">Raspberry Pi</a>, used under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>.</p>
           </details>
         </section>
       </div>
@@ -398,25 +364,26 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--tangerine" aria-hidden="true"></span>Players</h3>
           <ul class="footer-col__list">
-            <li><a href="../">Setup guides</a></li>
+            <li><a href="../../hardware/guides/">Setup guides</a></li>
+            <li><a href="../../shop/">Shop devices</a></li>
             <li><a href="../../#hardware">Hardware comparison</a></li>
-            <li><a href="https://github.com/topics/couchmix-game">Browse games</a></li>
+            <li><a href="https://github.com/topics/couchmix-game" target="_blank" rel="noopener">Browse games</a></li>
           </ul>
         </div>
         <div class="footer-col">
-          <h3 class="footer-col__title"><span class="footer-dot footer-dot--cobalt" aria-hidden="true"></span>Builders</h3>
+          <h3 class="footer-col__title"><span class="footer-dot footer-dot--cobalt" aria-hidden="true"></span>Developers</h3>
           <ul class="footer-col__list">
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Developer guide</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/dev">Dev kit &amp; CLI</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#publish-on-github">Publish a game</a></li>
+            <li><a href="../../developers/">Developer guides</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/dev" target="_blank" rel="noopener">Dev kit &amp; CLI</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md#publish-on-github" target="_blank" rel="noopener">Publish a game</a></li>
           </ul>
         </div>
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--mint" aria-hidden="true"></span>Community</h3>
           <ul class="footer-col__list">
-            <li><a href="https://github.com/couchmix/couchmix-launcher">GitHub</a></li>
-            <li><a href="https://discord.gg/couchmix">Discord</a></li>
-            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE">MIT License</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher" target="_blank" rel="noopener">GitHub</a></li>
+            <li><a href="https://discord.gg/couchmix" target="_blank" rel="noopener">Discord</a></li>
+            <li><a href="https://github.com/couchmix/couchmix-launcher/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
           </ul>
         </div>
       </nav>

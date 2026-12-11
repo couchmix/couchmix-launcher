@@ -23,10 +23,10 @@
           <tbody>
             {% for device in guides %}
             <tr>
-              <th scope="row"><a class="hw-table__link" href="{{ device.slug }}/">{{ device.full_name }}</a></th>
+              <th scope="row"><a class="hw-table__link" href="{{ devices_url }}{{ device.slug }}/">{{ device.full_name }}</a></th>
               <td class="device-type">
                 <button type="button" class="device-type-button" aria-controls="device-type-label" aria-expanded="false">
-                  <img class="hardware-icon" src="../assets/{{ type_icons[device.type] }}" width="24" height="16" alt="{{ device.type }}">
+                  <img class="hardware-icon" src="{{ root }}assets/{{ type_icons[device.type] }}" width="24" height="16" alt="{{ device.type }}">
                 </button>
               </td>
               <td class="num">{{ device.guide.setup_cost }}</td>

@@ -23,6 +23,7 @@ SOURCE = Path(__file__).resolve().parent
 PUBLIC = SOURCE.parents[1] / "website"
 TEMPLATES = SOURCE / "templates"
 CATALOG = SOURCE / "devices.toml"
+SHOP = SOURCE / "shop.toml"
 TYPE_ICONS = {
     "Single-board computer": "single-board-computer.svg",
     "Mini PC": "mini-pc.svg",
@@ -124,17 +125,17 @@ def render_pages(site_url=DEFAULT_SITE_URL):
         rel = Path(path)
         depth = len(rel.parts) - 1
         root = "../" * depth
-        hardware = "../" if page == "guide" else ""
         route = "" if depth == 0 else rel.parent.as_posix() + "/"
         canonical_url = site_url + route
         page_urls.append(canonical_url)
         pages[PUBLIC / path] = env.get_template(template).render(
-            root=root, hardware=hardware, page=page,
+            root=root, page=page,
             skip_id=skip_id, skip_label=skip_label,
             site_url=site_url, canonical_url=canonical_url,
-            og_type="article" if page == "guide" else "website",
+            og_type="article" if page in ("guide", "first-setup") else "website",
             home_url=root if depth else "#",
-            guides_url=(hardware or "./") if depth else "hardware/",
+            devices_url=root + "hardware/",
+            guides_url=root + "hardware/guides/",
             comparison_url=root + "#hardware" if depth else "#hardware",
             brand_label="Couchmix home" if depth else "Couchmix",
             **context,
@@ -142,8 +143,16 @@ def render_pages(site_url=DEFAULT_SITE_URL):
 
     render("index.html", "home.html.j2", "home", "features", "features",
            guides=guides, chart_devices=chart, spec_devices=specs)
-    render("hardware/index.html", "directory.html.j2", "directory", "guides", "hardware guides",
+    render("hardware/index.html", "devices.html.j2", "devices", "devices", "device options")
+    render("hardware/guides/index.html", "directory.html.j2", "directory", "guides", "hardware guides",
            guides=guides, type_icons=TYPE_ICONS)
+    render("first-time-setup/index.html", "first-time-setup.html.j2", "first-setup", "setup", "first-time setup")
+    render("developers/index.html", "developers.html.j2", "developers", "developers", "developer guides")
+    listings = {device["slug"]: device for device in guides if "shop" in device}
+    with SHOP.open("rb") as source:
+        shop = tomllib.load(source)
+    render("shop/index.html", "shop.html.j2", "shop", "shop", "devices",
+           listings=listings, **shop)
     for device in guides:
         slug = device["slug"]
         render(f"hardware/{slug}/index.html", f"guides/{slug}.html.j2", "guide",
@@ -194,7 +203,7 @@ def build(check=False, site_url=DEFAULT_SITE_URL):
 
 
 def inputs():
-    paths = [CATALOG, *TEMPLATES.rglob("*.j2"), *PUBLIC.glob("*.css"),
+    paths = [CATALOG, SHOP, *PUBLIC.glob("*.js"), *TEMPLATES.rglob("*.j2"), *PUBLIC.glob("*.css"),
              *(PUBLIC / "hardware").glob("*.css"), *(PUBLIC / "hardware").glob("*.js"),
              *(PUBLIC / "assets").glob("*")]
     favicon = PUBLIC / "favicon.ico"

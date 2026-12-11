@@ -2,8 +2,13 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://couchmix.github.io/couchmix-launcher/</loc></url>
   <url><loc>https://couchmix.github.io/couchmix-launcher/hardware/</loc></url>
+  <url><loc>https://couchmix.github.io/couchmix-launcher/hardware/guides/</loc></url>
+  <url><loc>https://couchmix.github.io/couchmix-launcher/first-time-setup/</loc></url>
+  <url><loc>https://couchmix.github.io/couchmix-launcher/developers/</loc></url>
+  <url><loc>https://couchmix.github.io/couchmix-launcher/shop/</loc></url>
   <url><loc>https://couchmix.github.io/couchmix-launcher/hardware/raspberry-pi-5/</loc></url>
   <url><loc>https://couchmix.github.io/couchmix-launcher/hardware/rock-5c/</loc></url>
   <url><loc>https://couchmix.github.io/couchmix-launcher/hardware/orange-pi-5b/</loc></url>
   <url><loc>https://couchmix.github.io/couchmix-launcher/hardware/wo-we-h7/</loc></url>
+  <url><loc>https://couchmix.github.io/couchmix-launcher/hardware/ayn-odin-2-portal/</loc></url>
 </urlset>

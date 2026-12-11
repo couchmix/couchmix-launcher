@@ -4,6 +4,19 @@ type = "Single-board computer"
 arch = "ARM64"
 tier = "2D & Emulators"
 
+[raspberry-pi-5.shop]
+price_usd = 130 # Adafruit, 4 GB
+configuration = "4 GB RAM"
+
+[raspberry-pi-5.shop.retailers]
+"Adafruit" = "https://www.adafruit.com/product/5812"
+CanaKit = "https://www.canakit.com/raspberry-pi-5-4gb.html"
+"The Pi Hut" = "https://thepihut.com/products/raspberry-pi-5"
+Pimoroni = "https://shop.pimoroni.com/products/raspberry-pi-5"
+BerryBase = "https://www.berrybase.de/raspberry-pi-5-4gb-ram"
+"PiShop.us" = "https://www.pishop.us/product-category/raspberry-pi/raspberry-pi-5/"
+Vilros = "https://vilros.com/collections/raspberry-pi-5"
+
 [raspberry-pi-5.guide]
 setup_time = "15–20 minutes"
 intro = "Turn your Pi into a TV console for 2D games and retro emulators. You’ll write Couchmix to a microSD card, then finish setup with your controller."
@@ -27,6 +40,20 @@ type = "Single-board computer"
 arch = "ARM64"
 tier = "2D & Light 3D"
 
+[rock-5c.shop]
+price_usd = 100 # ALLNET China, 2 GB
+configuration = "RK3588S2 · 2 GB RAM"
+
+[rock-5c.specs]
+processor = "RK3588S2 · 4× Cortex-A76 + 4× Cortex-A55"
+gpu = { label = "Arm Mali-G610 MC4" }
+ram = { label = "2–32 GB (2 GB tested)" }
+
+[rock-5c.shop.retailers]
+"ameriDroid" = "https://ameridroid.com/products/radxa-rock-5c-8gb"
+"ALLNET China" = "https://shop.allnetchina.cn/products/rock-5c"
+"Arace Tech" = "https://arace.tech/products/radxa-rock-5c?variant=42798016921780"
+
 [rock-5c.guide]
 setup_time = "15–25 minutes"
 intro = "Write Couchmix to a microSD card or a removable eMMC module. Then connect the ROCK 5C to your TV with a full-size HDMI cable."
@@ -41,13 +68,26 @@ type = "Single-board computer"
 arch = "ARM64"
 tier = "2D & Light 3D"
 
+[orange-pi-5b.shop]
+price_usd = 299 # OrangePi.net, 8 GB / 64 GB
+configuration = "8 GB RAM · 64 GB onboard storage"
+
+[orange-pi-5b.specs]
+processor = "RK3588S · 4× Cortex-A76 + 4× Cortex-A55"
+gpu = { label = "Arm Mali-G610 MC4" }
+ram = { label = "8 GB tested" }
+
+[orange-pi-5b.shop.retailers]
+"OrangePi.net" = "https://www.orangepi.net/product.html?slug=orange-pi-5b-8gb-ram-64gb-emmc"
+"Amazon US" = "https://www.amazon.com/s?k=Orange+Pi+5B+8GB+64GB"
+
 [orange-pi-5b.guide]
 setup_time = "15–20 minutes"
-intro = "Install Couchmix on the board’s built-in storage over USB-C. You can also try it from a microSD card before writing to eMMC."
+intro = "Install Couchmix on the onboard storage over USB-C, or try it from a microSD card first."
 photo = { file = "orange-pi-5b.webp", width = 900, height = 600, alt = "Orange Pi 5B with its USB and Ethernet ports at one end and two wireless antennas attached." }
 board = "opi5b"
 setup_cost = "$110–$170"
-description = "Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, direct USB-C MaskROM eMMC flashing instructions, and tested hardware details."
+description = "Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, instructions for writing to onboard storage over USB-C, and tested hardware details."
 
 [wo-we-h7]
 name = "wo-we H7"
@@ -55,6 +95,15 @@ type = "Mini PC"
 arch = "x86_64"
 tier = "2D & Light 3D"
 full_name = "wo-we H7 Mini PC"
+
+[wo-we-h7.shop]
+price_usd = 240 # wo-we, 8 GB / 256 GB
+title = "wo-we H7 Mini PC (Ryzen 3 3200G)"
+configuration = "Ryzen 3 3200G · 8 GB RAM · 256 GB SSD"
+
+[wo-we-h7.shop.retailers]
+"wo-we" = "https://www.wo-we.com/products/wo-we-am4-upgradeable-cpu-h7-mini-pc-amd-ryzen-3-3200g-8gb-256gb-2-2-5g-lan-triple-display-4k-60hz-full-65w-power-4c-4t-3200mhz-ddr4-nvme-ssd-wifi-6e-bt-5-2-hdmi-dp-usb-c-compact-mini-computer"
+"Amazon US" = "https://www.amazon.com/dp/B0HKHFWRQ8"
 
 [wo-we-h7.guide]
 setup_time = "15–20 minutes"
@@ -70,7 +119,7 @@ processor = "4c Zen+ @ 4.0 GHz"
 gpu = { value = 1.28, label = "1.28 TF" }
 cpu = { value = 3300, label = "3.3k GB6" }
 ram = { value = 32, label = "8–32 GB", base = 8 }
-bw = { value = 47, label = "25–47 GB/s*", base = 25 }
+bw = { value = 47, label = "25–47 GB/s*", base = 25, note = "The wo-we H7 ships with single-channel memory (~25 GB/s). A second DDR4 stick brings bandwidth to ~47 GB/s." }
 price = { value = 220, label = "~$220" }
 
 [ayn-odin-2-portal]

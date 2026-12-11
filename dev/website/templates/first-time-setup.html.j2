@@ -1,0 +1,64 @@
+{% extends "base.html.j2" %}
+{% set title = "First-time setup — Couchmix" %}
+{% set description = "Connect a controller, finish setup on your TV, and install your first Couchmix game." %}
+{% block page_styles %}
+  <link rel="stylesheet" href="{{ root }}{{ asset('hardware-manual.css') }}">
+{% endblock %}
+{% block content %}
+  <main class="container hw-main first-setup" id="setup" tabindex="-1">
+    <header class="hw-hero card--tangerine">
+      <h1 class="hw-hero__title">First-time setup</h1>
+      <p class="hw-hero__lead">Start here when Couchmix appears on your TV. If you still need to install it, <a class="inline-link" href="{{ guides_url }}">find your device guide</a>.</p>
+    </header>
+
+    <div class="manual-body">
+      <section id="pair-controller">
+        <h2>1. Connect a controller</h2>
+        <p>Plug a USB controller into the console, or put your wireless controller in pairing mode. Couchmix looks for it automatically.</p>
+        <div class="pairing-controllers">
+          <figure>
+            <img src="{{ root }}{{ asset('assets/pairing-switch-pro.webp') }}" width="900" height="600" alt="The Sync button is circled beside the USB-C port.">
+            <figcaption><strong>Nintendo Switch Pro Controller</strong>Hold the small Sync button beside the USB-C port until the player lights flash.</figcaption>
+          </figure>
+          <figure>
+            <img src="{{ root }}{{ asset('assets/pairing-xbox-wireless.webp') }}" width="900" height="600" loading="lazy" alt="The Pair button is circled on the top edge of the controller.">
+            <figcaption><strong>Xbox Wireless Controller</strong>Turn it on, then hold the Pair button on top until the Xbox button flashes.</figcaption>
+          </figure>
+          <figure>
+            <img src="{{ root }}{{ asset('assets/pairing-dualsense.webp') }}" width="900" height="600" loading="lazy" alt="Create is circled beside the touchpad and PS is circled between the sticks.">
+            <figcaption><strong>PlayStation DualSense</strong>With the controller off, hold Create and PS together until the light bar blinks.</figcaption>
+          </figure>
+        </div>
+        <p>For a DualShock 4, hold Share and PS together with the controller off. When the TV shows your controller, press the indicated confirm button to continue.</p>
+
+        <details id="usb-installer" class="setup-installer">
+          <summary>Starting a mini PC from USB?</summary>
+          <p>On the <strong>Install Couchmix</strong> screen, choose how to run it.</p>
+          <ul>
+            <li><strong>Try from USB</strong> leaves the internal drive untouched. Keep the stick plugged in and continue setup below.</li>
+            <li><strong>Install Couchmix to this PC</strong> writes Couchmix to the internal drive. Back up anything you want to keep and check the drive’s model and capacity. <strong>Erase and install</strong> removes everything on that drive, including Windows.</li>
+          </ul>
+          <p>After an SSD install finishes, select <strong>Shut down</strong>. Once the PC is off, remove the USB stick and power it back on.</p>
+        </details>
+      </section>
+
+      <section id="tv-and-network">
+        <h2>2. Set up the TV and network</h2>
+        <p>If Couchmix asks <strong>Does this look right?</strong>, choose <strong>Keep</strong> if the picture fits your TV, or select another display mode.</p>
+        <p>If the console is already online over Ethernet or Wi-Fi, it skips the network screen. Otherwise, choose your country if prompted, select your Wi-Fi network and enter its password. You can also choose <strong>Set up Wi-Fi later</strong> and connect before downloading a game.</p>
+      </section>
+
+      <section id="profile">
+        <h2>3. Name your player</h2>
+        <p>On <strong>Who’s playing?</strong>, enter your name and save the profile. Couchmix opens the home screen. Each player’s profile keeps its own saves.</p>
+      </section>
+
+      <section id="first-game">
+        <h2>4. Install your first game</h2>
+        <p>Browse <strong>Discover</strong>, or enter a public GitHub <code>owner/repo</code> in <strong>Search</strong>. Open the game and choose <strong>Install</strong>. Couchmix picks the release for your device.</p>
+        <p>Open <strong>Library</strong> and select the installed game to play. Press <strong>Home</strong> during play to pause it and return to the launcher.</p>
+        <p>Making your own game? <a href="{{ root }}developers/">Playtest it on your TV</a>.</p>
+      </section>
+    </div>
+  </main>
+{% endblock %}

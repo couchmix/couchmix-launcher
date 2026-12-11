@@ -12,13 +12,13 @@
   color: var(--ink);
 }
 
-.hw-hero,
 .hw-section {
   background: #171f35;
   border-color: var(--line);
 }
 
-.directory-cover {
+.directory-cover,
+.hw-hero {
   color: #0a0a0c;
 }
 
