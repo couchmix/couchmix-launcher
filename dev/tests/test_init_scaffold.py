@@ -283,6 +283,20 @@ class Init(unittest.TestCase):
         self.assertIn("cmake --build", (root / ".github/workflows/release.yml").read_text())
         self.assertEqual(json.loads((root / "couchmix-dev.json").read_text()), {"name": "Other"})
 
+    def test_force_can_replace_a_flat_object_but_never_a_damaged_catalog(self):
+        root = self.project({"bin/game": elf()})
+        path = write(root / "couchmix.json", '{"title":"Old","exec":["old"]}')
+        original = path.read_bytes()
+        self.assertEqual(run("init", cwd=root)[0], 1)
+        self.assertEqual(path.read_bytes(), original)
+        self.init(root, "--force", "--name", "New")
+        game = manifest.games(path.read_bytes())[root.name]
+        self.assertEqual((game["title"], game["exec"]), ("New", ["bin/game"]))
+        for bad in (b'{"games":{"existing":{},"sibling":{"exec":["play"]}}}', b'{"games":', b'[]'):
+            path.write_bytes(bad)
+            self.assertEqual(run("init", "--force", cwd=root)[0], 1)
+            self.assertEqual(path.read_bytes(), bad)
+
     def test_template_choice_and_opting_out(self):
         root = self.project(PROJECTS["cmake"][0])
         self.init(root, "--template", "rust")

@@ -153,7 +153,8 @@ class DirectoryDeployment(unittest.TestCase):
         self.assertEqual(self.sync(), 2)
         self.assertEqual(self.server.record["slug"], key)
         target = self.target.parent / key / "couchmix.json"
-        self.assertEqual(json.loads(target.read_text()), {"games": {key: document["games"][key]}})
+        self.assertEqual(json.loads(target.read_text()), {"games": {key: {"exec": ["game"], "title": "First"}}})
+        self.assertEqual(json.loads(manifest.read_text()), document)
         document["games"][key]["title"] = "Refreshed"
         manifest.write_text(json.dumps(document))
         self.assertEqual(self.sync(), 1)

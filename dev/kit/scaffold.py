@@ -521,13 +521,13 @@ class Layout:
         return data.decode("utf-8")
 
 
-def layout(root):
+def layout(root, *, force=False):
     from kit.new import slug
     repo = catalog.git_root(root) or root
     subdir = root.relative_to(repo).as_posix() if root != repo else None
     if subdir and ("${{" in subdir or not subdir.isprintable() or not manifest.path_inside(subdir)):
         raise Fail("Choose a portable game folder name without GitHub Actions expressions.")
-    games = catalog.read(repo) if (repo / "couchmix.json").exists() else {}
+    games = catalog.read(repo, replace_flat=force) if (repo / "couchmix.json").exists() else {}
     matches = [name for name, entry in games.items() if entry.get("path", ".") == (subdir or ".")]
     name = matches[0] if len(matches) == 1 else slug(root.name)
     if subdir and (".." in name or name.endswith(".lock")):

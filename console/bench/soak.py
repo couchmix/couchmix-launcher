@@ -706,6 +706,7 @@ def register_project(con, source, dev, slug):
     """Copy a QA build to a dedicated dev folder and register the finished tree."""
     if not re.fullmatch(r"soak-[a-zA-Z0-9][a-zA-Z0-9._-]{0,122}", slug):
         raise ValueError(f"invalid soak slug {slug!r}")
+    slug = slug.lower()
     if not (source / "couchmix.json").is_file():
         raise ValueError(f"{source} needs a built diagnostic game with couchmix.json")
     gid = "dev:" + slug
@@ -1318,7 +1319,7 @@ class Soak:
         for name in self.names:
             self.games[name] = register_project(self.con, Path(a.games_dir, name), Path(a.dev), "soak-run-" + name)
             self.beat()
-        self.churn_slug = "soak-churn-" + self.names[0]
+        self.churn_slug = "soak-churn-" + self.names[0].lower()
         self.churn_gid = "dev:" + self.churn_slug
         if a.plant_leak:
             self.plant_leak()
@@ -1367,6 +1368,8 @@ class Soak:
         try:
             if not self.names or any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,116}", n) for n in self.names):
                 raise ValueError("--games needs comma-separated diagnostic folder names")
+            if len({name.lower() for name in self.names}) != len(self.names):
+                raise ValueError("--games needs distinct folder names, ignoring case")
             self.beat()
             Watchdog(self, a.stall).start()
             self.setup()

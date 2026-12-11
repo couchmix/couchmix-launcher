@@ -104,8 +104,10 @@ packing its source files. Games that use the same directory share its files.
 
 Use `--game <slug>` to select an entry for `dev`, `push`, `check`, `pack` or
 `release`. Without it, the CLI selects the only game in a single-game
-repository, or the game whose `path` matches the current directory. If
-the choice is ambiguous, the CLI lists the available slugs.
+repository. In a multi-game repository, it searches the current directory
+and then its parents for the closest game folder. For example, you can
+run `couchmix check` from `games/pong/src`. If several games share that
+folder, the CLI lists their slugs and asks you to choose one.
 
 ```sh
 # From the repository root
@@ -179,9 +181,9 @@ that only publishes releases can keep just a cover in each game's folder
 and supply the exported builds with `--dir`.
 
 Both the archive and the Local Dev copy contain a root `couchmix.json`
-filtered to the selected entry, including its `path`. The repository's
-entry replaces any manifest in the build folder. After installation the
-runner reads `exec` relative to the unpacked root and ignores `path`.
+with just the selected entry. The kit drops the repository-relative
+`path` and replaces any manifest in the build folder. The unpacked
+folder is the game root, so you can run `couchmix check` there directly.
 The console checks that the archive contains exactly one game with the
 requested slug. Each native release asset must use the exact lowercase filename
 `<slug>-linux-arm64.tar.gz` or `<slug>-linux-amd64.tar.gz`.
@@ -249,7 +251,9 @@ For several games, choose how to tag your releases.
   `couchmix release --game pong v0.1.0` pushes `pong/v0.1.0`.
   With `--upload` the CLI uses the tag exactly as supplied, so specify
   `pong/v0.1.0` yourself.
-- **Shared versions.** Run each game's build on the same `v*` tag.
+- **Shared versions.** The shared `release.yml` workflow uses `v*` tags.
+  Use `couchmix release v1.0.0` with this workflow. The CLI rejects
+  scoped tags such as `pong/v1.0.0` before pushing.
   For example, `v1.0.0` can include `pong-linux-arm64.tar.gz` and
   `snake-linux-arm64.tar.gz` and their AMD64 counterparts. A game only
   receives an update when the release includes its own matching asset.

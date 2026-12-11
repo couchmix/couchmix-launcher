@@ -30,13 +30,18 @@ def locate(start):
     raise Fail("Missing couchmix.json. Run couchmix init in your game directory.")
 
 
-def read(repo):
+def read(repo, *, replace_flat=False):
     path = repo / "couchmix.json"
     if path.is_symlink() or not path.is_file():
         raise Fail(f"Missing or invalid {path}. Run couchmix init in your game directory.")
     try:
         with path.open("rb") as source:
-            return manifest.games(source.read(manifest.MANIFEST_MAX + 1))
+            data = source.read(manifest.MANIFEST_MAX + 1)
+        # Only init --force may discard a flat object. Never discard a
+        # damaged multi-game catalog, which could lose sibling entries.
+        if replace_flat and "games" not in manifest.loads(data):
+            return {}
+        return manifest.games(data)
     except manifest.Refused as error:
         raise Fail(f"{path}: {error}") from error
 
@@ -76,10 +81,13 @@ def select(start, game):
     elif len(games) == 1:
         name = next(iter(games))
     else:
-        matches = [slug for slug, root in game_roots(repo, games) if root == start]
+        by_folder = {}
+        for slug, root in game_roots(repo, games):
+            by_folder.setdefault(root, []).append(slug)
+        matches = next((by_folder[p] for p in (start, *start.parents) if p in by_folder), [])
         if len(matches) != 1:
-            raise Fail(f"couchmix.json has multiple games ({', '.join(games)}). "
-                       "Pass --game <slug> or run inside a game folder.")
+            raise Fail(f"couchmix.json has multiple games ({', '.join(matches or games)}). "
+                       "Pass --game <slug> to select one.")
         name = matches[0]
     return repo, name, game_root(repo, games[name]), games
 
@@ -89,3 +97,8 @@ def encode(games, *, pretty=False):
     data = json.dumps({"games": games}, ensure_ascii=False, allow_nan=False, indent=2 if pretty else None,
                       separators=None if pretty else (",", ":"))
     return (data + ("\n" if pretty else "")).encode("utf-8")
+
+
+def standalone(slug, entry):
+    """The synced or unpacked folder is already the root of this game."""
+    return encode({slug: {key: value for key, value in entry.items() if key != "path"}})

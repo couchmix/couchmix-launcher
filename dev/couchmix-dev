@@ -715,7 +715,7 @@ class Project(LocalConfig):
         from kit import catalog
         entry = self.entry()
         files = self.source_files()
-        files["couchmix.json"] = catalog.encode({self.name: entry})
+        files["couchmix.json"] = catalog.standalone(self.name, entry)
         return files
 
     def build(self, tick=None, profile="dev"):
@@ -1008,7 +1008,7 @@ def cmd_init(args):
             raise Fail(f"{path} already exists. Use --force to replace it.")
     if args.console and not remembered(args.console, load_consoles()):
         check_console_host(args.console)
-    layout = scaffold.layout(root)
+    layout = scaffold.layout(root, force=args.force)
     current = LocalConfig(root).cfg if exists and not args.force else settings
     existing = layout.games.get(layout.slug)
     template = scaffold.detect(root, entry=existing) if args.template == "auto" else args.template

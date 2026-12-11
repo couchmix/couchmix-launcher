@@ -365,6 +365,14 @@ class Projects(unittest.TestCase):
         self.assertEqual((self.games[gid] / "game").read_bytes(), b"version two")
         self.assertFalse((self.src / soak.SOAK_MARKER).exists())
 
+    def test_mixed_case_source_uses_a_lowercase_dev_slug(self):
+        source = self.src.rename(self.src.with_name("Probe"))
+        gid = soak.register_project(self.con, source, self.dev, "soak-run-Probe")
+        self.assertEqual(gid, "dev:soak-run-probe")
+        self.assertEqual(self.games[gid], self.dev / "soak-run-probe")
+        self.assertEqual(list(json.loads((self.games[gid] / "couchmix.json").read_text())["games"]),
+                         ["soak-run-probe"])
+
     def test_another_project_with_the_same_name_is_untouched(self):
         project = self.dev / "soak-probe"
         project.mkdir(parents=True)
