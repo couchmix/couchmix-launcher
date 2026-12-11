@@ -1,7 +1,7 @@
 {% extends "base.html.j2" %}
 {% set title = device.full_name ~ " Setup Guide — Couchmix" %}
 {% set description = device.guide.description %}
-{% set shop_url = root ~ "shop/?device=" ~ device.slug %}
+{% set device_shop_url = shop_url ~ "?device=" ~ device.slug %}
 {% macro copy_button(label='command') -%}
 <button class="copy-btn" type="button" aria-label="Copy {{ label }}" title="Copy {{ label }}">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -28,7 +28,7 @@
   <li><a href="#troubleshooting">Troubleshooting</a></li>
   <li><a href="#tested">Tested hardware</a></li>
   {% if device.shop is defined %}
-  <li><a href="{{ shop_url }}">Shop this device <span aria-hidden="true">→</span></a></li>
+  <li><a href="{{ device_shop_url }}">Shop this device <span aria-hidden="true">→</span></a></li>
   {% endif %}
 </ul>
 {% endmacro %}
@@ -87,7 +87,7 @@
           {% if device.shop is defined %}
           <div id="buy" class="manual-tip manual-tip--shop" role="note">
             <strong>Missing something?</strong>
-            <p><a href="{{ shop_url }}">Shop the {{ device.name }}</a> or <a href="{{ shop_url }}&amp;items=accessories#catalog">browse compatible accessories</a>.</p>
+            <p><a href="{{ device_shop_url }}">Shop the {{ device.name }}</a> or <a href="{{ device_shop_url }}&amp;items=accessories#catalog">browse compatible accessories</a>.</p>
           </div>
           {% endif %}
         </section>

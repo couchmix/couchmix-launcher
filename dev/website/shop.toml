@@ -1,12 +1,12 @@
 # Markets represented by each storefront. These do not describe shipping coverage.
 [countries]
-CA = { name = "Canada", flag = "🇨🇦" }
-CN = { name = "China", flag = "🇨🇳" }
-DE = { name = "Germany", flag = "🇩🇪" }
-HK = { name = "Hong Kong", flag = "🇭🇰" }
-GB = { name = "United Kingdom", flag = "🇬🇧" }
-US = { name = "United States", flag = "🇺🇸" }
-VN = { name = "Vietnam", flag = "🇻🇳" }
+CA = { name = "Canada", flag = "🇨🇦", currency = "CAD" }
+CN = { name = "China", flag = "🇨🇳", currency = "CNY" }
+DE = { name = "Germany", flag = "🇩🇪", currency = "EUR" }
+HK = { name = "Hong Kong", flag = "🇭🇰", currency = "HKD" }
+GB = { name = "United Kingdom", flag = "🇬🇧", currency = "GBP" }
+US = { name = "United States", flag = "🇺🇸", currency = "USD" }
+VN = { name = "Vietnam", flag = "🇻🇳", currency = "VND" }
 
 [stores]
 AYN = ["CN"]
@@ -15,16 +15,11 @@ Adafruit = ["US"]
 ameriDroid = ["US"]
 "Arace Tech" = ["HK"]
 "ALLNET China" = ["CN"]
-"B&H" = ["US"]
 BerryBase = ["DE"]
 CanaKit = ["CA", "US"]
-"Logitech US" = ["US"]
-"Logitech UK" = ["GB"]
-Nintendo = ["US"]
 "OrangePi.net" = ["VN"]
 "PiShop.us" = ["US"]
 Pimoroni = ["GB"]
-SanDisk = ["US"]
 "The Pi Hut" = ["GB"]
 Vilros = ["US"]
 wo-we = ["US"]
@@ -32,140 +27,111 @@ wo-we = ["US"]
 [[accessories]]
 slug = "switch-pro-controller"
 name = "Nintendo Switch Pro Controller"
-price_usd = 80 # Nintendo US
+price_usd = 80
 devices = ["raspberry-pi-5", "rock-5c", "orange-pi-5b", "wo-we-h7"]
 note = "Connect over USB or Bluetooth."
-[accessories.retailers]
-Nintendo = { url = "https://www.nintendo.com/us/store/products/pro-controller/", variant = "Standard" }
 
 [[accessories]]
 slug = "pi5-27w-psu"
 name = "27 W USB-C power supply"
-price_usd = 14 # Adafruit
+search = "Official Raspberry Pi 5 27W USB-C power supply 5.1V 5A"
+price_usd = 14
 devices = ["raspberry-pi-5"]
 note = "Delivers 5 A at 5.1 V."
-[accessories.retailers]
-Adafruit = { url = "https://www.adafruit.com/product/5814", variant = "US plug" }
-"PiShop.us" = { url = "https://www.pishop.us/product/raspberry-pi-27w-usb-c-power-supply-black-us/", variant = "US plug" }
 
 [[accessories]]
 slug = "a2-microsd"
 name = "A2 microSD card"
-price_usd = 32 # Fallback estimate for 64 GB
+search = "64GB A2 UHS-I microSDXC card"
+price_usd = 32
 devices = ["raspberry-pi-5", "rock-5c", "orange-pi-5b"]
 note = "Choose a card with at least 32 GB."
-[accessories.retailers]
-"The Pi Hut" = { url = "https://thepihut.com/products/noobs-preinstalled-sd-card?variant=31604721287230", variant = "64 GB", variant_id = "31604721287230" }
-SanDisk = "https://www.sandisk.com/products/memory-cards/microsd-cards/sandisk-extreme-uhs-i-microsd?sku=SDSQXAH-064G-GN6MA"
 
 [[accessories]]
 slug = "micro-hdmi-cable"
 name = "Micro-HDMI to HDMI cable"
-price_usd = 12 # Adafruit
+price_usd = 12
 devices = ["raspberry-pi-5"]
-[accessories.retailers]
-Adafruit = { url = "https://www.adafruit.com/product/4302", variant = "Standard" }
 
 [[accessories]]
 slug = "pi5-active-cooler"
 name = "Raspberry Pi Active Cooler"
-price_usd = 14 # Adafruit
+search = "Official Raspberry Pi 5 Active Cooler"
+price_usd = 14
 devices = ["raspberry-pi-5"]
 note = "Clips onto the board."
-[accessories.retailers]
-Adafruit = { url = "https://www.adafruit.com/product/5815", variant = "Standard" }
-CanaKit = { url = "https://www.canakit.com/raspberry-pi-5-active-cooler.html", variant = "Standard" }
-"The Pi Hut" = { url = "https://thepihut.com/products/active-cooler-for-raspberry-pi-5", variant = "Standard", variant_id = "42531603906755" }
-BerryBase = { url = "https://www.berrybase.de/en/raspberry-pi-active-cooler-luefter-fuer-raspberry-pi-5", variant = "Standard" }
 
 [[accessories]]
 slug = "pi5-case-fan"
 name = "Raspberry Pi 5 case with fan"
-price_usd = 12 # Adafruit
+price_usd = 12
 devices = ["raspberry-pi-5"]
-[accessories.retailers]
-Adafruit = { url = "https://www.adafruit.com/product/5816", variant = "Standard" }
 
 [[accessories]]
 slug = "radxa-emmc"
 name = "Radxa eMMC module"
-price_usd = 55 # ameriDroid, 64 GB
+search = "Radxa ROCK 5C compatible 64GB eMMC module"
+price_usd = 55
 devices = ["rock-5c"]
 note = "Choose 32 GB or more for the ROCK 5C’s eMMC socket."
-[accessories.retailers]
-ameriDroid = { url = "https://ameridroid.com/products/rock-64gb-emmc?variant=53075810779415", variant = "64 GB", variant_id = "53075810779415" }
 
 [[accessories]]
 slug = "radxa-30w-psu"
 name = "Radxa 30 W power adapter"
-price_usd = 11 # ALLNET China
+search = "Radxa Power PD 30W USB-C power adapter ROCK 5C"
+price_usd = 11
 devices = ["rock-5c"]
 note = "Choose the plug that fits your outlet."
-[accessories.retailers]
-"ALLNET China" = { url = "https://shop.allnetchina.cn/products/radxa-power-pd-30w?variant=39929851936870", variant = "US plug", variant_id = "39929851936870" }
 
 [[accessories]]
 slug = "rock-5c-heatsink"
 name = "ROCK 5C heatsink and fan"
-price_usd = 7 # ALLNET China
+price_usd = 7
 devices = ["rock-5c"]
-[accessories.retailers]
-"ALLNET China" = { url = "https://shop.allnetchina.cn/products/rock-5c-5c-lite-heatsink", variant = "Standard", variant_id = "49179872330044" }
 
 [[accessories]]
 slug = "opi5b-5v-4a-psu"
 name = "5 V, 4 A USB-C power supply"
-price_usd = 20 # OrangePi.net
+search = "Orange Pi 5B fixed 5V 4A USB-C power supply"
+price_usd = 20
 devices = ["orange-pi-5b"]
 note = "Plug a fixed 5 V supply into the 5B’s outer USB-C port."
-[accessories.retailers]
-"OrangePi.net" = "https://orangepi.net/product.html?slug=5v-4a-power-adaptor-usb-type-c"
-"Amazon US" = "https://www.amazon.com/s?k=Orange+Pi+5+5V+4A+USB-C+power+supply"
 
 [[accessories]]
 slug = "usb-c-data-cable"
 name = "USB-C data cable"
-price_usd = 10 # Adafruit
+search = "USB-C to USB-C data transfer cable"
+price_usd = 10
 devices = ["orange-pi-5b", "raspberry-pi-5", "ayn-odin-2-portal"]
 note = "Connect your device to a USB-C computer to install Couchmix."
-[accessories.retailers]
-Adafruit = { url = "https://www.adafruit.com/product/4199", variant = "Standard" }
 
 [[accessories]]
 slug = "sandisk-ultra-fit-usb"
 name = "SanDisk Ultra Fit USB drive"
-price_usd = 17 # B&H, 32 GB
+search = "SanDisk Ultra Fit 32GB USB 3.1 flash drive"
+price_usd = 17
 devices = ["wo-we-h7"]
 note = "Write the H7 installer to a 32 GB stick and keep it for recovery."
-[accessories.retailers]
-SanDisk = "https://www.sandisk.com/products/usb-flash-drives/sandisk-ultra-fit-usb-3-1?sku=SDCZ430-032G-G46"
 
 [[accessories]]
 slug = "ddr4-3200-8gb-sodimm"
 name = "8 GB DDR4-3200 SO-DIMM"
-price_usd = 47 # Crucial CT8G4SFRA32A
+price_usd = 47
 devices = ["wo-we-h7"]
 note = "An optional second memory module for a 16 GB dual-channel setup."
-[accessories.retailers]
-"B&H" = "https://www.bhphotovideo.com/c/product/1576454-REG/crucial_ct8g4sfra32a_8gb_ddr4_3200_mt_s.html"
 
 [[accessories]]
 slug = "wired-usb-keyboard"
 name = "Wired USB keyboard"
-price_usd = 15 # Logitech K120 MSRP
+price_usd = 15
 devices = ["wo-we-h7"]
 note = "Use the keyboard to select the installer in the H7 boot menu."
-[accessories.retailers]
-"Logitech US" = { url = "https://www.logitech.com/en-us/shop/p/k120-usb-standard-computer", variant = "Standard" }
-"Logitech UK" = { url = "https://www.logitech.com/en-gb/shop/p/k120-usb-standard-computer", variant = "Standard" }
 
 [[accessories]]
 slug = "ayn-usb-c-charger"
 name = "AYN 65 W USB-C charger"
 price_usd = 20
 devices = ["ayn-odin-2-portal"]
-[accessories.retailers]
-AYN = { url = "https://www.ayntec.com/products/ayn-official-60w-charger?variant=49064479686848", variant = "65 W", variant_id = "49064479686848" }
 
 [[accessories]]
 slug = "odin-2-super-dock"
@@ -173,21 +139,15 @@ name = "AYN Odin 2 Super Dock"
 price_usd = 48
 devices = ["ayn-odin-2-portal"]
 note = "AYN lists this dock for the Portal. TV output with Couchmix still needs testing on a physical dock."
-[accessories.retailers]
-AYN = { url = "https://www.ayntec.com/products/odin-2-super-dock?variant=43800565612736", variant = "Black", variant_id = "43800565612736" }
 
 [[accessories]]
 slug = "odin-2-portal-case"
 name = "AYN Odin 2 Portal carrying case"
 price_usd = 12
 devices = ["ayn-odin-2-portal"]
-[accessories.retailers]
-AYN = { url = "https://www.ayntec.com/products/odin-2-portal-carrying-case?variant=45730066301120", variant = "Standard", variant_id = "45730066301120" }
 
 [[accessories]]
 slug = "odin-2-portal-grip"
 name = "AYN Odin 2 Portal grip"
 price_usd = 15
 devices = ["ayn-odin-2-portal"]
-[accessories.retailers]
-AYN = { url = "https://www.ayntec.com/products/odin2-portal-tpu-grip?variant=45851015545024", variant = "Black", variant_id = "45851015545024" }

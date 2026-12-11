@@ -1,15 +1,15 @@
 {% extends "base.html.j2" %}
-{% set title = "Hardware setup guides — Couchmix" %}
-{% set description = "Compare tested devices and find a Couchmix hardware setup guide." %}
+{% set title = "Device setup guides — Couchmix" %}
+{% set description = "Compare tested devices and find the setup guide for your model." %}
 {% block content %}
   <main class="container hw-main" id="guides" tabindex="-1">
     <section class="hardware-directory" aria-labelledby="hub-title">
       <header class="directory-cover card--pink">
         <div class="directory-cover__copy">
-          <h1 id="hub-title">Hardware setup guides</h1>
+          <h1 id="hub-title">Device setup guides</h1>
           <p>Pick your model to install Couchmix.</p>
         </div>
-        <img src="{{ root }}{{ asset('assets/hardware-clay.webp') }}" alt="" width="1000" height="667" fetchpriority="high">
+        <img class="directory-cover__hardware" src="{{ root }}{{ asset('assets/hardware-clay.webp') }}" alt="" width="1000" height="667" fetchpriority="high">
       </header>
 
       <div class="table-wrap directory-table-wrap" role="region" aria-label="Device comparison" tabindex="0">

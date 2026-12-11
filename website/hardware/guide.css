@@ -867,6 +867,11 @@ code {
   object-fit: contain;
 }
 
+.directory-cover__hardware {
+  /* Balance the artwork’s 64px top and 34px bottom transparent margins. */
+  transform: translateY(-2.25%);
+}
+
 .directory-table-wrap {
   margin-top: 0;
 }

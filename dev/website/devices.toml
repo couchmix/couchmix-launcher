@@ -57,6 +57,7 @@ primary_variant = "2 GB"
 [rock-5c.shop.retailers]
 "ameriDroid" = [
   { url = "https://ameridroid.com/products/radxa-rock-5c-8gb?variant=68617619702039", variant = "2 GB", variant_id = "68617619702039" },
+  { url = "https://ameridroid.com/products/radxa-rock-5c-8gb?variant=68536980734231", variant = "4 GB", variant_id = "68536980734231" },
   { url = "https://ameridroid.com/products/radxa-rock-5c-8gb?variant=55142790103319", variant = "8 GB", variant_id = "55142790103319" },
 ]
 "ALLNET China" = { url = "https://shop.allnetchina.cn/products/rock-5c?variant=49143039426876", variant = "2 GB", variant_id = "49143039426876" }
@@ -127,6 +128,7 @@ primary_variant = "8 GB / 256 GB"
 "Amazon US" = "https://www.amazon.com/dp/B0HKHFWRQ8"
 
 [wo-we-h7.guide]
+show_in_picker = false
 setup_time = "15–20 minutes"
 intro = "Boot the H7 from a USB stick to try Couchmix on your TV. When you’re ready, use your controller to install it on the internal SSD."
 photo = { file = "wo-we-h7.webp", width = 900, height = 600, alt = "Silver wo-we H7 mini PC viewed from the front, with the power button and USB ports visible." }

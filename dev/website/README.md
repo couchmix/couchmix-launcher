@@ -31,17 +31,20 @@ terminal and the last successful render stays available.
   Every device keeps its hardware specs under `<slug>.specs` (CPU, GPU, memory,
   bandwidth and fallback comparison price), which both the homepage comparison
   and the shop Info panel read. A `guide` entry publishes a guide at
-  `hardware/<slug>/` and adds its links to the homepage and directory. A
+  `devices/<slug>/` and adds its links to the homepage and directory. A
   `comparison` entry adds the device to the homepage chart and table, and can
   name a `reference_offer` (`{ retailer, variant }`) so the BYOH price tracks a
   specific configuration in `offers.json` without being skewed by other SKUs.
   Guide `setup_cost` includes the accessories in the guide.
-- The shop lists devices with both a guide and a `shop` entry. Record the tested
+- The shop at `devices/shop/` lists devices with both a guide and a `shop` entry. Record the tested
   configuration, fallback `price_usd`, `primary_variant` and retailer listings
   there. Plain URL strings stay untracked "Where to buy" links (good for category
   or search pages); structured `{ url, variant, variant_id }` entries (or a list
   of variants for one store) are tracked in `offers.json`. Store countries and
-  compatible accessories live in `shop.toml`. Run `python dev/website/refresh_offers.py`
+  compatible accessories live in `shop.toml`. An accessory’s name doubles as its
+  Google Shopping query. Add `search` if it needs a specific connector, model or
+  capacity. Its `price_usd` is a catalog estimate used by the slider.
+  Run `python dev/website/refresh_offers.py`
   to refresh tracked prices and stock from structured vendor data (Shopify JSON,
   Schema.org JSON-LD and OpenGraph) without wiping prior results on transient
   errors. Developer documentation links live in `templates/developers.html.j2`.

@@ -31,7 +31,7 @@ project_dir=$(pwd)
 (cd "$(mktemp -d)" && "$project_dir/dev/flash-tools/build.sh" common "$project_dir/image/out")
 ```
 
-The system image (`.img.xz`), its checksum, and `odin2portal-bootstrap.img` are in `image/out/`. Follow the [Portal setup guide](https://couchmix.github.io/couchmix-launcher/hardware/ayn-odin-2-portal/) to choose a storage layout and flash over USB-C.
+The system image (`.img.xz`), its checksum, and `odin2portal-bootstrap.img` are in `image/out/`. Follow the [Portal setup guide](https://couchmix.github.io/couchmix-launcher/devices/ayn-odin-2-portal/) to choose a storage layout and flash over USB-C.
 
 ### Build stages
 

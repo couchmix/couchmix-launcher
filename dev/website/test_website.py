@@ -95,6 +95,19 @@ class OfferExtractionTests(unittest.TestCase):
             {"price": 249.95, "currency": "USD", "availability": "out_of_stock", "source": "shopify"},
         )
 
+    def test_exchange_rate_refresh_covers_shop_currencies_and_keeps_last_complete_snapshot(self):
+        quotes = [
+            {"base": "USD", "quote": code, "date": "2026-12-11", "rate": rate + 0.1}
+            for code, rate in refresh_offers.DEFAULT_FX_RATES.items() if code != "USD"
+        ]
+        with mock.patch.object(refresh_offers, "_http_get", return_value=json.dumps(quotes)):
+            snapshot = refresh_offers.fetch_fx_rates(None)
+        self.assertEqual(snapshot["date"], "2026-12-11")
+        self.assertEqual(snapshot["rates"], {"USD": 1.0, **{q["quote"]: q["rate"] for q in quotes}})
+        partial = [q for q in quotes if q["quote"] != "VND"]
+        with mock.patch.object(refresh_offers, "_http_get", return_value=json.dumps(partial)):
+            self.assertEqual(refresh_offers.fetch_fx_rates(snapshot), snapshot)
+
     def test_refresh_preserves_previous_offer_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             offers_file = Path(tmp) / "offers.json"
@@ -191,16 +204,16 @@ class BuildIntegrationTests(unittest.TestCase):
     def test_odin_portal_routes_to_its_guide_and_handheld_setup(self):
         pages = build.render_pages()
         slug = "ayn-odin-2-portal"
-        path = f"hardware/{slug}/"
+        path = f"devices/{slug}/"
         home = pages[build.PUBLIC / "index.html"]
-        shop = pages[build.PUBLIC / "shop/index.html"]
+        shop = pages[build.PUBLIC / "devices/shop/index.html"]
         guide = pages[build.PUBLIC / path / "index.html"]
 
         self.assertIn(f'href="{path}">AYN Odin 2 Portal</a>', home)
-        self.assertNotIn('href="hardware/ayn-odin-2/"', home)
+        self.assertNotIn('href="devices/ayn-odin-2/"', home)
         self.assertIn(f'data-models="{slug}"', shop)
-        self.assertIn(f'href="../{path}"', shop)
-        self.assertIn(f'href="../../shop/?device={slug}"', guide)
+        self.assertIn(f'href="../../{path}"', shop)
+        self.assertIn(f'href="../../devices/shop/?device={slug}"', guide)
         self.assertEqual(guide.count('id="first-game"'), 1)
         self.assertIn('href="../../first-time-setup/#network"', guide)
         self.assertIn('id="network"', pages[build.PUBLIC / "first-time-setup/index.html"])

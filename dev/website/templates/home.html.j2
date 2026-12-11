@@ -3,7 +3,7 @@
 {% set description = "A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV or handheld." %}
 {% macro device_name(device, link_class) -%}
   {%- if device.guide is defined -%}
-    <a class="{{ link_class }}" href="hardware/{{ device.slug }}/">{{ device.name }}</a>
+    <a class="{{ link_class }}" href="{{ devices_url }}{{ device.slug }}/">{{ device.name }}</a>
   {%- else -%}
     {{ device.name }}
   {%- endif -%}
@@ -24,8 +24,8 @@
 
     <section class="container hero" aria-labelledby="hero-title">
       <h1 class="hero__title" id="hero-title">A modern, open console for players and builders.</h1>
-      <p class="hero__description">Use a device you have, or pick one up that fits your budget.</p>
-      <a class="btn btn--dark hero__cta" href="hardware/">Find your device <span class="arrow" aria-hidden="true">&rarr;</span></a>
+      <p class="hero__description">Bring your own device or find one that fits your budget.</p>
+      <a class="btn btn--dark hero__cta" href="{{ devices_url }}">Find your device <span class="arrow" aria-hidden="true">&rarr;</span></a>
     </section>
   </div>
 
@@ -59,7 +59,7 @@
 
       <!-- Row 2: Play + Build -->
       <div class="bento__row">
-        <article class="card card--cobalt">
+        <a class="card card--cobalt" href="{{ root }}first-time-setup/" aria-labelledby="controllers-title">
           <div class="card__visual card__visual--controllers">
             <img
               class="controllers-img"
@@ -71,8 +71,8 @@
               decoding="async"
             >
           </div>
-          <h2 class="card__title">Play with Switch Pro, Xbox, and PlayStation controllers.</h2>
-        </article>
+          <h2 class="card__title" id="controllers-title">Play with Switch Pro, Xbox, and PlayStation controllers.</h2>
+        </a>
 
         <article class="card engine-card" id="game-engines" aria-labelledby="engines-title">
           <h2 class="card__title" id="engines-title">Build games with the engines you love.</h2>
@@ -158,16 +158,6 @@
           <p class="byoh-card__desc">Compare boards, mini PCs and handhelds.</p>
         </div>
 
-        <nav class="byoh-guides-bar" aria-label="Verified hardware setup guides">
-          <span class="byoh-guides-bar__label">Verified setup guides:</span>
-          <div class="byoh-guides-bar__links">
-            {% for device in guides %}
-            <a class="guide-chip" href="hardware/{{ device.slug }}/">{{ device.name }}</a>
-            {% endfor %}
-            <a class="guide-chip guide-chip--all" href="{{ guides_url }}">All guides &rarr;</a>
-          </div>
-        </nav>
-
         <div class="byoh-legend" role="group" aria-label="Filter hardware by category">
           <button type="button" class="legend-item" data-filter="couchmix" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</button>
           <button type="button" class="legend-item" data-filter="console" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--console"></span>Consoles</button>
@@ -238,6 +228,16 @@
             </table>
           </div>
         </details>
+
+        <nav class="byoh-guides-bar" aria-label="Setup guides">
+          <span class="byoh-guides-bar__label">Setup guides:</span>
+          <div class="byoh-guides-bar__links">
+            {% for device in guides %}
+            <a class="guide-chip" href="{{ devices_url }}{{ device.slug }}/">{{ device.name }}</a>
+            {% endfor %}
+            <a class="guide-chip guide-chip--all" href="{{ guides_url }}">All guides &rarr;</a>
+          </div>
+        </nav>
 
         <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). {% for device in spec_devices if device.specs.bw is defined and device.specs.bw.note is defined %}*{{ device.specs.bw.note }} {% endfor %}Prices reflect typical 2026 US retail / MSRP.</p>
       </article>

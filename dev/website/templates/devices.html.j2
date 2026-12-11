@@ -1,24 +1,37 @@
 {% extends "base.html.j2" %}
 {% set title = "Devices — Couchmix" %}
 {% set description = "Find a device tested with Couchmix or set up one you already own." %}
+{% block page_styles %}
+  <link rel="stylesheet" href="{{ root }}{{ asset('hardware/devices.css') }}">
+{% endblock %}
 {% block content %}
   <main class="container hw-main" id="devices" tabindex="-1">
     <header class="directory-cover card--cobalt">
       <div class="directory-cover__copy">
         <h1>Devices</h1>
-        <p>Find a compatible device or set up your own.</p>
+        <p>Bring your own device or find one that fits your budget.</p>
       </div>
-      <img src="{{ root }}{{ asset('assets/hardware-clay.webp') }}" alt="" width="1000" height="667" fetchpriority="high">
+      <img class="directory-cover__hardware" src="{{ root }}{{ asset('assets/hardware-clay.webp') }}" alt="" width="1000" height="667" fetchpriority="high">
     </header>
-    <nav class="resource-grid" aria-label="Device options">
-      <a class="hw-section device-choice" href="{{ root }}shop/">
-        <h2 class="hw-section__title">I need a device <span aria-hidden="true">→</span></h2>
-        <p class="hw-section__desc">Browse tested models and see where to buy them.</p>
-      </a>
-      <a class="hw-section device-choice" href="{{ guides_url }}">
-        <h2 class="hw-section__title">I have a device <span aria-hidden="true">→</span></h2>
-        <p class="hw-section__desc">Pick your model to open its setup guide.</p>
-      </a>
+    <nav class="resource-grid device-options" aria-label="Device options">
+      <section class="device-shop card--emerald" aria-labelledby="device-shop-title">
+        <div>
+          <h2 class="hw-section__title" id="device-shop-title">I need a device</h2>
+          <p class="hw-section__desc">Compare tested models and find a retailer.</p>
+        </div>
+        <img class="device-shop__image" src="{{ root }}{{ asset('assets/shop-device-box.webp') }}" width="960" height="640" alt="">
+        <a class="btn btn--dark" href="{{ shop_url }}">Browse the shop <span class="arrow" aria-hidden="true">→</span></a>
+      </section>
+      <section class="device-guides card--pink" aria-labelledby="device-guides-title">
+        <h2 class="hw-section__title" id="device-guides-title">I have a device</h2>
+        <p class="hw-section__desc">Choose your model to start setup.</p>
+        <ul>
+          {% for device in guides if device.guide.get('show_in_picker', true) %}
+          <li><a href="{{ devices_url }}{{ device.slug }}/">{{ device.full_name }}</a></li>
+          {% endfor %}
+        </ul>
+        <a class="btn btn--dark" href="{{ guides_url }}">All setup guides <span class="arrow" aria-hidden="true">→</span></a>
+      </section>
     </nav>
   </main>
 {% endblock %}

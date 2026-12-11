@@ -41,7 +41,7 @@
         <img src="assets/couchmix-horizontal.webp?v=0a3bae7a" alt="Couchmix" width="926" height="117">
       </a>
       <nav class="topnav" aria-label="Primary">
-        <a href="hardware/">Devices</a>
+        <a href="devices/">Devices</a>
         <a href="developers/">Developers</a>
         <div class="topnav__icons">
           <a class="icon-link" href="https://discord.gg/couchmix" target="_blank" rel="noopener" aria-label="Couchmix on Discord">
@@ -71,8 +71,8 @@
 
     <section class="container hero" aria-labelledby="hero-title">
       <h1 class="hero__title" id="hero-title">A modern, open console for players and builders.</h1>
-      <p class="hero__description">Use a device you have, or pick one up that fits your budget.</p>
-      <a class="btn btn--dark hero__cta" href="hardware/">Find your device <span class="arrow" aria-hidden="true">&rarr;</span></a>
+      <p class="hero__description">Bring your own device or find one that fits your budget.</p>
+      <a class="btn btn--dark hero__cta" href="devices/">Find your device <span class="arrow" aria-hidden="true">&rarr;</span></a>
     </section>
   </div>
 
@@ -81,7 +81,7 @@
     <section class="bento" aria-label="Couchmix features">
       <!-- Row 1: Set up + Install -->
       <div class="bento__row">
-        <a class="card card--pink" href="hardware/guides/" aria-labelledby="setup-title">
+        <a class="card card--pink" href="devices/guides/" aria-labelledby="setup-title">
           <div class="card__visual card__visual--hardware">
             <img
               class="hardware-img"
@@ -106,7 +106,7 @@
 
       <!-- Row 2: Play + Build -->
       <div class="bento__row">
-        <article class="card card--cobalt">
+        <a class="card card--cobalt" href="first-time-setup/" aria-labelledby="controllers-title">
           <div class="card__visual card__visual--controllers">
             <img
               class="controllers-img"
@@ -118,8 +118,8 @@
               decoding="async"
             >
           </div>
-          <h2 class="card__title">Play with Switch Pro, Xbox, and PlayStation controllers.</h2>
-        </article>
+          <h2 class="card__title" id="controllers-title">Play with Switch Pro, Xbox, and PlayStation controllers.</h2>
+        </a>
 
         <article class="card engine-card" id="game-engines" aria-labelledby="engines-title">
           <h2 class="card__title" id="engines-title">Build games with the engines you love.</h2>
@@ -204,18 +204,6 @@
           <h2 class="byoh-card__title" id="byoh-title">Bring your own hardware.</h2>
           <p class="byoh-card__desc">Compare boards, mini PCs and handhelds.</p>
         </div>
-
-        <nav class="byoh-guides-bar" aria-label="Verified hardware setup guides">
-          <span class="byoh-guides-bar__label">Verified setup guides:</span>
-          <div class="byoh-guides-bar__links">
-            <a class="guide-chip" href="hardware/raspberry-pi-5/">Raspberry Pi 5</a>
-            <a class="guide-chip" href="hardware/rock-5c/">Radxa ROCK 5C</a>
-            <a class="guide-chip" href="hardware/orange-pi-5b/">Orange Pi 5B</a>
-            <a class="guide-chip" href="hardware/wo-we-h7/">wo-we H7</a>
-            <a class="guide-chip" href="hardware/ayn-odin-2-portal/">AYN Odin 2 Portal</a>
-            <a class="guide-chip guide-chip--all" href="hardware/guides/">All guides &rarr;</a>
-          </div>
-        </nav>
 
         <div class="byoh-legend" role="group" aria-label="Filter hardware by category">
           <button type="button" class="legend-item" data-filter="couchmix" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</button>
@@ -308,7 +296,7 @@
           </div>
           <div class="bar-row bar-row--couchmix" data-device="ayn-odin-2-portal" data-gpu="2.09" data-gpu-label="~2.09 TF" data-cpu="5806" data-cpu-label="5.8k GB6" data-ram="16" data-ram-base="8" data-ram-label="8–16 GB" data-bw="67" data-bw-label="~67 GB/s" data-price="259" data-price-label="~$259">
             <div class="bar-row__meta">
-              <span class="bar-row__name"><a class="bar-row__link" href="hardware/ayn-odin-2-portal/">AYN Odin 2 Portal</a>&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
+              <span class="bar-row__name"><a class="bar-row__link" href="devices/ayn-odin-2-portal/">AYN Odin 2 Portal</a>&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></span>
               <span class="tier-tag">Modern 3D</span>
             </div>
             <div class="bar-row__track">
@@ -341,7 +329,7 @@
           </div>
           <div class="bar-row bar-row--couchmix" data-device="wo-we-h7" data-gpu="1.28" data-gpu-label="1.28 TF" data-cpu="3300" data-cpu-label="3.3k GB6" data-ram="32" data-ram-base="8" data-ram-label="8–32 GB" data-bw="47" data-bw-base="25" data-bw-label="25–47 GB/s*" data-price="240" data-price-label="~$240">
             <div class="bar-row__meta">
-              <span class="bar-row__name"><a class="bar-row__link" href="hardware/wo-we-h7/">wo-we H7</a></span>
+              <span class="bar-row__name"><a class="bar-row__link" href="devices/wo-we-h7/">wo-we H7</a></span>
               <span class="tier-tag">2D &amp; Light 3D</span>
             </div>
             <div class="bar-row__track">
@@ -363,7 +351,7 @@
           </div>
           <div class="bar-row bar-row--couchmix" data-device="raspberry-pi-5" data-gpu="0.12" data-gpu-label="0.12 TF" data-cpu="2100" data-cpu-label="2.1k GB6" data-ram="16" data-ram-base="2" data-ram-label="2–16 GB" data-bw="17" data-bw-label="17 GB/s" data-price="130" data-price-label="~$130">
             <div class="bar-row__meta">
-              <span class="bar-row__name"><a class="bar-row__link" href="hardware/raspberry-pi-5/">Raspberry Pi 5</a></span>
+              <span class="bar-row__name"><a class="bar-row__link" href="devices/raspberry-pi-5/">Raspberry Pi 5</a></span>
               <span class="tier-tag">2D &amp; Emulators</span>
             </div>
             <div class="bar-row__track">
@@ -392,7 +380,7 @@
               </thead>
               <tbody>
                 <tr class="is-couchmix" data-device="raspberry-pi-5">
-                  <th scope="row"><span class="row-dot"></span><a class="hw-table__link" href="hardware/raspberry-pi-5/">Raspberry Pi 5</a></th>
+                  <th scope="row"><span class="row-dot"></span><a class="hw-table__link" href="devices/raspberry-pi-5/">Raspberry Pi 5</a></th>
                   <td>2D &amp; Emulators</td>
                   <td class="num">0.12 TF</td>
                   <td>4c Cortex-A76 @ 2.4 GHz</td>
@@ -402,7 +390,7 @@
                   <td class="num">~$130</td>
                 </tr>
                 <tr class="is-couchmix" data-device="wo-we-h7">
-                  <th scope="row"><span class="row-dot"></span><a class="hw-table__link" href="hardware/wo-we-h7/">wo-we H7</a></th>
+                  <th scope="row"><span class="row-dot"></span><a class="hw-table__link" href="devices/wo-we-h7/">wo-we H7</a></th>
                   <td>2D &amp; Light 3D</td>
                   <td class="num">1.28 TF</td>
                   <td>4c Zen+ @ 4.0 GHz</td>
@@ -422,7 +410,7 @@
                   <td class="num">~$240</td>
                 </tr>
                 <tr class="is-couchmix" data-device="ayn-odin-2-portal">
-                  <th scope="row"><span class="row-dot"></span><a class="hw-table__link" href="hardware/ayn-odin-2-portal/">AYN Odin 2 Portal</a>&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
+                  <th scope="row"><span class="row-dot"></span><a class="hw-table__link" href="devices/ayn-odin-2-portal/">AYN Odin 2 Portal</a>&nbsp;<img class="hardware-icon" src="assets/handheld.svg" width="18" height="12" alt="Handheld" title="Handheld"></th>
                   <td>Modern 3D</td>
                   <td class="num">~2.09 TF</td>
                   <td>Snapdragon 8 Gen 2 · 8 cores up to 3.2 GHz</td>
@@ -525,6 +513,18 @@
             </table>
           </div>
         </details>
+
+        <nav class="byoh-guides-bar" aria-label="Setup guides">
+          <span class="byoh-guides-bar__label">Setup guides:</span>
+          <div class="byoh-guides-bar__links">
+            <a class="guide-chip" href="devices/raspberry-pi-5/">Raspberry Pi 5</a>
+            <a class="guide-chip" href="devices/rock-5c/">Radxa ROCK 5C</a>
+            <a class="guide-chip" href="devices/orange-pi-5b/">Orange Pi 5B</a>
+            <a class="guide-chip" href="devices/wo-we-h7/">wo-we H7</a>
+            <a class="guide-chip" href="devices/ayn-odin-2-portal/">AYN Odin 2 Portal</a>
+            <a class="guide-chip guide-chip--all" href="devices/guides/">All guides &rarr;</a>
+          </div>
+        </nav>
 
         <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). *The wo-we H7 ships with single-channel memory (~25 GB/s). A second DDR4 stick brings bandwidth to ~47 GB/s. Prices reflect typical 2026 US retail / MSRP.</p>
       </article>
@@ -637,9 +637,9 @@
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--tangerine" aria-hidden="true"></span>Players</h3>
           <ul class="footer-col__list">
-            <li><a href="hardware/guides/">Setup guides</a></li>
-            <li><a href="shop/">Shop devices</a></li>
-            <li><a href="#hardware">Hardware</a></li>
+            <li><a href="devices/guides/">Setup guides</a></li>
+            <li><a href="devices/shop/">Shop devices</a></li>
+            <li><a href="#hardware">Device comparison</a></li>
             <li><a href="https://github.com/topics/couchmix-game" target="_blank" rel="noopener">Browse games</a></li>
           </ul>
         </div>

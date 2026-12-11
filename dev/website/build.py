@@ -24,12 +24,13 @@ SOURCE = Path(__file__).resolve().parent
 if str(SOURCE) not in sys.path:
     sys.path.insert(0, str(SOURCE))
 
-from refresh_offers import OFFERS, iter_retailer_entries, load_offers, offer_key
+from refresh_offers import DEFAULT_FX_RATES, OFFERS, iter_retailer_entries, load_offers, offer_key
 
 PUBLIC = SOURCE.parents[1] / "website"
 TEMPLATES = SOURCE / "templates"
 CATALOG = SOURCE / "devices.toml"
 SHOP = SOURCE / "shop.toml"
+SHOP_ROUTE = "devices/shop/"
 TYPE_ICONS = {
     "Single-board computer": "single-board-computer.svg",
     "Mini PC": "mini-pc.svg",
@@ -201,7 +202,7 @@ def prepare_chart(devices, offers_map):
     return chart
 
 
-def prepare_shop(listings, shop, offers_map):
+def prepare_shop_devices(listings, offers_map):
     for slug, device in listings.items():
         shop_cfg = device["shop"]
         resolved = resolve_retailer_offers("device", slug, shop_cfg.get("retailers", {}), offers_map)
@@ -211,14 +212,6 @@ def prepare_shop(listings, shop, offers_map):
             shop_cfg["price_usd"],
             primary_variant=shop_cfg.get("primary_variant"),
         )
-    accessories = []
-    for part in shop.get("accessories", []):
-        part_copy = dict(part)
-        resolved = resolve_retailer_offers("accessory", part["slug"], part.get("retailers", {}), offers_map)
-        part_copy["resolved_retailers"] = resolved
-        part_copy["effective_price_usd"] = compute_effective_price_usd(resolved, part["price_usd"])
-        accessories.append(part_copy)
-    return accessories
 
 
 def render_pages(site_url=DEFAULT_SITE_URL):
@@ -252,6 +245,12 @@ def render_pages(site_url=DEFAULT_SITE_URL):
     pages = {}
     page_urls = []
 
+    def redirect(old_route, new_route):
+        root = "../" * len(Path(old_route).parts)
+        pages[PUBLIC / old_route / "index.html"] = env.get_template("redirect.html.j2").render(
+            target=root + new_route, canonical_url=site_url + new_route,
+        )
+
     def render(path, template, page, skip_id, skip_label, **context):
         rel = Path(path)
         depth = len(rel.parts) - 1
@@ -265,30 +264,35 @@ def render_pages(site_url=DEFAULT_SITE_URL):
             site_url=site_url, canonical_url=canonical_url,
             og_type="article" if page in ("guide", "first-setup") else "website",
             home_url=root if depth else "#",
-            devices_url=root + "hardware/",
-            guides_url=root + "hardware/guides/",
+            devices_url=root + "devices/",
+            guides_url=root + "devices/guides/",
+            shop_url=root + SHOP_ROUTE,
             comparison_url=root + "#hardware" if depth else "#hardware",
             brand_label="Couchmix home" if depth else "Couchmix",
             **context,
         )
+        if route.startswith("devices/"):
+            redirect("hardware/" + route.removeprefix("devices/"), route)
 
     render("index.html", "home.html.j2", "home", "features", "features",
            guides=guides, chart_devices=chart, spec_devices=specs)
-    render("hardware/index.html", "devices.html.j2", "devices", "devices", "device options")
-    render("hardware/guides/index.html", "directory.html.j2", "directory", "guides", "hardware guides",
+    render("devices/index.html", "devices.html.j2", "devices", "devices", "device options", guides=guides)
+    render("devices/guides/index.html", "directory.html.j2", "directory", "guides", "device guides",
            guides=guides, type_icons=TYPE_ICONS)
     render("first-time-setup/index.html", "first-time-setup.html.j2", "first-setup", "setup", "first-time setup")
     render("developers/index.html", "developers.html.j2", "developers", "developers", "developer guides")
     listings = {device["slug"]: device for device in guides if "shop" in device}
     with SHOP.open("rb") as source:
         shop = tomllib.load(source)
-    accessories = prepare_shop(listings, shop, offers_map)
-    render("shop/index.html", "shop.html.j2", "shop", "shop", "devices",
-           listings=listings, countries=shop["countries"], stores=shop["stores"],
-           accessories=accessories, offers_updated_label=offers_updated_label)
+    prepare_shop_devices(listings, offers_map)
+    render(SHOP_ROUTE + "index.html", "shop.html.j2", "shop", "shop", "devices",
+           listings=listings, type_icons=TYPE_ICONS, countries=shop["countries"], stores=shop["stores"],
+           rates=DEFAULT_FX_RATES | offers_data["fx_usd"]["rates"],
+           accessories=shop["accessories"], offers_updated_label=offers_updated_label)
+    redirect("shop/", SHOP_ROUTE)
     for device in guides:
         slug = device["slug"]
-        render(f"hardware/{slug}/index.html", f"guides/{slug}.html.j2", "guide",
+        render(f"devices/{slug}/index.html", f"guides/{slug}.html.j2", "guide",
                "guide", "setup guide", device=device)
 
     sitemap_entries = "\n".join(
@@ -324,11 +328,12 @@ def build(check=False, site_url=DEFAULT_SITE_URL):
             staged.chmod(0o644)
             staged.replace(path)
 
-    for path in (PUBLIC / "hardware").glob("*/index.html"):
-        if path not in pages and GENERATED_MARKER in path.read_text()[:200]:
-            changed.append(path)
-            if not check:
-                path.unlink()
+    for directory in ("devices", "hardware"):
+        for path in (PUBLIC / directory).glob("*/index.html"):
+            if path not in pages and GENERATED_MARKER in path.read_text()[:200]:
+                changed.append(path)
+                if not check:
+                    path.unlink()
     if changed:
         print("Out of date:" if check else "Updated:",
               ", ".join(str(p.relative_to(PUBLIC)) for p in changed), flush=True)

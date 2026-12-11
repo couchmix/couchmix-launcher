@@ -3,6 +3,7 @@
 import argparse
 import html as html_lib
 import json
+import math
 import re
 import sys
 import tempfile
@@ -16,11 +17,9 @@ from urllib.parse import parse_qs, urlparse
 
 SOURCE = Path(__file__).resolve().parent
 CATALOG = SOURCE / "devices.toml"
-SHOP = SOURCE / "shop.toml"
 OFFERS = SOURCE / "offers.json"
 
 USER_AGENT = "Mozilla/5.0 (compatible; CouchmixCatalogBot/1.0; +https://github.com/couchmix/couchmix-launcher)"
-FX_URL = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=CAD,CNY,EUR,GBP,HKD"
 DEFAULT_FX_RATES = {
     "CAD": 1.43,
     "CNY": 6.68,
@@ -28,7 +27,11 @@ DEFAULT_FX_RATES = {
     "GBP": 0.77,
     "HKD": 7.83,
     "USD": 1.0,
+    "VND": 26030.0,
 }
+FX_URL = "https://api.frankfurter.dev/v2/rates?base=USD&quotes=" + ",".join(
+    code for code in DEFAULT_FX_RATES if code != "USD"
+)
 
 JSON_LD_RE = re.compile(
     r'<script\b[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
@@ -360,12 +363,18 @@ def _http_get(url, timeout=15):
 
 def fetch_fx_rates(previous_fx, timeout=10):
     try:
-        payload = json.loads(_http_get(FX_URL, timeout=timeout))
-        rates = {k.upper(): float(v) for k, v in payload.get("rates", {}).items() if float(v) > 0}
-        if rates:
-            rates["USD"] = 1.0
-            return {"date": payload.get("date"), "rates": dict(sorted(rates.items()))}
-    except (OSError, ValueError, urllib.error.URLError) as exc:
+        quotes = json.loads(_http_get(FX_URL, timeout=timeout))
+        rates = {"USD": 1.0}
+        dates = []
+        for quote in quotes:
+            rate = float(quote["rate"])
+            if quote["base"] == "USD" and math.isfinite(rate) and rate > 0:
+                rates[quote["quote"]] = rate
+                dates.append(quote["date"])
+        if not DEFAULT_FX_RATES.keys() <= rates.keys():
+            raise ValueError("Incomplete USD exchange rates")
+        return {"date": min(dates), "rates": dict(sorted(rates.items()))}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"FX refresh failed ({exc}); keeping previous rates", file=sys.stderr, flush=True)
     fallback = dict(DEFAULT_FX_RATES)
     if isinstance(previous_fx, dict) and isinstance(previous_fx.get("rates"), dict):
@@ -445,8 +454,6 @@ def fetch_offer(entry, pacer, timeout=15):
 def collect_tracked_entries():
     with CATALOG.open("rb") as source:
         devices = tomllib.load(source)
-    with SHOP.open("rb") as source:
-        shop = tomllib.load(source)
 
     tracked = []
     for slug, device in devices.items():
@@ -456,11 +463,6 @@ def collect_tracked_entries():
             if entry["tracked"]:
                 tracked.append({"item_type": "device", "item_slug": slug, **entry})
 
-    for part in shop.get("accessories", []):
-        slug = part["slug"]
-        for entry in iter_retailer_entries(part.get("retailers", {})):
-            if entry["tracked"]:
-                tracked.append({"item_type": "accessory", "item_slug": slug, **entry})
     return tracked
 
 
@@ -565,7 +567,7 @@ def refresh(dry_run=False, only=None, timeout=15, delay=0.4):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="fetch and report without writing offers.json")
-    parser.add_argument("--only", help="refresh only a single device or accessory slug")
+    parser.add_argument("--only", help="refresh only a single device slug")
     parser.add_argument("--timeout", type=int, default=15, help="HTTP timeout in seconds")
     parser.add_argument("--delay", type=float, default=0.4, help="minimum delay between requests per host")
     parser.add_argument("--strict", action="store_true", help="exit non-zero if any tracked offer fails")

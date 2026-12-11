@@ -1,278 +1,19 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-11T19:10:06Z",
+  "updated_at": "2026-12-11T19:54:39Z",
   "fx_usd": {
     "date": "2026-12-11",
     "rates": {
       "CAD": 1.4348,
-      "CNY": 6.6806,
-      "EUR": 0.92421,
-      "GBP": 0.77177,
-      "HKD": 7.8328,
-      "USD": 1.0
+      "CNY": 6.6733,
+      "EUR": 0.92335,
+      "GBP": 0.77031,
+      "HKD": 7.8377,
+      "USD": 1.0,
+      "VND": 26030.0
     }
   },
   "offers": {
-    "accessory:a2-microsd|The Pi Hut|64 GB": {
-      "item_type": "accessory",
-      "item_slug": "a2-microsd",
-      "retailer": "The Pi Hut",
-      "variant": "64 GB",
-      "url": "https://thepihut.com/products/noobs-preinstalled-sd-card?variant=31604721287230",
-      "price": 30.6,
-      "currency": "GBP",
-      "price_usd": 39.65,
-      "availability": "in_stock",
-      "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:ayn-usb-c-charger|AYN|65 W": {
-      "item_type": "accessory",
-      "item_slug": "ayn-usb-c-charger",
-      "retailer": "AYN",
-      "variant": "65 W",
-      "url": "https://www.ayntec.com/products/ayn-official-60w-charger?variant=49064479686848",
-      "price": 19.9,
-      "currency": "USD",
-      "price_usd": 19.9,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:10:04Z"
-    },
-    "accessory:micro-hdmi-cable|Adafruit|Standard": {
-      "item_type": "accessory",
-      "item_slug": "micro-hdmi-cable",
-      "retailer": "Adafruit",
-      "variant": "Standard",
-      "url": "https://www.adafruit.com/product/4302",
-      "price": 11.81,
-      "currency": "USD",
-      "price_usd": 11.81,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:odin-2-portal-case|AYN|Standard": {
-      "item_type": "accessory",
-      "item_slug": "odin-2-portal-case",
-      "retailer": "AYN",
-      "variant": "Standard",
-      "url": "https://www.ayntec.com/products/odin-2-portal-carrying-case?variant=45730066301120",
-      "price": 12.0,
-      "currency": "USD",
-      "price_usd": 12.0,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:10:05Z"
-    },
-    "accessory:odin-2-portal-grip|AYN|Black": {
-      "item_type": "accessory",
-      "item_slug": "odin-2-portal-grip",
-      "retailer": "AYN",
-      "variant": "Black",
-      "url": "https://www.ayntec.com/products/odin2-portal-tpu-grip?variant=45851015545024",
-      "price": 15.0,
-      "currency": "USD",
-      "price_usd": 15.0,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:10:06Z"
-    },
-    "accessory:odin-2-super-dock|AYN|Black": {
-      "item_type": "accessory",
-      "item_slug": "odin-2-super-dock",
-      "retailer": "AYN",
-      "variant": "Black",
-      "url": "https://www.ayntec.com/products/odin-2-super-dock?variant=43800565612736",
-      "price": 48.0,
-      "currency": "USD",
-      "price_usd": 48.0,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:10:05Z"
-    },
-    "accessory:pi5-27w-psu|Adafruit|US plug": {
-      "item_type": "accessory",
-      "item_slug": "pi5-27w-psu",
-      "retailer": "Adafruit",
-      "variant": "US plug",
-      "url": "https://www.adafruit.com/product/5814",
-      "price": 14.04,
-      "currency": "USD",
-      "price_usd": 14.04,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:pi5-27w-psu|PiShop.us|US plug": {
-      "item_type": "accessory",
-      "item_slug": "pi5-27w-psu",
-      "retailer": "PiShop.us",
-      "variant": "US plug",
-      "url": "https://www.pishop.us/product/raspberry-pi-27w-usb-c-power-supply-black-us/",
-      "price": 12.95,
-      "currency": "USD",
-      "price_usd": 12.95,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:pi5-active-cooler|Adafruit|Standard": {
-      "item_type": "accessory",
-      "item_slug": "pi5-active-cooler",
-      "retailer": "Adafruit",
-      "variant": "Standard",
-      "url": "https://www.adafruit.com/product/5815",
-      "price": 13.5,
-      "currency": "USD",
-      "price_usd": 13.5,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:pi5-active-cooler|BerryBase|Standard": {
-      "item_type": "accessory",
-      "item_slug": "pi5-active-cooler",
-      "retailer": "BerryBase",
-      "variant": "Standard",
-      "url": "https://www.berrybase.de/en/raspberry-pi-active-cooler-luefter-fuer-raspberry-pi-5",
-      "price": 5.9,
-      "currency": "EUR",
-      "price_usd": 6.38,
-      "availability": "limited",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:pi5-active-cooler|CanaKit|Standard": {
-      "item_type": "accessory",
-      "item_slug": "pi5-active-cooler",
-      "retailer": "CanaKit",
-      "variant": "Standard",
-      "url": "https://www.canakit.com/raspberry-pi-5-active-cooler.html",
-      "price": 11.95,
-      "currency": "USD",
-      "price_usd": 11.95,
-      "availability": "unknown",
-      "source": "opengraph",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:pi5-active-cooler|The Pi Hut|Standard": {
-      "item_type": "accessory",
-      "item_slug": "pi5-active-cooler",
-      "retailer": "The Pi Hut",
-      "variant": "Standard",
-      "url": "https://thepihut.com/products/active-cooler-for-raspberry-pi-5",
-      "price": 4.8,
-      "currency": "GBP",
-      "price_usd": 6.22,
-      "availability": "in_stock",
-      "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:pi5-case-fan|Adafruit|Standard": {
-      "item_type": "accessory",
-      "item_slug": "pi5-case-fan",
-      "retailer": "Adafruit",
-      "variant": "Standard",
-      "url": "https://www.adafruit.com/product/5816",
-      "price": 12.0,
-      "currency": "USD",
-      "price_usd": 12.0,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:radxa-30w-psu|ALLNET China|US plug": {
-      "item_type": "accessory",
-      "item_slug": "radxa-30w-psu",
-      "retailer": "ALLNET China",
-      "variant": "US plug",
-      "url": "https://shop.allnetchina.cn/products/radxa-power-pd-30w?variant=39929851936870",
-      "price": 10.9,
-      "currency": "USD",
-      "price_usd": 10.9,
-      "availability": "in_stock",
-      "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:radxa-emmc|ameriDroid|64 GB": {
-      "item_type": "accessory",
-      "item_slug": "radxa-emmc",
-      "retailer": "ameriDroid",
-      "variant": "64 GB",
-      "url": "https://ameridroid.com/products/rock-64gb-emmc?variant=53075810779415",
-      "price": 54.95,
-      "currency": "USD",
-      "price_usd": 54.95,
-      "availability": "in_stock",
-      "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:rock-5c-heatsink|ALLNET China|Standard": {
-      "item_type": "accessory",
-      "item_slug": "rock-5c-heatsink",
-      "retailer": "ALLNET China",
-      "variant": "Standard",
-      "url": "https://shop.allnetchina.cn/products/rock-5c-5c-lite-heatsink",
-      "price": 6.99,
-      "currency": "USD",
-      "price_usd": 6.99,
-      "availability": "in_stock",
-      "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:switch-pro-controller|Nintendo|Standard": {
-      "item_type": "accessory",
-      "item_slug": "switch-pro-controller",
-      "retailer": "Nintendo",
-      "variant": "Standard",
-      "url": "https://www.nintendo.com/us/store/products/pro-controller/",
-      "price": 79.99,
-      "currency": "USD",
-      "price_usd": 79.99,
-      "availability": "out_of_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:usb-c-data-cable|Adafruit|Standard": {
-      "item_type": "accessory",
-      "item_slug": "usb-c-data-cable",
-      "retailer": "Adafruit",
-      "variant": "Standard",
-      "url": "https://www.adafruit.com/product/4199",
-      "price": 9.95,
-      "currency": "USD",
-      "price_usd": 9.95,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:wired-usb-keyboard|Logitech UK|Standard": {
-      "item_type": "accessory",
-      "item_slug": "wired-usb-keyboard",
-      "retailer": "Logitech UK",
-      "variant": "Standard",
-      "url": "https://www.logitech.com/en-gb/shop/p/k120-usb-standard-computer",
-      "price": 12.99,
-      "currency": "GBP",
-      "price_usd": 16.83,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
-    "accessory:wired-usb-keyboard|Logitech US|Standard": {
-      "item_type": "accessory",
-      "item_slug": "wired-usb-keyboard",
-      "retailer": "Logitech US",
-      "variant": "Standard",
-      "url": "https://www.logitech.com/en-us/shop/p/k120-usb-standard-computer",
-      "price": 12.99,
-      "currency": "USD",
-      "price_usd": 12.99,
-      "availability": "in_stock",
-      "source": "json-ld",
-      "checked_at": "2026-12-11T19:02:23Z"
-    },
     "device:ayn-odin-2-portal|AYN|Base · 8 GB / 128 GB": {
       "item_type": "device",
       "item_slug": "ayn-odin-2-portal",
@@ -388,7 +129,7 @@
       "price_usd": 99.99,
       "availability": "out_of_stock",
       "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
+      "checked_at": "2026-12-11T19:54:39Z"
     },
     "device:rock-5c|Arace Tech|2 GB": {
       "item_type": "device",
@@ -401,7 +142,7 @@
       "price_usd": 69.0,
       "availability": "out_of_stock",
       "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
+      "checked_at": "2026-12-11T19:54:39Z"
     },
     "device:rock-5c|ameriDroid|2 GB": {
       "item_type": "device",
@@ -414,7 +155,20 @@
       "price_usd": 108.95,
       "availability": "in_stock",
       "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
+      "checked_at": "2026-12-11T19:54:39Z"
+    },
+    "device:rock-5c|ameriDroid|4 GB": {
+      "item_type": "device",
+      "item_slug": "rock-5c",
+      "retailer": "ameriDroid",
+      "variant": "4 GB",
+      "url": "https://ameridroid.com/products/radxa-rock-5c-8gb?variant=68536980734231",
+      "price": 220.95,
+      "currency": "USD",
+      "price_usd": 220.95,
+      "availability": "in_stock",
+      "source": "shopify",
+      "checked_at": "2026-12-11T19:54:39Z"
     },
     "device:rock-5c|ameriDroid|8 GB": {
       "item_type": "device",
@@ -427,7 +181,7 @@
       "price_usd": 249.95,
       "availability": "out_of_stock",
       "source": "shopify",
-      "checked_at": "2026-12-11T19:02:23Z"
+      "checked_at": "2026-12-11T19:54:39Z"
     },
     "device:wo-we-h7|wo-we|8 GB / 256 GB": {
       "item_type": "device",

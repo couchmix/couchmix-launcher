@@ -20,7 +20,7 @@ Run this as your usual user. The CLI finds the board, verifies the image and USB
 | --- | --- | --- |
 | Raspberry Pi 5 | Remove power, hold the Pi’s Power button, and connect a USB-C **data** cable. | An inserted microSD or attached NVMe that the Pi exposes over USB. For NVMe, the Pi firmware must already support booting from it. |
 | Radxa ROCK 5C | Remove power and microSD. Install eMMC, short the MaskROM pins, connect the upper blue USB-A OTG port to the computer, and apply USB-C power. Release the short after detection. | The installed eMMC module. Verify the model on the board, since multiple Rockchip boards share its USB ID. |
-| [AYN Odin 2 Portal](https://couchmix.github.io/couchmix-launcher/hardware/ayn-odin-2-portal/) | On the powered-off Portal, hold Volume Down and Power to enter Fastboot. Connect the bottom USB-C port with a data cable. | Internal storage. Back up Android before the first install, even for dual-boot. Use the [Portal image and bootstrapper](../image/README.md#ayn-odin-2-portal). |
+| [AYN Odin 2 Portal](https://couchmix.github.io/couchmix-launcher/devices/ayn-odin-2-portal/) | On the powered-off Portal, hold Volume Down and Power to enter Fastboot. Connect the bottom USB-C port with a data cable. | Internal storage. Back up Android before the first install, even for dual-boot. Use the [Portal image and bootstrapper](../image/README.md#ayn-odin-2-portal). |
 
 You can also flash a card reader or external enclosure. Supply the **whole drive** and a board or image. Examples below use Linux device names.
 
