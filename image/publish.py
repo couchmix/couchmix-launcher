@@ -13,8 +13,7 @@ from board_matrix import profiles
 from distribution import _gh, _sha, _verified_assets
 from kit.flash_image import BOARDS
 
-# Orange Pi board calibration/config redistribution terms are recorded in
-# image/boards/opi5b/provenance. Local builds and signed candidate tests cover it.
+# Release-enabled boards (RELEASE=1 in image/boards/<board>/board.conf).
 PUBLIC_BOARDS = tuple(profiles(Path(__file__).resolve().parents[1], release=True))
 THIRD_PARTY_NOTICE = ("Third-party software and firmware retain their upstream licenses. See "
                       "/usr/share/doc/<package>/copyright on the console for notices. To request corresponding "

@@ -7,19 +7,19 @@ source "$CM_REPO/image/boards/rk3588/bsp.sh"
 # The 5B DTB already enables the WLAN power GPIO, Bluetooth and UART9.
 install_rk3588_kernel orangepi5b rk3588s-orangepi-5b
 
-# The 176 MiB Armbian archive covers many unrelated boards. Extract only
-# the files used by this board's PCIe bcmdhd and BlueZ UART drivers.
+# Install the verified unmodified Rockchip AP6275P Wi-Fi/BT firmware files.
+# bcmdhd ignores config_path=config.txt (deriving config_<fw>.txt instead), so
+# no separate config.txt is needed or shipped.
 firmware=/usr/lib/firmware
-prefix=./lib/firmware/ap6275p/
-files=(fw_bcm43752a2_pcie_ag.bin clm_bcm43752a2_pcie_ag.blob nvram_AP6275P.txt config.txt BCM4362A2.hcd)
 install -d "$firmware/ap6275p" "$firmware/brcm"
-dpkg-deb --fsys-tarfile /tmp/couchmix-bsp/armbian-firmware |
-    tar -x --strip-components=4 -C "$firmware/ap6275p" -- "${files[@]/#/$prefix}"
-chmod 0644 "$firmware/ap6275p/"*
-ln -sf nvram_AP6275P.txt "$firmware/ap6275p/nvram_ap6275p.txt"
+install -m644 /tmp/couchmix-bsp/ap6275p-fw "$firmware/ap6275p/fw_bcm43752a2_pcie_ag.bin"
+install -m644 /tmp/couchmix-bsp/ap6275p-clm "$firmware/ap6275p/clm_bcm43752a2_pcie_ag.blob"
+install -m644 /tmp/couchmix-bsp/ap6275p-nvram "$firmware/ap6275p/nvram_ap6275p.txt"
+install -m644 /tmp/couchmix-bsp/ap6275p-bt "$firmware/ap6275p/BCM4362A2.hcd"
+ln -sf nvram_ap6275p.txt "$firmware/ap6275p/nvram_AP6275P.txt"
 ln -sf ../ap6275p/BCM4362A2.hcd "$firmware/brcm/BCM4362A2.hcd"
 cat > /etc/modprobe.d/couchmix-ap6275p.conf <<'MODPROBE'
-options bcmdhd firmware_path=/lib/firmware/ap6275p/fw_bcm43752a2_pcie_ag.bin nvram_path=/lib/firmware/ap6275p/nvram_ap6275p.txt clm_path=/lib/firmware/ap6275p/clm_bcm43752a2_pcie_ag.blob config_path=/lib/firmware/ap6275p/config.txt
+options bcmdhd firmware_path=/lib/firmware/ap6275p/fw_bcm43752a2_pcie_ag.bin nvram_path=/lib/firmware/ap6275p/nvram_ap6275p.txt clm_path=/lib/firmware/ap6275p/clm_bcm43752a2_pcie_ag.blob
 MODPROBE
 # On a cold boot the wireless device may need power before PCI enumeration.
 printf 'bcmdhd\nhci_uart\n' > /etc/modules-load.d/couchmix-ap6275p.conf

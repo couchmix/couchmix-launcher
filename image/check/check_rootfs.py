@@ -594,8 +594,10 @@ def check_packages(img, repo, family):
         if "BOARD=opi5b" in img.read("/etc/couchmix-release", "").splitlines():
             check("no ROCK 5C USB radio modules on Orange Pi", not aic_wifi and not aic_bt)
             for file in ("fw_bcm43752a2_pcie_ag.bin", "clm_bcm43752a2_pcie_ag.blob",
-                         "nvram_ap6275p.txt", "config.txt", "BCM4362A2.hcd"):
+                         "nvram_ap6275p.txt", "BCM4362A2.hcd"):
                 check(f"AP6275P {file}", img.run("test", "-s", "/usr/lib/firmware/ap6275p/" + file).returncode == 0)
+            check("AP6275P NVRAM uppercase alias", img.link("/usr/lib/firmware/ap6275p/nvram_AP6275P.txt")
+                  == "nvram_ap6275p.txt")
             check("BlueZ firmware alias", img.link("/usr/lib/firmware/brcm/BCM4362A2.hcd")
                   == "../ap6275p/BCM4362A2.hcd")
             check("Bluetooth attaches on UART9", bool(img.wanted("couchmix-ap6275p-bluetooth.service"))

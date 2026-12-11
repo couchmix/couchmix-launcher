@@ -87,9 +87,10 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.mutations, ["create", "upload"])
 
     def test_restricted_firmware_stays_out_of_public_images(self):
-        self.assertIn("opi5b", publish.BOARDS)
-        with self.assertRaisesRegex(ValueError, "distribution"):
-            publish.publish(self.root, ("opi5b",), "owner/repo", self.sha, self.tag)
+        self.assertIn("opi5b", publish.PUBLIC_BOARDS)
+        with mock.patch.object(publish, "PUBLIC_BOARDS", tuple(b for b in publish.PUBLIC_BOARDS if b != "opi5b")):
+            with self.assertRaisesRegex(ValueError, "distribution"):
+                publish.publish(self.root, ("opi5b",), "owner/repo", self.sha, self.tag)
         self.gh.assert_not_called()
 
     def test_missing_board_refused(self):

@@ -91,17 +91,23 @@ class Profiles(unittest.TestCase):
         from runpy import run_path
         matrix = run_path(os.path.join(REPO, "image", "board_matrix.py"))["matrix"]
         rows = matrix(REPO, "all")["include"]
-        self.assertEqual({r["board"] for r in rows}, {"x86_64", "pi5", "rock5c"})
+        self.assertEqual({r["board"] for r in rows}, {"x86_64", "pi5", "rock5c", "opi5b"})
         self.assertEqual(matrix(REPO, "all", release=True)["include"], rows)
-        self.assertEqual(matrix(REPO, "opi5b")["include"], [
-            {"board": "opi5b", "arch": "arm64", "runner": "ubuntu-24.04-arm"}])
-        with self.assertRaisesRegex(ValueError, "unavailable"):
-            matrix(REPO, "opi5b", release=True)
         for row in rows:
             arch = "amd64" if row["board"] == "x86_64" else "arm64"
             self.assertEqual(row["arch"], arch)
             self.assertEqual(row["runner"], "ubuntu-24.04" if arch == "amd64" else "ubuntu-24.04-arm")
             self.assertEqual(matrix(REPO, row["board"])["include"], [row])
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = os.path.join(tmp, "image", "boards", "draft")
+            os.makedirs(draft)
+            with open(os.path.join(draft, "board.conf"), "w") as out:
+                out.write("BOARD=draft\nBOARD_FAMILY=armbian-rk3588\nARCH=arm64\nRELEASE=0\n")
+            self.assertEqual(matrix(tmp, "all")["include"], [])
+            self.assertEqual(matrix(tmp, "draft")["include"], [
+                {"board": "draft", "arch": "arm64", "runner": "ubuntu-24.04-arm"}])
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                matrix(tmp, "draft", release=True)
         with self.assertRaises(ValueError):
             matrix(REPO, "../pi5")
 
