@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title desc">
+  <title id="title">Couchmix — A modern, open console for players and builders.</title>
+  <desc id="desc">An emerald sofa with gamepad controls beside the Couchmix name. A blue cable runs beneath the headline into a white console.</desc>
+  <defs>
+    <!-- Figtree ExtraBold outlines at 1000 units per em. -->
+    <path id="glyph-comma" d="M23 -114 87 134H245L139 -114Z"/>
+    <path id="glyph-period" d="M134 -15Q96 -15 69.0 12.0Q42 39 42 77Q42 114 69.0 141.0Q96 168 134 168Q171 168 198.0 141.0Q225 114 225 77Q225 39 198.0 12.0Q171 -15 134 -15Z"/>
+    <path id="glyph-capital-a" d="M8 0 280 700H452L724 0H554L503 133H229L178 0ZM281 275H450L366 499Z"/>
+    <path id="glyph-a" d="M212 -12Q123 -12 74.0 27.5Q25 67 25 141Q25 220 76.0 259.0Q127 298 219 298H341Q336 337 317.5 360.0Q299 383 258 383Q229 383 208.0 370.0Q187 357 173 334L37 379Q62 434 116.0 473.0Q170 512 256 512Q373 512 434.5 448.0Q496 384 496 279L494 0H348L346 51Q303 -12 212 -12ZM246 106Q288 106 316.0 132.5Q344 159 344 195V198H278Q227 198 205.5 184.0Q184 170 184 145Q184 127 200.0 116.5Q216 106 246 106Z"/>
+    <path id="glyph-b" d="M349 -12Q301 -12 264.5 7.5Q228 27 205 64L199 0H51V700H207V440Q256 512 349 512Q454 512 514.5 442.0Q575 372 575 250Q575 128 514.5 58.0Q454 -12 349 -12ZM309 132Q354 132 383.0 165.0Q412 198 413 250Q412 302 383.5 335.0Q355 368 310 368Q264 368 235.5 335.0Q207 302 207 250Q207 198 235.5 165.0Q264 132 309 132Z"/>
+    <path id="glyph-c" d="M300 -12Q219 -12 157.0 21.5Q95 55 60.0 114.0Q25 173 25 250Q25 327 60.0 386.0Q95 445 156.5 478.5Q218 512 298 512Q375 512 438.5 473.0Q502 434 531 360L383 310Q372 335 346.5 350.0Q321 365 290 365Q244 365 214.5 333.0Q185 301 185 250Q185 199 215.0 167.0Q245 135 292 135Q322 135 347.5 151.0Q373 167 385 193L533 143Q504 68 440.5 28.0Q377 -12 300 -12Z"/>
+    <path id="glyph-d" d="M251 -12Q146 -12 85.5 58.0Q25 128 25 250Q25 372 85.5 442.0Q146 512 251 512Q298 512 333.5 493.5Q369 475 393 441V700H549V0H400L396 63Q372 27 335.5 7.5Q299 -12 251 -12ZM292 132Q333 132 361.0 161.5Q389 191 393 237V263Q389 309 361.0 338.5Q333 368 291 368Q246 368 216.5 335.0Q187 302 187 250Q187 198 217.0 165.0Q247 132 292 132Z"/>
+    <path id="glyph-e" d="M291 -12Q213 -12 153.0 21.0Q93 54 59.0 113.5Q25 173 25 250Q25 328 59.0 387.0Q93 446 153.5 479.0Q214 512 293 512Q364 512 421.0 478.0Q478 444 511.5 376.5Q545 309 545 210H187Q192 167 222.0 141.5Q252 116 295 116Q332 116 357.0 132.5Q382 149 393 174L531 127Q501 55 435.5 21.5Q370 -12 291 -12ZM191 314H382Q376 358 346.5 376.0Q317 394 288 394Q258 394 227.5 376.5Q197 359 191 314Z"/>
+    <path id="glyph-f" d="M101 0V377H22V500H101V546Q101 628 144.0 675.0Q187 722 276 722Q309 722 345.0 710.5Q381 699 407 684L349 574Q337 582 325.0 585.5Q313 589 303 589Q279 589 268.0 572.5Q257 556 257 518V500H370V377H257V0Z"/>
+    <path id="glyph-i" d="M60 0V500H216V0ZM138 564Q102 564 76.0 590.5Q50 617 50 652Q50 688 76.0 714.0Q102 740 138 740Q174 740 200.0 714.0Q226 688 226 652Q226 617 200.0 590.5Q174 564 138 564Z"/>
+    <path id="glyph-l" d="M51 0V700H207V0Z"/>
+    <path id="glyph-m" d="M51 0V500H198L204 437Q253 512 342 512Q465 512 504 409Q527 459 567.0 485.5Q607 512 657 512Q747 512 792.5 456.5Q838 401 837 286V0H681V256Q681 315 662.5 339.5Q644 364 610 366Q522 368 522 264V0H366V256Q366 315 347.0 339.5Q328 364 295 366Q207 368 207 264V0Z"/>
+    <path id="glyph-n" d="M51 0V500H198L204 436Q254 512 346 512Q436 512 482.5 457.0Q529 402 529 285V0H373V256Q373 315 353.0 339.5Q333 364 298 366Q207 368 207 264V0Z"/>
+    <path id="glyph-o" d="M293 -12Q214 -12 153.5 21.5Q93 55 59.0 114.0Q25 173 25 250Q25 327 59.0 386.0Q93 445 153.0 478.5Q213 512 291 512Q369 512 429.0 478.5Q489 445 523.0 386.0Q557 327 557 250Q557 173 523.0 114.0Q489 55 429.5 21.5Q370 -12 293 -12ZM293 132Q339 132 368.0 165.0Q397 198 397 250Q397 302 367.0 335.0Q337 368 291 368Q244 368 214.5 335.0Q185 302 185 250Q185 198 215.0 165.0Q245 132 293 132Z"/>
+    <path id="glyph-p" d="M56 -200V500H203L209 436Q258 512 354 512Q459 512 519.5 442.0Q580 372 580 250Q580 128 519.5 58.0Q459 -12 354 -12Q261 -12 212 60V-200ZM314 132Q359 132 388.0 165.0Q417 198 418 250Q417 302 388.5 335.0Q360 368 315 368Q269 368 240.5 335.0Q212 302 212 250Q212 198 240.5 165.0Q269 132 314 132Z"/>
+    <path id="glyph-r" d="M51 0V500H207V407Q238 454 285.5 478.0Q333 502 384 502V350Q337 350 297.0 340.0Q257 330 232.0 309.0Q207 288 207 257V0Z"/>
+    <path id="glyph-s" d="M239 -12Q165 -12 107.5 19.5Q50 51 28 108L156 162Q169 136 191.5 123.5Q214 111 239 111Q263 111 277.5 119.0Q292 127 292 143Q292 159 277.5 168.0Q263 177 236 184L193 195Q123 212 85.5 254.0Q48 296 48 351Q48 428 100.5 470.0Q153 512 248 512Q327 512 378.5 480.5Q430 449 449 399L325 348Q318 368 296.5 378.5Q275 389 249 389Q227 389 215.0 379.0Q203 369 203 354Q203 331 260 318L313 305Q383 287 419.5 242.0Q456 197 456 142Q456 94 428.5 59.5Q401 25 352.0 6.5Q303 -12 239 -12Z"/>
+    <path id="glyph-u" d="M227 -12Q137 -12 90.5 43.0Q44 98 44 215V500H200V244Q200 185 220.0 160.5Q240 136 275 134Q366 132 366 236V500H522V0H375L369 64Q319 -12 227 -12Z"/>
+    <path id="glyph-y" d="M177 -212Q145 -212 109.5 -200.0Q74 -188 50 -174L108 -47Q138 -67 160 -67Q178 -67 193.5 -58.0Q209 -49 218 -27L232 8L2 500H175L303 183L424 500H597L376 -30Q354 -84 330.0 -125.0Q306 -166 270.5 -189.0Q235 -212 177 -212Z"/>
+    <path id="lead" d="M-100 535H554C695 535 798 510.5 895 457.15L921 442.85"/>
+    <g id="upright-video-port">
+      <path d="M3 0H13L16 3V50L13 53H3L0 50V3Z" fill="#21252F" stroke="#8892A0" stroke-width="2.3"/>
+      <path d="M8 8v37" stroke="#87909E" stroke-width="2.2"/>
+    </g>
+    <!-- The two port stacks have the same Ethernet-over-USB-A housing. -->
+    <g id="ethernet-usb">
+      <rect width="41" height="65" rx="2.6" fill="white" stroke="#828B99" stroke-width="2.2"/>
+      <path d="M5 14h6v-4h4V6h11v4h4v4h6v18H5Z" fill="#191B23"/>
+      <path d="M5 6h4" stroke="#5BA67C" stroke-width="2.6"/>
+      <path d="M32 6h4" stroke="#D77870" stroke-width="2.6"/>
+      <rect x="5" y="42" width="31" height="15.5" rx="1.6" fill="#222631"/>
+      <path d="M8 46h25" stroke="#7192D5" stroke-width="3.8" stroke-linecap="butt"/>
+    </g>
+    <g id="upright-usb-c">
+      <rect width="13" height="30" rx="6.2" fill="#FBFCFE" stroke="#8E97A5" stroke-width="1.9"/>
+      <rect x="2.7" y="3.3" width="7.6" height="23.4" rx="3.7" fill="#242833"/>
+      <path d="M6.5 9v12" stroke="#B5BDCA" stroke-width="1.6"/>
+    </g>
+    <filter id="case-shadow" x="-15%" y="-15%" width="130%" height="140%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="630" fill="white"/>
+  <g id="logo" transform="translate(67 103) scale(1.45547945)">
+    <g id="mark" stroke-linecap="round" stroke-linejoin="round">
+      <path id="feet" d="M12.5 44v7m45-7v7" fill="none" stroke="#14151A" stroke-width="5"/>
+      <g fill="white" stroke="#14151A" stroke-width="3.6">
+        <rect x="9.8" y="8" width="25.3" height="29.5" rx="7.1"/>
+        <rect x="35.1" y="8" width="25.3" height="29.5" rx="7.1"/>
+      </g>
+      <path id="seat" d="M4.5 28.6a5.8 5.8 0 0 1 11.6 0v5.2h38.1v-5.2a5.8 5.8 0 0 1 11.6 0v12.7c0 4.5-3 7.4-7.5 7.4H12c-4.5 0-7.5-2.9-7.5-7.4Z" fill="#13B872" stroke="#14151A" stroke-width="3.6"/>
+      <path d="M18.7 20.5h7.6m-3.8-3.8v7.6" stroke="#14151A" stroke-width="3.15"/>
+      <g id="buttons" fill="#007A55"><circle cx="45.3" cy="22.3" r="2.2"/><circle cx="51" cy="18.4" r="2.2"/></g>
+    </g>
+    <g id="wordmark" fill="#14151A">
+      <path d="M93.7 46.59Q89.73 46.59 86.69 44.95Q83.66 43.3 81.94 40.41Q80.22 37.52 80.22 33.75Q80.22 29.98 81.94 27.09Q83.66 24.2 86.67 22.55Q89.68 20.91 93.6 20.91Q97.38 20.91 100.49 22.82Q103.6 24.73 105.02 28.36L97.77 30.81Q97.23 29.59 95.98 28.85Q94.73 28.11 93.21 28.11Q90.96 28.11 89.51 29.68Q88.06 31.25 88.06 33.75Q88.06 36.25 89.53 37.82Q91 39.38 93.31 39.38Q94.78 39.38 96.03 38.6Q97.28 37.82 97.87 36.54L105.12 38.99Q103.7 42.67 100.58 44.63Q97.47 46.59 93.7 46.59Z"/>
+      <path d="M118.51 46.59Q114.64 46.59 111.67 44.95Q108.71 43.3 107.04 40.41Q105.38 37.52 105.38 33.75Q105.38 29.98 107.04 27.09Q108.71 24.2 111.65 22.55Q114.59 20.91 118.41 20.91Q122.23 20.91 125.17 22.55Q128.11 24.2 129.78 27.09Q131.44 29.98 131.44 33.75Q131.44 37.52 129.78 40.41Q128.11 43.3 125.2 44.95Q122.28 46.59 118.51 46.59ZM118.51 39.53Q120.76 39.53 122.18 37.91Q123.61 36.3 123.61 33.75Q123.61 31.2 122.14 29.59Q120.67 27.97 118.41 27.97Q116.11 27.97 114.66 29.59Q113.22 31.2 113.22 33.75Q113.22 36.3 114.69 37.91Q116.16 39.53 118.51 39.53Z"/>
+      <path d="M142.09 46.59Q137.68 46.59 135.4 43.89Q133.13 41.2 133.13 35.47V21.5H140.77V34.04Q140.77 36.94 141.75 38.14Q142.73 39.34 144.44 39.43Q148.9 39.53 148.9 34.44V21.5H156.55V46H149.34L149.05 42.86Q146.6 46.59 142.09 46.59Z"/>
+      <path d="M172.05 46.59Q168.08 46.59 165.04 44.95Q162 43.3 160.29 40.41Q158.57 37.52 158.57 33.75Q158.57 29.98 160.29 27.09Q162 24.2 165.02 22.55Q168.03 20.91 171.95 20.91Q175.72 20.91 178.83 22.82Q181.95 24.73 183.37 28.36L176.11 30.81Q175.58 29.59 174.33 28.85Q173.08 28.11 171.56 28.11Q169.3 28.11 167.86 29.68Q166.41 31.25 166.41 33.75Q166.41 36.25 167.88 37.82Q169.35 39.38 171.66 39.38Q173.12 39.38 174.37 38.6Q175.62 37.82 176.21 36.54L183.46 38.99Q182.04 42.67 178.93 44.63Q175.82 46.59 172.05 46.59Z"/>
+      <path d="M185.1 46V11.7H192.74V24.44Q195.19 20.91 199.5 20.91Q203.96 20.91 206.24 23.61Q208.52 26.3 208.52 32.03V46H200.87V33.46Q200.87 30.56 199.89 29.36Q198.91 28.16 197.2 28.07Q192.74 27.97 192.74 33.06V46Z"/>
+      <path d="M211.47 46V21.5H218.68L218.97 24.59Q221.37 20.91 225.73 20.91Q231.76 20.91 233.67 25.96Q234.8 23.51 236.76 22.21Q238.72 20.91 241.17 20.91Q245.58 20.91 247.81 23.63Q250.04 26.35 249.99 31.99V46H242.34V33.46Q242.34 30.56 241.44 29.36Q240.53 28.16 238.86 28.07Q234.55 27.97 234.55 33.06V46H226.91V33.46Q226.91 30.56 225.98 29.36Q225.05 28.16 223.43 28.07Q219.12 27.97 219.12 33.06V46Z"/>
+      <path d="M253.38 46V21.5H261.03V46ZM257.2 18.36Q255.44 18.36 254.17 17.07Q252.89 15.77 252.89 14.05Q252.89 12.29 254.17 11.01Q255.44 9.74 257.2 9.74Q258.97 9.74 260.24 11.01Q261.52 12.29 261.52 14.05Q261.52 15.77 260.24 17.07Q258.97 18.36 257.2 18.36Z"/>
+      <path d="M262.76 46 271.92 33.31 263.39 21.5H272.41L276.13 27.09L279.81 21.5H288.82L280.35 33.36L289.41 46H280.35L276.13 39.53L271.87 46Z"/>
+    </g>
+  </g>
+
+  <g id="headline" fill="#0A0A0C">
+    <g aria-label="A modern, open" transform="translate(70 287) scale(.065 -.065)">
+      <use xlink:href="#glyph-capital-a" x="0"/>
+      <use xlink:href="#glyph-m" x="885.09"/>
+      <use xlink:href="#glyph-o" x="1719.95"/>
+      <use xlink:href="#glyph-d" x="2262.74"/>
+      <use xlink:href="#glyph-e" x="2820.68"/>
+      <use xlink:href="#glyph-r" x="3332.45"/>
+      <use xlink:href="#glyph-n" x="3690.38"/>
+      <use xlink:href="#glyph-comma" x="4217.78"/>
+      <use xlink:href="#glyph-o" x="4641.35"/>
+      <use xlink:href="#glyph-p" x="5184.14"/>
+      <use xlink:href="#glyph-e" x="5742.06"/>
+      <use xlink:href="#glyph-n" x="6253.85"/>
+    </g>
+    <g aria-label="console for players" transform="translate(70 357) scale(.065 -.065)">
+      <use xlink:href="#glyph-c" x="0"/>
+      <use xlink:href="#glyph-o" x="511.78"/>
+      <use xlink:href="#glyph-n" x="1054.32"/>
+      <use xlink:href="#glyph-s" x="1581.49"/>
+      <use xlink:href="#glyph-o" x="2016.58"/>
+      <use xlink:href="#glyph-l" x="2559.14"/>
+      <use xlink:href="#glyph-e" x="2778.6"/>
+      <use xlink:href="#glyph-f" x="3479.32"/>
+      <use xlink:href="#glyph-o" x="3821.88"/>
+      <use xlink:href="#glyph-r" x="4364.43"/>
+      <use xlink:href="#glyph-p" x="4911.29"/>
+      <use xlink:href="#glyph-l" x="5469.23"/>
+      <use xlink:href="#glyph-a" x="5688.71"/>
+      <use xlink:href="#glyph-y" x="6169.95"/>
+      <use xlink:href="#glyph-e" x="6712.51"/>
+      <use xlink:href="#glyph-r" x="7224.28"/>
+      <use xlink:href="#glyph-s" x="7582.45"/>
+    </g>
+    <g aria-label="and builders." transform="translate(70 427) scale(.065 -.065)">
+      <use xlink:href="#glyph-a" x="0"/>
+      <use xlink:href="#glyph-n" x="496.4"/>
+      <use xlink:href="#glyph-d" x="1023.55"/>
+      <use xlink:href="#glyph-b" x="1770.43"/>
+      <use xlink:href="#glyph-u" x="2328.37"/>
+      <use xlink:href="#glyph-i" x="2855.52"/>
+      <use xlink:href="#glyph-l" x="3090.38"/>
+      <use xlink:href="#glyph-d" x="3310.09"/>
+      <use xlink:href="#glyph-e" x="3868.03"/>
+      <use xlink:href="#glyph-r" x="4379.82"/>
+      <use xlink:href="#glyph-s" x="4737.98"/>
+      <use xlink:href="#glyph-period" x="5172.83"/>
+    </g>
+  </g>
+
+  <g id="console" transform="translate(50 64) scale(.87)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M705 285 947 143q10-6 21 0l260 147q16 9 0 19L996 481q-16 9-32 0L705 337q-25-14 0-52Z"
+          transform="translate(0 11)" fill="#202A40" opacity=".14" filter="url(#case-shadow)"/>
+
+    <!-- Enclosure -->
+    <path d="M692 214v113q0 6.6 12 13.2l252 138.6q24 13.2 48 0l226-124.3q12-6.6 12-13.2v-113Z"
+          fill="#E4E7EE"/>
+    <path d="M692 214v113q0 6.6 12 13.2l252 138.6q12 6.6 24 6.6v-114Z" fill="#F0F2F6"/>
+    <path d="M980 372.4v112" stroke="#C5CAD4" stroke-width="3"/>
+    <path d="M692 214v113q0 6.6 12 13.2l252 138.6q24 13.2 48 0l226-124.3q12-6.6 12-13.2v-113"
+          stroke="#14151A" stroke-width="7"/>
+
+    <!-- The front face uses board coordinates: x advances along the port row, y runs down. -->
+    <g transform="matrix(1 .55 0 1 680 214)">
+      <rect x="22" y="15" width="258" height="81" rx="7" fill="#D8DDE6" stroke="#99A3B1" stroke-width="2.7"/>
+      <path d="M24 89q0 5 5 5h244q5 0 5-5" stroke="white" stroke-width="2.3"/>
+      <rect x="31" y="26" width="39" height="56" rx="2.8" fill="white" stroke="#828B99" stroke-width="2.2"/>
+      <rect x="35" y="32" width="31" height="17" rx="1.8" fill="#20232B"/>
+      <rect x="35" y="58" width="31" height="17" rx="1.8" fill="#20232B"/>
+      <path d="M38 37h25m-25 26h25" stroke="#EDF0F6" stroke-width="4.2" stroke-linecap="butt"/>
+      <use xlink:href="#upright-video-port" x="81" y="28"/>
+      <use xlink:href="#upright-video-port" x="107" y="28"/>
+      <use xlink:href="#ethernet-usb" x="134" y="23"/>
+      <use xlink:href="#ethernet-usb" x="182" y="23"/>
+      <use xlink:href="#upright-usb-c" x="233" y="55"/>
+      <use xlink:href="#upright-usb-c" x="257.5" y="56"/>
+    </g>
+
+    <!-- Expansion header on the side of the case. -->
+    <g transform="matrix(1 -.55 0 1 980 379)">
+      <rect x="55" y="49" width="164" height="29" rx="4.5" fill="#D2D8E2" stroke="#A1AAB9" stroke-width="2.5"/>
+      <rect x="59" y="52" width="156" height="22" rx="2.2" fill="#3E4552"/>
+      <path d="M63 63h149" stroke="#BDC6D4" stroke-width="9" stroke-dasharray="2.4 5.1" stroke-linecap="butt"/>
+    </g>
+
+    <path d="M930 76.5q24-13.2 48 0l252 138.6q24 13.2 0 26.4l-226 124.3q-24 13.2-48 0L704 227.2q-24-13.2 0-26.4Z"
+          fill="white" stroke="#14151A" stroke-width="7"/>
+    <g transform="matrix(1 .55 1 -.55 680 214)">
+      <rect x="66" y="65" width="159" height="144" rx="12" fill="#EDF0F6" stroke="#BCC3D0" stroke-width="3.6"/>
+      <g stroke="#A4AEBD" stroke-width="5.8">
+        <path d="M113 110v54m16-67v80m16-86v92m16-86v80m16-67v54"/>
+      </g>
+      <g fill="#DBE0E9">
+        <circle cx="25" cy="25" r="3.8"/><circle cx="275" cy="25" r="3.8"/>
+        <circle cx="275" cy="249" r="3.8"/><circle cx="25" cy="249" r="3.8"/>
+      </g>
+    </g>
+
+    <!-- The final stretch of cable sits in front of the case and meets the plug. -->
+    <use xlink:href="#lead" stroke="#202438" stroke-width="12"/>
+    <use xlink:href="#lead" stroke="#4275FF" stroke-width="7.5"/>
+    <g transform="translate(944 430.2)">
+      <path d="m-10-14-20 11q-2 1.1-2 4v19q0 3 2.4 4.4l7.4 4.1q2.3 1.3 4.6 0l19-10.5Q4 16.6 4 14V-6q0-2.6-2.3-3.9l-7.4-4.1q-2.2-1.2-4.3 0Z"
+            fill="#4275FF" stroke="#202438" stroke-width="3.2"/>
+      <path d="m-29-1 20-11q1.1-.7 2.3 0l7.2 4-21.5 11.8Z" fill="#84A5FF"/>
+      <path d="m-30.6 1.2 7.7 4.2q1.8 1 1.8 3.3v19l-7.6-4.2q-1.9-1.1-1.9-3.4Z" fill="#335ED9"/>
+      <!-- The molded ribs sweep back toward the housing across the tapered sleeve. -->
+      <g transform="translate(-26 14.3) rotate(151.19)">
+        <path d="M0-8Q6-7.8 13-5.8Q9.2 0 13 5.8Q6 7.8 0 8C-4 6-4-6 0-8Z"
+              fill="#5483FF" stroke="#202438" stroke-width="2"/>
+        <path d="M4.2-6.7C1.3-4.5 1.3 4.5 4.2 6.7
+                 M8.7-5.8C6.1-3.6 6.1 3.6 8.7 5.8" stroke="#294CA2" stroke-width="1.35"/>
+      </g>
+    </g>
+  </g>
+</svg>

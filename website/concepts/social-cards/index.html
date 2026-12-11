@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Couchmix social cards</title>
+  <style>
+    @font-face { font-family: Figtree; src: url("../../assets/figtree-extrabold.woff2"); font-weight: 800; }
+    @font-face { font-family: Figtree; src: url("../../assets/figtree-semibold.woff2"); font-weight: 600; }
+    body { width: min(94%, 1280px); margin: 32px auto; background: #f1f2f4; color: #0a0a0c; font: 600 16px Figtree, sans-serif; }
+    header, figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    h1 { margin: 0; font-size: clamp(22px, 4vw, 32px); letter-spacing: -.04em; }
+    a { color: #174bcf; font-size: 14px; text-underline-offset: 3px; }
+    main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 20px; }
+    figure { min-width: 0; margin: 0; }
+    figcaption { margin-top: 9px; }
+    .card { display: block; width: 100%; height: auto; background: white; fill: #0a0a0c; }
+    .card text { font-weight: 800; letter-spacing: -.042em; }
+    #controllers { background: #1d5bff; fill: white; }
+    #night { background: #101527; fill: #effaff; }
+    .teal { filter: hue-rotate(-40deg) saturate(.9) drop-shadow(0 0 7px #8abaff38); }
+    @media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <!-- The site lockup has the wordmark at x=309 in its 926 by 117 canvas. -->
+      <symbol id="word" viewBox="309 0 617 109">
+        <image href="../../assets/couchmix-horizontal.webp" width="926" height="117"/>
+      </symbol>
+      <symbol id="white-word" viewBox="309 0 617 109">
+        <image href="../../assets/couchmix-horizontal-reversed.webp" width="926" height="117"/>
+      </symbol>
+      <!-- Use the Share view for the case and the original plug at the end of each new cable. -->
+      <clipPath id="tip"><path d="M891 451 909 440V426L933 413H950V449L927 462H914L891 469Z"/></clipPath>
+      <path id="lead" d="M-100 535 H554 C695 535 798 510.5 895 457.15 L921 442.85"/>
+      <path id="return" d="M990 209 C1375 -6 1490 214 1820 102"/>
+      <g id="connected">
+        <image href="../../assets/hero-console.svg#share" x="664" y="44" width="606" height="472"/>
+        <use href="#lead" fill="none" stroke="#202438" stroke-width="12"/>
+        <use href="#lead" fill="none" stroke="#4275ff" stroke-width="7.5"/>
+        <image href="../../assets/hero-console.svg#svgView(viewBox(664,44,606,472))"
+               x="664" y="44" width="606" height="472" clip-path="url(#tip)"/>
+      </g>
+    </defs>
+  </svg>
+  <header>
+    <h1>Couchmix social cards</h1>
+    <a href="../../assets/og-card.png">Current card</a>
+  </header>
+  <!-- Export each .card at 1200 × 630 after document.fonts.ready. -->
+  <main>
+    <figure>
+      <svg class="card" id="hero" role="img" viewBox="0 0 1200 630">
+        <title>Couchmix — A modern, open console for players and builders.</title>
+        <use href="#word" x="72" y="108" width="344" height="60.77"/>
+        <text font-size="77" x="70" y="273">
+          <tspan>A modern,</tspan>
+          <tspan x="70" dy="79">open console</tspan>
+          <tspan x="70" dy="79">for players</tspan>
+          <tspan x="70" dy="79">and builders.</tspan>
+        </text>
+        <image href="../../assets/hero-console.svg" x="500" y="101" width="718" height="424.12"/>
+      </svg>
+      <figcaption>A · Homepage <a href="hero.png">1200 × 630 PNG</a></figcaption>
+    </figure>
+    <figure>
+      <svg class="card" id="cable" role="img" viewBox="0 0 1200 630">
+        <title>Couchmix — A modern, open console for players and builders.</title>
+        <image href="../logos/player-two.svg" x="67" y="103" width="425" height="87.33"/>
+        <text font-size="65" x="70" y="287">
+          <tspan>A modern, open</tspan>
+          <tspan x="70" dy="70">console for players</tspan>
+          <tspan x="70" dy="70">and builders.</tspan>
+        </text>
+        <use href="#connected" transform="translate(50 64) scale(.87)"/>
+      </svg>
+      <figcaption>
+        B · Power cable
+        <a href="colors.html">Logo colors</a>
+        <a href="cable.png">1200 × 630 PNG</a>
+      </figcaption>
+    </figure>
+    <figure>
+      <svg class="card" id="controllers" role="img" viewBox="0 0 1200 630">
+        <title>Couchmix — A modern, open console for players and builders.</title>
+        <use href="#white-word" x="314" y="66" width="572" height="101"/>
+        <text text-anchor="middle" font-size="54" x="600" y="251">
+          <tspan>A modern, open console</tspan>
+          <tspan x="600" dy="57">for players and builders.</tspan>
+        </text>
+        <image href="../../assets/controllers.webp" x="137" y="337" width="926" height="279.58"/>
+      </svg>
+      <figcaption>C · Controllers <a href="controllers.png">1200 × 630 PNG</a></figcaption>
+    </figure>
+    <figure>
+      <svg class="card" id="night" role="img" viewBox="0 0 1200 630">
+        <title>Couchmix — A modern, open console for players and builders.</title>
+        <g class="teal" transform="translate(-96 4) scale(.72)">
+          <use href="#return" fill="none" stroke="#202438" stroke-width="12"/>
+          <use href="#return" fill="none" stroke="#4275ff" stroke-width="7.5"/>
+          <use href="#connected"/>
+        </g>
+        <use href="#white-word" x="348" y="407" width="504" height="89.04"/>
+        <text text-anchor="middle" font-size="47" x="600" y="573">A modern, open console for players and builders.</text>
+      </svg>
+      <figcaption>D · Night Signal <a href="night.png">1200 × 630 PNG</a></figcaption>
+    </figure>
+  </main>
+</body>
+</html>

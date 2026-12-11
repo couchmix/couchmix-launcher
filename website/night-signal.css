@@ -5,7 +5,7 @@
   --footer-bg: #405375;
   --secondary-on-navy: #d1dbee;
   --headline: #effaff;
-  --sofa: #bdfa60;
+  --lime: #bdfa60;
   --pink: #b8ed72;
   --emerald: #222c49;
   --cobalt: #3844af;
@@ -24,31 +24,6 @@
 
 .topbar .icon-link:hover {
   background: #2c3852;
-}
-
-.brand {
-  position: relative;
-}
-
-.brand img {
-  opacity: 0;
-}
-
-.brand::after {
-  content: "";
-  position: absolute;
-  inset: -4px 0;
-  background: linear-gradient(to right, var(--sofa) 30%, var(--headline) 30%);
-  mask: url("assets/couchmix-horizontal.webp") center / contain no-repeat;
-  pointer-events: none;
-}
-
-.topbar .brand::after {
-  transform: translateY(-7.5%);
-}
-
-.footer-brand .brand {
-  --headline: white;
 }
 
 .hero-stage__img {
@@ -182,8 +157,8 @@
 }
 
 .guide-chip--all {
-  background: var(--sofa);
-  border-color: var(--sofa);
+  background: var(--lime);
+  border-color: var(--lime);
   color: var(--bg);
 }
 
@@ -226,5 +201,5 @@
 .hero__cta:focus-visible,
 .oss-card a:focus-visible,
 .footer-card a:focus-visible {
-  outline-color: var(--sofa);
+  outline-color: var(--lime);
 }

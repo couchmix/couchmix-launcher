@@ -134,25 +134,13 @@ a:focus-visible {
 }
 
 .brand {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.brand img {
   display: block;
-  width: calc(clamp(146px, 22.5vw, 184px) * 0.926);
-  height: auto;
-  margin-block: -4px;
+  width: clamp(136px, 22.5vw, 170px);
+  max-width: 100%;
 }
 
-/* Optical offsets align the artwork with the x-height of the Couchmix wordmark. */
-.topbar .brand {
-  min-width: 0;
-}
-
-.topbar .brand img {
-  transform: translateY(-7.5%);
+.brand picture {
+  display: block;
 }
 
 .topnav {
@@ -1296,6 +1284,10 @@ details[open] > summary::before {
   .footer-cols {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 24px 20px;
+  }
+
+  .footer-col__list a {
+    white-space: normal;
   }
 
   .topnav {

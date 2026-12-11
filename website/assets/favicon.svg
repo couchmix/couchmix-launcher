@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 -5 70 70" role="img" aria-labelledby="title desc">
+  <title id="title">Couchmix</title>
+  <desc id="desc">A two-seat sofa with gamepad controls.</desc>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      #seat { fill: #9980FF; }
+      #buttons { fill: #6042C6; }
+    }
+  </style>
+  <g id="mark" stroke-linecap="round" stroke-linejoin="round">
+    <path id="feet" d="M12.5 44v7m45-7v7" fill="none" stroke="#14151A" stroke-width="5"/>
+    <g fill="white" stroke="#14151A" stroke-width="3.6">
+      <rect x="9.8" y="8" width="25.3" height="29.5" rx="7.1"/>
+      <rect x="35.1" y="8" width="25.3" height="29.5" rx="7.1"/>
+    </g>
+    <path id="seat" d="M4.5 28.6a5.8 5.8 0 0 1 11.6 0v5.2h38.1v-5.2a5.8 5.8 0 0 1 11.6 0v12.7c0 4.5-3 7.4-7.5 7.4H12c-4.5 0-7.5-2.9-7.5-7.4Z" fill="#13B872" stroke="#14151A" stroke-width="3.6"/>
+    <path d="M18.7 20.5h7.6m-3.8-3.8v7.6" stroke="#14151A" stroke-width="3.15"/>
+    <g id="buttons" fill="#007A55"><circle cx="45.3" cy="22.3" r="2.2"/><circle cx="51" cy="18.4" r="2.2"/></g>
+  </g>
+</svg>

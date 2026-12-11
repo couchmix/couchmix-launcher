@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Couchmix · Card B logo colors</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 28px 12px; font: 14px/1.4 var(--font-sans, system-ui, sans-serif); color: var(--foreground, #14151a); }
+    main { max-width: 664px; margin: auto; }
+    .pair, #colors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .paper { position: relative; display: grid; background: white; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px var(--border, #dce0e7); }
+    #card { width: 100%; height: auto; display: block; }
+    .paper svg { display: block; background: white; }
+    /* The logo is the only area that changes in the 1200 × 630 Power cable card. */
+    #card-logo { position: absolute; top: calc(103 / 630 * 100%); left: calc(67 / 1200 * 100%); width: calc(425 / 1200 * 100%); }
+    #logo { align-self: center; justify-self: center; width: 86%; }
+    #colors { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    button { color: inherit; font: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+    button:focus-visible, input:focus-visible { outline: 2px solid #4275ff; outline-offset: 3px; }
+    .choice { display: grid; gap: 6px; text-align: center; border-radius: 10px; font-size: 12px; }
+    .choice svg { width: 100%; height: 82px; padding: 13px; display: block; border-radius: 10px; background: white; box-shadow: 0 0 0 1px var(--border, #dce0e7); }
+    .choice:hover svg { box-shadow: 0 0 0 1.5px #9da6ba; }
+    .choice[aria-pressed="true"] { font-weight: 650; }
+    .choice[aria-pressed="true"] svg { box-shadow: 0 0 0 2.5px #4275ff; }
+    .row, #treatments, label, #inks, #inks span { display: flex; align-items: center; }
+    .row { justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+    header { margin-bottom: 10px; }
+    #controls { margin: 20px 0 16px; }
+    #treatments { padding: 3px; border-radius: 9px; background: var(--secondary, #eff1f5); }
+    #treatments button { padding: 5px 11px; font-size: 12px; border-radius: 7px; }
+    #treatments button[aria-pressed=true] { background: var(--background, white); box-shadow: 0 1px 4px #0002; font-weight: 600; }
+    label { cursor: pointer; gap: 7px; font-size: 12px; }
+    input { margin: 0; accent-color: #1d5bff; }
+    #inks { gap: 12px; font: 11px var(--font-mono, monospace); color: var(--muted-foreground, #596071); }
+    #inks span { gap: 5px; }
+    #inks span:before { content: ""; width: 12px; height: 12px; border-radius: 4px; box-shadow: 0 0 0 1px #8884; background: var(--ink); }
+    @media (max-width: 540px) {
+      .pair { grid-template-columns: minmax(0, 323px); justify-content: center; gap: 10px; }
+      #logo { width: 72%; margin: 14px 0; }
+      #colors { gap: 9px; }
+      .choice svg { height: 63px; padding: 10px; }
+      #controls { margin: 14px 0; }
+      #treatments button { padding: 5px 7px; }
+    }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <!-- Use the Player Two lettering as a mask. The sofa has the same paths with independent fills. -->
+      <mask id="letters" maskUnits="userSpaceOnUse" x="76" y="0" width="216" height="60" mask-type="alpha">
+        <image href="../logos/player-two.svg" width="292" height="60"/>
+      </mask>
+      <g id="sofa" stroke-linecap="round" stroke-linejoin="round" stroke="var(--edge, #14151a)">
+        <path d="M12.5 44v7m45-7v7" fill="none" stroke-width="5"/>
+        <g fill="var(--back)" stroke-width="3.6">
+          <rect x="9.8" y="8" width="25.3" height="29.5" rx="7.1"/>
+          <rect x="35.1" y="8" width="25.3" height="29.5" rx="7.1"/>
+        </g>
+        <path d="M4.5 28.6a5.8 5.8 0 0 1 11.6 0v5.2h38.1v-5.2a5.8 5.8 0 0 1 11.6 0v12.7c0 4.5-3 7.4-7.5 7.4H12c-4.5 0-7.5-2.9-7.5-7.4Z" fill="var(--seat)" stroke-width="3.6"/>
+        <path d="M18.7 20.5h7.6m-3.8-3.8v7.6" stroke-width="3.15"/>
+        <g fill="var(--dots)" stroke="none"><circle cx="45.3" cy="22.3" r="2.2"/><circle cx="51" cy="18.4" r="2.2"/></g>
+      </g>
+      <g id="lockup">
+        <use href="#sofa"/>
+        <rect x="76" width="216" height="60" mask="url(#letters)" fill="var(--word, #14151a)"/>
+      </g>
+    </defs>
+  </svg>
+  <main>
+    <header class="row">
+      <strong id="title" aria-live="polite"></strong>
+      <div id="inks"></div>
+    </header>
+    <div class="pair">
+      <div class="paper">
+        <img id="card" src="cable.png" width="1200" height="630" alt="Couchmix — A modern, open console for players and builders.">
+        <svg id="card-logo" viewBox="0 0 292 60" aria-hidden="true"><use href="#lockup"/></svg>
+      </div>
+      <div class="paper">
+        <svg id="logo" viewBox="0 0 292 60" role="img" aria-label="Enlarged Couchmix logo"><use href="#lockup"/></svg>
+      </div>
+    </div>
+    <div class="row" id="controls">
+      <div id="treatments" role="group" aria-label="Sofa colors">
+        <button aria-pressed="true">Two-tone</button>
+        <button aria-pressed="false">Seat only</button>
+        <button aria-pressed="false">Outline</button>
+      </div>
+      <label><input type="checkbox" id="tint">Color the wordmark</label>
+    </div>
+    <div id="colors" role="group" aria-label="Logo color"></div>
+  </main>
+  <script>
+    // Cushions, seat, and a deeper tone for lettering on white.
+    const palettes = [
+      ['Original',   '#FFFFFF', '#E4E7EE', '#14151A'],
+      ['Cable blue', '#9DBAFF', '#4275FF', '#1D5BFF'],
+      ['Tangerine',  '#FFAB81', '#FF4F17', '#D83B10'],
+      ['Sunflower',  '#FFE987', '#FFD12E', '#A06300'],
+      ['Emerald',    '#89EAC0', '#13B872', '#007A55'],
+      ['Lilac',      '#D9D2FF', '#9980FF', '#6042C6'],
+      ['Pink',       '#FFB5D1', '#FF5596', '#CE2264'],
+      ['Midnight',   '#AAB5CB', '#303B56', '#202438']
+    ];
+    const colors = document.querySelector('#colors');
+    const treatments = [...document.querySelectorAll('#treatments button')];
+    const tint = document.querySelector('#tint');
+    const pair = document.querySelector('.pair');
+    const ink = '#14151A';
+    let selected = 1, treatment = 0;
+    function paint(element, index) {
+      const [, light, base, dark] = palettes[index];
+      const original = index === 0;
+      const outline = !original && treatment === 2;
+      const tones = {
+        back: treatment === 0 ? light : '#FFFFFF',
+        seat: outline ? '#FFFFFF' : base,
+        edge: outline ? dark : ink,
+        dots: original ? '#1D5BFF' : treatment === 0 ? ink : dark,
+        word: tint.checked ? dark : ink
+      };
+      for (const [name, color] of Object.entries(tones)) element.style.setProperty('--' + name, color);
+      return [...new Set(Object.values(tones))];
+    }
+    function update() {
+      treatments.forEach((button, i) => button.setAttribute('aria-pressed', treatment === i));
+      [...colors.children].forEach((button, i) => {
+        button.setAttribute('aria-pressed', selected === i);
+        paint(button, i);
+      });
+      const swatches = paint(pair, selected);
+      document.querySelector('#title').textContent = 'B · ' + palettes[selected][0];
+      document.querySelector('#inks').innerHTML = swatches.map(c => '<span style="--ink:' + c + '">' + c + '</span>').join('');
+    }
+    palettes.forEach(([name], index) => {
+      const button = document.createElement('button');
+      button.className = 'choice';
+      button.innerHTML = '<svg viewBox="0 0 70 60" aria-hidden="true"><use href="#sofa"/></svg>' + name;
+      button.onclick = () => {
+        selected = index;
+        tint.disabled = selected === 0;
+        document.querySelector('#card-logo').style.visibility = selected === 0 ? 'hidden' : 'visible';
+        update();
+      };
+      colors.append(button);
+    });
+    treatments.forEach((button, i) => button.onclick = () => { treatment = i; update(); });
+    tint.onchange = update;
+    update();
+  </script>
+</body>
+</html>

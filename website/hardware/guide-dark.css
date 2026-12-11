@@ -40,7 +40,7 @@
 
 .vendor-card:hover {
   background: #232e4a;
-  border-color: var(--sofa);
+  border-color: var(--lime);
 }
 
 .vendor-card__region {
@@ -83,7 +83,7 @@
 
 .jump-nav a:hover,
 .choice-tab:hover {
-  border-color: var(--sofa);
+  border-color: var(--lime);
   color: var(--headline);
   background: #283454;
 }
@@ -165,5 +165,5 @@
 }
 
 .hw-main a:focus-visible {
-  outline-color: var(--sofa);
+  outline-color: var(--lime);
 }
