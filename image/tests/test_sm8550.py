@@ -107,18 +107,17 @@ class Sm8550Selector(unittest.TestCase):
 
 
 class Sm8550BoardRegistration(unittest.TestCase):
-    def test_odin2portal_is_manual_only_and_uses_armbian_pins(self):
+    def test_odin2portal_is_release_enabled_and_uses_armbian_pins(self):
         sys.path.insert(0, str(REPO / "image"))
         import apt_policy
         import board_matrix
         import publish
 
-        self.assertNotIn("odin2portal", publish.PUBLIC_BOARDS)
+        self.assertIn("odin2portal", publish.PUBLIC_BOARDS)
         self.assertIn("odin2portal", publish.BOARDS)
-        self.assertEqual(board_matrix.matrix(REPO, "odin2portal")["include"], [
-            {"board": "odin2portal", "arch": "arm64", "runner": "ubuntu-24.04-arm"}])
-        with self.assertRaisesRegex(ValueError, "unavailable"):
-            board_matrix.matrix(REPO, "odin2portal", release=True)
+        expected = [{"board": "odin2portal", "arch": "arm64", "runner": "ubuntu-24.04-arm"}]
+        self.assertEqual(board_matrix.matrix(REPO, "odin2portal")["include"], expected)
+        self.assertEqual(board_matrix.matrix(REPO, "odin2portal", release=True)["include"], expected)
         vendor, host, locked, pins = apt_policy.vendor_pins(REPO, "odin2portal")
         self.assertEqual((vendor, host), ("armbian", "apt.armbian.com"))
         self.assertEqual(set(pins), {"linux-image-current-sm8550", "linux-dtb-current-sm8550"})

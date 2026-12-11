@@ -197,18 +197,24 @@ def _pack_android_bootimg(kernel_dtb, ramdisk_gz, cmdline=DEFAULT_CMDLINE):
     return _pad(header) + _pad(kernel_dtb) + _pad(ramdisk_gz)
 
 
+def _readelf():
+    return shutil.which("aarch64-linux-gnu-readelf") or shutil.which("readelf") or "readelf"
+
+
 def _copy_elf_with_libs(binary, rootfs, sysroot):
     dest = rootfs / "sbin" / Path(binary).name
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binary, dest)
-    out = subprocess.check_output(["aarch64-linux-gnu-readelf", "-d", str(binary)], text=True)
+    dest.chmod(0o755)
+    readelf = _readelf()
+    out = subprocess.check_output([readelf, "-d", str(binary)], text=True)
     needed = []
     for line in out.splitlines():
         if "(NEEDED)" in line and "[" in line:
             needed.append(line.split("[", 1)[1].split("]", 1)[0])
     seen = set()
     queue = list(needed)
-    lib_dirs = [sysroot / "lib/aarch64-linux-gnu", sysroot / "usr/lib/aarch64-linux-gnu", sysroot / "lib"]
+    lib_dirs = [sysroot / "lib/aarch64-linux-gnu", sysroot / "usr/lib/aarch64-linux-gnu", sysroot / "lib", sysroot / "usr/lib"]
     while queue:
         lib = queue.pop(0)
         if lib in seen:
@@ -221,18 +227,60 @@ def _copy_elf_with_libs(binary, rootfs, sysroot):
         target = rootfs / "lib/aarch64-linux-gnu" / lib
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(real, target)
-        sub = subprocess.check_output(["aarch64-linux-gnu-readelf", "-d", str(real)], text=True)
+        sub = subprocess.check_output([readelf, "-d", str(real)], text=True)
         for line in sub.splitlines():
             if "(NEEDED)" in line and "[" in line:
                 dep = line.split("[", 1)[1].split("]", 1)[0]
                 if dep not in seen:
                     queue.append(dep)
     ld = next((p for p in (sysroot / "lib/ld-linux-aarch64.so.1",
-                           sysroot / "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1") if p.exists()), None)
+                           sysroot / "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+                           sysroot / "usr/lib/ld-linux-aarch64.so.1",
+                           sysroot / "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1") if p.exists()), None)
+    if needed and not ld:
+        raise FileNotFoundError(f"could not locate ld-linux-aarch64.so.1 under {sysroot}")
     if ld:
         ld_dst = rootfs / "lib/ld-linux-aarch64.so.1"
         ld_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ld.resolve(), ld_dst)
+        ld_dst.chmod(0o755)
+
+
+def _pad4(data):
+    rem = len(data) % 4
+    return data if rem == 0 else data + b"\x00" * (4 - rem)
+
+
+def _pack_newc_cpio(rootfs):
+    """Build a deterministic SVR4 newc cpio archive without relying on host `cpio`."""
+    out = bytearray()
+    ino = 1
+
+    def emit(name, mode, data=b"", nlink=1):
+        nonlocal ino
+        nb = name.encode("utf-8") + b"\x00"
+        hdr = (
+            f"070701{ino:08X}{mode:08X}{0:08X}{0:08X}{nlink:08X}{0:08X}"
+            f"{len(data):08X}{0:08X}{0:08X}{0:08X}{0:08X}{len(nb):08X}{0:08X}"
+        ).encode("ascii")
+        out.extend(_pad4(hdr + nb))
+        if data:
+            out.extend(_pad4(data))
+        ino += 1
+
+    for path in sorted(rootfs.rglob("*"), key=lambda p: p.relative_to(rootfs).as_posix()):
+        rel = path.relative_to(rootfs).as_posix()
+        st = path.lstat()
+        if path.is_symlink():
+            target = os.readlink(path).encode("utf-8")
+            emit(rel, 0o120777, target, nlink=1)
+        elif path.is_dir():
+            emit(rel, 0o040755, b"", nlink=2)
+        else:
+            emit(rel, 0o100000 | (st.st_mode & 0o777), path.read_bytes(), nlink=1)
+
+    emit("TRAILER!!!", 0, b"", nlink=1)
+    return bytes(out)
 
 
 def build(kernel, dtb, busybox, sgdisk, sysroot, output):
@@ -253,14 +301,10 @@ def build(kernel, dtb, busybox, sgdisk, sysroot, output):
         init_path.write_text(INIT_SCRIPT, encoding="utf-8")
         init_path.chmod(0o755)
 
-        cpio_proc = subprocess.run(
-            "find . -print0 | cpio --null -ov --format=newc",
-            shell=True, cwd=rootfs, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
-        )
-        ramdisk_gz = gzip.compress(cpio_proc.stdout, compresslevel=9)
+        ramdisk_gz = gzip.compress(_pack_newc_cpio(rootfs), compresslevel=9, mtime=0)
 
     kernel_raw = Path(kernel).read_bytes()
-    kernel_gz = kernel_raw if kernel_raw[:2] == b"\x1f\x8b" else gzip.compress(kernel_raw, compresslevel=9)
+    kernel_gz = kernel_raw if kernel_raw[:2] == b"\x1f\x8b" else gzip.compress(kernel_raw, compresslevel=9, mtime=0)
     kernel_dtb = kernel_gz + Path(dtb).read_bytes()
     bootimg = _pack_android_bootimg(kernel_dtb, ramdisk_gz)
     Path(output).write_bytes(bootimg)

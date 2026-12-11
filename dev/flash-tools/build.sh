@@ -46,14 +46,61 @@ if [[ "$target" == common ]]; then
         "https://raw.githubusercontent.com/radxa/rkbin/$radxa_rev/bin/rk35/rk3588_spl_loader_v1.22.114.bin" \
         a18c9a2f50df132242e3fb1d770672d829872a6bfffae1997e64cb6cfeb1d932
     source_tree rkbin radxa/rkbin "$radxa_rev"
+    # Build the verified RAM repartition bootstrapper for AYN Odin 2 Portal from
+    # pinned Armbian SM8550 kernel/DTB (bsp-sm8550-26.11.6) and Debian Trixie
+    # arm64 busybox-static + gdisk runtime packages (snapshot.debian.org).
+    sm8550_mirror=https://github.com/couchmix/flash-tools/releases/download/bsp-sm8550-26.11.6
+    deb_snap=https://snapshot.debian.org/archive/debian/20261115T083001Z
+    mkdir -p odin-boot/sysroot odin-boot/kroot
+    download odin-boot/linux-image.deb \
+        "$sm8550_mirror/linux-image-current-sm8550_26.11.6_arm64__6.18.67-S1843-D0000-P8ff9-Cbe55-He211-HKff8b-Vc222-Bb2d8-CVE7c36-R448a.deb" \
+        1d74bb3e9a72f0ea256680605101240e1b9081d21a775314ffbc148d6a636eb6
+    download odin-boot/linux-dtb.deb \
+        "$sm8550_mirror/linux-dtb-current-sm8550_26.11.6_arm64__6.18.67-S1843-D0000-P8ff9-Cbe55-He211-HKff8b-Vc222-Bb2d8-CVE7c36-R448a.deb" \
+        2b05c40a5557ea43a01bf21970254cb7b0953df48824f46e8a0f84615a7549a2
+    dpkg-deb -x odin-boot/linux-image.deb odin-boot/kroot
+    dpkg-deb -x odin-boot/linux-dtb.deb odin-boot/kroot
+    download odin-boot/busybox-static.deb "$deb_snap/pool/main/b/busybox/busybox-static_1.37.0-6+b9_arm64.deb" \
+        c833be48abfa16bc19c4966ec93e289ff1ce5d2f1476cad3a57bd105378cd15c
+    download odin-boot/gdisk.deb "$deb_snap/pool/main/g/gdisk/gdisk_1.0.10-2+b1_arm64.deb" \
+        b6b48390e63bff9d18b32be3270910fab83f8c14117d49ada13cba8a2a75c7e9
+    download odin-boot/libc6.deb "$deb_snap/pool/main/g/glibc/libc6_2.41-12+deb13u4_arm64.deb" \
+        8784eda966b189c777a384dac5ce009e8fc9b52d006926c5a013e7fa8aa688cc
+    download odin-boot/libgcc-s1.deb "$deb_snap/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb" \
+        1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851
+    download odin-boot/libstdc++6.deb "$deb_snap/pool/main/g/gcc-14/libstdc++6_14.2.0-19_arm64.deb" \
+        6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee
+    download odin-boot/libpopt0.deb "$deb_snap/pool/main/p/popt/libpopt0_1.19+dfsg-2_arm64.deb" \
+        b58ba178effc24280c4c6be3cf2c93a34607e18ad76b2f74b2de818136699076
+    download odin-boot/libuuid1.deb "$deb_snap/pool/main/u/util-linux/libuuid1_2.41.5-0+deb13u1_arm64.deb" \
+        448ad6b190184dbff24508ef2eda88bd737a5ffc0f9750eb779fcf9885292bea
+    for deb in odin-boot/busybox-static.deb odin-boot/gdisk.deb odin-boot/libc6.deb \
+               odin-boot/libgcc-s1.deb odin-boot/libstdc++6.deb odin-boot/libpopt0.deb odin-boot/libuuid1.deb; do
+        dpkg-deb -x "$deb" odin-boot/sysroot
+    done
+    repo_root=$(cd "$recipe/../.." && pwd)
+    odin_kernel=$(echo odin-boot/kroot/boot/vmlinuz-*)
+    odin_dtb=$(echo odin-boot/kroot/boot/dtb-*/qcom/qcs8550-ayn-odin2portal.dtb)
+    odin_bb=$(test -x odin-boot/sysroot/usr/bin/busybox && echo odin-boot/sysroot/usr/bin/busybox || echo odin-boot/sysroot/bin/busybox)
+    odin_sgdisk=$(test -x odin-boot/sysroot/usr/sbin/sgdisk && echo odin-boot/sysroot/usr/sbin/sgdisk || echo odin-boot/sysroot/sbin/sgdisk)
+    python3 "$repo_root/image/boards/odin2portal/build-bootstrap.py" \
+        --kernel "$odin_kernel" \
+        --dtb "$odin_dtb" \
+        --busybox "$odin_bb" \
+        --sgdisk "$odin_sgdisk" \
+        --sysroot odin-boot/sysroot \
+        -o "$out/odin2portal-bootstrap.img"
+    test -s "$out/odin2portal-bootstrap.img"
     cat pi/LICENSE pi/LICENSE.firmware rk/license.txt libusb-1.0.29/COPYING rkbin/LICENSE > "$out/LICENSES.txt"
     printf '\nRaspberry Pi Imager WinUSB driver files, Copyright (C) 2025 Raspberry Pi Ltd, Apache-2.0.\n' >> "$out/LICENSES.txt"
+    printf '\nOdin 2 Portal RAM repartition bootstrapper bundles Armbian Linux 6.18.67-current-sm8550 (GPL-2.0), Debian Trixie arm64 busybox-static (GPL-2.0), gdisk/sgdisk (GPL-2.0), glibc/libstdc++/libgcc_s (LGPL/GPL-3.0-with-GCC-exception), libpopt0 (MIT), and libuuid1 (BSD-3-Clause).\n' >> "$out/LICENSES.txt"
     cp pi/mass-storage-gadget64/README.md "$out/firmware-sources.txt"
-    printf '\nPi firmware and blobs: https://github.com/raspberrypi/usbboot/tree/%s\nRadxa RK3588 loader: https://github.com/radxa/rkbin/tree/%s\n' "$pi_rev" "$radxa_rev" >> "$out/firmware-sources.txt"
+    printf '\nPi firmware and blobs: https://github.com/raspberrypi/usbboot/tree/%s\nRadxa RK3588 loader: https://github.com/radxa/rkbin/tree/%s\nOdin 2 Portal bootstrap kernel/DTB: %s\nOdin 2 Portal bootstrap userspace: %s\n' \
+        "$pi_rev" "$radxa_rev" "$sm8550_mirror" "$deb_snap" >> "$out/firmware-sources.txt"
     mkdir sources
     git -C pi archive --prefix=usbboot/ HEAD -- '*.c' '*.h' LICENSE LICENSE.firmware Makefile msd/bootcode.bin msd/start.elf | tar x -C sources
     git -C rk archive --prefix=rkdeveloptool/ HEAD | tar x -C sources
-    cp libusb.tar.bz2 "$recipe"/*.patch "$recipe/build.sh" "$recipe/windows-stream.h" "$recipe/windows.manifest" "$recipe/"*bind-rockusb.c sources/
+    cp libusb.tar.bz2 "$recipe"/*.patch "$recipe/build.sh" "$recipe/windows-stream.h" "$recipe/windows.manifest" "$recipe/"*bind-rockusb.c "$repo_root/image/boards/odin2portal/build-bootstrap.py" sources/
     tar czf "$out/flash-tools-source.tar.gz" -C sources .
     exit
 fi

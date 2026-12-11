@@ -301,7 +301,7 @@ class FlashToolTests(unittest.TestCase):
                 ft.resolve_fastboot()
 
     def test_resolve_bootstrap_from_flash_tools_pins(self):
-        self.assertIsNone(ft.resolve_bootstrap("odin2portal"))
+        self.assertIsNone(ft.resolve_bootstrap("unknown-board"))
         boot_payload = b"ANDROID!" + bytes(4096)
         lic_payload = b"GPLv2\n"
         pins = {

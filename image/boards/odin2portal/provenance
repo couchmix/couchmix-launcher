@@ -32,5 +32,5 @@ Redistribution status:
 Zero unlicensed device-signed OEM binaries are included in the OS image.
 All shipped firmware and topology files carry explicit upstream redistribution
 grants (LICENSE.qcom / NOTICE.qcom / NOTICE.qca / BSD-3-Clause).
-RELEASE stays 0 only until a bsp-sm8550-* mirror release is uploaded to
-couchmix/flash-tools and BSP_MIRROR is configured in board.conf.
+Locked BSP inputs are mirrored at couchmix/flash-tools (bsp-sm8550-26.11.6)
+and RELEASE=1 is enabled in board.conf.

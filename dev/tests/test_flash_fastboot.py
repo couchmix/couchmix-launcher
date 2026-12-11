@@ -206,15 +206,16 @@ class FastbootUnitTests(unittest.TestCase):
         cache_tools.mkdir(parents=True, exist_ok=True)
         cached_boot = cache_tools / "odin2portal-bootstrap.img"
         cached_boot.write_bytes(_fake_bootimg("console=tty0"))
-        with self.assertRaisesRegex(Fail, "unverified cached bootstrap"):
-            fb.resolve_bootstrap("odin2portal")
-        import hashlib
-        digest = hashlib.sha256(cached_boot.read_bytes()).hexdigest()
-        (cache_tools / "odin2portal-bootstrap.img.sha256").write_text(f"{digest}  odin2portal-bootstrap.img\n")
-        self.assertEqual(fb.resolve_bootstrap("odin2portal"), cached_boot)
-        (cache_tools / "odin2portal-bootstrap.img.sha256").write_text(f"{'0' * 64}  odin2portal-bootstrap.img\n")
-        with self.assertRaisesRegex(Fail, "SHA-256 mismatch"):
-            fb.resolve_bootstrap("odin2portal")
+        with mock.patch.object(fb.flash_tools, "resolve_bootstrap", return_value=None):
+            with self.assertRaisesRegex(Fail, "unverified cached bootstrap"):
+                fb.resolve_bootstrap("odin2portal")
+            import hashlib
+            digest = hashlib.sha256(cached_boot.read_bytes()).hexdigest()
+            (cache_tools / "odin2portal-bootstrap.img.sha256").write_text(f"{digest}  odin2portal-bootstrap.img\n")
+            self.assertEqual(fb.resolve_bootstrap("odin2portal"), cached_boot)
+            (cache_tools / "odin2portal-bootstrap.img.sha256").write_text(f"{'0' * 64}  odin2portal-bootstrap.img\n")
+            with self.assertRaisesRegex(Fail, "SHA-256 mismatch"):
+                fb.resolve_bootstrap("odin2portal")
 
         # When pinned in flash_tools.SHA256, resolve_bootstrap auto-downloads and verifies it.
         dl_boot = self.root / "downloaded-bootstrap.img"
