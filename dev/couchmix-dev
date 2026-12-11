@@ -2899,7 +2899,8 @@ def card_key():
 
 def cmd_flash(args):
     from kit import flash
-    return flash.run(args, COMMAND, card_key)
+    console_factory = (lambda: make_target(args, {})) if getattr(args, "console", None) else None
+    return flash.run(args, COMMAND, card_key, console_factory=console_factory)
 
 
 def cmd_prepare_card(args):
@@ -3207,6 +3208,16 @@ def main(argv=None):
     s.add_argument("--repair-signers", metavar="FILE", help="trusted OpenSSH allowed_signers for a local repair candidate")
     s.add_argument("--prerelease", action="store_true", help="allow weekly snapshot or pre-release board images")
     s.add_argument("--device", metavar="PATH", help="whole external drive of a card reader or enclosure")
+    s.add_argument("--console", metavar="ID|NAME|USER@HOST", default=argparse.SUPPRESS,
+                   help="paired running console to reboot hands-free into Fastboot (SM8550 handhelds)")
+    s.add_argument("--keep-android", metavar="SIZE", default=None,
+                   help="Android userdata size when repartitioning internal UFS (e.g. 24G or 0; default: 24G)")
+    s.add_argument("--keep-data", action="store_true",
+                   help="preserve the existing DATA partition when reflashing a Fastboot handheld")
+    s.add_argument("--repartition", action="store_true",
+                   help="re-run internal UFS repartitioning even if Couchmix partitions already exist")
+    s.add_argument("--bootstrap", metavar="PATH",
+                   help="local Android boot image for internal UFS repartitioning")
     s.add_argument("--no-prepare", action="store_true", help="write the stock image without provisioning")
     preparation_flags(s)
     s.set_defaults(fn=cmd_flash)

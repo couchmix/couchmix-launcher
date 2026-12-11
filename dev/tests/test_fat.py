@@ -351,3 +351,71 @@ class RealVolumes(unittest.TestCase):
                     fat.locate(disk, 2048 * 512)
                 self.disk.unlink()
                 self.vol.unlink()
+
+    def test_sm8550_4k_esp_locate_patch_and_slots_cfg(self):
+        size = 32 * 1024 * 1024
+        with self.vol.open("wb") as f:
+            f.truncate(size)
+        run("mkfs.fat", "-F", "16", "-S", "4096", "-s", "1", "-n", "COUCHMIX", self.vol)
+        source = self.base / "data"
+        source.write_bytes(b"couchmix-boot 1\nboard=odin2portal\n")
+        run("mcopy", "-i", self.vol, source, "::" + card.MARKER)
+        run("mmd", "-i", self.vol, "::/EFI", "::/EFI/couchmix")
+        orig_slots = fat.grub_env_block(
+            root_a_uuid="11111111-1111-1111-1111-111111111111",
+            root_b_uuid="22222222-2222-2222-2222-222222222222",
+            root_a_part="2",
+            root_b_part="3",
+        )
+        slots_file = self.base / "slots.cfg"
+        slots_file.write_bytes(orig_slots)
+        run("mcopy", "-i", self.vol, slots_file, "::/EFI/couchmix/slots.cfg")
+        grubenv_file = self.base / "grubenv"
+        grubenv_file.write_bytes(fat.grub_env_block(committed_slot="B", trial_slot="A"))
+        run("mcopy", "-i", self.vol, grubenv_file, "::/EFI/couchmix/grubenv")
+        backup_file = self.base / "backup.env"
+        backup_file.write_bytes(fat.grub_env_block(backup_record="CMXB"))
+        run("mcopy", "-i", self.vol, backup_file, "::/EFI/couchmix/backup.env")
+
+        start = 2048
+        esp_sectors = size // 512
+        table = (
+            f"label: gpt\n"
+            f"start={start}, size={esp_sectors}, type=U, name=COUCHMIX\n"
+            f"start={start + esp_sectors}, size=128, type=L, name=ROOT_A\n"
+            f"start={start + esp_sectors + 128}, size=128, type=L, name=ROOT_B\n"
+            f"start={start + esp_sectors + 256}, size=128, type=L, name=DATA\n"
+        )
+        with self.disk.open("wb") as f:
+            f.truncate((start + esp_sectors + 512) * 512)
+        run("sfdisk", "--quiet", self.disk, data=table.encode("ascii"))
+        with self.disk.open("r+b") as disk, self.vol.open("rb") as vol:
+            disk.seek(start * 512)
+            shutil.copyfileobj(vol, disk)
+
+        with self.disk.open("rb") as disk:
+            part, parts = fat.locate_all(disk)
+        self.assertEqual(part, fat.Partition("odin2portal", start, esp_sectors, True))
+        self.assertEqual(set(parts), {"COUCHMIX", "ROOT_A", "ROOT_B", "DATA"})
+        self.assertEqual(parts["ROOT_A"].size, 128 * 512)
+
+        updated_slots = fat.grub_env_block(
+            root_a_uuid="d8acc1ad-6b7f-4575-8e48-8980927b3c6b",
+            root_b_uuid="be583280-e4d9-44a0-9c1e-b4e2103330ab",
+            root_a_part="19",
+            root_b_part="20",
+        )
+        with self.vol.open("r+b") as vol:
+            fat.patch(vol, part, self.files, slice_only=True)
+            fat.patch_subfile(vol, part, ("EFI", "couchmix", "slots.cfg"), updated_slots, slice_only=True)
+            fat.reset_boot_selector(vol, part)
+
+        if tool("fsck.fat"):
+            run("fsck.fat", "-n", self.vol)
+        self.assertEqual(run("mtype", "-i", self.vol, "::/EFI/couchmix/slots.cfg"), updated_slots)
+        self.assertEqual(run("mtype", "-i", self.vol, "::/EFI/couchmix/grubenv"),
+                         fat.grub_env_block(committed_slot="A", trial_slot=""))
+        self.assertEqual(run("mtype", "-i", self.vol, "::/EFI/couchmix/backup.env"),
+                         fat.grub_env_block(backup_record="CMXA"))
+        for name, contents in self.files.items():
+            self.assertEqual(run("mtype", "-i", self.vol, "::" + name), contents)

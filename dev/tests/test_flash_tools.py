@@ -181,3 +181,30 @@ class FlashToolTests(unittest.TestCase):
             mod.publish(folder, "ab" * 20, hashes)
         self.assertFalse(remote["isDraft"])
         self.assertIn("Build commit: " + "ab" * 20, remote["body"])
+
+    def test_resolve_fastboot_and_openabl(self):
+        fb_bin = self.root / "fastboot"
+        fb_bin.write_bytes(b"#!/bin/sh\n")
+        fb_bin.chmod(0o755)
+        with mock.patch.object(shutil, "which", return_value=str(fb_bin)):
+            tools = ft.resolve("odin2portal")
+        self.assertEqual(tools.executable, fb_bin)
+        self.assertEqual(tools.payload, fb_bin.parent)
+
+        abl_payload = b"\x7fELFopenabl"
+        abl_sha = hashlib.sha256(abl_payload).hexdigest()
+        spec = {"filename": "abl_signed-SM8550.elf", "url": "https://example.invalid/abl.elf", "sha256": abl_sha}
+        with mock.patch.object(ft, "cache_root", return_value=self.cache), \
+             mock.patch.dict(ft.OPENABL_ASSETS, {"odin2portal": spec}), \
+             mock.patch.object(ft, "_release_stream", side_effect=lambda url: io.BytesIO(abl_payload)) as fetch:
+            abl = ft.resolve_openabl("odin2portal")
+            self.assertEqual(abl.read_bytes(), abl_payload)
+            self.assertEqual(ft.resolve_openabl("odin2portal"), abl)
+            self.assertEqual(fetch.call_count, 1)
+        bad_spec = dict(spec, sha256="0" * 64)
+        with mock.patch.object(ft, "cache_root", return_value=self.cache), \
+             mock.patch.dict(ft.OPENABL_ASSETS, {"odin2portal": bad_spec}), \
+             mock.patch.object(ft, "_release_stream", return_value=io.BytesIO(b"tampered")):
+            abl.unlink()
+            with self.assertRaisesRegex(Fail, "SHA-256"):
+                ft.resolve_openabl("odin2portal")

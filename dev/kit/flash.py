@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from cli_common import Fail, clean_text, say
-from . import card, fat, flash_host, flash_image, flash_tools
+from . import card, fat, flash_fastboot, flash_host, flash_image, flash_tools
 
 CHUNK = 1024 * 1024
 PROGRESS_PREFLIGHT = 256 * CHUNK
@@ -21,9 +21,12 @@ CONNECT_BOARD = {
     "rock5c": ("ROCK 5C: install the eMMC, remove microSD, short the MaskROM pins, connect the top blue "
                "USB-A OTG port to the computer and apply USB-C power. Release the short after detection."),
     "opi5b": "Orange Pi 5B: follow its MaskROM procedure, connect its USB OTG port to the computer and apply power.",
+    "odin2portal": ("AYN Odin 2 Portal: power off, hold Volume Down + Power until Fastboot appears, and connect a "
+                    "USB-C data cable (or pass --console ID to reboot a running Couchmix console hands-free)."),
 }
 CONNECT = (CONNECT_BOARD["pi5"] + "\n" + CONNECT_BOARD["rock5c"] + "\n"
-           "Orange Pi 5B: follow its MaskROM procedure and select --board opi5b.")
+           "Orange Pi 5B: follow its MaskROM procedure and select --board opi5b.\n"
+           "AYN Odin 2 Portal: enter Fastboot (Volume Down + Power) and connect USB-C.")
 EMMC = "Could not verify RK3588 eMMC. Check the onboard storage or use --device with a microSD reader."
 
 
@@ -104,6 +107,20 @@ def confirm(target, yes, system):
             raise Fail("cancelled before writing")
 
 
+def confirm_prompt(lines, prompt, yes):
+    for line in lines:
+        say(line)
+    if not yes:
+        if not sys.stdin.isatty():
+            raise Fail("use --yes to confirm this operation in a script")
+        try:
+            answer = input(f"{prompt} [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            raise Fail("cancelled before writing")
+
+
 def disk_label(disk):
     return f"{clean_text(disk.model)} ({disk.size:,} bytes, {clean_text(disk.path, 256)})"
 
@@ -117,11 +134,13 @@ def poll_recovery():
 
 
 def choose_target(args, timeout=120, board=None):
+    selected = board or args.board
+    if selected in flash_image.FASTBOOT_BOARDS and args.device:
+        raise Fail(f"{selected} flashes internal UFS over Fastboot USB; remove --device")
     if args.device:
         return None, flash_host.get_disk(args.device)
-    selected = board or args.board
     devices = poll_recovery()
-    if devices == [] and not args.yes and sys.stdin.isatty():
+    if devices == [] and selected not in flash_image.FASTBOOT_BOARDS and not args.yes and sys.stdin.isatty():
         disks = flash_host.list_disks()
         if disks:
             if selected == "x86_64":
@@ -146,6 +165,8 @@ def choose_target(args, timeout=120, board=None):
     deadline = time.monotonic() + timeout
     while not devices:
         if time.monotonic() >= deadline:
+            if selected in flash_image.FASTBOOT_BOARDS:
+                raise Fail(f"no {selected} device found in Fastboot mode; check the USB-C data cable, or pass --console ID")
             raise Fail("no recovery board found; check the USB data cable and power, or use --device PATH")
         time.sleep(0.5)
         devices = poll_recovery()
@@ -156,6 +177,9 @@ def choose_target(args, timeout=120, board=None):
         if args.board not in flash_image.RK_BOARDS:
             raise Fail("ROCK 5C and Orange Pi 5B share the same recovery USB ID. "
                        "Check the board and pass --board rock5c or --board opi5b.")
+    elif recovery.board == "fastboot":
+        if args.board and args.board not in flash_image.FASTBOOT_BOARDS:
+            require_board(args.board, recovery.board)
     else:
         require_board(args.board, recovery.board)
     return recovery, None
@@ -346,12 +370,153 @@ def opened_image(path, raw_required, work, downloaded=False):
         yield source, size, part, raw, check_source
 
 
-def run(args, command, pair_key):
+def _fastboot_flags(args):
+    return {
+        "console": getattr(args, "console", None),
+        "keep_android": getattr(args, "keep_android", None),
+        "keep_data": bool(getattr(args, "keep_data", False)),
+        "repartition": bool(getattr(args, "repartition", False)),
+        "bootstrap": getattr(args, "bootstrap", None),
+    }
+
+
+def _check_fastboot_flags(flags, *, is_fastboot, device=None):
+    used = [name for name, val in (
+        ("--console", flags["console"]),
+        ("--keep-android", flags["keep_android"] is not None),
+        ("--keep-data", flags["keep_data"]),
+        ("--repartition", flags["repartition"]),
+        ("--bootstrap", flags["bootstrap"]),
+    ) if val]
+    if not is_fastboot:
+        if used:
+            boards = ", ".join(flash_image.FASTBOOT_BOARDS)
+            raise Fail(f"{used[0]} is only supported for Fastboot handheld boards ({boards})")
+        return None
+    if device:
+        raise Fail("Fastboot handheld boards flash internal UFS over USB; remove --device")
+    if flags["keep_data"] and flags["repartition"]:
+        raise Fail("--keep-data cannot be combined with --repartition")
+    parsed = flash_fastboot.parse_keep_android(flags["keep_android"])
+    return flash_fastboot.DEFAULT_KEEP_ANDROID_GIB if parsed is None else parsed
+
+
+def _run_fastboot(args, command, pair_key, *, board, image_board, path, wifi, prerelease,
+                  flags, keep_android_gib, recovery=None, console=None):
+    with tempfile.TemporaryDirectory(prefix="couchmix-flash-") as tmp, ExitStack() as stack:
+        work = Path(tmp)
+        if os.name == "nt":
+            private_windows_stage(work)
+        console_serial = None
+        console_layout = None
+        target = None
+        tools = None
+        if console is not None:
+            console_board, console_serial, console_layout = flash_fastboot.read_console_layout(console)
+            if console_board:
+                require_board(board, console_board)
+                require_board(image_board, console_board)
+                board = board or console_board
+            if board not in flash_image.FASTBOOT_BOARDS:
+                raise Fail(f"{console} is running {board or 'an unsupported board'}, not a Fastboot handheld")
+            tools = flash_tools.resolve(board)
+        else:
+            tools = flash_tools.resolve(board or flash_image.FASTBOOT_BOARDS[0])
+            current = still_connected(recovery)
+            flash_fastboot.warn_linux_udev(current)
+            target = flash_fastboot.probe(tools.executable, current, work, board=board or image_board)
+            stored = flash_fastboot.load_layout(target.serial)
+            inferred = target.board or (stored.get("board") if stored else None)
+            board = board or image_board or inferred
+            if not board:
+                raise Fail(f"cannot determine board for fastboot product {target.product!r}; pass --board odin2portal")
+            if target.board:
+                require_board(board, target.board)
+            recovery = current
+
+        if path is None:
+            path = flash_image.resolve(None, board, prerelease=prerelease)
+        say(f"Checking {clean_text(path.name, 255)} …")
+        try:
+            source, total, part, _raw, check_source = stack.enter_context(
+                opened_image(path, path.suffix == ".xz", work, args.image is None)
+            )
+        except (EOFError, lzma.LZMAError) as error:
+            raise Fail(f"could not decompress image: {error}") from error
+        require_board(board, part.board)
+        require_board(image_board, part.board)
+        _, parts = fat.locate_all(source, total)
+
+        needs_openabl = target is not None and not target.is_openabl
+        needs_repartition = flags["repartition"] or (target is not None and not target.has_couchmix_layout)
+        if needs_openabl:
+            flash_tools.resolve_openabl(board)
+        if needs_repartition:
+            if flags["keep_data"]:
+                raise Fail("--keep-data requires an existing Couchmix UFS partition layout without --repartition")
+            flash_fastboot.resolve_bootstrap(board, flags["bootstrap"])
+
+        say(f"Image: {clean_text(path.name, 255)} ({part.board}, {total:,} bytes)")
+        ident = (f"{board} ({target.product}, serial {target.serial})" if target
+                 else f"{board} ({console}" + (f", serial {console_serial}" if console_serial else "") + ")")
+        lines = []
+        if needs_openabl:
+            lines.append(f"Install pinned OpenABL to abl_a and abl_b on {ident} (back up stock ABL first).")
+        if needs_repartition:
+            android_desc = (f"Android userdata will be WIPED and recreated at {keep_android_gib} GiB (factory reset)"
+                            if keep_android_gib else "Android userdata will be WIPED and removed (0 GiB)")
+            lines.append(f"Repartition internal UFS LUN 0 on {ident}: {android_desc}.")
+        if flags["keep_data"]:
+            lines.append(f"Reflash COUCHMIX and ROOT_A on {ident} over Fastboot (keeping DATA).")
+        else:
+            lines.append(f"Erase and replace COUCHMIX, ROOT_A, and DATA on {ident} over Fastboot.")
+        if args.system:
+            lines.append("Enable passwordless sudo on the console.")
+        confirm_prompt(lines, "Proceed with Fastboot flash?", args.yes)
+
+        if console is not None:
+            flash_fastboot.reboot_console_to_fastboot(console)
+            recovery, target = flash_fastboot.wait_for_fastboot(
+                tools.executable, work, board=board, serial=console_serial, timeout=90, settle_disappear=False,
+            )
+            if not target.is_openabl:
+                raise Fail(f"expected OpenABL Fastboot after rebooting {console}, found {target.bootloader!r}")
+            if not target.has_couchmix_layout and not needs_repartition:
+                raise Fail(f"{target.serial} does not have the Couchmix UFS partition layout; re-run with --repartition")
+            if console_layout:
+                flash_fastboot.save_layout(target.serial, console_layout, board=board)
+
+        if not target.is_openabl:
+            recovery, target = flash_fastboot.ensure_openabl(tools.executable, target, recovery, work, board=board)
+        new_layout = None
+        if needs_repartition:
+            recovery, target, new_layout = flash_fastboot.ensure_partitions(
+                tools.executable, target, recovery, work, board=board,
+                keep_android_gib=keep_android_gib, repartition=flags["repartition"],
+                bootstrap_path=flags["bootstrap"],
+            )
+        layout = flash_fastboot.resolve_slot_layout(target, override_layout=new_layout or console_layout)
+        check_source()
+        provision = nullcontext((None, None)) if args.no_prepare else card.provision(
+            part.board, *pair_key(), wifi, args.system)
+        with provision as (_, files):
+            flash_fastboot.flash_board(
+                tools.executable, target, recovery, work,
+                source=source, parts=parts, files=files, layout=layout,
+                keep_data=flags["keep_data"], check_source=check_source, board=board,
+            )
+    say(f"Flash complete. {board} is rebooting into Couchmix.")
+    if not args.no_prepare:
+        say(f"Once it joins the network, run '{command} dev' from your game folder.")
+    return 0
+
+
+def run(args, command, pair_key, *, console_factory=None):
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         raise Fail(f"run {command} flash as the user who will pair the console; the writer requests its own elevation")
     if getattr(args, "repair", False):
         from . import repair
-        return repair.run(args)
+        return repair.run(args, console_factory=console_factory)
     if getattr(args, "version", None):
         raise Fail("--version requires --repair")
     if getattr(args, "repair_signers", None):
@@ -367,8 +532,41 @@ def run(args, command, pair_key):
     image_board = flash_image.file_board(path.name) if path else None
     if image_board:
         require_board(args.board, image_board)
+    flags = _fastboot_flags(args)
+    selected_board = args.board or image_board
+    any_fastboot_flag = any((
+        flags["console"], flags["keep_android"] is not None,
+        flags["keep_data"], flags["repartition"], flags["bootstrap"],
+    ))
+    if selected_board and selected_board not in flash_image.FASTBOOT_BOARDS:
+        _check_fastboot_flags(flags, is_fastboot=False, device=args.device)
+    if selected_board in flash_image.FASTBOOT_BOARDS or any_fastboot_flag:
+        keep_android_gib = _check_fastboot_flags(flags, is_fastboot=True, device=args.device)
+        wifi = card.requested_wifi(args)
+        if flags["console"]:
+            if console_factory is None:
+                raise Fail("--console reboot requires a console target")
+            return _run_fastboot(
+                args, command, pair_key, board=selected_board, image_board=image_board, path=path,
+                wifi=wifi, prerelease=prerelease, flags=flags, keep_android_gib=keep_android_gib,
+                console=console_factory(),
+            )
+        recovery, _ = choose_target(args, board=selected_board or flash_image.FASTBOOT_BOARDS[0])
+        return _run_fastboot(
+            args, command, pair_key, board=selected_board, image_board=image_board, path=path,
+            wifi=wifi, prerelease=prerelease, flags=flags, keep_android_gib=keep_android_gib,
+            recovery=recovery,
+        )
+
     wifi = card.requested_wifi(args)
-    recovery, disk = choose_target(args, board=args.board or image_board)
+    recovery, disk = choose_target(args, board=selected_board)
+    if recovery is not None and recovery.board == "fastboot":
+        keep_android_gib = _check_fastboot_flags(flags, is_fastboot=True, device=args.device)
+        return _run_fastboot(
+            args, command, pair_key, board=selected_board, image_board=image_board, path=path,
+            wifi=wifi, prerelease=prerelease, flags=flags, keep_android_gib=keep_android_gib,
+            recovery=recovery,
+        )
     board = args.board or (recovery.board if recovery else None)
     if not args.image and board is None:
         if not args.yes and sys.stdin.isatty():

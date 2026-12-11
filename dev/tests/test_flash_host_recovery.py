@@ -196,6 +196,18 @@ class RecoveryTests(unittest.TestCase):
                 windows._lock_volume("scratch")
             self.assertEqual(open_device.call_count, 4)
 
+    def test_fastboot_usb_discovery_across_hosts(self):
+        self.assertEqual(host.BOOT_IDS[("18d1", "d00d")], "fastboot")
+        self.assertEqual(windows.BOOT_IDS[("18d1", "d00d")], "fastboot")
+        tree = [{"idVendor": 0x18d1, "idProduct": 0xd00d, "locationID": 0x14200000}]
+        with mock.patch.object(host, "_mac_plist", return_value=tree):
+            recovery, _ = host._mac_usb_tree()
+        self.assertEqual(recovery, [host.Recovery("fastboot", str(0x14200000), True)])
+        win_row = {"id": "USB\\VID_18D1&PID_D00D\\496CB7EC", "location": "PCIROOT(0)#USB(2)",
+                   "service": "WINUSB", "problem": 0}
+        with mock.patch.object(windows, "_powershell", return_value=[win_row]):
+            self.assertEqual(windows.recovery(), [host.Recovery("fastboot", "PCIROOT(0)#USB(2)", True, False)])
+
 
 if __name__ == "__main__":
     unittest.main()

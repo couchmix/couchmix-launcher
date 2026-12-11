@@ -1,0 +1,633 @@
+"""Fastboot USB transport for Qualcomm SM8550 handhelds (AYN Odin 2 Portal).
+
+Flashes provisioned COUCHMIX ESP and pure-Python Android sparse ROOT/DATA images
+directly to internal UFS LUN 0 partitions over OpenABL Fastboot without needing
+microSD media, `mtools`, or `img2simg` on the host.
+"""
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from uuid import UUID
+
+from cli_common import Fail, clean_text, say
+from . import fat, flash_host, flash_tools, sparse
+from .artifacts import cache_root
+
+MIB = 1024 * 1024
+GIB = 1024 * 1024 * 1024
+ROOT_SLOT_SIZE = 4 * GIB
+MIN_ESP_SIZE = 128 * MIB
+MIN_DATA_SIZE = 128 * MIB
+DEFAULT_KEEP_ANDROID_GIB = 24
+MIN_ANDROID_GIB = 8
+MAX_ANDROID_GIB = 96
+
+# Stock AYN ABL reports `product: Odin2Portal`; OpenABL v1.3 reports
+# `product: OpenABL` (some builds report Qualcomm's `kalama`).
+PRODUCTS_FOR_BOARD = {
+    "odin2portal": ("Odin2Portal", "OpenABL", "kalama"),
+}
+UNIQUE_BOARD_FOR_PRODUCT = {
+    "Odin2Portal": "odin2portal",
+}
+REQUIRED_PARTITIONS = ("COUCHMIX", "ROOT_A", "ROOT_B", "DATA")
+
+# Deterministic partition UUIDs written by the Couchmix RAM repartition
+# bootstrapper so any host can re-flash COUCHMIX/slots.cfg without an extra boot.
+DEFAULT_ROOT_A_UUID = "0f5c4100-4f44-494e-3250-524f4f544100"
+DEFAULT_ROOT_B_UUID = "0f5c4100-4f44-494e-3250-524f4f544200"
+
+
+@dataclass(frozen=True)
+class FastbootTarget:
+    serial: str
+    product: str
+    unlocked: bool
+    bootloader: str
+    max_download_size: int
+    partitions: dict  # partition name -> size in bytes
+
+    @property
+    def board(self):
+        return UNIQUE_BOARD_FOR_PRODUCT.get(self.product)
+
+    @property
+    def is_openabl(self):
+        bl = self.bootloader.strip()
+        # OpenABL reports product="OpenABL" and PRODUCT_VERSION (e.g. "1.3") as
+        # version-bootloader, whereas stock AYN ABL uses a model/date string.
+        return (self.product.strip().lower() == "openabl"
+                or "openabl" in bl.lower()
+                or bool(re.fullmatch(r"\d+\.\d+(?:\.\d+)?", bl)))
+
+    @property
+    def has_couchmix_layout(self):
+        return (
+            all(name in self.partitions for name in REQUIRED_PARTITIONS)
+            and self.partitions["COUCHMIX"] >= MIN_ESP_SIZE
+            and self.partitions["ROOT_A"] == ROOT_SLOT_SIZE
+            and self.partitions["ROOT_B"] == ROOT_SLOT_SIZE
+            and self.partitions["DATA"] >= MIN_DATA_SIZE
+        )
+
+
+def parse_keep_android(value):
+    """Parse --keep-android values like '24G', '24GiB', '0', or 'none' into GiB."""
+    if value is None:
+        return None
+    raw = str(value).strip().lower()
+    if raw in ("0", "0g", "0gib", "none", "no", "false"):
+        return 0
+    m = re.fullmatch(r"(\d+)\s*(?:g|gb|gib)?", raw)
+    if not m:
+        raise Fail(f"invalid --keep-android size {value!r}; use e.g. 24G or 0")
+    gib = int(m[1])
+    if not (MIN_ANDROID_GIB <= gib <= MAX_ANDROID_GIB):
+        raise Fail(f"--keep-android must be 0 or between {MIN_ANDROID_GIB}G and {MAX_ANDROID_GIB}G")
+    return gib
+
+
+def layout_store_path():
+    return cache_root() / "fastboot-layouts.json"
+
+
+def _validate_layout(entry):
+    if not isinstance(entry, dict):
+        return None
+    try:
+        root_a_part = int(entry["root_a_part"])
+        root_b_part = int(entry["root_b_part"])
+        root_a_uuid = str(UUID(str(entry["root_a_uuid"])))
+        root_b_uuid = str(UUID(str(entry["root_b_uuid"])))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if root_a_part < 2 or root_b_part != root_a_part + 1 or root_a_uuid == root_b_uuid:
+        return None
+    out = {
+        "root_a_part": root_a_part,
+        "root_b_part": root_b_part,
+        "root_a_uuid": root_a_uuid,
+        "root_b_uuid": root_b_uuid,
+    }
+    if entry.get("board"):
+        out["board"] = str(entry["board"])
+    return out
+
+
+def load_layout(serial):
+    path = layout_store_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+    return _validate_layout((data.get("devices") or {}).get(serial)) if isinstance(data, dict) else None
+
+
+def save_layout(serial, layout, *, board=None):
+    merged = dict(layout) if isinstance(layout, dict) else {}
+    if board:
+        merged["board"] = board
+    checked = _validate_layout(merged)
+    if not checked or not serial:
+        raise Fail("cannot store invalid fastboot slot layout")
+    path = layout_store_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except (FileNotFoundError, ValueError, OSError):
+        data = {}
+    devices = dict(data.get("devices") or {})
+    devices[serial] = checked
+    payload = json.dumps({"devices": devices}, indent=2, sort_keys=True) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".fastboot-layouts-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def default_layout(target):
+    root_a_part = 19 if "userdata" in target.partitions else 18
+    return {
+        "root_a_part": root_a_part,
+        "root_b_part": root_a_part + 1,
+        "root_a_uuid": DEFAULT_ROOT_A_UUID,
+        "root_b_uuid": DEFAULT_ROOT_B_UUID,
+    }
+
+
+def resolve_slot_layout(target, *, override_layout=None):
+    if override_layout:
+        checked = _validate_layout(override_layout)
+        if not checked:
+            raise Fail("invalid slot layout override")
+        return checked
+    stored = load_layout(target.serial)
+    if stored:
+        return stored
+    return default_layout(target)
+
+
+def run_fastboot(exe, args, device, work, *, capture=True, timeout=600):
+    """Run a fastboot command, escalating with sudo on Linux only when USB is not writable."""
+    command = [str(exe), *map(str, args)]
+    if sys.platform.startswith("linux") and device is not None and not device.writable:
+        command = flash_host.sudo_argv(command)
+    try:
+        result = subprocess.run(
+            command,
+            cwd=work,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE if capture else None,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise Fail(f"fastboot {args[0] if args else ''} timed out; check the USB cable and device state") from None
+    out = (result.stdout or b"").decode("utf-8", "replace")
+    err = (result.stderr or b"").decode("utf-8", "replace")
+    combined = (out + "\n" + err).strip()
+    if result.returncode:
+        detail = clean_text(combined[-1024:], 1024)
+        raise Fail(f"fastboot {' '.join(map(str, args[:2]))} failed ({result.returncode}). {detail}".rstrip())
+    return combined
+
+
+def parse_devices(output):
+    found = []
+    for line in output.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1].lower() == "fastboot":
+            found.append(parts[0])
+    return found
+
+
+def _parse_int(value, *, default_hex=False):
+    text = value.strip().lower()
+    if text.startswith("0x"):
+        return int(text, 16)
+    if default_hex and re.fullmatch(r"[0-9a-f]+", text):
+        return int(text, 16)
+    if re.fullmatch(r"[0-9]+", text):
+        return int(text, 10)
+    if re.fullmatch(r"[0-9a-f]+", text):
+        return int(text, 16)
+    return int(text)
+
+
+def parse_getvar_all(output):
+    """Parse `fastboot getvar all` lines into a dict of variables and partition sizes."""
+    vars_map = {}
+    partitions = {}
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("(bootloader)"):
+            line = line[len("(bootloader)"):].strip()
+        m = re.match(r"^([^:]+):\s*(.*)$", line)
+        if not m:
+            continue
+        key, val = m[1].strip(), m[2].strip()
+        if key == "partition-size":
+            pm = re.match(r"^([^:]+):\s*(.*)$", val)
+            if pm:
+                try:
+                    partitions[pm[1].strip()] = _parse_int(pm[2], default_hex=True)
+                except ValueError:
+                    pass
+        elif key.startswith("partition-size:"):
+            pname = key.split(":", 1)[1].strip()
+            try:
+                partitions[pname] = _parse_int(val, default_hex=True)
+            except ValueError:
+                pass
+        else:
+            vars_map[key] = val
+    return vars_map, partitions
+
+
+def warn_linux_udev(device):
+    if sys.platform.startswith("linux") and device is not None and not device.writable:
+        say("The USB tool will request sudo. Optional udev rule for future local logins:\n"
+            '  SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="d00d", TAG+="uaccess"')
+
+
+def probe(exe, device, work, *, board=None, serial=None):
+    """Probe the attached Fastboot device and verify product + unlock state."""
+    dev_out = run_fastboot(exe, ["devices"], device, work, timeout=15)
+    serials = parse_devices(dev_out)
+    if not serials:
+        raise Fail("no device responded to `fastboot devices`; check the USB cable and udev permissions")
+    if serial:
+        if serial not in serials:
+            raise Fail(f"expected fastboot serial {serial}, found {', '.join(serials)}")
+    elif len(serials) != 1:
+        raise Fail(f"connect one fastboot device at a time (found {', '.join(serials)})")
+    else:
+        serial = serials[0]
+
+    raw = run_fastboot(exe, ["-s", serial, "getvar", "all"], device, work, timeout=30)
+    vars_map, partitions = parse_getvar_all(raw)
+    product = vars_map.get("product", "")
+    allowed_products = PRODUCTS_FOR_BOARD.get(board) if board else None
+    if allowed_products and product not in allowed_products:
+        raise Fail(f"fastboot board mismatch: expected product in {allowed_products}, found {product!r}")
+    if not board:
+        stored = load_layout(serial)
+        inferred = UNIQUE_BOARD_FOR_PRODUCT.get(product) or (stored.get("board") if stored else None)
+        if not inferred:
+            matching = [b for b, prods in PRODUCTS_FOR_BOARD.items() if product in prods]
+            if matching:
+                raise Fail(f"fastboot product {product!r} is shared; pass --board {matching[0]}")
+            raise Fail(f"unsupported fastboot device product {product!r}")
+    unlocked = vars_map.get("unlocked", "").lower() == "yes"
+    if not unlocked:
+        raise Fail(f"{product or board} bootloader is locked; unlock the bootloader before flashing Couchmix")
+    bootloader = vars_map.get("version-bootloader", "")
+    try:
+        max_dl = _parse_int(vars_map.get("max-download-size", "0x30000000"))
+    except ValueError:
+        max_dl = 0x30000000
+    return FastbootTarget(serial, product, unlocked, bootloader, max_dl, partitions)
+
+
+_PERMANENT_PROBE_ERRORS = (
+    "board mismatch",
+    "bootloader is locked",
+    "unsupported fastboot",
+    "fastboot product",
+    "expected fastboot serial",
+)
+
+
+def wait_for_fastboot(exe, work, *, board=None, serial=None, timeout=90, settle_disappear=True):
+    """Wait for a Fastboot device to (re-)enumerate and return `(recovery, target)`."""
+    deadline = time.monotonic() + timeout
+    warned = False
+    last_error = None
+    if settle_disappear:
+        # Briefly allow the previous session to drop off USB before polling.
+        drop_until = min(deadline, time.monotonic() + 8)
+        while time.monotonic() < drop_until:
+            try:
+                found = [d for d in flash_host.recovery_devices() if d.board == "fastboot"]
+            except flash_host.DiscoveryPending:
+                found = []
+            if not found:
+                break
+            time.sleep(0.3)
+
+    while time.monotonic() < deadline:
+        try:
+            devices = [d for d in flash_host.recovery_devices() if d.board == "fastboot"]
+        except flash_host.DiscoveryPending:
+            devices = []
+        if len(devices) == 1:
+            if not warned and not devices[0].writable:
+                warn_linux_udev(devices[0])
+                warned = True
+            try:
+                target = probe(exe, devices[0], work, board=board, serial=serial)
+                return devices[0], target
+            except Fail as exc:
+                msg = str(exc)
+                if any(token in msg for token in _PERMANENT_PROBE_ERRORS):
+                    raise
+                last_error = msg  # USB enumerated slightly before fastboot protocol answered.
+        time.sleep(0.5)
+    detail = f" ({last_error})" if last_error else ""
+    raise Fail(f"timed out after {timeout}s waiting for {board or 'device'} to return in Fastboot mode{detail}")
+
+
+def patch_bootimg_cmdline(src, dst, extra_args):
+    """Append kernel cmdline args to an Android v0/v1/v2 boot image in pure Python."""
+    raw = bytearray(Path(src).read_bytes())
+    if len(raw) < 1024 or raw[:8] != b"ANDROID!":
+        raise Fail(f"{src} is not a valid Android boot image")
+    existing = raw[64:576].split(b"\x00", 1)[0].decode("ascii")
+    combined = (existing + " " + extra_args).strip() if existing else extra_args.strip()
+    encoded = combined.encode("ascii")
+    if len(encoded) >= 512:
+        raise Fail("Android boot image cmdline exceeds 511 bytes")
+    raw[64:576] = encoded.ljust(512, b"\x00")
+    Path(dst).write_bytes(raw)
+
+
+def read_console_layout(console):
+    """Read board, serial, and live UFS slot UUIDs over SSH without requiring sudo."""
+    script = r'''
+import json, pathlib, re, sys
+cmdline = pathlib.Path("/proc/cmdline").read_text()
+m = re.search(r"androidboot\.serialno=([^\s]+)", cmdline)
+serial = m.group(1) if m else ""
+board = ""
+dev_json = pathlib.Path("/etc/couchmix/device.json")
+if dev_json.is_file():
+    try:
+        board = str(json.loads(dev_json.read_text()).get("board") or "")
+    except Exception:
+        board = ""
+uuid_by_dev = {}
+partuuid_dir = pathlib.Path("/dev/disk/by-partuuid")
+if partuuid_dir.is_dir():
+    for entry in partuuid_dir.iterdir():
+        try:
+            uuid_by_dev[entry.resolve()] = entry.name
+        except OSError:
+            pass
+found = {}
+for name in ("ROOT_A", "ROOT_B"):
+    link = pathlib.Path("/dev/disk/by-partlabel") / name
+    if not link.exists():
+        continue
+    dev = link.resolve()
+    part_file = pathlib.Path("/sys/class/block") / dev.name / "partition"
+    if not part_file.is_file():
+        continue
+    num = int(part_file.read_text().strip())
+    uuid = uuid_by_dev.get(dev, "")
+    if uuid:
+        found[name] = (num, uuid)
+if "ROOT_A" not in found or "ROOT_B" not in found:
+    sys.exit("missing ROOT_A/ROOT_B UFS partitions")
+print(json.dumps({
+    "board": board,
+    "serial": serial,
+    "root_a_part": found["ROOT_A"][0],
+    "root_b_part": found["ROOT_B"][0],
+    "root_a_uuid": found["ROOT_A"][1],
+    "root_b_uuid": found["ROOT_B"][1],
+}))
+'''
+    console.reach()
+    say(f"Reading live UFS slot layout from {console} …")
+    res = subprocess.run(console.python(script), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    if res.returncode:
+        raise Fail(f"could not read UFS layout from {console}: {clean_text(res.stderr or res.stdout, 300)}")
+    info = json.loads(res.stdout)
+    board = info.get("board") or None
+    serial = info.get("serial") or None
+    layout = _validate_layout(info)
+    if not layout:
+        raise Fail(f"invalid UFS slot layout reported by {console}")
+    if serial:
+        save_layout(serial, layout, board=board)
+    return board, serial, layout
+
+
+def reboot_console_to_fastboot(console):
+    """Reboot a running SM8550 Couchmix console hands-free into OpenABL Fastboot."""
+    say(f"Rebooting {console} hands-free into OpenABL Fastboot …")
+    reboot_cmd = (
+        "if sudo -n true 2>/dev/null; then "
+        "sudo -n sh -c 'printf \"bootonce-bootloader\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\" "
+        "| dd of=/dev/disk/by-partlabel/misc bs=32 count=1 conv=notrunc 2>/dev/null || true; sync'; "
+        "sudo -n systemctl reboot --reboot-argument=bootloader; "
+        "else "
+        "systemctl --no-ask-password reboot --reboot-argument=bootloader; "
+        "fi"
+    )
+    res = subprocess.run(
+        console.ssh() + ["--", console.host, reboot_cmd],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+    )
+    # SSH commonly exits 255 when sshd drops mid-reboot; any other non-zero exit
+    # (e.g. polkit/sudo authorization refusal) means reboot was not triggered.
+    if res.returncode not in (0, 255):
+        detail = clean_text((res.stderr or res.stdout).strip(), 300)
+        raise Fail(
+            f"could not reboot {console} into Fastboot ({detail or f'exit {res.returncode}'}). "
+            "Enable --system (Developer Mode) on the console, or hold Volume Down + Power to enter Fastboot manually."
+        )
+
+
+def probe_console_and_reboot(console):
+    """Read live UFS slot UUIDs over SSH and reboot the Odin hands-free into OpenABL Fastboot."""
+    _, serial, layout = read_console_layout(console)
+    reboot_console_to_fastboot(console)
+    return serial, layout
+
+
+def ensure_openabl(exe, target, device, work, *, board):
+    """Flash pinned OpenABL v1.3 to abl_a and abl_b if the device still runs stock ABL."""
+    if target.is_openabl:
+        return device, target
+    abl = flash_tools.resolve_openabl(board)
+    say(f"Installing verified OpenABL ({abl.name}) to abl_a and abl_b …")
+    run_fastboot(exe, ["-s", target.serial, "flash", "abl_a", abl], device, work, capture=False, timeout=60)
+    run_fastboot(exe, ["-s", target.serial, "flash", "abl_b", abl], device, work, capture=False, timeout=60)
+    say("Rebooting into OpenABL Fastboot …")
+    run_fastboot(exe, ["-s", target.serial, "reboot", "bootloader"], device, work, timeout=30)
+    device, target = wait_for_fastboot(exe, work, board=board, serial=target.serial, timeout=60)
+    if not target.is_openabl:
+        raise Fail(f"expected OpenABL after reboot, found bootloader {target.bootloader!r}")
+    return device, target
+
+
+def resolve_bootstrap(board, explicit_path=None):
+    if explicit_path:
+        path = Path(explicit_path).expanduser().resolve()
+        if not path.is_file():
+            raise Fail(f"bootstrap image not found: {path}")
+        return path
+    override = os.environ.get("COUCHMIX_FLASH_TOOLS_DIR")
+    if override:
+        candidate = Path(override).expanduser().resolve() / f"{board}-bootstrap.img"
+        if candidate.is_file():
+            return candidate
+    cached = cache_root() / "flash-tools" / f"{board}-bootstrap.img"
+    if cached.is_file():
+        return cached
+    raise Fail(
+        f"internal UFS partitions (COUCHMIX/ROOT_A/ROOT_B/DATA) do not exist yet on {board}, "
+        f"and no RAM repartition bootstrap image was found. Pass --bootstrap PATH or place "
+        f"{board}-bootstrap.img in {cached.parent}."
+    )
+
+
+def ensure_partitions(exe, target, device, work, *, board, keep_android_gib, repartition=False, bootstrap_path=None):
+    """Run the RAM repartition bootstrapper when UFS LUN 0 lacks the Couchmix A/B layout."""
+    if target.has_couchmix_layout and not repartition:
+        return device, target, None
+    bootstrap = resolve_bootstrap(board, bootstrap_path)
+    patched = work / "bootstrap-patched.img"
+    extra = (
+        f"couchmix.android_gib={keep_android_gib} "
+        f"couchmix.root_a_uuid={DEFAULT_ROOT_A_UUID} "
+        f"couchmix.root_b_uuid={DEFAULT_ROOT_B_UUID}"
+    )
+    patch_bootimg_cmdline(bootstrap, patched, extra)
+    say(f"Booting RAM repartition bootstrapper (Android userdata: {keep_android_gib} GiB) …")
+    run_fastboot(exe, ["-s", target.serial, "boot", patched], device, work, capture=False, timeout=60)
+    say("Waiting for device to repartition UFS LUN 0 and auto-return to OpenABL Fastboot …")
+    device, target = wait_for_fastboot(exe, work, board=board, serial=target.serial, timeout=90)
+    if not target.has_couchmix_layout:
+        raise Fail(f"repartitioning did not produce the expected Couchmix UFS partitions on {target.serial}")
+    layout = default_layout(target)
+    save_layout(target.serial, layout, board=board)
+    return device, target, layout
+
+
+def _progress_printer(label):
+    last = [0]
+
+    def cb(done, total):
+        if done == total or done - last[0] >= 256 * MIB:
+            last[0] = done
+            pct = int(done * 100 // total)
+            msg = f"Encoding {label}: {done // MIB} / {total // MIB} MiB ({pct}%) …"
+            if sys.stderr.isatty():
+                sys.stderr.write(f"\r{msg}")
+                if done == total:
+                    sys.stderr.write("\n")
+                sys.stderr.flush()
+            else:
+                say(msg, stream=sys.stderr)
+
+    return cb
+
+
+def flash_board(exe, target, device, work, *, source, parts, files, layout, keep_data=False, check_source=None, board=None):
+    """Provision COUCHMIX ESP and flash COUCHMIX, ROOT_A (and DATA unless keep_data) over Fastboot."""
+    from . import flash
+
+    for name in ("COUCHMIX", "ROOT_A", "DATA"):
+        if name not in parts:
+            raise Fail(f"factory image is missing required partition {name}")
+    esp_part = parts["COUCHMIX"]
+    root_part = parts["ROOT_A"]
+    data_part = parts["DATA"]
+
+    if esp_part.size > target.partitions["COUCHMIX"]:
+        raise Fail("COUCHMIX ESP image exceeds device partition size")
+    if root_part.size != target.partitions["ROOT_A"]:
+        raise Fail(f"ROOT_A size mismatch ({root_part.size} != {target.partitions['ROOT_A']})")
+    if not keep_data and data_part.size > target.partitions["DATA"]:
+        raise Fail("DATA image exceeds device partition size")
+
+    slots_block = fat.grub_env_block(
+        root_a_uuid=layout["root_a_uuid"],
+        root_b_uuid=layout["root_b_uuid"],
+        root_a_part=str(layout["root_a_part"]),
+        root_b_part=str(layout["root_b_part"]),
+    )
+
+    with flash.private_file(work, "esp.fat", scrub=bool(files)) as esp_path:
+        if check_source:
+            check_source()
+        source.seek(esp_part.offset)
+        with esp_path.open("r+b") as out:
+            for block in flash.blocks(source, esp_part.size):
+                out.write(block)
+            if files:
+                fat.patch(out, esp_part, files, slice_only=True)
+            fat.patch_subfile(out, esp_part, ("EFI", "couchmix", "slots.cfg"), slots_block, slice_only=True)
+            fat.reset_boot_selector(out, esp_part)
+            os.fsync(out.fileno())
+
+        rootfs_simg = work / "rootfs.simg"
+        if check_source:
+            check_source()
+        sz, chunks = sparse.encode(
+            source, root_part.offset, root_part.size, rootfs_simg,
+            progress=_progress_printer("ROOT_A"),
+        )
+        say(f"Prepared ROOT_A sparse image ({sz // MIB} MiB, {chunks} chunks).")
+
+        data_simg = None
+        if not keep_data:
+            data_simg = work / "data.simg"
+            if check_source:
+                check_source()
+            dsz, dchunks = sparse.encode(source, data_part.offset, data_part.size, data_simg)
+            say(f"Prepared DATA sparse image ({max(1, dsz // 1024)} KiB, {dchunks} chunks).")
+
+        if check_source:
+            check_source()
+
+        say(f"Flashing COUCHMIX ESP to {target.serial} …")
+        run_fastboot(exe, ["-s", target.serial, "flash", "COUCHMIX", esp_path],
+                     device, work, capture=False, timeout=180)
+        say(f"Flashing ROOT_A to {target.serial} …")
+        run_fastboot(exe, ["-s", target.serial, "flash", "ROOT_A", rootfs_simg],
+                     device, work, capture=False, timeout=900)
+        if data_simg is not None:
+            say(f"Flashing DATA to {target.serial} …")
+            run_fastboot(exe, ["-s", target.serial, "flash", "DATA", data_simg],
+                         device, work, capture=False, timeout=300)
+
+    label = board or target.board or target.product
+    say(f"Rebooting {label} into Couchmix …")
+    run_fastboot(exe, ["-s", target.serial, "reboot"], device, work, timeout=30)
+
+
+def repair_slots(exe, target, device, work, *, images, board=None):
+    """Repair ROOT_B and ROOT_A via Fastboot while leaving COUCHMIX and DATA untouched."""
+    if not target.has_couchmix_layout:
+        raise Fail(f"{target.serial} does not have the Couchmix A/B UFS partition layout; run a full flash instead")
+    for label in ("ROOT_B", "ROOT_A"):
+        img = images[label]
+        if img.stat().st_size != target.partitions[label]:
+            raise Fail(f"signed {label} image size does not match device partition size")
+        simg = work / f"{label.lower()}.simg"
+        with img.open("rb") as src:
+            sz, chunks = sparse.encode(src, 0, img.stat().st_size, simg, progress=_progress_printer(label))
+        say(f"Flashing repaired {label} ({sz // MIB} MiB, {chunks} chunks) to {target.serial} …")
+        run_fastboot(exe, ["-s", target.serial, "flash", label, simg],
+                     device, work, capture=False, timeout=900)
+        simg.unlink(missing_ok=True)
+    name = board or target.board or target.product
+    say(f"Rebooting repaired {name} into Couchmix …")
+    run_fastboot(exe, ["-s", target.serial, "reboot"], device, work, timeout=30)

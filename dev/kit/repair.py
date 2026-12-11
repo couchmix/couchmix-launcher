@@ -419,10 +419,13 @@ def repair_rock(tools, recovery, work, capacity, board, version, images):
                 flash.rock_write(tools, recovery, work, offset // 512, path)
 
 
-def run(args):
-    from . import flash, flash_tools
+def run(args, *, console_factory=None):
+    from . import flash, flash_fastboot, flash_tools
     if args.prerelease or args.no_prepare or args.system or args.wifi is not None or args.wifi_hidden or args.wifi_psk_stdin:
         raise Fail("Repair preserves existing provisioning. Use --version to choose a published release or --image for a local OTA bundle.")
+    if (getattr(args, "keep_android", None) is not None or getattr(args, "keep_data", False)
+            or getattr(args, "repartition", False) or getattr(args, "bootstrap", None)):
+        raise Fail("Repair already preserves COUCHMIX and DATA; remove --keep-android, --keep-data, --repartition, and --bootstrap.")
     signers = getattr(args, "repair_signers", None)
     if signers and not args.image:
         raise Fail("--repair-signers requires a local repair bundle supplied with --image")
@@ -432,11 +435,77 @@ def run(args):
     requested = args.board or local_board
     if requested == "x86_64":
         raise Fail("Boot the Couchmix live USB on the PC and select Repair Couchmix to keep games, saves and settings.")
+    console_arg = getattr(args, "console", None)
+    if console_arg and requested and requested not in flash_image.FASTBOOT_BOARDS:
+        raise Fail(f"--console is only supported for Fastboot handheld boards ({', '.join(flash_image.FASTBOOT_BOARDS)})")
+    if (requested in flash_image.FASTBOOT_BOARDS or console_arg) and args.device:
+        raise Fail("Fastboot handheld boards repair internal UFS over USB; remove --device")
     if not shutil.which("ssh-keygen"):
         raise Fail("Repair requires OpenSSH ssh-keygen with -Y support on PATH")
     if not args.yes and not sys.stdin.isatty():
         raise Fail("Use --yes to confirm a repair in a script")
-    recovery, disk = flash.choose_target(args)
+
+    if console_arg:
+        if console_factory is None:
+            raise Fail("--console reboot requires a console target")
+        console = console_factory()
+        console_board, console_serial, _ = flash_fastboot.read_console_layout(console)
+        if console_board:
+            flash.require_board(requested, console_board)
+            board = requested or console_board
+        else:
+            board = requested
+        if board not in flash_image.FASTBOOT_BOARDS:
+            raise Fail(f"{console} is running {board or 'an unsupported board'}, not a Fastboot handheld")
+        tools = flash_tools.resolve(board)
+        sizes = {label: flash_fastboot.ROOT_SLOT_SIZE for label in labels(board)}
+        target_name = f"{board} ({console}" + (f", serial {console_serial}" if console_serial else "") + ")"
+        with repair_workspace(2 * 1024 * CHUNK) as work:
+            try:
+                with repair_assets(board, args.version, sizes, local=args.image, signers=signers) as (tag, images):
+                    say(f"Repair both {board} system slots on {target_name} to {tag}. Games, saves and settings on DATA will be preserved.")
+                    if not args.yes and input("Repair this device? [y/N] ").strip().lower() not in ("y", "yes"):
+                        raise Fail("Cancelled before writing")
+                    flash_fastboot.reboot_console_to_fastboot(console)
+                    recovery, target = flash_fastboot.wait_for_fastboot(
+                        tools.executable, work, board=board, serial=console_serial, timeout=90, settle_disappear=False,
+                    )
+                    flash_fastboot.repair_slots(tools.executable, target, recovery, work, images=images, board=board)
+            except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
+                raise Fail(f"Repair failed: {exc}") from exc
+        say(f"Repair complete. {board} is rebooting into Couchmix.")
+        return 0
+
+    recovery, disk = flash.choose_target(args, board=requested)
+    if recovery and recovery.board == "fastboot":
+        with repair_workspace(2 * 1024 * CHUNK) as work:
+            tools = flash_tools.resolve(requested or flash_image.FASTBOOT_BOARDS[0])
+            current = flash.still_connected(recovery)
+            flash_fastboot.warn_linux_udev(current)
+            target = flash_fastboot.probe(tools.executable, current, work, board=requested)
+            stored = flash_fastboot.load_layout(target.serial)
+            board = requested or target.board or (stored.get("board") if stored else None)
+            if board not in flash_image.FASTBOOT_BOARDS:
+                raise Fail(f"Unsupported Fastboot repair board {board!r}")
+            if not target.has_couchmix_layout:
+                raise Fail(f"{target.serial} does not have the Couchmix A/B UFS partition layout; run a full flash instead")
+            sizes = checked_sizes(
+                board,
+                {label: target.partitions[label] for label in labels(board)},
+                sum(target.partitions.values()),
+            )
+            target_name = f"{board} ({target.product}, serial {target.serial})"
+            try:
+                with repair_assets(board, args.version, sizes, local=args.image, signers=signers) as (tag, images):
+                    say(f"Repair both {board} system slots on {target_name} to {tag}. Games, saves and settings on DATA will be preserved.")
+                    if not args.yes and input("Repair this device? [y/N] ").strip().lower() not in ("y", "yes"):
+                        raise Fail("Cancelled before writing")
+                    flash_fastboot.repair_slots(tools.executable, target, current, work, images=images, board=board)
+            except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
+                raise Fail(f"Repair failed: {exc}") from exc
+        say(f"Repair complete. {board} is rebooting into Couchmix.")
+        return 0
+
     board = args.board or (recovery.board if recovery else None)
     if board is None and args.image:
         board, _ = local_identity(args.image)

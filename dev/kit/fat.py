@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 
 from cli_common import Fail
 from kit import card
-from .flash_image import RK_BOARDS
+from .flash_image import FASTBOOT_BOARDS, RK_BOARDS
 
 SECTOR = 512
 ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
@@ -105,7 +105,7 @@ def _gpt(image, sectors, *, for_repair=False):
             raise Fail("Invalid Couchmix image: invalid GPT partition name") from None
         layout[1 + pos // stride] = (name, kind)
         partitions[name] = (start, end - start + 1)
-        if (name, kind) == ("COUCHMIX", BASIC_DATA):
+        if (name, kind) in (("COUCHMIX", BASIC_DATA), ("COUCHMIX", ESP)):
             matches.append((start, end - start + 1))
 
     if ("COUCHMIX_USB", ESP) in layout.values():
@@ -115,29 +115,37 @@ def _gpt(image, sectors, *, for_repair=False):
         return ranges, [Partition("x86_64", start, size)], partitions
 
     # Released ROCK cards have one FAT card partition and an Armbian root.
-    # With A/B, both boards use GPT and the Pi has two extra firmware slots.
+    # With A/B, boards use GPT: Pi has extra BOOT slots, SM8550 uses a UEFI ESP.
     board, ab = "rock5c", False
     if any(name in {"ROOT_A", "ROOT_B", "BOOT_A", "BOOT_B", "DATA"} for name, _ in layout.values()):
         pi = any(name in {"BOOT_A", "BOOT_B"} for name, _ in layout.values())
+        uefi_esp = layout.get(1) == ("COUCHMIX", ESP)
         labels = ["COUCHMIX"] + (["BOOT_A", "BOOT_B"] if pi else []) + ["ROOT_A", "ROOT_B", "DATA"]
-        expected = {i: (name, BASIC_DATA if name in {"COUCHMIX", "BOOT_A", "BOOT_B"} else LINUX_FS)
-                    for i, name in enumerate(labels, 1)}
+        expected = {
+            i: (name, ESP if (uefi_esp and name == "COUCHMIX")
+                else BASIC_DATA if name in {"COUCHMIX", "BOOT_A", "BOOT_B"} else LINUX_FS)
+            for i, name in enumerate(labels, 1)
+        }
         _require(layout == expected, "unexpected A/B partition layout")
-        board, ab = ("pi5" if pi else "rk3588"), True
+        board, ab = ("pi5" if pi else "sm8550" if uefi_esp else "rk3588"), True
+    else:
+        matches = [(start, length) for start, length in matches
+                   if ("COUCHMIX", BASIC_DATA) in layout.values()]
     return ranges, [Partition(board, start, length, ab) for start, length in matches], partitions
 
 
-def locate(image, image_size=None):
-    """Return the marked provisioning partition on released and A/B images."""
+def locate_all(image, image_size=None):
+    """Return (marked card partition, {label: Partition}) for a Couchmix image."""
     if image_size is None:
         image_size = image.seek(0, 2)
     sectors = image_size // SECTOR
     mbr = _read(image, 0, SECTOR)
     _require(mbr[510:] == b"\x55\xaa", "missing partition table")
     entries = [mbr[p:p + 16] for p in range(446, 510, 16) if mbr[p + 4]]
+    parts = {}
     if any(entry[4] == 0xee for entry in entries):
         _require(len(entries) == 1, "hybrid MBR is unsupported")
-        ranges, matches, _ = _gpt(image, sectors)
+        ranges, matches, parts = _gpt(image, sectors)
     else:
         ranges, matches = [], []
         for entry in entries:
@@ -149,8 +157,15 @@ def locate(image, image_size=None):
     ranges.sort()
     _require(all(left[1] < right[0] for left, right in zip(ranges, ranges[1:])), "overlapping partitions")
     _require(len(matches) == 1, "expected exactly one Couchmix card partition")
-    part = matches[0]
-    return marked_partition(image, part)
+    card_part = marked_partition(image, matches[0])
+    named = {label: Partition(card_part.board, start, length, card_part.ab_layout)
+             for label, (start, length) in parts.items()}
+    return card_part, named
+
+
+def locate(image, image_size=None):
+    """Return the marked provisioning partition on released and A/B images."""
+    return locate_all(image, image_size)[0]
 
 
 def marked_partition(image, part, *, repair=False):
@@ -162,6 +177,10 @@ def marked_partition(image, part, *, repair=False):
             return replace(part, board="rock5c")
         _require(len(board_ids) == 1 and board_ids[0] in [b.encode() for b in RK_BOARDS],
                  "invalid RK3588 board marker")
+        return replace(part, board=board_ids[0].decode("ascii"))
+    if part.board == "sm8550":
+        _require(len(board_ids) == 1 and board_ids[0] in [b.encode() for b in FASTBOOT_BOARDS],
+                 "invalid SM8550 board marker")
         return replace(part, board=board_ids[0].decode("ascii"))
     _require(not board_ids or board_ids == [part.board.encode()], "board marker disagrees with partition layout")
     return part
@@ -398,10 +417,10 @@ class _Volume:
     def read_file(self, entry):
         return b"".join(self.read(self.cluster_offset(c), self.cluster_size) for c in self.file_chain(entry))[:entry.size]
 
-    def directory(self):
+    def _entries_in(self, buf):
         slots = []
-        for pos in range(0, len(self.root), 32):
-            entry = self.root[pos:pos + 32]
+        for pos in range(0, len(buf), 32):
+            entry = buf[pos:pos + 32]
             if entry[0] == 0:
                 break
             if entry[0] == 0xe5:
@@ -419,6 +438,27 @@ class _Volume:
                     cluster |= _u16(entry, 20) << 16
                 yield _Entry(name, alias, pos - 32 * len(slots), pos + 32, entry[11], cluster, _u32(entry, 28))
                 slots.clear()
+
+    def directory(self):
+        yield from self._entries_in(self.root)
+
+    def find_path(self, parts):
+        """Locate an existing regular file by path segments (e.g. ('EFI', 'couchmix', 'slots.cfg'))."""
+        _require(bool(parts), "empty FAT path")
+        buf = self.root
+        for idx, segment in enumerate(parts):
+            want = segment.casefold()
+            matches = [e for e in self._entries_in(buf) if e.name.casefold() == want and not (e.attributes & 0x08)]
+            _require(len(matches) == 1, f"missing or duplicate FAT path component {segment}")
+            entry = matches[0]
+            if idx == len(parts) - 1:
+                _require(not (entry.attributes & 0x10), f"expected regular file at {'/'.join(parts)}")
+                return entry
+            _require(bool(entry.attributes & 0x10), f"expected directory at {segment}")
+            chain = self.chain(entry.cluster, MAX_ROOT_BYTES // self.cluster_size)
+            _require(bool(chain), f"empty directory cluster chain for {segment}")
+            buf = b"".join(self.read(self.cluster_offset(c), self.cluster_size) for c in chain)
+        raise AssertionError("unreachable")
 
     def check_marker(self):
         markers = [entry for entry in self.directory() if entry.name.casefold() == card.MARKER]
@@ -547,13 +587,46 @@ def patch(stream, partition, files, *, slice_only=False):
     _require(files == actual, "card file read-back failed")
 
 
+def patch_subfile(stream, partition, path_parts, data, *, slice_only=False):
+    """Overwrite an existing fixed-size control file inside a FAT subdirectory in place."""
+    _require(isinstance(data, bytes) and 0 < len(data) <= MAX_FILE_BYTES, "invalid subfile payload size")
+    offset = 0 if slice_only else partition.offset
+    volume = _Volume(stream, offset, partition)
+    volume.check_marker()
+    entry = volume.find_path(path_parts)
+    _require(entry.size == len(data), f"subfile {'/'.join(path_parts)} size mismatch ({entry.size} != {len(data)})")
+    chain = volume.file_chain(entry)
+    for idx, cluster in enumerate(chain):
+        chunk = data[idx * volume.cluster_size:(idx + 1) * volume.cluster_size]
+        volume.write(volume.cluster_offset(cluster), chunk.ljust(volume.cluster_size, b"\0"))
+    stream.flush()
+    checked = _Volume(stream, offset, partition)
+    checked.check_marker()
+    _require(checked.read_file(checked.find_path(path_parts)) == data,
+             f"subfile read-back failed for {'/'.join(path_parts)}")
+
+
+def grub_env_block(**values):
+    """Encode a 1024-byte GRUB environment block matching sm8550/slot.py."""
+    data = b"# GRUB Environment Block\n" + "".join(f"{k}={v}\n" for k, v in values.items()).encode("ascii")
+    if len(data) > 1024:
+        raise Fail("GRUB environment block exceeds 1024 bytes")
+    return data.ljust(1024, b"#")
+
+
 def reset_boot_selector(stream, partition):
     """Restore the default to A on a private copy of the shared FAT partition."""
     if partition.board == "pi5":
         values = {"autoboot.txt": b"[all]\ntryboot_a_b=1\nboot_partition=2\n[tryboot]\nboot_partition=3\n"}
+        _replace_controls(stream, partition, values)
+    elif partition.board in FASTBOOT_BOARDS:
+        patch_subfile(stream, partition, ("EFI", "couchmix", "backup.env"),
+                      grub_env_block(backup_record="CMXA"), slice_only=True)
+        patch_subfile(stream, partition, ("EFI", "couchmix", "grubenv"),
+                      grub_env_block(committed_slot="A", trial_slot=""), slice_only=True)
     else:
         values = {"default.env": b"CMXA", "backup.env": b"CMXA", "try.env": b"CMX-"}
-    _replace_controls(stream, partition, values)
+        _replace_controls(stream, partition, values)
 
 
 def mark_repaired(stream, partition, version):

@@ -26,7 +26,7 @@ def _powershell(script):
 def recovery():
     rows = _powershell(r"""
     Get-PnpDevice -PresentOnly | Where-Object {
-        $_.InstanceId -match '^USB\\VID_(0A5C&PID_2712|2207&PID_350B)\\'
+        $_.InstanceId -match '^USB\\VID_(0A5C&PID_2712|2207&PID_350B|18D1&PID_D00D)\\'
     } | ForEach-Object {
         $loc = @(prop $_.InstanceId DEVPKEY_Device_LocationPaths)
         [pscustomobject]@{id=$_.InstanceId; location=$loc[0];

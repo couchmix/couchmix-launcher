@@ -12,11 +12,20 @@ import time
 
 from cli_common import Fail, say
 from .artifacts import _release_stream, cache_root
+from .flash_image import FASTBOOT_BOARDS
 from .flash_tools_pins import RELEASE, SHA256
 
 REPO = "couchmix/flash-tools"
 LOADER = "rk3588_spl_loader_v1.22.114.bin"
 PI_FILES = ("boot.img", "bootfiles.bin", "config.txt")
+OPENABL_RELEASE = "v1.3"
+OPENABL_ASSETS = {
+    "odin2portal": {
+        "filename": "abl_signed-SM8550.elf",
+        "sha256": "1bb79b800a0739fb1c23c4bad4c053d60d60b3efdacf5192405c5ce7f0750879",
+        "url": "https://github.com/OpenHandheldCollective/OpenABL/releases/download/v1.3/abl_signed-SM8550.elf",
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -38,9 +47,8 @@ def cache_dir():
     return cache_root() / "flash-tools" / RELEASE
 
 
-def _install(asset, dest, *, executable=False):
-    """Only atomically install fully verified files. Cache hits also get checked."""
-    expected = SHA256[asset]
+def _install_url(url, asset, expected, dest, *, executable=False):
+    """Download a pinned asset from HTTPS and atomically install after SHA-256 verification."""
     if dest.is_file() and not dest.is_symlink():
         with dest.open("rb") as cached:
             valid = hashlib.file_digest(cached, "sha256").hexdigest() == expected
@@ -55,7 +63,7 @@ def _install(asset, dest, *, executable=False):
         say(f"Downloading {asset} …")
         with os.fdopen(fd, "wb") as output:
             digest = hashlib.sha256()
-            with _release_stream(f"https://github.com/{REPO}/releases/download/{RELEASE}/{asset}") as response:
+            with _release_stream(url) as response:
                 for chunk in iter(lambda: response.read(1 << 20), b""):
                     if output.tell() + len(chunk) > 64 << 20:
                         raise Fail(f"flash tool asset {asset} exceeds its download size limit")
@@ -73,6 +81,12 @@ def _install(asset, dest, *, executable=False):
     return dest
 
 
+def _install(asset, dest, *, executable=False):
+    """Only atomically install fully verified files. Cache hits also get checked."""
+    return _install_url(f"https://github.com/{REPO}/releases/download/{RELEASE}/{asset}",
+                        asset, SHA256[asset], dest, executable=executable)
+
+
 def _override_file(directory, name, *, executable=False):
     path = Path(directory).expanduser().resolve() / name
     if not path.is_file() or (executable and not os.access(path, os.X_OK)):
@@ -80,7 +94,44 @@ def _override_file(directory, name, *, executable=False):
     return path
 
 
+def resolve_fastboot():
+    """Find the host `fastboot` binary (override dir, PATH, or ~/.local/bin)."""
+    suffix = ".exe" if sys.platform == "win32" else ""
+    override = os.environ.get("COUCHMIX_FLASH_TOOLS_DIR")
+    if override:
+        return _override_file(override, "fastboot" + suffix, executable=True)
+    found = shutil.which("fastboot")
+    if not found:
+        local = Path.home() / ".local/bin" / ("fastboot" + suffix)
+        if local.is_file() and os.access(local, os.X_OK):
+            found = str(local)
+    if found:
+        return Path(found).resolve()
+    hint = ("Install with `brew install android-platform-tools`." if sys.platform == "darwin"
+            else "Install Android platform-tools (`fastboot`) and ensure it is on PATH.")
+    raise Fail(f"`fastboot` was not found on PATH. {hint}")
+
+
+def resolve_openabl(board):
+    """Return the verified OpenABL ELF image for `board`."""
+    spec = OPENABL_ASSETS.get(board)
+    if not spec:
+        raise Fail(f"no OpenABL image is pinned for {board}")
+    override = os.environ.get("COUCHMIX_FLASH_TOOLS_DIR")
+    if override:
+        path = _override_file(override, spec["filename"])
+        with path.open("rb") as fh:
+            if hashlib.file_digest(fh, "sha256").hexdigest() != spec["sha256"]:
+                raise Fail(f"SHA-256 mismatch for {path}")
+        return path
+    dest = cache_root() / "flash-tools" / f"openabl-{OPENABL_RELEASE}" / spec["filename"]
+    return _install_url(spec["url"], spec["filename"], spec["sha256"], dest)
+
+
 def resolve(board):
+    if board in FASTBOOT_BOARDS:
+        binary = resolve_fastboot()
+        return FlashTools(binary, binary.parent)
     tool = {"pi5": "rpiboot", "rock5c": "rkdeveloptool", "opi5b": "rkdeveloptool"}[board]
     suffix = ".exe" if sys.platform == "win32" else ""
     override = os.environ.get("COUCHMIX_FLASH_TOOLS_DIR")

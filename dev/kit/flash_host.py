@@ -20,7 +20,7 @@ import time
 
 from cli_common import Fail, clean_text, say
 
-BOOT_IDS = {("0a5c", "2712"): "pi5", ("2207", "350b"): "rk3588"}
+BOOT_IDS = {("0a5c", "2712"): "pi5", ("2207", "350b"): "rk3588", ("18d1", "d00d"): "fastboot"}
 GADGET = ("0a5c", "0104")
 BLOCK = 1024 * 1024
 
