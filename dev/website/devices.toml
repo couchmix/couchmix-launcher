@@ -140,9 +140,37 @@ type = "Handheld"
 arch = "ARM64"
 tier = "Modern 3D"
 
+[ayn-odin-2-portal.specs]
+processor = "Snapdragon 8 Gen 2 · 8 cores up to 3.2 GHz"
+# Chip-level estimates for the Snapdragon 8 Gen 2, as in the Odin 2 comparison.
+gpu = { value = 2.09, label = "~2.09 TF" }
+bw = { value = 67, label = "~67 GB/s" }
+# Portal Geekbench 6 multi-core result: https://browser.geekbench.com/v6/cpu/16440561
+cpu = { value = 5806, label = "5.8k GB6" }
+ram = { value = 16, label = "8–16 GB", base = 8 }
+price = { value = 259, label = "~$259" }
+
+[ayn-odin-2-portal.comparison]
+group = "couchmix"
+reference_offer = { retailer = "AYN", variant = "Base · 8 GB / 128 GB" }
+
+[ayn-odin-2-portal.shop]
+price_usd = 259
+configuration = "Base · 8 GB RAM · 128 GB onboard storage"
+primary_variant = "Base · 8 GB / 128 GB"
+install_note = "The first install currently requires a locally built Portal image and bootstrapper."
+
+[ayn-odin-2-portal.shop.retailers]
+AYN = [
+  { url = "https://www.ayntec.com/products/odin2-portal?variant=46016396132544", variant = "Base · 8 GB / 128 GB", variant_id = "46016396132544" },
+  { url = "https://www.ayntec.com/products/odin2-portal?variant=46016396165312", variant = "Pro · 12 GB / 512 GB", variant_id = "46016396165312" },
+  { url = "https://www.ayntec.com/products/odin2-portal?variant=46016396198080", variant = "Max · 16 GB / 1 TB", variant_id = "46016396198080" },
+]
+"Amazon US" = "https://www.amazon.com/s?k=AYN+Odin+2+Portal"
+
 [ayn-odin-2-portal.guide]
 setup_time = "15–25 minutes"
-intro = "Turn the Odin 2 Portal into a Couchmix handheld with a 7-inch 1080p OLED screen, built-in controls and sleep/resume. You’ll install Couchmix to internal storage over USB-C, with optional Android dual-boot."
+intro = "Install Couchmix on the 7-inch OLED Odin 2 Portal over USB-C. You can keep Android as a second operating system. The 6-inch Odin 2 uses different hardware."
 photo = { file = "ayn-odin-2-portal.webp", width = 900, height = 600, alt = "Black AYN Odin 2 Portal handheld viewed from the front, showing the 7-inch screen, thumbsticks with illuminated rings, D-pad and ABXY buttons." }
 board = "odin2portal"
 setup_cost = "$260–$345"

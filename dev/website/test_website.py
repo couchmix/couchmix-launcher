@@ -188,6 +188,23 @@ class BuildIntegrationTests(unittest.TestCase):
             self.assertTrue(device["specs"], f"{device['slug']} is missing [specs]")
         self.assertTrue(build.build(check=True))
 
+    def test_odin_portal_routes_to_its_guide_and_handheld_setup(self):
+        pages = build.render_pages()
+        slug = "ayn-odin-2-portal"
+        path = f"hardware/{slug}/"
+        home = pages[build.PUBLIC / "index.html"]
+        shop = pages[build.PUBLIC / "shop/index.html"]
+        guide = pages[build.PUBLIC / path / "index.html"]
+
+        self.assertIn(f'href="{path}">AYN Odin 2 Portal</a>', home)
+        self.assertNotIn('href="hardware/ayn-odin-2/"', home)
+        self.assertIn(f'data-models="{slug}"', shop)
+        self.assertIn(f'href="../{path}"', shop)
+        self.assertIn(f'href="../../shop/?device={slug}"', guide)
+        self.assertEqual(guide.count('id="first-game"'), 1)
+        self.assertIn('href="../../first-time-setup/#network"', guide)
+        self.assertIn('id="network"', pages[build.PUBLIC / "first-time-setup/index.html"])
+
 
 if __name__ == "__main__":
     unittest.main()

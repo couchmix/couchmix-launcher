@@ -1,6 +1,6 @@
 {% extends "base.html.j2" %}
 {% set title = "Couchmix — Open Console" %}
-{% set description = "A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV." %}
+{% set description = "A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV or handheld." %}
 {% macro device_name(device, link_class) -%}
   {%- if device.guide is defined -%}
     <a class="{{ link_class }}" href="hardware/{{ device.slug }}/">{{ device.name }}</a>
@@ -155,7 +155,7 @@
       <article class="byoh-card" id="hardware" aria-labelledby="byoh-title">
         <div class="byoh-card__intro">
           <h2 class="byoh-card__title" id="byoh-title">Bring your own hardware.</h2>
-          <p class="byoh-card__desc">From budget retro boards to powerful mini PCs.</p>
+          <p class="byoh-card__desc">Compare boards, mini PCs and handhelds.</p>
         </div>
 
         <nav class="byoh-guides-bar" aria-label="Verified hardware setup guides">

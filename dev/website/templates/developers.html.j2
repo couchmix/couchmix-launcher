@@ -1,13 +1,13 @@
 {% extends "base.html.j2" %}
 {% set title = "Make games for Couchmix — Developer guides" %}
-{% set description = "Set up the Couchmix development kit, bring your game engine, playtest on your TV, and publish a game on GitHub." %}
+{% set description = "Set up the Couchmix development kit, bring your game engine, playtest on your device, and publish a game on GitHub." %}
 {% set docs = "https://github.com/couchmix/couchmix-launcher/blob/main/" %}
 {% block content %}
   <main class="container hw-main" id="developers" tabindex="-1">
     <header class="directory-cover card--yellow">
       <div class="directory-cover__copy">
         <h1>Make games for Couchmix</h1>
-        <p>Build with your engine and test on your TV.</p>
+        <p>Build with your engine and test on your device.</p>
       </div>
       <img src="{{ root }}{{ asset('assets/developer-laptop.webp') }}" alt="" width="960" height="640" fetchpriority="high">
     </header>
@@ -29,13 +29,13 @@
         </div>
       </section>
       <section class="hw-section">
-        <h2 class="hw-section__title">Playtest on your TV</h2>
+        <h2 class="hw-section__title">Playtest on your device</h2>
         <p class="hw-section__desc">Run your game on the console as you edit. Follow its logs, capture a frame, or check how much memory it uses.</p>
         <a class="inline-link" href="{{ docs }}dev/README.md#playtest-and-deploy" target="_blank" rel="noopener">Playtesting commands</a>
       </section>
       <section class="hw-section">
         <h2 class="hw-section__title">Publish your game</h2>
-        <p class="hw-section__desc">Package your game for ARM and PC consoles and publish it on GitHub so players can find it on their TV.</p>
+        <p class="hw-section__desc">Package your game for ARM and PC consoles and publish it on GitHub so players can find it in Discover.</p>
         <a class="inline-link" href="{{ docs }}dev/README.md#publish-a-release" target="_blank" rel="noopener">Publish a release</a>
       </section>
     </div>

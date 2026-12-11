@@ -30,7 +30,7 @@
   <link rel="preload" href="../../assets/figtree-semibold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../../assets/figtree-bold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../../style.css?v=eeb9e2cd">
-  <link rel="stylesheet" href="../../hardware/guide.css?v=343f70e4">
+  <link rel="stylesheet" href="../../hardware/guide.css?v=cf884361">
   <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="../../hardware/guide-dark.css?v=d0c3454e" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="../../hardware-manual.css?v=2382cf0f">
@@ -66,7 +66,7 @@
     <header class="manual-intro">
       <div>
         <h1 id="device-title">Set up your<br>AYN Odin 2 Portal</h1>
-        <p>Turn the Odin 2 Portal into a Couchmix handheld with a 7-inch 1080p OLED screen, built-in controls and sleep/resume. You’ll install Couchmix to internal storage over USB-C, with optional Android dual-boot.</p>
+        <p>Install Couchmix on the 7-inch OLED Odin 2 Portal over USB-C. You can keep Android as a second operating system. The 6-inch Odin 2 uses different hardware.</p>
         <dl class="manual-facts">
           <div><dt>Setup time</dt><dd>15–25 minutes</dd></div>
         </dl>
@@ -83,6 +83,7 @@
   <li><a href="#setup">Install Couchmix</a></li>
   <li><a href="#troubleshooting">Troubleshooting</a></li>
   <li><a href="#tested">Tested hardware</a></li>
+  <li><a href="../../shop/?device=ayn-odin-2-portal">Shop this device <span aria-hidden="true">→</span></a></li>
 </ul>
 
         </div>
@@ -93,6 +94,7 @@
   <li><a href="#setup">Install Couchmix</a></li>
   <li><a href="#troubleshooting">Troubleshooting</a></li>
   <li><a href="#tested">Tested hardware</a></li>
+  <li><a href="../../shop/?device=ayn-odin-2-portal">Shop this device <span aria-hidden="true">→</span></a></li>
 </ul>
 
         </details>
@@ -103,8 +105,8 @@
           <h2 id="accessories-title">What you need</h2>
 <dl class="manual-parts manual-kit">
   <div><dt>Handheld</dt><dd>
-    <span class="part-name"><a href="https://www.ayntec.com/products/odin2-portal">AYN Odin 2 Portal</a></span>
-    The Base (8 GB / 128 GB), Pro (12 GB / 512 GB) and Max (16 GB / 1 TB) models use the same image. Screen, controls, speakers, Wi-Fi 7 and battery are built in. <a href="#buy">Where to buy</a>
+    <span class="part-name"><a href="../../shop/?device=ayn-odin-2-portal">AYN Odin 2 Portal</a></span>
+    The Base (8 GB / 128 GB), Pro (12 GB / 512 GB) and Max (16 GB / 1 TB) models use the same Portal image. The screen, controls and speakers are built in.
   </dd></div>
   <div><dt>Computer</dt><dd>
     <span class="part-name">macOS, Linux or Windows computer</span>
@@ -119,10 +121,14 @@
     Charge the handheld above 50% before flashing the bootloader.
   </dd></div>
 </dl>
-<p>To play on a TV, add a USB-C DisplayPort Alt Mode dock—such as the <a href="https://www.ayntec.com/products/odin-2-super-dock">AYN Odin 2 Super Dock</a>—or a USB-C-to-HDMI adapter along with a Bluetooth controller. Both are optional.</p>
+<p>For TV play, you can add a USB-C display dock or HDMI adapter and a Bluetooth controller. This setup has been tested in handheld mode only.</p>
+          <div id="buy" class="manual-tip manual-tip--shop" role="note">
+            <strong>Missing something?</strong>
+            <p><a href="../../shop/?device=ayn-odin-2-portal">Shop the AYN Odin 2 Portal</a> or <a href="../../shop/?device=ayn-odin-2-portal&amp;items=accessories#catalog">browse compatible accessories</a>.</p>
+          </div>
         </section>
 
-        <section id="setup" class="manual-panel" aria-labelledby="setup-title">
+        <section id="setup" aria-labelledby="setup-title">
           <h2 id="setup-title">Install Couchmix</h2>
 <h3 id="enter-fastboot">1. Prepare the handheld and enter Fastboot</h3>
 <p><strong>Back up anything you want to keep in Android.</strong> The first install partitions the internal UFS drive, which wipes Android’s user data even if you keep a dual-boot slice. Charge the handheld to at least 50% before starting.</p>
@@ -133,47 +139,15 @@
 </ol>
 <div class="manual-tip" role="note">
   <strong>Bootloader replacement</strong>
-  <p>The first flash replaces the stock bootloader (<code>abl_a</code> and <code>abl_b</code>) with verified OpenABL v1.3 so the handheld can boot Linux UEFI GRUB and dual-boot Android. Keep your stock EDL recovery package handy before confirming the prompt.</p>
+  <p>The first flash replaces the stock bootloader (<code>abl_a</code> and <code>abl_b</code>) with OpenABL v1.3. We verified flashing on a Portal with OpenABL already installed. The full installation from stock Android still needs a factory-unit test. Have a backup of the stock bootloader and the AYN EDL recovery package before continuing.</p>
 </div>
 
 <h3 id="write-storage">2. Install Couchmix over USB-C</h3>
-<p>Install the Couchmix CLI on your computer. It automatically downloads and verifies Android <code>fastboot</code> (Linux x64, macOS and Windows) and OpenABL v1.3.</p>
-<details>
-  <summary>Install on macOS or Linux</summary>
-  <div class="code-block">
-  <div class="code-block__head"><span>Terminal installer</span><button class="copy-btn" type="button" aria-label="Copy Terminal installer" title="Copy Terminal installer">
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
-    <path class="copied-icon" d="m4 12 5 5L20 6"/>
-  </svg>
-</button>
-<span class="copy-status sr-only" role="status"></span></div>
-  <pre data-copy="curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh
-sh install.sh"><code class="language-bash"><span class="nf">curl</span><span class="w"> </span><span class="na">-fsSL</span><span class="w"> </span>https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh<span class="w"> </span><span class="na">-o</span><span class="w"> </span>install.sh
-<span class="nf">sh</span><span class="w"> </span>install.sh</code></pre>
-</div>
-  <p>Open a new terminal or run the <code>PATH</code> line printed by the installer.</p>
-</details>
-<details>
-  <summary>Install on Windows</summary>
-  <div class="code-block">
-  <div class="code-block__head"><span>PowerShell installer</span><button class="copy-btn" type="button" aria-label="Copy PowerShell installer" title="Copy PowerShell installer">
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
-    <path class="copied-icon" d="m4 12 5 5L20 6"/>
-  </svg>
-</button>
-<span class="copy-status sr-only" role="status"></span></div>
-  <pre data-copy="Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1
-. ./install.ps1"><code class="language-powershell"><span class="nb">Invoke-WebRequest</span> <span class="n">-Uri</span> <span class="n">https</span><span class="p">://</span><span class="n">github</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">couchmix</span><span class="p">/</span><span class="n">couchmix-launcher</span><span class="p">/</span><span class="n">releases</span><span class="p">/</span><span class="n">latest</span><span class="p">/</span><span class="n">download</span><span class="p">/</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-OutFile</span> <span class="n">install</span><span class="p">.</span><span class="n">ps1</span>
-<span class="p">.</span> <span class="p">./</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span></code></pre>
-</div>
-  <p>The installer verifies the download and installs Python if needed.</p>
-</details>
 <div class="manual-tip" role="note">
-  <strong>Local build inputs</strong>
-  <p>Prebuilt <code>odin2portal</code> images and the RAM repartition bootstrapper are not yet published in a GitHub Release while the SM8550 BSP mirror is being set up. Build them locally with <code>image/build.sh --board odin2portal</code> and <code>image/boards/odin2portal/build-bootstrap.py</code>, then add <code>--image PATH --bootstrap PATH</code> to the commands below. Once published, the CLI downloads and verifies both automatically.</p>
+  <strong>Before you flash</strong>
+  <p>The first install needs a Portal system image and its matching <code>odin2portal-bootstrap.img</code>. Until both are available in the <a href="https://github.com/couchmix/couchmix-launcher/releases" target="_blank" rel="noopener">system releases</a> and <a href="https://github.com/couchmix/flash-tools/releases" target="_blank" rel="noopener">flash-tools releases</a>, <a href="https://github.com/couchmix/couchmix-launcher/blob/main/image/README.md#ayn-odin-2-portal" target="_blank" rel="noopener">build both from a local checkout</a>.</p>
 </div>
+<p>Run the commands below from that checkout with Python 3.11 or later. Substitute the full paths to your image and bootstrapper, including their filenames. On Windows, use <code>py -3</code> in place of <code>python3</code>.</p>
 <div data-tabs>
   <div class="manual-tabs" role="tablist" aria-label="Internal storage layout">
     <button type="button" role="tab" data-tab="dualboot" id="dualboot-tab" aria-controls="dualboot-panel" aria-selected="true">Dual-boot with Android</button>
@@ -189,7 +163,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </svg>
 </button>
 <span class="copy-status sr-only" role="status"></span></div>
-  <pre data-copy="couchmix flash --board odin2portal --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
+  <pre data-copy="python3 dev/couchmix-dev flash --board odin2portal --image PATH/TO/odin2portal.img.xz --bootstrap PATH/TO/odin2portal-bootstrap.img --no-prepare"><code class="language-bash"><span class="nf">python3</span><span class="w"> </span>dev/couchmix-dev<span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal<span class="w"> </span><span class="na">--image</span><span class="w"> </span>PATH/TO/odin2portal.img.xz<span class="w"> </span><span class="na">--bootstrap</span><span class="w"> </span>PATH/TO/odin2portal-bootstrap.img<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
 </div>
   </div>
   <div role="tabpanel" data-panel="couchmix-only" id="couchmix-only-panel" aria-labelledby="couchmix-only-tab" tabindex="0" hidden>
@@ -202,7 +176,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </svg>
 </button>
 <span class="copy-status sr-only" role="status"></span></div>
-  <pre data-copy="couchmix flash --board odin2portal --keep-android 0 --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal<span class="w"> </span><span class="na">--keep-android</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="na">--no-prepare</span></code></pre>
+  <pre data-copy="python3 dev/couchmix-dev flash --board odin2portal --image PATH/TO/odin2portal.img.xz --bootstrap PATH/TO/odin2portal-bootstrap.img --keep-android 0 --no-prepare"><code class="language-bash"><span class="nf">python3</span><span class="w"> </span>dev/couchmix-dev<span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal<span class="w"> </span><span class="na">--image</span><span class="w"> </span>PATH/TO/odin2portal.img.xz<span class="w"> </span><span class="na">--bootstrap</span><span class="w"> </span>PATH/TO/odin2portal-bootstrap.img<span class="w"> </span><span class="na">--keep-android</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="na">--no-prepare</span></code></pre>
 </div>
   </div>
 </div>
@@ -213,17 +187,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 </ol>
 <details>
   <summary>Set up Wi-Fi and developer pairing while flashing</summary>
-  <p>To pair this computer with the console and have the console join your network on first boot, use this command with your network name.</p>
-  <div class="code-block">
-  <div class="code-block__head"><span>Flash with Wi-Fi</span><button class="copy-btn" type="button" aria-label="Copy Flash with Wi-Fi" title="Copy Flash with Wi-Fi">
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
-    <path class="copied-icon" d="m4 12 5 5L20 6"/>
-  </svg>
-</button>
-<span class="copy-status sr-only" role="status"></span></div>
-  <pre data-copy="couchmix flash --board odin2portal --wifi &#34;Your Wi-Fi Name&#34;"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal<span class="w"> </span><span class="na">--wifi</span><span class="w"> </span><span class="s2">"Your Wi-Fi Name"</span></code></pre>
-</div>
+  <p>Replace <code>--no-prepare</code> in your install command with <code>--wifi "Your Wi-Fi Name"</code>. The CLI prompts for your Wi-Fi password.</p>
 </details>
 <details>
   <summary>Older Odin 2 Portal with an ICNA3512 OLED panel</summary>
@@ -234,22 +198,20 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <p>Disconnect the USB-C cable once Couchmix finishes flashing and restarts. Leave the handheld powered for about 60 seconds while it initializes console keys, extracts the device-signed Qualcomm DSP and speaker firmware locally from the handheld’s read-only factory Android partitions into <code>/data/system/firmware</code>, and starts the launcher.</p>
 <p>Because the Odin 2 Portal has a built-in gamepad and internal 1080p OLED display, Couchmix skips controller pairing and the TV check automatically and takes you straight to Wi-Fi setup.</p>
 
-<h3 id="first-game">4. Connect, personalize and play</h3>
-<ol>
-  <li>Pick your Wi-Fi network and enter the password with the on-screen keyboard (preconfigured Wi-Fi skips this step).</li>
-  <li>Create a player profile on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or search for a GitHub <code>owner/repo</code> to install a <code>linux-arm64</code> game.</li>
-  <li>Adjust OLED screen brightness in <strong>Settings → Display</strong>, thumbstick ring lighting in <strong>Settings → Controllers → Stick lights</strong>, and sleep timers in <strong>Settings → Power</strong>.</li>
-</ol>
-<p>Press <strong>Home</strong> during play to return to the launcher. Use the physical volume buttons to change speaker or headphone volume, and press the <strong>Power</strong> button to sleep, restart or shut down.</p>
+<details>
+  <summary>Handheld controls and settings</summary>
+  <p>Adjust OLED screen brightness in <strong>Settings → Display</strong>, thumbstick ring lighting in <strong>Settings → Controllers → Stick lights</strong>, and sleep timers in <strong>Settings → Power</strong>.</p>
+  <p>Press <strong>Home</strong> during play to return to the launcher. Use the physical volume buttons to change speaker or headphone volume, and press the <strong>Power</strong> button to sleep, restart or shut down.</p>
+</details>
 <details>
   <summary>Docking to a TV</summary>
   <p>Couchmix includes USB-C DisplayPort Alt Mode output switching and audio routing support for docks and USB-C-to-HDMI adapters, and pauses 15-minute Auto sleep while an external display is connected. TV docking has not yet been verified on physical dock hardware.</p>
 </details>
 <details>
   <summary>Playtest your own game</summary>
-  <p>Enable <strong>Settings → Developer mode</strong> on the handheld. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest wirelessly on the Odin 2 Portal. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
+  <p>Enable <strong>Settings → Developer mode</strong> on the handheld. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest wirelessly on the Odin 2 Portal. <a href="../../developers/">Developer guides</a>.</p>
 </details>
-          <a id="first-game" class="manual-next" href="../../first-time-setup/">Next: Pair a controller and install your first game <span aria-hidden="true">→</span></a>
+          <a id="first-game" class="manual-next" href="../../first-time-setup/#network">Next: Connect to Wi-Fi and install your first game <span aria-hidden="true">→</span></a>
         </section>
 
         <section id="troubleshooting" class="manual-panel" aria-labelledby="troubleshooting-title">
@@ -265,7 +227,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </svg>
 </button>
 <span class="copy-status sr-only" role="status"></span></div>
-  <pre data-copy="couchmix flash --board odin2portal --panel icna3512 --keep-data"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal<span class="w"> </span><span class="na">--panel</span><span class="w"> </span>icna3512<span class="w"> </span><span class="na">--keep-data</span></code></pre>
+  <pre data-copy="python3 dev/couchmix-dev flash --board odin2portal --image PATH/TO/odin2portal.img.xz --panel icna3512 --keep-data"><code class="language-bash"><span class="nf">python3</span><span class="w"> </span>dev/couchmix-dev<span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal<span class="w"> </span><span class="na">--image</span><span class="w"> </span>PATH/TO/odin2portal.img.xz<span class="w"> </span><span class="na">--panel</span><span class="w"> </span>icna3512<span class="w"> </span><span class="na">--keep-data</span></code></pre>
 </div>
 </details>
 <details>
@@ -279,6 +241,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <details>
   <summary>Repair Couchmix and keep your saves</summary>
   <p>Enter OpenABL Fastboot (or pass <code>--console &lt;name&gt;</code> while Couchmix is running to reboot into Fastboot hands-free). Repair restores both A/B system slots while keeping games, profiles, settings and saves on the <code>DATA</code> partition.</p>
+  <p>Repair requires a signed Portal update bundle. Supply the full path to your bundle with <code>--image</code> and keep its signed release metadata alongside it. Replace <code>VERSION</code> with the bundle’s version.</p>
   <div class="code-block">
   <div class="code-block__head"><span>Repair the Odin 2 Portal</span><button class="copy-btn" type="button" aria-label="Copy Repair the Odin 2 Portal" title="Copy Repair the Odin 2 Portal">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -287,12 +250,12 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </svg>
 </button>
 <span class="copy-status sr-only" role="status"></span></div>
-  <pre data-copy="couchmix flash --repair --board odin2portal"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--repair</span><span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal</code></pre>
+  <pre data-copy="python3 dev/couchmix-dev flash --repair --board odin2portal --image PATH/TO/couchmix-ota-odin2portal-vVERSION.tar.zst"><code class="language-bash"><span class="nf">python3</span><span class="w"> </span>dev/couchmix-dev<span class="w"> </span>flash<span class="w"> </span><span class="na">--repair</span><span class="w"> </span><span class="na">--board</span><span class="w"> </span>odin2portal<span class="w"> </span><span class="na">--image</span><span class="w"> </span>PATH/TO/couchmix-ota-odin2portal-vVERSION.tar.zst</code></pre>
 </div>
 </details>
         </section>
 
-        <section id="tested" aria-labelledby="tested-title">
+        <section id="tested" class="manual-panel" aria-labelledby="tested-title">
           <details>
             <summary>
               <h2 id="tested-title">Tested hardware</h2>
@@ -343,7 +306,7 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </tbody>
 </table>
 <p>We verified USB-C Fastboot flashing of Couchmix slots, on-device UFS firmware extraction, built-in gamepad and volume keys, OLED brightness and thumbstick RGB ring controls, Wi-Fi 7 and PipeWire speaker audio, and <code>s2idle</code> suspend/resume with DDR self-refresh (stock-to-Couchmix OpenABL and repartitioning automation has not yet been run end-to-end on a factory unit).</p>
-<p class="manual-credit">Product image from <a href="https://www.ayntec.com/products/odin2-portal">AYN</a>.</p>
+<p class="manual-credit">Product image from <a href="https://www.ayntec.com/products/odin2-portal" target="_blank" rel="noopener">AYN</a>.</p>
           </details>
         </section>
       </div>

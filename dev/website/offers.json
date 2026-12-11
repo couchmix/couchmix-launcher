@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-11T19:02:59Z",
+  "updated_at": "2026-12-11T19:10:06Z",
   "fx_usd": {
     "date": "2026-12-11",
     "rates": {
@@ -26,6 +26,19 @@
       "source": "shopify",
       "checked_at": "2026-12-11T19:02:23Z"
     },
+    "accessory:ayn-usb-c-charger|AYN|65 W": {
+      "item_type": "accessory",
+      "item_slug": "ayn-usb-c-charger",
+      "retailer": "AYN",
+      "variant": "65 W",
+      "url": "https://www.ayntec.com/products/ayn-official-60w-charger?variant=49064479686848",
+      "price": 19.9,
+      "currency": "USD",
+      "price_usd": 19.9,
+      "availability": "in_stock",
+      "source": "json-ld",
+      "checked_at": "2026-12-11T19:10:04Z"
+    },
     "accessory:micro-hdmi-cable|Adafruit|Standard": {
       "item_type": "accessory",
       "item_slug": "micro-hdmi-cable",
@@ -38,6 +51,45 @@
       "availability": "in_stock",
       "source": "json-ld",
       "checked_at": "2026-12-11T19:02:23Z"
+    },
+    "accessory:odin-2-portal-case|AYN|Standard": {
+      "item_type": "accessory",
+      "item_slug": "odin-2-portal-case",
+      "retailer": "AYN",
+      "variant": "Standard",
+      "url": "https://www.ayntec.com/products/odin-2-portal-carrying-case?variant=45730066301120",
+      "price": 12.0,
+      "currency": "USD",
+      "price_usd": 12.0,
+      "availability": "in_stock",
+      "source": "json-ld",
+      "checked_at": "2026-12-11T19:10:05Z"
+    },
+    "accessory:odin-2-portal-grip|AYN|Black": {
+      "item_type": "accessory",
+      "item_slug": "odin-2-portal-grip",
+      "retailer": "AYN",
+      "variant": "Black",
+      "url": "https://www.ayntec.com/products/odin2-portal-tpu-grip?variant=45851015545024",
+      "price": 15.0,
+      "currency": "USD",
+      "price_usd": 15.0,
+      "availability": "in_stock",
+      "source": "json-ld",
+      "checked_at": "2026-12-11T19:10:06Z"
+    },
+    "accessory:odin-2-super-dock|AYN|Black": {
+      "item_type": "accessory",
+      "item_slug": "odin-2-super-dock",
+      "retailer": "AYN",
+      "variant": "Black",
+      "url": "https://www.ayntec.com/products/odin-2-super-dock?variant=43800565612736",
+      "price": 48.0,
+      "currency": "USD",
+      "price_usd": 48.0,
+      "availability": "in_stock",
+      "source": "json-ld",
+      "checked_at": "2026-12-11T19:10:05Z"
     },
     "accessory:pi5-27w-psu|Adafruit|US plug": {
       "item_type": "accessory",
@@ -220,6 +272,45 @@
       "availability": "in_stock",
       "source": "json-ld",
       "checked_at": "2026-12-11T19:02:23Z"
+    },
+    "device:ayn-odin-2-portal|AYN|Base · 8 GB / 128 GB": {
+      "item_type": "device",
+      "item_slug": "ayn-odin-2-portal",
+      "retailer": "AYN",
+      "variant": "Base · 8 GB / 128 GB",
+      "url": "https://www.ayntec.com/products/odin2-portal?variant=46016396132544",
+      "price": 259.0,
+      "currency": "USD",
+      "price_usd": 259.0,
+      "availability": "out_of_stock",
+      "source": "json-ld",
+      "checked_at": "2026-12-11T19:10:03Z"
+    },
+    "device:ayn-odin-2-portal|AYN|Max · 16 GB / 1 TB": {
+      "item_type": "device",
+      "item_slug": "ayn-odin-2-portal",
+      "retailer": "AYN",
+      "variant": "Max · 16 GB / 1 TB",
+      "url": "https://www.ayntec.com/products/odin2-portal?variant=46016396198080",
+      "price": 449.0,
+      "currency": "USD",
+      "price_usd": 449.0,
+      "availability": "out_of_stock",
+      "source": "json-ld",
+      "checked_at": "2026-12-11T19:10:03Z"
+    },
+    "device:ayn-odin-2-portal|AYN|Pro · 12 GB / 512 GB": {
+      "item_type": "device",
+      "item_slug": "ayn-odin-2-portal",
+      "retailer": "AYN",
+      "variant": "Pro · 12 GB / 512 GB",
+      "url": "https://www.ayntec.com/products/odin2-portal?variant=46016396165312",
+      "price": 369.0,
+      "currency": "USD",
+      "price_usd": 369.0,
+      "availability": "out_of_stock",
+      "source": "json-ld",
+      "checked_at": "2026-12-11T19:10:03Z"
     },
     "device:raspberry-pi-5|Adafruit|4 GB": {
       "item_type": "device",

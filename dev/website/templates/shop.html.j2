@@ -49,6 +49,9 @@
       <caption class="sr-only">{{ device.name }} specifications</caption>
       <tbody>
         <tr><th scope="row">Best for</th><td>{{ device.tier }}</td></tr>
+        {% if device.shop.install_note is defined %}
+        <tr><th scope="row">Installation</th><td>{{ device.shop.install_note }}</td></tr>
+        {% endif %}
         <tr><th scope="row">GPU</th><td>{{ specs.gpu.label if specs.gpu is defined else "Not listed" }}</td></tr>
         <tr><th scope="row">CPU</th><td>{{ specs.processor | default("Not listed") }}</td></tr>
         <tr><th scope="row">Architecture</th><td>{{ "x86" if device.arch == "x86_64" else device.arch }}</td></tr>

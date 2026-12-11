@@ -50,9 +50,10 @@ save-worker progress when that service provides a nonblocking snapshot.
 
 ## Deploying to a development console
 
-Boot the Couchmix A/B image for your Raspberry Pi 5, ROCK 5C, Orange Pi 5B or
-x86_64 PC. On x86_64, install to the internal drive first. Prepare developer
-system access with `couchmix prepare-card --system` and pair the computer.
+Boot the Couchmix A/B image for your device. On x86_64, install to the
+internal drive first. For the AYN Odin 2 Portal, provision system access
+with `--system` when flashing over USB-C. For removable media, use
+`couchmix prepare-card --system`. Pair the computer.
 From the repository root, run:
 
 ```sh
