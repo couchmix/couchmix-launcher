@@ -2917,7 +2917,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.log("loaded_seen", game=msg.get("game"))
         elif ev == "web_runtime":
             if self.starting and self.starting.get("game") == msg.get("game"):
-                self.starting["web_runtime"] = msg
+                if msg.get("state") == "ready":
+                    self.starting.pop("web_runtime", None)
+                else:
+                    self.starting["web_runtime"] = msg
         elif ev == "download":
             self.on_download(msg)
         elif ev == "update_check":

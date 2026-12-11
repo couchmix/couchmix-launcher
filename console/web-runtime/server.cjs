@@ -8,7 +8,14 @@ const { pipeline } = require('node:stream')
 const host = '127.0.0.1'
 const port = 8765
 const origin = `http://${host}:${port}`
+function sameOrigin(value) {
+  if (!URL.canParse(value)) return false
+  const url = new URL(value)
+  return url.protocol === 'http:' && url.origin === origin
+}
+
 const types = {
+  __proto__: null,
   html: 'text/html; charset=utf-8', css: 'text/css', js: 'text/javascript',
   mjs: 'text/javascript', json: 'application/json', wasm: 'application/wasm',
   txt: 'text/plain', xml: 'application/xml', svg: 'image/svg+xml',
@@ -84,4 +91,4 @@ function serve(root) {
   })
 }
 
-module.exports = {origin, serve, handler}
+module.exports = {origin, serve, handler, sameOrigin}

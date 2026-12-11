@@ -10,6 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_github import GID, RELEASES, Network, Response, asset, zip_game
@@ -117,6 +118,27 @@ class WebRuntime(unittest.TestCase):
         self.assertEqual(self.store.web_runtime(), destination)
         self.assertFalse(part.exists())
 
+    def test_cleanup_precedes_space_check_without_losing_resumable_partial(self):
+        with patch.object(pins, "RELEASE", "web-runtime-v0"):
+            old = self.store.ensure_web_runtime(archive=self.archive)
+        stage = self.directory / ".stage-orphan"
+        stage.mkdir()
+        stale = self.directory / ("0" * 64 + ".part")
+        stale.touch()
+        current = self.directory / (self.pin["sha256"] + ".part")
+        current.write_bytes(self.archive.read_bytes())
+
+        def disk_usage(path):
+            if old.exists() or stale.exists() or stage.exists():
+                return SimpleNamespace(free=0)
+            return SimpleNamespace(free=web_runtime.saves.DISK_RESERVE + self.pin["unpacked_size"])
+
+        with patch.object(web_runtime, "_confirmed", return_value=True), \
+                patch("updater.releases.shutil.disk_usage", side_effect=disk_usage):
+            self.store.ensure_web_runtime()
+        self.assertIsNotNone(self.store.web_runtime())
+        self.assertEqual(self.network.calls, [])
+
     def test_offline_bootstrap_does_not_publish_game(self):
         self.network.routes[self.url] = ConnectionError("offline")
         with patch("updater.releases.time.sleep") as delay, self.assertRaises(ReleaseError) as failure:
@@ -154,8 +176,35 @@ class WebRuntime(unittest.TestCase):
             self.store.ensure_web_runtime(cancel)
         self.assertEqual(failure.exception.kind, "cancelled")
         self.assertIsNone(self.store.web_runtime())
+        # The second request already has a complete partial, so it must
+        # check cancellation again before doing any unpacking.
+        with patch.object(web_runtime, "_extract") as extract, self.assertRaises(ReleaseError) as failure:
+            self.store.ensure_web_runtime(cancel)
+        self.assertEqual(failure.exception.kind, "cancelled")
+        extract.assert_not_called()
         self.assertIsNotNone(self.store.ensure_web_runtime())
         self.assertEqual(self.network.calls.count(self.url), 1)
+
+    def test_launch_can_cancel_while_another_runtime_installer_holds_the_lock(self):
+        self.directory.mkdir(parents=True)
+        reports = []
+
+        def cancel(state, done, total):
+            reports.append((state, done, total))
+            if len(reports) == 2:
+                raise ReleaseError("cancelled", "Cancelled")
+
+        with ThreadPoolExecutor(1) as pool, web_runtime._lock(self.directory, wait=False):
+            launch = pool.submit(self.store.ensure_web_runtime, cancel)
+            with self.assertRaises(ReleaseError) as failure:
+                launch.result(timeout=3)
+            self.assertEqual(failure.exception.kind, "cancelled")
+        self.assertEqual(self.network.calls, [])
+
+    def test_game_transfer_does_not_block_a_runtime_launch(self):
+        with ThreadPoolExecutor(1) as pool, self.store.transfer:
+            destination = pool.submit(self.store.ensure_web_runtime).result(timeout=3)
+        self.assertEqual(destination, self.store.web_runtime())
 
     def test_local_push_and_concurrent_launch_share_a_single_runtime(self):
         other = Store(self.root)
@@ -178,6 +227,19 @@ class WebRuntime(unittest.TestCase):
         self.store.ensure_web_runtime(archive=self.archive)
         self.assertIsNotNone(self.store.web_runtime())
         self.assertFalse(self.network.calls)
+
+    def test_local_push_and_recovery_clear_redundant_current_download(self):
+        self.directory.mkdir(parents=True)
+        part = self.directory / (self.pin["sha256"] + ".part")
+        part.write_bytes(self.archive.read_bytes()[:12])
+        self.store.ensure_web_runtime(archive=self.archive)
+        self.assertFalse(part.exists())
+        # Simulate power loss after rename and before unlinking the archive.
+        part.write_bytes(self.archive.read_bytes())
+        self.store.reconcile()
+        self.assertFalse(part.exists())
+        self.assertIsNotNone(self.store.web_runtime())
+        self.assertTrue(self.archive.exists())
 
     def test_even_pinned_archives_reject_links_traversal_and_wrong_sizes(self):
         link = tarfile.TarInfo("alias")

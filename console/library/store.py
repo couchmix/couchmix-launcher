@@ -70,7 +70,7 @@ class Store:
         self.downloads = GameData(self.root / "data")
         self.local = threading.local()
         self.stage_cleanup = threading.RLock()
-        self.transfer = threading.RLock()  # a game install may also install the shared web runtime
+        self.transfer = threading.Lock()  # serialize game installs
         for path in (self.dev, self.meta, self.saves, self.github, self.locks, self.meta / "github-locks"):
             path.mkdir(parents=True, exist_ok=True)
         with (self.meta / "library-init.lock").open("a") as lock:
@@ -401,6 +401,7 @@ class Store:
             except (ValueError, FileNotFoundError):
                 continue
         self.downloads.reconcile(row[0] for row in self.db.execute("SELECT id FROM games"))
+        web_runtime.collect_uploads(self.meta)
         web_runtime.collect(self.runtimes / "web")
 
     def register(self, slug, title=None, pinned=False, generation=None):
@@ -690,8 +691,9 @@ class Store:
         return web_runtime.installed(self.runtimes / "web")
 
     def ensure_web_runtime(self, progress=None, *, archive=None):
-        with self.transfer:
-            return web_runtime.ensure(self.runtimes / "web", self.client, progress, archive=archive)
+        # The runtime has its own cross-process lock and reserve checks. A
+        # launch should not wait for an unrelated game download to finish.
+        return web_runtime.ensure(self.runtimes / "web", self.client, progress, archive=archive)
 
     def install(self, gid, progress=None, *, tag=None):
         try:
