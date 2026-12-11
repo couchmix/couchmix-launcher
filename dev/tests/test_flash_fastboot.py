@@ -216,6 +216,15 @@ class FastbootUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(Fail, "SHA-256 mismatch"):
             fb.resolve_bootstrap("odin2portal")
 
+        # When pinned in flash_tools.SHA256, resolve_bootstrap auto-downloads and verifies it.
+        dl_boot = self.root / "downloaded-bootstrap.img"
+        dl_boot.write_bytes(_fake_bootimg("console=tty0"))
+        dl_sha = hashlib.sha256(dl_boot.read_bytes()).hexdigest()
+        with mock.patch.dict(fb.flash_tools.SHA256, {"odin2portal-bootstrap.img": dl_sha}), \
+             mock.patch.object(fb.flash_tools, "resolve_bootstrap", return_value=dl_boot) as p_dl:
+            self.assertEqual(fb.resolve_bootstrap("odin2portal"), dl_boot)
+            p_dl.assert_called_once_with("odin2portal")
+
         boot = self.root / "odin2portal-bootstrap.img"
         boot.write_bytes(_fake_bootimg("console=tty0"))
         calls.clear()

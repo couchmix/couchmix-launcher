@@ -11,6 +11,7 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -208,3 +209,110 @@ class FlashToolTests(unittest.TestCase):
             abl.unlink()
             with self.assertRaisesRegex(Fail, "SHA-256"):
                 ft.resolve_openabl("odin2portal")
+
+    def test_resolve_fastboot_auto_download_and_verification(self):
+        fake_exe = b"#!/bin/sh\necho fastboot\n"
+        fake_lib = b"\x7fELFlibc++"
+        fake_notice = b"Apache-2.0\n"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("platform-tools/fastboot", fake_exe)
+            zf.writestr("platform-tools/lib64/libc++.so", fake_lib)
+            zf.writestr("platform-tools/NOTICE.txt", fake_notice)
+        zip_bytes = buf.getvalue()
+        spec = {
+            "platform": "linux",
+            "asset": "platform-tools_r35.0.2-linux.zip",
+            "url": "https://dl.google.com/android/repository/platform-tools_r35.0.2-linux.zip",
+            "sha256": hashlib.sha256(zip_bytes).hexdigest(),
+            "executable": "fastboot",
+            "files": {
+                "lib64/libc++.so": hashlib.sha256(fake_lib).hexdigest(),
+                "NOTICE.txt": hashlib.sha256(fake_notice).hexdigest(),
+                "fastboot": hashlib.sha256(fake_exe).hexdigest(),
+            },
+        }
+        empty_home = self.root / "empty-home"
+        empty_home.mkdir()
+        with mock.patch.object(ft, "cache_root", return_value=self.cache), \
+             mock.patch.object(ft.Path, "home", return_value=empty_home), \
+             mock.patch.object(ft.sys, "platform", "linux"), \
+             mock.patch.object(ft, "_target", return_value="linux-x64"), \
+             mock.patch.dict(ft.PLATFORM_TOOLS_ASSETS, {"linux-x64": spec}, clear=True), \
+             mock.patch.object(shutil, "which", return_value=None), \
+             mock.patch.object(ft, "_release_stream", side_effect=lambda url: io.BytesIO(zip_bytes)) as fetch:
+            exe = ft.resolve_fastboot()
+            self.assertEqual(exe.read_bytes(), fake_exe)
+            self.assertTrue(os.access(exe, os.X_OK))
+            self.assertEqual((exe.parent / "lib64/libc++.so").read_bytes(), fake_lib)
+            self.assertEqual((exe.parent / "NOTICE.txt").read_bytes(), fake_notice)
+            # Second call hits verified cache without downloading again.
+            self.assertEqual(ft.resolve_fastboot(), exe)
+            self.assertEqual(fetch.call_count, 1)
+            # Corrupting a support library forces a fresh verified download.
+            (exe.parent / "lib64/libc++.so").write_bytes(b"corrupt")
+            self.assertEqual(ft.resolve_fastboot(), exe)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual((exe.parent / "lib64/libc++.so").read_bytes(), fake_lib)
+
+        # Reject symlink members in zip archives.
+        sym_buf = io.BytesIO()
+        with zipfile.ZipFile(sym_buf, "w") as zf:
+            info = zipfile.ZipInfo("platform-tools/fastboot")
+            info.external_attr = 0o120777 << 16
+            zf.writestr(info, "/etc/passwd")
+            zf.writestr("platform-tools/lib64/libc++.so", fake_lib)
+            zf.writestr("platform-tools/NOTICE.txt", fake_notice)
+        sym_zip = sym_buf.getvalue()
+        sym_spec = dict(spec, sha256=hashlib.sha256(sym_zip).hexdigest())
+        with mock.patch.object(ft, "cache_root", return_value=self.root / "sym-cache"), \
+             mock.patch.object(ft.Path, "home", return_value=empty_home), \
+             mock.patch.object(ft.sys, "platform", "linux"), \
+             mock.patch.object(ft, "_target", return_value="linux-x64"), \
+             mock.patch.dict(ft.PLATFORM_TOOLS_ASSETS, {"linux-x64": sym_spec}, clear=True), \
+             mock.patch.object(shutil, "which", return_value=None), \
+             mock.patch.object(ft, "_release_stream", return_value=io.BytesIO(sym_zip)):
+            with self.assertRaisesRegex(Fail, "symlink"):
+                ft.resolve_fastboot()
+
+        # Reject zip SHA-256 mismatch cleanly.
+        with mock.patch.object(ft, "cache_root", return_value=self.root / "bad-cache"), \
+             mock.patch.object(ft.Path, "home", return_value=empty_home), \
+             mock.patch.object(ft.sys, "platform", "linux"), \
+             mock.patch.object(ft, "_target", return_value="linux-x64"), \
+             mock.patch.dict(ft.PLATFORM_TOOLS_ASSETS, {"linux-x64": spec}, clear=True), \
+             mock.patch.object(shutil, "which", return_value=None), \
+             mock.patch.object(ft, "_release_stream", return_value=io.BytesIO(b"tampered")):
+            with self.assertRaisesRegex(Fail, "SHA-256"):
+                ft.resolve_fastboot()
+
+        # Unsupported host target (linux-arm64) gives a clear package-install hint.
+        with mock.patch.object(ft.Path, "home", return_value=empty_home), \
+             mock.patch.object(ft.sys, "platform", "linux"), \
+             mock.patch.object(ft, "_target", return_value="linux-arm64"), \
+             mock.patch.object(shutil, "which", return_value=None):
+            with self.assertRaisesRegex(Fail, "linux-arm64"):
+                ft.resolve_fastboot()
+
+        # COUCHMIX_FLASH_USE_PATH=1 refuses to download when fastboot is missing.
+        with mock.patch.dict(os.environ, {"COUCHMIX_FLASH_USE_PATH": "1"}), \
+             mock.patch.object(shutil, "which", return_value=None):
+            with self.assertRaisesRegex(Fail, "COUCHMIX_FLASH_USE_PATH=1"):
+                ft.resolve_fastboot()
+
+    def test_resolve_bootstrap_from_flash_tools_pins(self):
+        self.assertIsNone(ft.resolve_bootstrap("odin2portal"))
+        boot_payload = b"ANDROID!" + bytes(4096)
+        lic_payload = b"GPLv2\n"
+        pins = {
+            "LICENSES.txt": hashlib.sha256(lic_payload).hexdigest(),
+            "odin2portal-bootstrap.img": hashlib.sha256(boot_payload).hexdigest(),
+        }
+        def fake_stream(url):
+            return io.BytesIO(lic_payload if url.endswith("LICENSES.txt") else boot_payload)
+        with mock.patch.dict(ft.SHA256, pins), \
+             mock.patch.object(ft, "_release_stream", side_effect=fake_stream) as fetch:
+            path = ft.resolve_bootstrap("odin2portal")
+            self.assertEqual(path.read_bytes(), boot_payload)
+            self.assertEqual(ft.resolve_bootstrap("odin2portal"), path)
+            self.assertEqual(fetch.call_count, 2)

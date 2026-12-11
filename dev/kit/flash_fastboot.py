@@ -555,7 +555,7 @@ def _verify_bootstrap_file(path, *, expected_sha=None, require_digest=False):
 
 
 def resolve_bootstrap(board, explicit_path=None):
-    pinned = BOOTSTRAP_SHA256.get(board)
+    pinned = BOOTSTRAP_SHA256.get(board) or flash_tools.SHA256.get(f"{board}-bootstrap.img")
     if explicit_path:
         path = Path(explicit_path).expanduser().resolve()
         if not path.is_file():
@@ -566,6 +566,9 @@ def resolve_bootstrap(board, explicit_path=None):
         candidate = Path(override).expanduser().resolve() / f"{board}-bootstrap.img"
         if candidate.is_file():
             return _verify_bootstrap_file(candidate, expected_sha=pinned, require_digest=True)
+    downloaded = flash_tools.resolve_bootstrap(board)
+    if downloaded is not None:
+        return _verify_bootstrap_file(downloaded, expected_sha=pinned, require_digest=True)
     cached = cache_root() / "flash-tools" / f"{board}-bootstrap.img"
     if cached.is_file():
         return _verify_bootstrap_file(cached, expected_sha=pinned, require_digest=True)
