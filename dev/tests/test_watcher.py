@@ -183,6 +183,7 @@ class FileWatcherTests(unittest.TestCase):
             (parent / ".gitignore").write_text("ignored/\n")
             proj_dir = parent / "mygame"
             proj_dir.mkdir()
+            (parent / "couchmix.json").write_text('{"games":{"mygame":{"exec":["game"],"path":"mygame"}}}')
             (proj_dir / "couchmix-dev.json").write_text(json.dumps({
                 "name": "mygame",
                 "build": "true",
@@ -193,6 +194,7 @@ class FileWatcherTests(unittest.TestCase):
                 if sys.platform.startswith("linux"):
                     self.assertEqual(w.backend, "inotify")
                 self.assertIn(str((parent / ".gitignore").resolve()), w._extra_paths)
+                self.assertIn(str(parent / "couchmix.json"), w._extra_paths)
 
             # External watch pattern falls back to poll.
             (proj_dir / "couchmix-dev.json").write_text(json.dumps({

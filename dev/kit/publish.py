@@ -13,6 +13,8 @@ import time
 from urllib.parse import quote
 
 from cli_common import Fail
+from kit import pack
+from runner import manifest
 
 TOPIC = "couchmix-game"
 WORKFLOW_DIR = Path(".github") / "workflows"
@@ -26,19 +28,22 @@ def in_actions():
     return os.environ.get("GITHUB_ACTIONS") == "true"
 
 
-def check_tag(tag):
-    """A version tag git and GitHub accept: v and the version, as v0.1.0 or
-    v0.2.0-beta.1."""
-    if (not isinstance(tag, str) or not tag.startswith("v") or len(tag) < 2 or len(tag) > 128
+def check_tag(tag, slug=None):
+    """Accept shared v… and scoped <slug>/v… tags, preserving the exact Git ref."""
+    prefix, sep, version = tag.rpartition("/") if isinstance(tag, str) else ("", "", "")
+    if ((sep and (not manifest.SLUG.fullmatch(prefix) or prefix != prefix.lower() or prefix.endswith(".lock")))
+            or not version.startswith("v") or not 2 <= len(version) <= 128
             or not tag.isprintable() or any(c.isspace() for c in tag)
-            or any(c in tag for c in "~^:?*[\\/") or ".." in tag or "@{" in tag
+            or any(c in tag for c in "~^:?*[\\") or ".." in tag or "@{" in tag
             or tag.endswith((".", ".lock"))):
-        raise Fail(f"Invalid release tag {tag!r}: use v and the version, like v0.1.0 or v0.2.0-beta.1")
+        raise Fail(f"Invalid release tag {tag!r}: use v0.1.0 or <slug>/v0.1.0")
+    if sep and slug and prefix != slug:
+        raise Fail(f"Tag {tag!r} belongs to {prefix}, but the selected game is {slug}.")
     return tag
 
 
 def is_prerelease(tag):
-    return "-" in tag
+    return "-" in tag.rsplit("/", 1)[-1]
 
 
 def release_url(repo, tag):
@@ -65,11 +70,12 @@ class Release:
     """One couchmix release run. say() and warn() report on stderr when the
     output is JSON, so stdout holds only the result."""
 
-    def __init__(self, args, project, *, pack, manifest, git=None, gh=None, stream=None):
+    def __init__(self, args, project, *, git=None, gh=None, stream=None):
         self.args = args
         self.project = project
-        self.pack = pack  # pack(directory, output, name) -> the pack report
-        self.manifest = manifest  # runner.manifest
+        self.workflow = WORKFLOW_DIR / f"release-{project.name}.yml"
+        if not (project.repo / self.workflow).is_file():
+            self.workflow = WORKFLOW_DIR / "release.yml"
         self.stream = stream or (sys.stderr if args.json else sys.stdout)
         self.git_cmd = git or shutil.which("git")
         self.gh_cmd = gh if gh is not None else shutil.which("gh")
@@ -95,7 +101,7 @@ class Release:
     def git(self, *args, check=True):
         if not self.git_cmd:
             raise Fail("git isn't installed")
-        result = subprocess.run([self.git_cmd, "-C", str(self.project.root), *args], stdin=subprocess.DEVNULL,
+        result = subprocess.run([self.git_cmd, "-C", str(self.project.repo), *args], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, encoding="utf-8", errors="replace")
         if check and result.returncode:
             raise Fail(f"git {args[0]} failed: {result.stderr.strip() or result.returncode}")
@@ -136,8 +142,7 @@ class Release:
     def mode(self):
         if self.args.upload:
             return "upload"
-        root = self.git_root() or self.project.root
-        return "tag" if (root / WORKFLOW_DIR / "release.yml").is_file() else "upload"
+        return "tag" if (self.project.repo / self.workflow).is_file() else "upload"
 
     # ── checks ──
     def check_clean(self):
@@ -152,13 +157,9 @@ class Release:
                        "(or pass --allow-dirty).")
 
     def check_metadata(self):
-        root = self.git_root() or self.project.root
-        if not (root / "couchmix.json").is_file():
-            self.warn("There's no couchmix.json at the top of the repository, so the TV's store shows the "
-                      "repository name and no description. Run couchmix init to add one.")
-        if not any((root / name).is_file() for name in ("cover.png", "cover.jpg", "cover.jpeg")):
-            self.warn("There's no cover.png or cover.jpg at the top of the repository, so the TV shows a "
-                      "generated cover.")
+        if not any((self.project.root / name).is_file() for name in manifest.COVERS):
+            self.warn(f"There's no cover.png, cover.jpg or cover.jpeg in {self.project.root}. "
+                      "The TV will show a generated cover.")
 
     def check_listing(self, repo):
         """Public and topic-tagged: what the console needs to find and install it."""
@@ -209,9 +210,8 @@ class Release:
         try:
             if not self.args.no_build and not self.args.dry_run:
                 self.project.build(profile="release")
-            from kit import pack as packing
-            files, _ = packing.select(self.project, self.args.pack_dir)
-            packing.validate(files, self.project.title, self.manifest, arch=self.args.arch)
+            files = pack.select(self.project, self.args.pack_dir)
+            pack.validate(files, self.project.title, arch=self.args.arch)
             self.say("The game checks out locally.")
         except (Fail, OSError, ValueError) as error:
             first = str(error).strip().splitlines()[0] if str(error).strip() else "no details"
@@ -219,26 +219,38 @@ class Release:
 
     def check_tag_flags(self, tag):
         """What only an upload from here can do: the release workflow writes
-        the release, and marks a tag with a dash as a pre-release."""
+        the release, and marks a version with a dash as a pre-release."""
         only_upload = [flag for flag, given in (
             ("--notes", self.args.notes is not None), ("--notes-file", self.args.notes_file is not None),
-            ("--no-generate-notes", not self.args.generate_notes), ("--asset-name", self.args.asset_name),
+            ("--no-generate-notes", not self.args.generate_notes),
             ("-o", self.args.output)) if given]
         if only_upload:
             raise Fail(f"{', '.join(only_upload)} only works with --upload: here, pushing {tag} has the "
                        f"release workflow make the release. Pass --upload to make it from here instead.")
         if self.args.prerelease is not None and self.args.prerelease != is_prerelease(tag):
+            prefix, sep, version = tag.rpartition("/")
+            stable = prefix + sep + version.partition("-")[0]
             want = (f"a tag with a dash, like {tag}-beta.1," if self.args.prerelease
-                    else f"a tag without a dash, like {tag.split('-', 1)[0]},")
+                    else f"a tag without a dash in its version, like {stable},")
             raise Fail(f"The release workflow makes {tag} a {'pre-release' if is_prerelease(tag) else 'release'}. "
                        f"Use {want} or pass --upload to choose from here.")
 
     def check_workflow_committed(self):
         """GitHub runs the workflow as it is in the tagged commit."""
-        path = (WORKFLOW_DIR / "release.yml").as_posix()
+        path = self.workflow.as_posix()
         if self.git("cat-file", "-e", f"HEAD:{path}", check=False).returncode:
             raise Fail(f"{path} isn't committed, so pushing a tag wouldn't run it. Commit it first "
                        f"(or pass --upload to release from here).")
+
+    def check_committed_manifest(self):
+        # git status --untracked-files=no misses a new, uncommitted manifest.
+        committed = self.git("show", "HEAD:couchmix.json", check=False)
+        try:
+            valid = not committed.returncode and self.project.name in manifest.games(committed.stdout.encode())
+        except manifest.Refused:
+            valid = False
+        if not valid:
+            raise Fail(f"Commit a valid couchmix.json with {self.project.name!r} at the repository root first.")
 
     def run_tag(self, tag, repo, prerelease):
         where = self.tag_exists(tag)
@@ -496,18 +508,15 @@ class Release:
         if not self.gh_cmd and not self.args.dry_run:
             raise Fail("Uploading a release needs the GitHub CLI: install gh (https://cli.github.com) and run "
                        "gh auth login. Or add a release workflow (couchmix init) and push a tag instead.")
-        name = self.args.asset_name
         url = release_url(repo, tag)
         with tempfile.TemporaryDirectory(prefix="couchmix-release-") as temp:
             if self.args.dry_run:
                 # Nothing is built or written: what's there now is checked.
                 try:
-                    report = self.pack(self.args.pack_dir, Path(temp), name)
+                    report = pack.pack(self.project, directory=self.args.pack_dir, output=Path(temp))
                     self.say(f"The game as it is now packs into {report['asset']} ({report['size']:,} bytes).")
-                    for warning in report.get("warnings", []):
-                        self.warn(warning)
                 except Fail as error:
-                    report = {"asset": name, "path": None, "sha256": None, "size": None}
+                    report = {"asset": None, "path": None, "sha256": None, "size": None}
                     self.plan(f"build and pack the game (it doesn't pack yet: {error})")
                 name = report["asset"] or "the asset"
                 try:
@@ -527,10 +536,8 @@ class Release:
                 return self.result(tag, prerelease, report, url, kept=False)
             if not self.args.no_build:
                 self.project.build(profile="release")
-            report = self.pack(self.args.pack_dir, self.args.output or Path(temp), name)
+            report = pack.pack(self.project, directory=self.args.pack_dir, output=self.args.output or Path(temp))
             name = report["asset"]
-            for warning in report.get("warnings", []):
-                self.warn(warning)
             self.say(f"Packed {report['files']} files into {name} ({report['size']:,} bytes).")
             published = self.publish_asset(repo, tag, prerelease, report)
             return {**self.result(tag, prerelease, report, url, kept=bool(self.args.output)), **published}
@@ -543,10 +550,12 @@ class Release:
 
     # ── the command ──
     def run(self):
-        tag = check_tag(self.args.tag)
+        tag = check_tag(self.args.tag, self.project.name)
+        mode = self.mode()
+        if mode == "tag" and self.workflow.name != "release.yml" and "/" not in tag:
+            tag = check_tag(f"{self.project.name}/{tag}", self.project.name)
         repo = self.repository()
         prerelease = self.prerelease(tag)
-        mode = self.mode()
         if self.args.dry_run:
             self.say(f"Dry run: nothing is tagged, uploaded or changed. Releasing {tag} of {repo} "
                      f"as a {'pre-release' if prerelease else 'release'} ({'pushing the tag' if mode == 'tag' else 'uploading'}):")
@@ -556,6 +565,8 @@ class Release:
         self.check_clean()
         if mode == "tag":
             self.check_workflow_committed()
+        if mode == "tag" or not self.args.allow_dirty:
+            self.check_committed_manifest()
         self.check_metadata()
         self.check_listing(repo)
         outcome = self.run_tag(tag, repo, prerelease) if mode == "tag" else self.run_upload(tag, repo, prerelease)

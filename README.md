@@ -9,13 +9,17 @@ library. Home on the controller pauses a game and brings the launcher back.
 
 ## Play a game
 
-Open **Search** to find a public GitHub game by keyword or enter its
-`owner/repo`. **Discover** lists repositories with the `couchmix-game`
-topic. Open the game page to install the Linux release for your console, play it, or
-check for an update. Saves stay with the player's profile across updates.
+Open **Search** to find a game by keyword. Enter `owner/repo` to see all
+the games in a public GitHub repository or `owner/repo/slug` for a specific
+game. **Discover** shows one tile per game listed in the root
+`couchmix.json` of repositories with the `couchmix-game` topic. Open a
+game's page to install it, play it, or check for an update. Each game
+has its own saves for each profile, kept across updates.
 
-To play a local build, pair your laptop in developer mode and run
-`couchmix dev` in your project. The kit syncs the game folder over SSH.
+To play a local build, pair your laptop in developer mode. Run
+`couchmix init` in an existing project to create its [game manifest](docs/DEVELOPING.md#game-folder).
+Then run `couchmix dev` in the game folder or `couchmix dev --game <slug>`
+at the repository root. The kit syncs the game folder over SSH.
 Use `couchmix push` to keep a build in the library. [Development kit](dev/README.md)
 
 ## Build and develop

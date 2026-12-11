@@ -20,10 +20,9 @@ import unittest
 from unittest import mock
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
-import zipfile
 
 from game_fixture import (CONSOLE, MiB, Client, Supervisor, counter_program, fake_pids, fake_runner,
-                          fake_starts, fake_wlrctl, fake_wlrctl_calls, jail_works, read_counter,
+                          fake_starts, fake_wlrctl, fake_wlrctl_calls, jail_works, read_counter, release_archive,
                           set_fake_mode, stage_game)
 from supervisor import couchmix_supervisor
 
@@ -133,6 +132,21 @@ class DevDirectories(Base):
         self.assertEqual([g["id"] for g in self.c.call("library")["games"]], [gid])
         self.assertEqual(self.game(gid)["title"], "Moon Race")
 
+    def test_dev_register_requires_one_matching_manifest_entry_with_exec(self):
+        tree = stage_game(self.sup.dirs["dev"], "race")
+        manifest = tree / "couchmix.json"
+        game = {"exec": ["bin/game"]}
+        for invalid in (None, game, {"games": {"race": {}}}, {"games": {"other": game}},
+                        {"games": {"race": game, "other": game}}):
+            with self.subTest(invalid=invalid):
+                if invalid is None:
+                    manifest.unlink()
+                else:
+                    manifest.write_text(json.dumps(invalid))
+                reply = self.c.call("dev_register", slug="race")
+                self.assertFalse(reply["ok"], reply)
+                self.assertEqual(self.c.call("library")["games"], [])
+
     def test_missing_folder_does_not_register(self):
         reply = self.c.call("dev_register", slug="missing", title="Missing", pinned=True)
         self.assertFalse(reply["ok"], reply)
@@ -146,8 +160,8 @@ class DevDirectories(Base):
 
 class GitHubReleases(unittest.TestCase):
     """Drive discovery and publication over the console socket with a local transport."""
-    repo = "studio/moon-race"
-    gid = "github:" + repo
+    repo = "studio/arcade"
+    gid = "github:" + repo + "/moon-race"
     api_repo = "https://api.github.com/repos/" + repo
 
     def setUp(self):
@@ -159,7 +173,7 @@ class GitHubReleases(unittest.TestCase):
             "--no-scope", "--focus", "none", "--drm", "", "--hardware-profile", '{"graphics":{}}',
         ])
         self.sup = couchmix_supervisor.Supervisor(args)
-        self.responses = {self.api_repo: {"full_name": self.repo, "name": "moon-race"}}
+        self.responses = {self.api_repo: {"full_name": self.repo, "name": "arcade", "default_branch": "main"}}
         self.requests = []
         self.sup.library.store.client.open = self.open_fixture
         self.addCleanup(self.sup.events.close)
@@ -198,6 +212,7 @@ class GitHubReleases(unittest.TestCase):
         game = store.dev / "test-web"
         game.mkdir()
         (game / "index.html").write_text("<title>game</title>")
+        (game / "couchmix.json").write_text(json.dumps({"games": {game.name: {"entry": "index.html"}}}))
         gid = self.c.call("dev_register", slug=game.name, title="Example", pinned=True)["id"]
 
         def disconnected(progress):
@@ -236,35 +251,35 @@ class GitHubReleases(unittest.TestCase):
         response.headers = {}
         return response
 
-    def release(self, tag, platform=None, prerelease=False, keep=False):
+    def release(self, tag, platform=None, prerelease=False, keep=False, *, sibling=False):
         """Publish tag as GitHub's newest release; keep lists the earlier ones under it."""
         platform = platform or f"linux-{self.sup.library.store.client.arch}"
-        name = f"moon-race-{platform}.zip"
-        asset_url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
-        manifest = {"title": "Moon Race", "description": f"Build {tag}", "players": 2}
-        bundle = io.BytesIO()
-        program = zipfile.ZipInfo("bin/game")
-        program.external_attr = 0o100755 << 16
-        with zipfile.ZipFile(bundle, "w") as archive:
-            archive.writestr(program, "#!/bin/sh\nexit 0\n")
-            archive.writestr("couchmix.json", json.dumps(manifest))
-        content = bundle.getvalue()
-        self.responses[asset_url] = content
-        listed = self.responses.get(self.api_repo + "/releases?per_page=20", []) if keep else []
-        self.responses[self.api_repo + "/releases?per_page=20"] = [{
-            "tag_name": tag, "prerelease": prerelease,
-            "assets": [{"id": tag, "name": name, "browser_download_url": asset_url, "size": len(content)}],
-        }, *listed]
-        raw = f"https://raw.githubusercontent.com/{self.repo}/{tag}"
-        self.responses[raw + "/couchmix.json"] = manifest
-        self.responses[raw + "/cover.png"] = b"\x89PNG\r\n\x1a\n" + bytes(24)
-        return asset_url
+        games = {"moon-race": {"title": "Moon Race", "description": f"Build {tag}", "players": 2,
+                               "exec": ["bin/game"], "path": "games/race"}}
+        if sibling:
+            games["moon-race-2"] = {"title": "Moon Race 2", "exec": ["bin/game"], "path": "games/race-2"}
+        assets = []
+        for slug, entry in games.items():
+            name = f"{slug}-{platform}.tar.gz"
+            url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
+            self.responses[url] = release_archive(slug, entry)
+            assets.append({"id": f"{tag}:{slug}", "name": name, "browser_download_url": url,
+                           "size": len(self.responses[url])})
+        listed = self.responses.get(self.api_repo + "/releases?per_page=100", []) if keep else []
+        self.responses[self.api_repo + "/releases?per_page=100"] = [
+            {"tag_name": tag, "prerelease": prerelease, "assets": assets}, *listed]
+        raw = f"https://raw.githubusercontent.com/{self.repo}"
+        for ref in ("main", tag):
+            self.responses[f"{raw}/{ref}/couchmix.json"] = {"games": games}
+        self.responses[f"{raw}/{tag}/games/race/cover.png"] = b"\x89PNG\r\n\x1a\n" + bytes(24)
+        return assets[0]["browser_download_url"]
 
-    def install_release(self, cmd, expected, **kw):
+    def install_release(self, cmd, expected, *, gid=None, **kw):
+        gid = gid or self.gid
         mark = self.c.mark()
-        reply = self.c.call(cmd, id=self.gid, **kw)
+        reply = self.c.call(cmd, id=gid, **kw)
         self.assertTrue(reply["ok"], reply)
-        end = self.c.wait(lambda event: event.get("event") == "download" and event.get("id") == self.gid
+        end = self.c.wait(lambda event: event.get("event") == "download" and event.get("id") == gid
                           and event.get("state") in ("installed", "failed"), since=mark)
         self.assertIsNotNone(end)
         self.assertEqual(end["state"], expected, end)
@@ -273,6 +288,37 @@ class GitHubReleases(unittest.TestCase):
         service = service or self.sup.library
         with mock.patch("time.time", return_value=when):
             service.poll_once()
+
+    def test_one_poll_checks_siblings_on_their_own_channels(self):
+        sibling = self.gid + "-2"
+        self.release("v1.0.0", sibling=True)
+        self.install_release("download", "installed")
+        self.install_release("download", "installed", gid=sibling)
+        self.assertTrue(self.c.call("set_channel", id=sibling, channel="prerelease")["ok"])
+        self.release("v2.0.0-beta.1", prerelease=True, keep=True, sibling=True)
+        self.requests.clear()
+        self.poll_at(time.time() + 60)
+        self.assertEqual(self.requests, [self.api_repo + "/releases?per_page=100"])
+        rows = {g["id"]: g for g in self.c.call("library")["games"]}
+        self.assertFalse(rows[self.gid]["update_needed"])
+        self.assertTrue(rows[sibling]["update_needed"])
+        checks = self.sup.library.store.db.execute("SELECT game,channel,tag FROM game_updates")
+        self.assertEqual({gid: (channel, tag) for gid, channel, tag in checks},
+                         {self.gid: ("stable", "v1.0.0"), sibling: ("prerelease", "v2.0.0-beta.1")})
+        self.install_release("update", "installed", gid=sibling)
+        before = self.c.call("game", id=self.gid)["game"]
+        after = self.c.call("game", id=sibling)["game"]
+        self.assertEqual((before["tag"], after["tag"]), ("v1.0.0", "v2.0.0-beta.1"))
+        self.assertNotEqual(before["save_path"], after["save_path"])
+        self.assertTrue(self.c.call("remove", id=sibling)["ok"])
+        self.assertTrue(Path(before["install_dir"], "bin/game").is_file())
+
+    def test_dedicated_release_keeps_the_exact_tag(self):
+        tag = "moon-race/v1.0.0"
+        self.release(tag)
+        self.install_release("download", "installed", tag=tag)
+        detail = self.c.call("game", id=self.gid)["game"]
+        self.assertEqual((detail["tag"], detail["prerelease"]), (tag, False))
 
     def test_background_poll_updates_library_only_on_change(self):
         self.release("v1")
@@ -289,7 +335,7 @@ class GitHubReleases(unittest.TestCase):
             mark = self.c.mark()
             with mock.patch.object(self.sup, "state", "running"), mock.patch.object(self.sup, "game", mock.Mock()):
                 self.poll_at(first)
-            self.assertEqual(self.requests, [self.api_repo + "/releases?per_page=20"])
+            self.assertEqual(self.requests, [self.api_repo + "/releases?per_page=100"])
             changed.assert_called_once_with()
             self.assertIsNotNone(self.c.wait_event("library_changed", mark, 2))
             row, = self.c.call("library")["games"]
@@ -334,7 +380,7 @@ class GitHubReleases(unittest.TestCase):
                 self.assertEqual(tuple(last_check()), (when, None))
                 changed.assert_called_once_with()
                 when += service.poll_interval
-            self.responses[self.api_repo + "/releases?per_page=20"] = b"invalid json"
+            self.responses[self.api_repo + "/releases?per_page=100"] = b"invalid json"
             self.poll_at(when)
             self.assertEqual(tuple(last_check()), (when, None))
             changed.assert_called_once_with()
@@ -363,13 +409,13 @@ class GitHubReleases(unittest.TestCase):
         self.poll_at(first + 599, restarted)
         self.assertEqual(self.requests, [])
         self.poll_at(first + 600, restarted)
-        self.assertEqual(self.requests, [self.api_repo + "/releases?per_page=20"])
+        self.assertEqual(self.requests, [self.api_repo + "/releases?per_page=100"])
 
     def test_offline_and_superseded_previews_report_only_current_update_state(self):
         self.release("v1")
         self.install_release("download", "installed")
         store = self.sup.library.store
-        delayed = store.client.preview(self.repo)
+        delayed = store.client.preview(self.gid)
         with mock.patch("library.store.time", wraps=time) as clock, mock.patch("library.github.time", clock):
             clock.time.return_value = time.time() + 3600
             with mock.patch.object(store.client, "open", side_effect=ConnectionResetError()):
@@ -380,7 +426,7 @@ class GitHubReleases(unittest.TestCase):
 
         # An older preview finishes loading its artwork after a newer release check.
         self.release("v2")
-        latest = self.responses[self.api_repo + "/releases?per_page=20"][0]["assets"][0]
+        latest = self.responses[self.api_repo + "/releases?per_page=100"][0]["assets"][0]
         self.assertTrue(store.record_check(self.gid, "stable", {"tag": "v2", "asset": latest}))
         mark = self.c.mark()
         with mock.patch.object(store.client, "preview", return_value=delayed):
@@ -393,10 +439,10 @@ class GitHubReleases(unittest.TestCase):
         self.release("v1")
         self.install_release("download", "installed")
         self.release("v2")
-        releases = self.api_repo + "/releases?per_page=20"
+        releases = self.api_repo + "/releases?per_page=100"
         latest = self.api_repo + "/releases/latest"
         self.responses[latest], = self.responses[releases]
-        self.responses[releases] = [{"tag_name": f"beta-{n}", "prerelease": True} for n in range(20)]
+        self.responses[releases] = [{"tag_name": f"v3-beta.{n}", "prerelease": True} for n in range(100)]
         self.requests.clear()
         service = self.sup.library
         # A subsecond reservation must round-trip through the TEXT settings column.
@@ -421,10 +467,10 @@ class GitHubReleases(unittest.TestCase):
         self.release("v1")
         self.install_release("download", "installed")
         self.release("v2")
-        releases = self.api_repo + "/releases?per_page=20"
+        releases = self.api_repo + "/releases?per_page=100"
         latest = self.api_repo + "/releases/latest"
         self.responses[latest], = self.responses[releases]
-        self.responses[releases] = [{"tag_name": f"beta-{n}", "prerelease": True} for n in range(20)]
+        self.responses[releases] = [{"tag_name": f"v3-beta.{n}", "prerelease": True} for n in range(100)]
         self.requests.clear()
         service = self.sup.library
         first = int(time.time()) + 60.0
@@ -450,12 +496,12 @@ class GitHubReleases(unittest.TestCase):
         waiting = threading.Event()
         requested = threading.Event()
 
-        def fallback(repo, *, channel, refresh, before_next_request, claim_request):
+        def fallback(repo, *, stable, refresh, before_next_request, claim_request):
             waiting.set()
             before_next_request()
             requested.set()
 
-        with mock.patch("library.github.GitHub.releases", side_effect=fallback):
+        with mock.patch("library.github.GitHub.release_page", side_effect=fallback):
             service = couchmix_supervisor.LibraryService(self.sup, self.root, poll_startup_delay=0)
             try:
                 self.assertTrue(waiting.wait(2))
@@ -466,7 +512,7 @@ class GitHubReleases(unittest.TestCase):
 
     def test_search_install_update_and_remove(self):
         first_asset = self.release("v1")
-        for query in ("", "race", self.repo):
+        for query in ("", "race", self.repo, self.repo + "/moon-race"):
             result = self.c.call("github_search", query=query)
             self.assertTrue(result["ok"], result)
             self.assertEqual([tile["id"] for tile in result["games"]], [self.gid])
@@ -521,7 +567,7 @@ class GitHubReleases(unittest.TestCase):
                          [("v2.0.0-beta.1", True), ("v1.0.0", False)])
         # A preference, set before the game is installed.
         mark = self.c.mark()
-        reply = self.c.call("set_channel", id="github:Studio/Moon-Race", channel="prerelease")
+        reply = self.c.call("set_channel", id="github:Studio/Arcade/Moon-Race", channel="prerelease")
         self.assertEqual({k: reply.get(k) for k in ("ok", "id", "channel", "channel_override", "default_channel")},
                          {"ok": True, "id": self.gid, "channel": "prerelease", "channel_override": "prerelease",
                           "default_channel": "stable"})
@@ -537,7 +583,7 @@ class GitHubReleases(unittest.TestCase):
         self.assertEqual(self.c.call("set_default_channel", channel="nightly")["error"], "bad_request")
         self.assertEqual(self.c.call("set_default_channel", channel="prerelease")["default_channel"], "prerelease")
         self.assertEqual(self.c.call("library")["default_channel"], "prerelease")
-        for tag in ("", "../v1", "v1 0", "a\\b", "v1/../x", 7, "x" * 257, "v1\n"):
+        for tag in ("", "../v1", "v1 0", "a\\b", "v1/../x", 7, "x" * 258, "v1\n"):
             refused = self.c.call("download", id=self.gid, tag=tag)
             self.assertEqual(refused["error"], "bad_request", (tag, refused))
         self.assertNotIn(self.gid, self.c.call("library")["downloads"])
@@ -623,141 +669,8 @@ class GitHubReleases(unittest.TestCase):
             self.assertEqual(self.c.call("launch", game=self.gid)["reason"], "busy")
         with self.sup.lock:
             self.sup.failures[self.gid] = 2
-        self.assertTrue(self.c.call("reset_failures", id="github:Studio/Moon-Race")["ok"])
+        self.assertTrue(self.c.call("reset_failures", id="github:Studio/Arcade/Moon-Race")["ok"])
         self.assertNotIn(self.gid, self.c.call("status")["failures"])
-
-    def multi_release(self, tag, programs, manifest=None):
-        name = f"moon-race-linux-{self.sup.library.store.client.arch}.zip"
-        asset_url = f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
-        bundle = io.BytesIO()
-        with zipfile.ZipFile(bundle, "w") as archive:
-            for rel, body in programs.items():
-                info = zipfile.ZipInfo(rel)
-                info.external_attr = 0o100755 << 16
-                archive.writestr(info, body)
-            if manifest is not None:
-                archive.writestr("couchmix.json", json.dumps(manifest))
-        content = bundle.getvalue()
-        self.responses[asset_url] = content
-        self.responses[self.api_repo + "/releases?per_page=20"] = [{
-            "tag_name": tag, "assets": [{"id": tag, "name": name, "browser_download_url": asset_url,
-                                         "size": len(content)}],
-        }]
-        raw = f"https://raw.githubusercontent.com/{self.repo}/{tag}"
-        if manifest is not None:
-            self.responses[raw + "/couchmix.json"] = manifest
-        return asset_url
-
-    def test_multi_executable_picker_commands_and_launch_target(self):
-        self.multi_release("v1", {"bin/editor": "#!/bin/sh\nexit 0\n", "bin/play": "#!/bin/sh\nexit 0\n"})
-        mark = self.c.mark()
-        self.assertTrue(self.c.call("download", id=self.gid)["ok"])
-        ev = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
-                         and e.get("state") == "choose_program", since=mark)
-        self.assertIsNotNone(ev)
-        self.assertEqual(ev["candidates"], ["bin/editor", "bin/play"])
-        self.assertFalse(ev["updating"])
-        snapshot = self.c.call("library")
-        self.assertEqual(snapshot["downloads"][self.gid]["state"], "choose_program")
-        self.assertNotIn("candidates", snapshot["downloads"][self.gid])
-        self.assertNotIn("candidates", snapshot["games"][0].get("download", {}))
-        game_detail = self.c.call("game", id=self.gid)["game"]
-        self.assertEqual(game_detail["download"]["state"], "choose_program")
-        self.assertEqual(game_detail["download"]["candidates"], ["bin/editor", "bin/play"])
-
-        # A refused retry (busy) must preserve the staged pending tree.
-        pending_dir = self.sup.library.pending_programs[self.gid]["pending_dir"]
-        with mock.patch.object(self.sup.library.slots, "acquire", return_value=False):
-            busy = self.c.call("download", id=self.gid)
-            self.assertFalse(busy["ok"])
-            self.assertEqual(busy["error"], "busy")
-        self.assertTrue(pending_dir.is_dir())
-        self.assertIn(self.gid, self.sup.library.pending_programs)
-
-        # Invalid program choice leaves pending selection open; cancel removes staged files.
-        bad = self.c.call("select_program", id=self.gid, program="bin/nope")
-        self.assertFalse(bad["ok"])
-        mark = self.c.mark()
-        self.assertTrue(self.c.call("cancel_program", id=self.gid)["ok"])
-        cancelled = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
-                                and e.get("state") == "cancelled", since=mark)
-        self.assertIsNotNone(cancelled)
-        self.assertEqual(self.c.call("library")["games"], [])
-
-        # Download again and complete by choosing bin/play.
-        mark = self.c.mark()
-        self.assertTrue(self.c.call("download", id=self.gid)["ok"])
-        self.assertIsNotNone(self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
-                                         and e.get("state") == "choose_program", since=mark))
-        mark = self.c.mark()
-        self.assertTrue(self.c.call("select_program", id=self.gid, program="bin/play")["ok"])
-        done = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
-                           and e.get("state") == "installed", since=mark)
-        self.assertIsNotNone(done)
-        detail = self.c.call("game", id=self.gid)["game"]
-        self.assertEqual((detail["program"], detail["candidates"]), ("bin/play", ["bin/editor", "bin/play"]))
-        # Compact library summary omits candidate lists from installed game tiles.
-        self.assertNotIn("candidates", self.c.call("library")["games"][0])
-
-        # Verify set_program runs off the supervisor lock so status stays responsive during scans.
-        from concurrent.futures import ThreadPoolExecutor
-        from library import store as store_mod
-
-        peer = Client(str(self.root / "game.sock"))
-        self.addCleanup(peer.close)
-        self.assertTrue(peer.call("status")["ok"])
-        entered, resume = threading.Event(), threading.Event()
-        orig_record = store_mod.directory_record
-
-        def slow_record(*args, **kwargs):
-            entered.set()
-            resume.wait(5)
-            return orig_record(*args, **kwargs)
-
-        with mock.patch.object(store_mod, "directory_record", slow_record), ThreadPoolExecutor(2) as pool:
-            change = pool.submit(self.c.call, "set_program", id=self.gid, program="bin/editor")
-            self.assertTrue(entered.wait(2))
-            try:
-                self.assertTrue(peer.call("status", timeout=1)["ok"])
-            finally:
-                resume.set()
-            switched = change.result(5)
-        self.assertTrue(switched["ok"], switched)
-        self.assertEqual(switched["program"], "bin/editor")
-
-        # Verify launch loads the chosen program, and set_program switches it back to bin/play.
-        seen = []
-        orig_load = couchmix_supervisor.cartmanifest.load_tree
-
-        def spy_load(tree, *, title=None, source_files=None, program=None):
-            man = orig_load(tree, title=title, source_files=source_files, program=program)
-            seen.append(man.program)
-            raise couchmix_supervisor.cartmanifest.Refused("bad_exec", "stop before bwrap")
-
-        with mock.patch.object(couchmix_supervisor.cartmanifest, "load_tree", spy_load):
-            self.c.call("launch", game=self.gid)
-        self.assertEqual(seen, ["bin/editor"])
-        switched_back = self.c.call("set_program", id=self.gid, program="bin/play")
-        self.assertTrue(switched_back["ok"], switched_back)
-        self.assertEqual(switched_back["program"], "bin/play")
-        with mock.patch.object(couchmix_supervisor.cartmanifest, "load_tree", spy_load):
-            self.c.call("launch", game=self.gid)
-        self.assertEqual(seen, ["bin/editor", "bin/play"])
-
-        # Updating to a release with renamed binaries asks again; cancelling preserves v1.
-        self.multi_release("v2", {"bin/client": "#!/bin/sh\nexit 0\n", "bin/server": "#!/bin/sh\nexit 0\n"})
-        with mock.patch("library.github.time", wraps=time) as clock:
-            clock.time.return_value = time.time() + 3600
-            mark = self.c.mark()
-            self.assertTrue(self.c.call("update", id=self.gid)["ok"])
-            ev2 = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == self.gid
-                              and e.get("state") == "choose_program", since=mark)
-            self.assertIsNotNone(ev2)
-            self.assertTrue(ev2["updating"])
-            self.assertEqual(ev2["candidates"], ["bin/client", "bin/server"])
-            self.assertTrue(self.c.call("cancel_program", id=self.gid)["ok"])
-        kept = self.c.call("game", id=self.gid)["game"]
-        self.assertEqual((kept["tag"], kept["program"]), ("v1", "bin/play"))
 
 
 class HardwareLaunch(Base):

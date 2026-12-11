@@ -221,7 +221,7 @@ class AllGames(Base, unittest.TestCase):
 
     def test_checked_game_shows_update_pill_on_home_and_in_the_library(self):
         la = self.start()
-        gid = "github:example/probe"
+        gid = "github:example/probe/probe"
         with self.fake.lock:
             self.fake.games[gid]["update_needed"] = True
         self.fake.changed()
@@ -490,7 +490,7 @@ class CoverArt(Base, unittest.TestCase):
 
         c = self.start("design")
         self.assertTrue(self.pump(lambda: "" not in c.search_pending))
-        gid = "github:studio/orbit"
+        gid = "github:studio/orbit/orbit"
         game = {"id": gid, "name": "Orbit", "cover_ref": "main", "source": "github",
                 "state": "not_installed", "cover_url": "https://raw.githubusercontent.com/studio/orbit/main/cover.png"}
         c.discover = [game]

@@ -1,7 +1,11 @@
 {
-  "title": "hello gl",
-  "description": "A GL ES 2 triangle.",
-  "exec": [
-    "bin/game"
-  ]
+  "games": {
+    "hello-gl": {
+      "title": "hello gl",
+      "description": "A GL ES 2 triangle.",
+      "exec": [
+        "bin/game"
+      ]
+    }
+  }
 }

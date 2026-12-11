@@ -36,7 +36,11 @@ tests/walls/bin/walls: tests/walls.c
 	mkdir -p tests/walls/bin
 	$(CC) $(CFLAGS) -o $@ $< $$(pkg-config --cflags --libs sdl2)
 
-walls: tests/walls/bin/walls
+tests/walls/couchmix.json: Makefile
+	mkdir -p tests/walls
+	printf '%s\n' '{"games":{"walls":{"exec":["bin/walls"]}}}' > $@
+
+walls: tests/walls/bin/walls tests/walls/couchmix.json
 
 # The toplevel fixture (tests/test_runner.py, Toplevel): a window made as GLFW
 # makes one. Needs libegl-dev for its presentation calls.

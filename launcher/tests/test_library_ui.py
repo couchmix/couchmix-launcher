@@ -125,7 +125,7 @@ class NoSpace(unittest.TestCase):
 
 class Facts(unittest.TestCase):
     def test_unknown_until_downloaded(self):
-        rec = {"state": "downloading", "id": "github:example/game"}
+        rec = {"state": "downloading", "id": "github:example/game/game"}
         for f in (lib.version_text, lib.players_text, lib.size_text):
             self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
         self.assertEqual(lib.size_text(rec, {"total": 2_500_000}), "2.5 MB")
@@ -165,35 +165,6 @@ class Facts(unittest.TestCase):
         self.assertIsNone(lib.to_epoch("yesterday"))
 
 
-class ExecutablePicker(unittest.TestCase):
-    def test_choose_program_states_status_and_actions(self):
-        dl = {"state": "choose_program", "candidates": ["bin/editor", "bin/game"], "updating": False}
-        rec = {"id": "github:studio/multi", "source": "github", "state": "not_installed", "installable": True}
-        self.assertEqual(lib.state_of(rec, dl), "choose_program")
-        self.assertEqual(lib.row_status(dl), "Choose program")
-        self.assertEqual(lib.status(rec, dl),
-                         ("accent", "Choose a launch program to finish installing.",
-                          "Couldn't detect which program starts this game.", None))
-        self.assertEqual(lib.actions(rec, dl),
-                         [("Choose launch program", "choose_program"), ("Cancel install", "cancel_program")])
-
-        # Pending update on an already-installed game keeps state installed while offering choose/cancel.
-        upd = {**dl, "updating": True}
-        installed = {**rec, "state": "installed", "internet": False,
-                     "program": "bin/old", "candidates": ["bin/old", "bin/other"]}
-        self.assertEqual(lib.state_of(installed, upd), "installed")
-        self.assertEqual(lib.status(installed, upd),
-                         ("accent", "Choose a launch program to finish updating.",
-                          "Couldn't detect which program starts this game.", None))
-        self.assertEqual(lib.actions(installed, upd),
-                         [("Choose launch program", "choose_program"), ("Cancel update", "cancel_program")])
-
-        # Settled installed game with 2+ candidates offers Change launch program; 0/1 candidate does not.
-        self.assertIn(("Change launch program", "change_program"), lib.actions(installed))
-        single = {**installed, "candidates": []}
-        self.assertNotIn(("Change launch program", "change_program"), lib.actions(single))
-
-
 class Channels(unittest.TestCase):
     """Release channels and versions on Game info: what it says, and
     which buttons it has."""
@@ -202,7 +173,7 @@ class Channels(unittest.TestCase):
                 {"tag": "v1.0.0", "prerelease": False, "size": 5_000_000}]
 
     def rec(self, **kw):
-        return {"id": "github:example/comet", "source": "github", "channel": "stable", "channel_override": None,
+        return {"id": "github:example/comet/comet", "source": "github", "channel": "stable", "channel_override": None,
                 "default_channel": "stable", **kw}
 
     def test_a_stable_only_game_stays_uncluttered(self):
@@ -272,7 +243,7 @@ class Channels(unittest.TestCase):
         self.assertEqual(lib.status(on)[1], "Not installed.")
         # Without the supervisor's channel fields it's as before.
         self.assertEqual(lib.status({"state": "not_installed", "installable": False})[1],
-                         "No compatible Linux release.")
+                         "No compatible release.")
 
     def test_switch_version_needs_another_release(self):
         one = [{"tag": "v1", "prerelease": False}]

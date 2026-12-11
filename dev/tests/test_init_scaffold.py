@@ -3,6 +3,7 @@ release workflow without replacing what's there."""
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -59,14 +60,15 @@ PROJECTS = {
               ["GODOT_VERSION: '4.3'", "PRESET_ARM64: 'Pi build'", "PRESET_AMD64: 'PC build'", "Godot_v${GODOT_VERSION}-stable_export_templates.tpz",
                "--export-release \"$EXPORT_PRESET\" dist/bin/moon-base", "release-action@v1"], ["bin/moon-base"]),
     "defold": ({"game.project": "[project]\ntitle = Moon Dash\n"},
-               ['--platform "$machine-linux"', "bob.jar", "release-action@v1", "dir: dist"], None),
+               ['--platform "$machine-linux"', "import json, sys", "bob.jar", "release-action@v1", "dir: dist"],
+               ["game"]),
     "dotnet": ({"Tools.csproj": "<Project><PropertyGroup><OutputType>Library</OutputType></PropertyGroup></Project>",
                 "MoonRace.csproj": "<Project><PropertyGroup><OutputType>WinExe</OutputType>"
                                    "<TargetFramework>net9.0</TargetFramework><AssemblyName>Moon.Race</AssemblyName>"
                                    "</PropertyGroup></Project>"},
                ["actions/setup-dotnet@v4", "dotnet-version: '9.0.x'", "dotnet publish MoonRace.csproj",
                 '-r "$rid" --self-contained true', "rid=linux-x64", "test -x dist/bin/Moon.Race"], ["bin/Moon.Race"]),
-    "generic": ({"main.lua": "-- a game\n"}, ["runs-on: ${{ matrix.runner }}\n", "release-action@v1\n"], None),
+    "generic": ({"main.lua": "-- a game\n"}, ["runs-on: ${{ matrix.runner }}\n", "release-action@v1\n"], ["bin/game"]),
 }
 
 
@@ -129,35 +131,40 @@ class Init(unittest.TestCase):
                 self.check_workflow(workflow)
                 for needle in needles:
                     self.assertIn(needle, workflow)
-                data = json.loads((root / "couchmix.json").read_text())
+                data = json.loads((root / "couchmix.json").read_text())["games"][kind]
                 self.assertEqual(data.get("exec"), program)
                 self.assertEqual(data["players"], 1)
-                game = manifest.Manifest({**data, "exec": data.get("exec") or ["bin/x"]}, title="x")
+                game = manifest.Manifest(data, title="x")
                 self.assertTrue(game.name)
                 self.assertIn("release v0.1.0", said)
 
     def test_titles_come_from_the_engine_project(self):
         godot = self.project(PROJECTS["godot"][0], "godot-game")
         self.init(godot)
-        self.assertEqual(json.loads((godot / "couchmix.json").read_text())["title"], "Moon Base")
+        self.assertEqual(json.loads((godot / "couchmix.json").read_text())["games"]["godot-game"]["title"], "Moon Base")
         defold = self.project(PROJECTS["defold"][0], "defold-game")
         self.init(defold)
-        self.assertEqual(json.loads((defold / "couchmix.json").read_text())["title"], "Moon Dash")
+        self.assertEqual(json.loads((defold / "couchmix.json").read_text())["games"]["defold-game"]["title"], "Moon Dash")
         named = self.project({"main.lua": ""}, "plain")
         self.init(named, "--name", "Star Hop")
-        self.assertEqual(json.loads((named / "couchmix.json").read_text())["title"], "Star Hop")
+        self.assertEqual(json.loads((named / "couchmix.json").read_text())["games"]["plain"]["title"], "Star Hop")
 
     def test_web_game_uses_a_single_runner_and_a_portable_asset(self):
         for name, files in (
             ("static", {"index.html": "<canvas>"}),
-            ("explicit", {"couchmix.json": '{"entry":"game.html"}', "game.html": ""}),
+            ("explicit", {"couchmix.json": '{"games":{"explicit":{"entry":"game.html"}}}', "game.html": ""}),
             ("npm", {"package.json": '{"scripts":{"build":"vite build"}}', "package-lock.json": "{}"}),
         ):
             with self.subTest(name=name):
                 root = self.project(files, name)
-                self.assertEqual(scaffold.detect(root), "web")
-                self.assertNotIn('Set "exec"', self.init(root))
+                said = self.init(root)
+                self.assertIn("This looks like a web game.", said)
+                self.assertNotIn('Set "exec"', said)
+                entry = manifest.games((root / "couchmix.json").read_bytes())[name]
+                self.assertEqual(entry["entry"], "game.html" if name == "explicit" else "index.html")
+                self.assertNotIn("exec", entry)
                 text = (root / scaffold.WORKFLOW).read_text()
+                self.assertIn("tags: ['v*']", text)
                 self.assertNotIn("matrix", text)
                 self.assertIn("arch: web", text)
                 self.assertIn("runs-on: ubuntu-24.04\n", text)
@@ -175,10 +182,43 @@ class Init(unittest.TestCase):
                     self.assertEqual(manifest.load_tree(root).arch, "web")
 
     def test_web_template_is_selectable_and_does_not_override_native_exec(self):
-        root = self.project({"couchmix.json": '{"exec":["game"]}', "index.html": ""})
-        self.assertEqual(scaffold.detect(root), "generic")
+        root = self.project({"couchmix.json": '{"games":{"moon-race":{"exec":["game"]}}}', "index.html": ""})
+        self.assertIn("This looks like a game folder.", self.init(root))
         self.init(root, "--template", "web", "--force")
         self.assertEqual(manifest.load_tree(root).arch, "web")
+
+    def test_web_subfolders_use_scoped_workflows_and_the_root_catalog(self):
+        root = self.project({"couchmix.json": json.dumps({"games": {
+            "native": {"exec": ["bin/game"]},
+            "paddle": {"entry": "play.html", "path": "arcade games/bat"},
+        }})})
+        subprocess.run(["git", "init", "-q", root], check=True)
+        static = root / "arcade games/bat"
+        npm = root / "arcade games/runner"
+        write(static / "play.html", "<canvas>")
+        write(static / "couchmix.json", "stale")
+        write(npm / "package.json", '{"scripts":{"build":"vite build"}}')
+        self.init(static, "--force")
+        self.init(npm)
+        games = manifest.games((root / "couchmix.json").read_bytes())
+        self.assertEqual(games["native"], {"exec": ["bin/game"]})
+        self.assertEqual(games["paddle"]["entry"], "play.html")
+        self.assertEqual(games["runner"]["entry"], "index.html")
+        for name, folder in (("paddle", static), ("runner", npm)):
+            subdir = folder.relative_to(root).as_posix()
+            self.assertEqual(games[name]["path"], subdir)
+            workflow = (root / f".github/workflows/release-{name}.yml").read_text()
+            self.assertIn(f"tags: ['{name}/v*']", workflow)
+            self.assertIn(f"working-directory: '{subdir}'", workflow)
+            self.assertIn(f"game: '{name}'", workflow)
+            self.assertIn("arch: web", workflow)
+            self.assertNotIn("matrix", workflow)
+            if name == "runner":
+                self.assertIn("npm install", workflow)
+                self.assertIn("npm run build", workflow)
+                self.assertIn(f"dir: '{subdir}/dist'", workflow)
+            else:
+                self.assertIn(f"dir: '{subdir}'", workflow)
 
     def test_godot_without_an_arm64_preset_says_how_to_add_one(self):
         root = self.project({"project.godot": '[application]\nconfig/name="Moon"\n'})
@@ -202,12 +242,13 @@ class Init(unittest.TestCase):
         self.init(bad)
         self.assertNotIn("$(id)", (bad / ".github/workflows/release.yml").read_text())
 
-    def test_a_prebuilt_program_needs_no_exec(self):
+    def test_a_prebuilt_program_gets_an_explicit_exec(self):
         root = self.project({})
         write(root / "bin/game", elf(), 0o755)
         self.init(root)
         data = json.loads((root / "couchmix.json").read_text())
-        self.assertEqual(data, {"title": "Moon Race", "description": "", "players": 1})
+        self.assertEqual(data["games"]["moon-race"], {"title": "Moon Race", "description": "",
+                                                      "players": 1, "exec": ["bin/game"]})
         self.assertNotIn("Set \"exec\"", self.init(root, "--force"))
         unknown = self.project({"main.lua": ""}, "lua-game")
         self.assertIn('Set "exec" in couchmix.json', self.init(unknown))
@@ -223,12 +264,12 @@ class Init(unittest.TestCase):
 
     def test_existing_files_are_kept_unless_forced(self):
         root = self.project(PROJECTS["cmake"][0])
-        write(root / "couchmix.json", '{"title": "Mine"}\n')
+        write(root / "couchmix.json", '{"games": {"moon-race": {"title": "Mine", "exec": ["bin/game"]}}}\n')
         write(root / ".github/workflows/release.yml", "# mine\n")
         said = self.init(root)
         self.assertIn("Kept couchmix.json", said)
         self.assertIn("Kept .github/workflows/release.yml", said)
-        self.assertEqual((root / "couchmix.json").read_text(), '{"title": "Mine"}\n')
+        self.assertEqual((root / "couchmix.json").read_text(), '{"games": {"moon-race": {"title": "Mine", "exec": ["bin/game"]}}}\n')
         self.assertEqual((root / ".github/workflows/release.yml").read_text(), "# mine\n")
         # couchmix-dev.json is there now: init again keeps it and still works.
         said = self.init(root)
@@ -237,15 +278,15 @@ class Init(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("--force", err)
         self.init(root, "--force", "--name", "Other")
-        self.assertEqual(json.loads((root / "couchmix.json").read_text())["title"], "Other")
+        self.assertEqual(json.loads((root / "couchmix.json").read_text())["games"]["moon-race"]["title"], "Other")
         self.assertIn("add_executable", (root / "CMakeLists.txt").read_text())
         self.assertIn("cmake --build", (root / ".github/workflows/release.yml").read_text())
         self.assertEqual(json.loads((root / "couchmix-dev.json").read_text()), {"name": "Other"})
 
     def test_template_choice_and_opting_out(self):
         root = self.project(PROJECTS["cmake"][0])
-        self.init(root, "--template", "rust", "--no-manifest")
-        self.assertFalse((root / "couchmix.json").exists())
+        self.init(root, "--template", "rust")
+        self.assertTrue((root / "couchmix.json").exists())
         self.assertIn("cargo build", (root / ".github/workflows/release.yml").read_text())
         other = self.project(PROJECTS["cmake"][0], "other")
         said = self.init(other, "--no-workflow")
@@ -254,6 +295,64 @@ class Init(unittest.TestCase):
         self.assertIn("This looks like CMake", said)
         rc, out, err = run("init", "--template", "unity", cwd=other)
         self.assertEqual(rc, 2)
+
+    def test_monorepo_init_merges_root_entries_and_writes_scoped_workflows(self):
+        root = self.project({})
+        subprocess.run(["git", "init", "-q", root], check=True)
+        first = root / "games/pong-one"
+        second = root / "games/two"
+        write(first / "bin/pong", elf(), 0o755)
+        write(second / "Makefile", "TARGET := paddle\n")
+        for folder in (first, second):
+            self.init(folder)
+            self.assertTrue((folder / "couchmix-dev.json").is_file())
+            self.assertFalse((folder / "couchmix.json").exists())
+            self.assertFalse((folder / ".github").exists())
+        games = manifest.games((root / "couchmix.json").read_bytes())
+        self.assertEqual(set(games), {"pong-one", "two"})
+        self.assertEqual(games["pong-one"]["exec"], ["bin/pong"])
+        self.assertEqual(games["pong-one"]["path"], "games/pong-one")
+        for name in games:
+            workflow = (root / f".github/workflows/release-{name}.yml").read_text()
+            self.assertIn(f"tags: ['{name}/v*']", workflow)
+            self.assertIn(f"working-directory: 'games/{name}'", workflow)
+            self.assertIn(f"game: '{name}'", workflow)
+            if name == "two":
+                self.assertIn("dir: 'games/two/dist'", workflow)
+            else:
+                self.assertIn("dir: 'games/pong-one'", workflow)
+        self.init(first, "--force", "--name", "Better Pong")
+        updated = manifest.games((root / "couchmix.json").read_bytes())
+        self.assertEqual(updated["two"], games["two"])
+        self.assertEqual(updated["pong-one"]["title"], "Better Pong")
+        other = root / "another/two"
+        other.mkdir(parents=True)
+        rc, _, err = run("init", "--force", cwd=other)
+        self.assertEqual(rc, 1)
+        self.assertIn("different folder", err)
+        self.assertEqual(manifest.games((root / "couchmix.json").read_bytes()), updated)
+
+    def test_generated_game_keys_can_be_used_as_tag_prefixes(self):
+        root = self.project({})
+        subprocess.run(["git", "init", "-q", root], check=True)
+        for name, expected in (("abc..abc", "abc-abc"), ("my.lock", "my-lock")):
+            folder = root / name
+            folder.mkdir()
+            self.init(folder)
+            workflow = (root / f".github/workflows/release-{expected}.yml").read_text()
+            self.assertIn(f"tags: ['{expected}/v*']", workflow)
+
+    def test_new_in_existing_worktree_uses_root_manifest(self):
+        root = self.project({})
+        subprocess.run(["git", "init", "-q", root], check=True)
+        for slug in ("platformer", "racer_2"):
+            rc, out, err = run("new", f"games/{slug}", cwd=root)
+            self.assertEqual(rc, 0, out + err)
+            self.assertFalse((root / f"games/{slug}/couchmix.json").exists())
+            self.assertTrue((root / f".github/workflows/release-{slug}.yml").is_file())
+        games = manifest.games((root / "couchmix.json").read_bytes())
+        self.assertEqual(set(games), {"platformer", "racer_2"})
+        self.assertEqual(games["racer_2"]["path"], "games/racer_2")
 
     def test_agents_alone_on_an_existing_project_only_updates_agents(self):
         root = self.project({"main.lua": ""})
@@ -266,7 +365,7 @@ class Init(unittest.TestCase):
     def test_names_that_arent_safe_fall_back_to_the_folder(self):
         root = self.project({"CMakeLists.txt": "add_executable(${PROJECT_NAME} main.c)\n"})
         self.init(root)
-        self.assertEqual(json.loads((root / "couchmix.json").read_text())["exec"], ["bin/moon-race"])
+        self.assertEqual(json.loads((root / "couchmix.json").read_text())["games"]["moon-race"]["exec"], ["bin/moon-race"])
         self.assertEqual(scaffold.safe_name("a b; rm -rf /", "fallback"), "fallback")
         self.assertEqual(scaffold.yaml_quote("it's"), "'it''s'")
 

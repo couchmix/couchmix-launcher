@@ -1,7 +1,7 @@
 """Read a native or web game directory for the console or the developer CLI.
 
-An optional couchmix.json describes the game. Without an explicit exec or
-entry, look for index.html or a native program in the root and bin/.
+A repository's couchmix.json lists all its games. Each installed or staged
+directory carries exactly one game with a native exec or an HTML entry.
 Paths in manifests and launch commands always use forward slashes.
 """
 
@@ -18,7 +18,8 @@ from . import architecture
 MAX_ARGS = 32
 MAX_ENV = 32
 MAX_ARG_LEN = 4096
-MAX_CANDIDATES = 64
+MAX_GAMES = 64
+SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 MANIFEST_MAX = 64 * 1024
 COVERS = ("cover.png", "cover.jpg", "cover.jpeg")
 HARDWARE_TIERS = ("light", "standard", "high")
@@ -45,11 +46,10 @@ ENV_KEYS = frozenset((
 class Refused(Exception):
     """A reason code and a message for the CLI or the game page."""
 
-    def __init__(self, reason, detail, *, candidates=()):
+    def __init__(self, reason, detail):
         super().__init__(f"{reason}: {detail}")
         self.reason = reason
         self.detail = detail
-        self.candidates = tuple(candidates)
 
 
 def _no_dup_keys(pairs):
@@ -78,6 +78,31 @@ def loads(data):
     if not isinstance(obj, dict):
         raise Refused("manifest_damaged", "manifest isn't a JSON object")
     return obj
+
+
+def _entries(data):
+    entries = loads(data).get("games")
+    if not isinstance(entries, dict) or not 1 <= len(entries) <= MAX_GAMES:
+        raise Refused("manifest_damaged", f'couchmix.json needs a "games" object with 1 to {MAX_GAMES} entries')
+    result = {}
+    for key, entry in entries.items():
+        if not SLUG.fullmatch(key):
+            raise Refused("manifest_damaged", f"invalid game slug {key[:128]!r}")
+        slug = key.lower()
+        if slug in result:
+            raise Refused("manifest_damaged", f"duplicate game slug {slug!r}")
+        if not isinstance(entry, dict):
+            raise Refused("manifest_damaged", f"game {slug!r} must be an object")
+        result[slug] = entry
+    return result
+
+
+def games(data):
+    """Validate a repo manifest, preserving each entry for filtering at pack time."""
+    entries = _entries(data)
+    for slug, entry in entries.items():
+        Manifest(entry, title=slug)
+    return entries
 
 
 def _link(st):
@@ -164,7 +189,11 @@ def _text(obj, key, fallback):
 class Manifest:
     """Checked metadata and argv for a directory game."""
 
-    def __init__(self, obj, *, title="Untitled game", cover=None):
+    def __init__(self, obj, *, title="Untitled game", cover=None, slug=None):
+        self.slug = slug
+        path = obj.get("path", ".")
+        if path != "." and not (_valid_text(path) and path_inside(path)):
+            raise Refused("manifest_damaged", '"path" must be a relative path inside the repository')
         self.name = _text(obj, "title", title) or title
         self.description = _text(obj, "description", "")
         self.players = obj.get("players", 1)
@@ -188,7 +217,9 @@ class Manifest:
                 raise Refused("bad_env", 'web games cannot set "env" in couchmix.json')
             self.exec = []
         else:
-            exe = obj.get("exec")
+            if "exec" not in obj:
+                raise Refused("bad_exec", 'each game in couchmix.json must specify "exec" or "entry"')
+            exe = obj["exec"]
             if not isinstance(exe, list) or not exe:
                 raise Refused("bad_exec", "\"exec\" isn't a list with the program first")
             if len(exe) > MAX_ARGS:
@@ -200,8 +231,6 @@ class Manifest:
                 raise Refused("bad_exec", f"the program {exe[0][:200]!r} must be a relative path inside the game directory")
             self.exec = list(exe)
         self.static_elf = False  # Set by load_tree after inspecting the entry point.
-        self.explicit_exec = False  # True when couchmix.json specifies exec.
-        self.candidates = ()  # Discovered launch programs when exec is omitted.
 
         env = obj.get("env", {})
         if not isinstance(env, dict):
@@ -389,8 +418,7 @@ def _elf_kind(stream, rel, arch):
     return "static", info["arch"]
 
 
-def _program_kind(path, rel, *, detect, arch):
-    """Classify a launch entry or return None for unrelated files during discovery."""
+def _program_kind(path, rel, arch):
     with _regular_file(path) as stream:
         head = stream.read(4)
         if head.startswith(b"#!"):
@@ -401,12 +429,9 @@ def _program_kind(path, rel, *, detect, arch):
                     or b"\r" in line or (len(line) == 256 and not line.endswith(b"\n"))):
                 raise Refused("bad_exec", f"{rel} needs an absolute #! interpreter and a short Unix-style first line")
             return "script", None
-        elif head == b"\x7fELF":
+        if head == b"\x7fELF":
             return _elf_kind(stream, rel, arch)
-        elif detect:
-            return None
-        else:
-            raise Refused("bad_exec", f"{rel} must be a native ELF executable or a script starting with #!")
+        raise Refused("bad_exec", f"{rel} must be a native ELF executable or a script starting with #!")
 
 
 def _executable(mode):
@@ -418,33 +443,17 @@ def _source_files(root, selection):
     """Inventory the laptop files selected for SSH sync, including internal file aliases."""
     files = {}
     for rel, source in selection.items():
+        if rel == "couchmix.json" and isinstance(source, bytes):
+            # The CLI filters the repo manifest in memory before sync/pack.
+            files[rel] = (source, False)
+            continue
         path = Path(source).resolve(strict=True)
         if not path_inside(rel) or not path.is_relative_to(root) or not path.is_file():
             raise Refused("bad_tree", f"{rel} must be a file inside the project")
         # The sender restores executable mode for ELF and shebang files, including
-        # Windows checkouts. _program_kind tests the contents of each candidate.
+        # Windows checkouts. _program_kind tests the contents of the entry point.
         files[rel] = (path, True)
     return files
-
-
-def _discover(files, arch):
-    found = {}
-    first_error = None
-    for rel, (path, executable) in sorted(files.items()):
-        parent, _, name = rel.rpartition("/")
-        if parent not in ("", "bin") or not executable or name.endswith(".so") or ".so." in name:
-            continue
-        try:
-            kind = _program_kind(path, rel, detect=True, arch=arch)
-            if kind is not None:
-                if not path_inside(rel) or not _valid_text(rel, MAX_ARG_LEN):
-                    raise Refused("bad_exec", f"the program {rel[:200]!r} must be a relative path inside the game directory")
-                found[rel] = kind
-        except Refused as error:
-            # A multi-platform build may ship programs for other systems.
-            if first_error is None:
-                first_error = error
-    return found, first_error
 
 
 def _script_helpers(files, program, arch):
@@ -458,7 +467,7 @@ def _script_helpers(files, program, arch):
                 yield _elf_kind(stream, rel, arch)
 
 
-def _resolve_arch(files, arch, programs, skip_program=None):
+def _resolve_arch(files, arch, programs, skip_program):
     """Require one ABI for the entry point and bundled libraries, including script wrappers."""
     targets = {detected for _, detected in programs if detected}
     if len(targets) > 1:
@@ -477,121 +486,67 @@ def _resolve_arch(files, arch, programs, skip_program=None):
     return target
 
 
-def _check_web(files, game, implicit, source_files):
+def _check_web(files, game, source_files):
     if game.entry not in files:
         raise Refused("bad_exec", f"the HTML entry {game.entry!r} is missing from the game directory")
-    # Source selections flatten internal aliases for native games. Don't let
-    # that change the web entry, including a link in one of its parents.
+    # The CLI flattens internal aliases. An HTML entry cannot be a link,
+    # including through one of its parents.
     if source_files is not None and Path(os.path.abspath(source_files[game.entry])) != files[game.entry][0]:
         raise Refused("bad_tree", f"the HTML entry {game.entry!r} must not be a link")
-    for rel, (path, executable) in files.items():
+    for rel, (path, _) in files.items():
+        if rel == "couchmix.json":  # Already validated, possibly supplied as bytes.
+            continue
         with _regular_file(path) as stream:
-            head = stream.read(4)
-        if implicit and (head == b"\x7fELF" or (
-                head.startswith(b"#!") and executable and rel.rpartition("/")[0] in ("", "bin"))):
-            raise Refused("bad_exec", f"found both index.html and {rel!r}; set exec for a native game "
-                                      "or remove native binaries and set entry for a web game in couchmix.json")
-        if head == b"\x7fELF":
-            raise Refused("bad_elf", f"web games cannot include native ELF files ({rel!r})")
+            if stream.read(4) == b"\x7fELF":
+                raise Refused("bad_elf", f"web games cannot include native ELF files ({rel!r})")
 
 
-def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -> Manifest:
+def load_tree(path, *, title=None, source_files=None, arch=None) -> Manifest:
     """Validate an unpacked game and resolve its launch command without executing it.
 
-    The manifest title takes precedence over the caller's repo/title fallback and
-    the folder name. The caller must keep this tree stable during validation and use.
-    The developer CLI can pass a filtered mapping of game filenames to source paths.
-    The console always inventories the installed directory and verifies its file modes.
-    When neither exec nor entry is specified, program can select among native
-    launch programs. arch=None uses the host ABI. Both native hosts support web
-    games. A packager may use "auto" to infer a target or "web" to require HTML.
+    The caller must keep this tree stable during validation and use. The developer
+    CLI can pass a filtered mapping of game filenames to source paths, with the
+    single-game couchmix.json optionally supplied as bytes. The console inventories
+    the installed directory and verifies its file modes. arch=None uses the host ABI.
+    Both hosts support web games. A packager may use "auto" to infer the
+    release target or "web" to require an HTML entry.
     """
     root = Path(os.path.abspath(path))
     try:
         if arch not in ("auto", "web"):
             arch = architecture.host_arch() if arch is None else architecture.normalize_arch(arch)
         files = _files(root) if source_files is None else _source_files(root, source_files)
-        obj = {}
-        if "couchmix.json" in files:
-            with _regular_file(files["couchmix.json"][0]) as stream:
-                obj = loads(stream.read(MANIFEST_MAX + 1))
+        if "couchmix.json" not in files:
+            raise Refused("manifest_damaged", "couchmix.json is missing from the game directory")
+        data, _ = files["couchmix.json"]
+        if not isinstance(data, bytes):
+            with _regular_file(data) as stream:
+                data = stream.read(MANIFEST_MAX + 1)
+        entries = _entries(data)
+        if len(entries) != 1:
+            raise Refused("manifest_damaged", "couchmix.json in a game directory must contain exactly one game")
+        slug, obj = next(iter(entries.items()))
+        # The game directory is already the root of the packed game. "path" only
+        # describes the layout of the source repository.
         cover = next((name for name in COVERS if name in files), None)
-        fallback_title = title or root.name or "Untitled game"
-        implicit_web = "exec" not in obj and "entry" not in obj and "index.html" in files
-        if implicit_web:
-            obj["entry"] = "index.html"
-        if "entry" in obj:
-            man = Manifest(obj, title=fallback_title, cover=cover)
-            _check_web(files, man, implicit_web, source_files)
+        man = Manifest(obj, title=title or slug, cover=cover, slug=slug)
+        if man.entry:
+            _check_web(files, man, source_files)
             man.arch = "web"
             return man
         if arch == "web":
-            raise Refused("bad_exec", 'a web game needs index.html or "entry" instead of "exec" in couchmix.json')
-        if "exec" in obj:
-            man = Manifest(obj, title=fallback_title, cover=cover)
-            if man.program not in files:
-                raise Refused("bad_exec", f"the program {man.program!r} is missing from the game directory")
-            entry, executable = files[man.program]
-            if not executable:
-                raise Refused("bad_exec", f"mark {man.program!r} executable (chmod +x)")
-            kind = _program_kind(entry, man.program, detect=False, arch=arch)
-            man.static_elf = kind[0] == "static"
-            man.explicit_exec = True
-            man.candidates = ()
-            # A shebang has no architecture. Inspect the native programs it ships.
-            programs = [kind]
-            if kind[0] == "script":
-                programs.extend(_script_helpers(files, man.program, arch))
-            man.arch = _resolve_arch(files, arch, programs, skip_program=man.program)
-            return man
-
-        found, first_error = _discover(files, arch)
-        programs = list(found.values())
-        if program is not None:
-            if not isinstance(program, str) or not path_inside(program):
-                raise Refused("bad_exec", "the selected launch program must be a relative path inside the game directory")
-            if program not in found:
-                raise Refused(
-                    "bad_exec",
-                    f"the selected program {program!r} isn't an available launch program",
-                    candidates=tuple(found),
-                )
-            chosen, kind = program, found[program]
-        elif not found:
-            if first_error is not None:
-                raise first_error
-            label = "native" if arch == "auto" else architecture.PROFILES[arch].aliases[0]
-            raise Refused("bad_exec", f"place one executable {label} program or #! script in the root or bin/, "
-                                      "or add index.html for a web game. Set exec or entry in couchmix.json "
-                                      "to choose another path")
-        elif len(found) > 1:
-            # Verify manifest metadata and bundled libraries before offering a program picker.
-            Manifest({**obj, "exec": [next(iter(found))]}, title=fallback_title, cover=cover)
-            scripts = [rel for rel, (kind, _) in found.items() if kind == "script"]
-            if scripts and (len(scripts) == len(found) or source_files is not None):
-                programs.extend(_script_helpers(files, scripts[0], arch))
-            _resolve_arch(files, arch, programs)
-            if len(found) > MAX_CANDIDATES:
-                raise Refused(
-                    "bad_exec",
-                    f"too many launch programs ({len(found)}); choose one with exec in couchmix.json",
-                )
-            choices = ", ".join(list(found)[:4])
-            raise Refused(
-                "bad_exec",
-                f"multiple launch programs ({choices}); choose one with exec in couchmix.json",
-                candidates=tuple(found),
-            )
-        else:
-            chosen, kind = next(iter(found.items()))
-
-        obj["exec"] = [chosen]
-        man = Manifest(obj, title=fallback_title, cover=cover)
+            raise Refused("bad_exec", 'a web game requires an HTML "entry" in couchmix.json')
+        if man.program not in files:
+            raise Refused("bad_exec", f"the program {man.program!r} is missing from the game directory")
+        entry, executable = files[man.program]
+        if not executable:
+            raise Refused("bad_exec", f"mark {man.program!r} executable (chmod +x)")
+        kind = _program_kind(entry, man.program, arch)
         man.static_elf = kind[0] == "static"
-        man.explicit_exec = False
-        man.candidates = tuple(found) if len(found) <= MAX_CANDIDATES else ()
+        # A shebang has no architecture. Inspect the native programs it ships.
+        programs = [kind]
         if kind[0] == "script":
-            programs.extend(_script_helpers(files, chosen, arch))
+            programs.extend(_script_helpers(files, man.program, arch))
         man.arch = _resolve_arch(files, arch, programs, skip_program=man.program)
         return man
     except OSError as error:

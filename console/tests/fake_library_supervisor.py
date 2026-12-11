@@ -32,9 +32,12 @@ def releases_for(repo):
             for i, (tag, pre, size) in enumerate(RELEASES.get(repo, ()))]
 
 
-def tile(repo, state="not_installed"):
-    g = {"id": "github:" + repo, "source": "github", "repo": repo, "url": "https://github.com/" + repo,
-         "name": repo.split("/")[-1].replace("-", " ").title(), "version": "1.0", "latest_tag": "1.0",
+def tile(target, state="not_installed"):
+    owner, name, *slugs = target.split("/")
+    repo = f"{owner}/{name}"
+    slug = slugs[0] if slugs else name
+    g = {"id": f"github:{repo}/{slug}", "source": "github", "repo": repo, "url": "https://github.com/" + repo,
+         "name": slug.replace("-", " ").title(), "version": "1.0", "latest_tag": "1.0",
          "players": 1, "installable": True, "state": state}
     if repo in RELEASES:
         g["_releases"] = releases_for(repo)
@@ -533,7 +536,7 @@ class Fake:
             query = msg.get("query", "").strip()
             term = query.lower()
             if "/" in query:
-                rows = [tile(term)] if re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", term) else []
+                rows = [tile(term)] if re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)?", term) else []
             else:
                 rows = [row for row in seed("demo").values() if term in row["name"].lower()]
             return {"ok": True, "query": query, "games": [self.summary(self.games.get(r["id"]) or r) for r in rows]}
