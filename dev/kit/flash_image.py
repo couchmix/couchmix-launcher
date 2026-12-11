@@ -14,7 +14,7 @@ from .artifacts import _release_stream, cache_root
 
 CHUNK = 1 << 20
 RK_BOARDS = ("rock5c", "opi5b")
-BOARDS = ("pi5", *RK_BOARDS, "x86_64")
+BOARDS = ("pi5", *RK_BOARDS, "x86_64", "odin2portal")
 RELEASES_PER_PAGE = 100
 MAX_RELEASE_PAGES = 10
 PROGRESS_BYTES = 64 * CHUNK

@@ -1,0 +1,24 @@
+AYN Odin 2 Portal (QCS8550) firmware and ALSA UCM provenance
+
+Build inputs:
+- armbian-firmware 26.11.6 (commit 5c2a0a4b2f438a2dcb60720face971d263286d8b)
+  https://github.com/armbian/firmware/tree/5c2a0a4b2f438a2dcb60720face971d263286d8b
+- armbian/firmware ath12k/WCN7850/hw2.0/board-2.bin (commit 2f289df00f10934c2fbbd60865ce3731fa3275b3)
+  https://github.com/armbian/firmware/blob/2f289df00f10934c2fbbd60865ce3731fa3275b3/ath12k/WCN7850/hw2.0/board-2.bin
+- AYNTechnologies/alsa-ucm-conf (commit 39a2034f56bc990059cf20d3d6ef3e85fdb0e924)
+  https://github.com/AYNTechnologies/alsa-ucm-conf/tree/39a2034f56bc990059cf20d3d6ef3e85fdb0e924
+
+Extracted firmware blobs for local hardware testing:
+- qcom/a740_sqe.fw, qcom/gmu_gen70200.bin (Adreno 740 GPU microcode / GMU)
+- qcom/vpu/vpu30_p4.mbn (Qualcomm Iris VPU firmware)
+- qcom/sm8550/ayn/* (ADSP/CDSP/ZAP firmware, PD JSONs, AW883xx amplifier ACF)
+- qcom/sm8550/AYN-Odin2-tplg.bin, qcom/sm8550/QCS8550-AYN-ODIN2-tplg.bin
+- ath12k/WCN7850/hw2.0/* (Qualcomm WCN7850 Wi-Fi 7 firmware & board data)
+- qca/hmtbtfw20.tlv, qca/hmtnv20.* (Qualcomm WCN7850 Bluetooth firmware & NVM)
+
+Redistribution status (RELEASE=0):
+Device-signed Qualcomm firmware binaries (adsp.mbn, cdsp.mbn, a740_zap.mbn,
+aw883xx_acf.bin) are extracted from device images by upstream community projects
+and do not carry an upstream redistribution grant for third-party OS releases.
+Keep RELEASE=0 until redistribution clearance or on-device firmware extraction
+from Android's vendor_firmware / modem partitions is implemented.

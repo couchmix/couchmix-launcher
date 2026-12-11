@@ -19,7 +19,7 @@ def vendor_pins(repo, board):
         vendor, host = "raspberrypi", "archive.raspberrypi.com"
         # Only the hardware files from pi-bluetooth are extracted.
         allowed = [row for row in locked if row["package"] != "pi-bluetooth"]
-    elif meta["BOARD_FAMILY"] == "armbian-rk3588":
+    elif meta["BOARD_FAMILY"] in ("armbian-rk3588", "armbian-sm8550"):
         vendor, host = "armbian", "apt.armbian.com"
         allowed = [row for row in locked if row["package"].startswith(("linux-image-", "linux-dtb-", "linux-u-boot-"))]
     else:

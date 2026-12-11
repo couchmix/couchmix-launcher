@@ -83,7 +83,7 @@ def load_profile(*, root=Path("/")) -> dict:
     except FileNotFoundError:
         compatible = []
     for vendor, board in ((b"radxa,rock-5c", "rock5c"), (b"xunlong,orangepi-5b", "opi5b"),
-                          (b"brcm,bcm2712", "pi5")):
+                          (b"brcm,bcm2712", "pi5"), (b"ayn,odin2portal", "odin2portal")):
         if vendor in compatible:
             return profile_for(board)
     if b"rockchip,rk3588s-orangepi-5" in compatible:

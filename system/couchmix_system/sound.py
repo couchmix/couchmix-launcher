@@ -72,8 +72,26 @@ class Sink:
         return bool(re.search(r"(?<![a-z0-9])dp(?:-?\d+(?:-\d+)*)?(?![a-z0-9])", tokens))
 
     @property
+    def virtual(self):
+        return (self.name in ("couchmix-game-sink", "auto_null")
+                or "dummy output" in self.labels)
+
+    @property
+    def bluetooth(self):
+        return self.name.lower().startswith(("bluez_", "bluez."))
+
+    @property
+    def headphones(self):
+        return (not self.virtual and not self.bluetooth
+                and bool(re.search(r"\b(headphone|headphones|headset)\b", self.labels)))
+
+    @property
+    def handheld_audio(self):
+        return not self.virtual
+
+    @property
     def display_audio(self):
-        return not self.name.lower().startswith(("bluez_", "bluez.")) and (self.hdmi or self.displayport)
+        return not self.virtual and not self.bluetooth and (self.hdmi or self.displayport)
 
     def connector_rank(self, connector):
         """Exact DRM connector, then matching connector type, then any display sink."""
@@ -103,11 +121,26 @@ def hdmi_port(connector):
     return int(m[1]) - 1 if m else None
 
 
-def pick_sink(sinks, connector=None, default=None):
-    """The display sink to use, or None if the TV has no audio output."""
-    return min((s for s in sinks if s.display_audio),
-               key=lambda s: (s.connector_rank(connector), not connector and not s.hdmi,
-                              s.name != default, s.id), default=None)
+def pick_sink(sinks, connector=None, default=None, *, policy="display_first"):
+    """The audio sink to use for the active display policy, or None."""
+    if policy == "display_first":
+        return min((s for s in sinks if s.display_audio),
+                   key=lambda s: (s.connector_rank(connector), not connector and not s.hdmi,
+                                  s.name != default, s.id), default=None)
+    if policy == "handheld":
+        real = [s for s in sinks if s.handheld_audio]
+        external = bool(connector and not connector.startswith(("DSI-", "eDP-", "LVDS-")))
+        if external:
+            display = pick_sink(real, connector, default, policy="display_first")
+            if display is not None:
+                return display
+        local = [s for s in real if not s.display_audio] or real
+        return min(local,
+                   key=lambda s: (0 if s.bluetooth else 1,
+                                  s.name != default,
+                                  1 if s.headphones else 0,
+                                  s.id), default=None)
+    raise ValueError(f"Unsupported audio policy: {policy!r}")
 
 
 def clamp(volume):
@@ -232,14 +265,15 @@ class Sound:
         launcher shows changed."""
         before = self.wire()
         self.connector = connector
-        if self.policy != "display_first":
+        if self.policy not in ("display_first", "handheld"):
             self.sink, self.error = None, "Unsupported audio policy."
             return self.wire() != before
         try:
             sinks, default = self.audio.state()
-            sink = pick_sink(sinks, connector, default)
+            sink = pick_sink(sinks, connector, default, policy=self.policy)
             if sink is None:
-                self.sink, self.error = None, "No TV audio output."
+                self.sink = None
+                self.error = "No TV audio output." if self.policy == "display_first" else "No audio output."
                 return self.wire() != before
             if sink.name != default:
                 self.audio.set_default(sink.id)

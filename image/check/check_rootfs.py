@@ -617,6 +617,20 @@ def check_packages(img, repo, family):
         libmali = [p for p in have if p.startswith("libmali")]
         check("no proprietary Rockchip libmali blob (upstream Mesa panfrost/panvk used)", not libmali,
               ", ".join(libmali))
+    elif family == "armbian-sm8550":
+        for fw in ("qcom/a740_sqe.fw", "qcom/gmu_gen70200.bin", "qcom/sm8550/ayn/odin2portal/adsp.mbn",
+                   "ath12k/WCN7850/hw2.0/amss.bin", "qca/hmtbtfw20.tlv"):
+            check(f"SM8550 firmware {fw}", img.run("test", "-s", "/usr/lib/firmware/" + fw).returncode == 0)
+        check("AYN Odin2 ALSA UCM installed",
+              img.exists("/usr/share/alsa/ucm2/AYN/Odin2/AYN-Odin2.conf")
+              and img.exists("/usr/share/alsa/ucm2/conf.d/sm8550/AYN-Odin2.conf"))
+        mods = set(img.read("/etc/modules-load.d/couchmix-sm8550.conf", "").split())
+        check("SM8550 modules-load includes nvmem-reboot-mode and qcom_q6v5_pas",
+              {"nvmem-reboot-mode", "qcom_q6v5_pas", "qcom_battmgr", "pwm-fan"} <= mods)
+        abis = list(Path(img.p("/usr/lib/modules")).iterdir())
+        for module in ("nvmem-reboot-mode", "qcom_q6v5_pas", "panel-visionox-vtdr6130-o2p"):
+            check(f"{module} resolves for installed kernel", len(abis) == 1
+                  and img.run("modprobe", "--set-version", abis[0].name, "--show-depends", module).returncode == 0)
 
 
 def check_game_network(img):
@@ -724,6 +738,21 @@ def check_unified(img, repo, board, records):
         marker = Path(img.card, "couchmix-boot.txt")
         check("recovery media identifies the board", marker.is_file()
               and marker.read_text().splitlines()[:2] == ["couchmix-boot 1", f"board={board}"])
+    if board == "odin2portal":
+        check_root_files(img, repo, [
+            ("/usr/local/lib/couchmix-updater/grub.cfg.in", "image/boards/sm8550/grub.cfg.in", 0o644),
+            ("/usr/local/lib/couchmix-updater/BOOTAA64.EFI", None, 0o644),
+            ("/usr/share/doc/couchmix-bsp/sources", "image/boards/sm8550/sources", 0o644),
+        ])
+        slot = img.read("/boot/couchmix-slot.cfg", "")
+        check("slot A boots SM8550 kernel with PARTUUID, efi=noruntime and Portal DTB",
+              "root=PARTUUID=$couchmix_root_uuid" in slot and "couchmix.slot=A" in slot
+              and "efi=noruntime" in slot and "qcs8550-ayn-odin2portal.dtb" in slot)
+        check("Odin2 Portal device tree installed",
+              img.run("test", "-s", "/boot/dtb/qcom/qcs8550-ayn-odin2portal.dtb").returncode == 0)
+        check("Odin2 gamepad udev and SDL mapping installed",
+              img.exists("/etc/udev/rules.d/65-couchmix-odin2-gamepad.rules")
+              and "AYN Odin2 Gamepad" in img.read("/etc/environment.d/99-couchmix-odin2-gamepad.conf", ""))
     if board == "x86_64":
         check_root_files(img, repo, [
             ("/usr/local/libexec/couchmix-install-disk", "system/couchmix_system/installer.py", 0o755),

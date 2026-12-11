@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "board": "odin2portal",
+  "family": "sm8550",
+  "arch": "arm64",
+  "elf": {
+    "machine": 183,
+    "interp": "/lib/ld-linux-aarch64.so.1",
+    "page_size_min": 16384
+  },
+  "form_factor": "handheld",
+  "boot": {
+    "backend": "uefi-grub",
+    "slots": [
+      "ROOT"
+    ],
+    "card_mount": "/boot/couchmix-card",
+    "karg_backend": "grub"
+  },
+  "install": {
+    "method": "fastboot"
+  },
+  "audio": {
+    "policy": "handheld"
+  },
+  "display": {
+    "internal_panel": true,
+    "dockable": true,
+    "internal_transform": "90"
+  },
+  "power": {
+    "has_battery": true,
+    "can_suspend": false
+  },
+  "input": {
+    "builtin_pad": true,
+    "power_button_names": [
+      "pmic_pwrkey"
+    ]
+  },
+  "gpu": {
+    "memory_accounting": "cgroup",
+    "env_prefixes": [
+      "FD_",
+      "TU_",
+      "IR3_"
+    ]
+  }
+}

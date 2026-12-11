@@ -13,26 +13,32 @@ sys.path.insert(0, "/usr/local/lib/couchmix-platform")
 import bootdisk
 
 
-def partition_table(disk, labels):
+def partition_table(disk, labels, *, trailing=False, esp=False):
     table = json.loads(subprocess.check_output(["sfdisk", "--json", disk]))["partitiontable"]
     parts = table["partitions"]
     basic = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+    esp_type = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
     linux = "0fc63daf-8483-4772-8e79-3d69d8477de4"
-    if (table["label"] != "gpt" or table["unit"] != "sectors" or [p.get("name") for p in parts] != labels
-            or any(p["type"].lower() != (basic if label == "COUCHMIX" or label.startswith("BOOT_") else linux)
-                   for label, p in zip(labels, parts))
+    checked = parts[-len(labels):] if trailing else parts
+    def want_type(label):
+        if label == "COUCHMIX":
+            return esp_type if esp else basic
+        return basic if label.startswith("BOOT_") else linux
+    if (table["label"] != "gpt" or table["unit"] != "sectors" or len(checked) != len(labels)
+            or [p.get("name") for p in checked] != labels
+            or any(p["type"].lower() != want_type(label) for label, p in zip(labels, checked))
             or any(p["size"] <= 0 for p in parts)
             or any(a["start"] + a["size"] > b["start"] for a, b in zip(parts, parts[1:]))):
         raise ValueError("unexpected A/B partition layout; refusing to grow DATA")
     return table
 
 
-def grow_table(disk, labels):
+def grow_table(disk, labels, *, trailing=False, esp=False, part_number=None):
     """Limit the sfdisk writes to the existing, last DATA partition and GPT headers."""
-    parts = partition_table(disk, labels)["partitions"]
+    parts = partition_table(disk, labels, trailing=trailing, esp=esp)["partitions"]
     args = ["sfdisk", "--no-reread", "--no-tell-kernel", "--quiet"]
     subprocess.run([*args, "--relocate", "gpt-bak-std", disk], check=True)
-    subprocess.run([*args, "-N", str(len(parts)), disk], input=b", +\n", check=True)
+    subprocess.run([*args, "-N", str(part_number or len(parts)), disk], input=b", +\n", check=True)
 
 
 def layout(release):
@@ -40,7 +46,7 @@ def layout(release):
         raise ValueError("requires a Couchmix A/B image")
     if "BOARD=pi5" in release:
         return ["COUCHMIX", "BOOT_A", "BOOT_B", "ROOT_A", "ROOT_B", "DATA"]
-    if {"BOARD=rock5c", "BOARD=opi5b", "BOARD=x86_64"}.intersection(release):
+    if {"BOARD=rock5c", "BOARD=opi5b", "BOARD=x86_64", "BOARD=odin2portal"}.intersection(release):
         return ["COUCHMIX", "ROOT_A", "ROOT_B", "DATA"]
     raise ValueError("unrecognized A/B board")
 
@@ -70,19 +76,27 @@ def grow_data():
     labels = layout(release)
     if "BOARD=x86_64" in release:
         raise ValueError("an installed PC disk already uses its full capacity")
+    shared_disk = "BOARD=odin2portal" in release
     root = bootdisk.mounted_partition("/")
     if "BOARD=pi5" in release:
         bootdisk.verify_pi_root(root)
     disk = root.parent
+    parts = bootdisk.partitions(root)
+    card = bootdisk.partition(parts, "COUCHMIX")
+    base = int((card / "partition").read_text())
+    if not shared_disk and base != 1:
+        raise ValueError("COUCHMIX is not the first partition of the running console disk")
     number = int((root / "partition").read_text())
-    if number not in (len(labels) - 2, len(labels) - 1) or "SLOT=" + labels[number - 1][-1] not in release:
+    offset = number - base
+    if offset not in (len(labels) - 3, len(labels) - 2) or "SLOT=" + labels[offset][-1] not in release:
         raise ValueError("the running root is not the expected A/B partition")
     disk_device = bootdisk.device_node(disk)
-    table = partition_table(disk_device, labels)
-    sysfs = bootdisk.partition(bootdisk.partitions(root), "DATA")
+    table = partition_table(disk_device, labels, trailing=shared_disk, esp=shared_disk)
+    sysfs = bootdisk.partition(parts, "DATA")
     data_dev = bootdisk.device_node(sysfs)
     devnum = (sysfs / "dev").read_text().strip()
-    if int((sysfs / "partition").read_text()) != len(labels):
+    data_num = int((sysfs / "partition").read_text())
+    if data_num != base + len(labels) - 1:
         raise ValueError("DATA is not the last partition of the running console disk")
     if any(line.split()[2] == devnum for line in Path("/proc/self/mountinfo").read_text().splitlines()):
         raise ValueError("DATA is already mounted; refusing to change its partition table")
@@ -94,14 +108,14 @@ def grow_data():
     # sysfs size is always in 512-byte units, even for 4K physical sectors.
     disk_bytes = int((disk / "size").read_text()) * 512
     if disk_bytes - (last["start"] + last["size"]) * sector > 1024 * 1024:
-        grow_table(disk_device, labels)
+        grow_table(disk_device, labels, trailing=shared_disk, esp=shared_disk, part_number=data_num)
 
     # The kernel may still expose the old size after an interrupted resize.
     # Never mount until the kernel, current on-disk GPT and filesystem agree.
-    last = partition_table(disk_device, labels)["partitions"][-1]
+    last = partition_table(disk_device, labels, trailing=shared_disk, esp=shared_disk)["partitions"][-1]
     target = last["size"] * sector
     if int((sysfs / "size").read_text()) * 512 != target:
-        resize_kernel_partition(disk_device, len(labels), last["start"] * sector, target)
+        resize_kernel_partition(disk_device, data_num, last["start"] * sector, target)
     if int((sysfs / "size").read_text()) * 512 != target:
         raise ValueError("kernel did not accept the new DATA partition size")
     grow_filesystem(data_dev, target)
@@ -139,10 +153,13 @@ def main(user):
         # The image first-boot harness imports a rootfs tar without disks.
         finish(user)
         return
+    shared_disk = "BOARD=odin2portal" in release_lines
     root, data, card = (bootdisk.mounted_partition(path) for path in ("/", "/data", "/boot/couchmix-card"))
-    if (root.parent != data.parent or root.parent != card.parent or
-            int((card / "partition").read_text()) != 1 or int((data / "partition").read_text()) != len(labels)
-            or int((root / "partition").read_text()) not in (len(labels) - 2, len(labels) - 1)):
+    base = int((card / "partition").read_text())
+    if (root.parent != data.parent or root.parent != card.parent
+            or (not shared_disk and base != 1)
+            or int((data / "partition").read_text()) != base + len(labels) - 1
+            or int((root / "partition").read_text()) not in (base + len(labels) - 3, base + len(labels) - 2)):
         sys.exit("root, DATA and COUCHMIX must be the expected partitions of the same disk")
 
     finish(user)

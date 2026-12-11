@@ -4,6 +4,7 @@ import sys
 import json
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from couchmix_system import hardware, hw_check
@@ -62,6 +63,29 @@ class Graphics(unittest.TestCase):
         self.gpu("rockchip-drm", 0, render=False)
         self.gpu("panthor", 1, connected=False)
         self.assertEqual(self.inventory("rock5c")["warnings"], [])
+
+    def test_msm_dpu_adreno_on_odin2portal(self):
+        self.gpu("msm_dpu", 0, render=True, connected=True)
+        self.assertEqual(self.inventory("odin2portal")["warnings"], [])
+
+    def test_handheld_diagnostics_checks_speakers_and_qcom_firmware(self):
+        sink = {"id": 42, "type": "PipeWire:Interface:Node",
+                "info": {"props": {"media.class": "Audio/Sink",
+                                   "node.name": "alsa_output.platform-sound.HiFi__Speaker__sink",
+                                   "node.description": "AYN-Odin2 Speaker"}}}
+        def run(args):
+            if args == ["pw-dump"]:
+                return True, json.dumps([sink])
+            if args[0] == "journalctl":
+                return True, "Direct firmware load for qcom/a740_sqe.fw failed"
+            return True, "active"
+        with unittest.mock.patch.object(hw_check, "load_profile", return_value=profile_for("odin2portal")):
+            report = hw_check.collect(sys_root=self.root, dev_root=self.root,
+                                      console_dir=self.root / "missing", run=run)
+        checks = {row["check"]: row for row in report["checks"]}
+        self.assertEqual(checks["Audio sink"]["level"], "PASS")
+        self.assertEqual(checks["Audio sink"]["detail"], "AYN-Odin2 Speaker")
+        self.assertIn("firmware-qcom-soc", checks["Missing firmware"]["detail"])
 
     def test_nvidia_port(self):
         self.gpu("nouveau", 0, pci=("0x10de", "0x1234"))

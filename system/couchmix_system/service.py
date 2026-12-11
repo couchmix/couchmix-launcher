@@ -395,12 +395,15 @@ class Service:
         # read.
         self.log_f = JsonLog(os.path.join(args.results, "system.jsonl"))
         self.settings = Settings(args.settings, self.log)
+        self.profile = load_profile()
         cmdline = edid.read_cmdline(args.kernel_cmdline)
         self.display = Display(randr or Randr(args.wlr_randr, run), self.settings, self.log, time.monotonic,
                                invented=lambda name: edid.invented(name, cmdline, args.drm),
-                               scanout=display.Scanout(root=args.drm))
+                               scanout=display.Scanout(root=args.drm),
+                               internal_panel=self.profile["display"]["internal_panel"],
+                               dockable=self.profile["display"]["dockable"],
+                               internal_transform=self.profile["display"].get("internal_transform", "90"))
         self.audio = audio or Wpctl(run)
-        self.profile = load_profile()
         self.sound = Sound(self.audio, self.settings, self.log, policy=self.profile["audio"]["policy"])
         self.device = {}
         self.wlopm = Wlopm(args.wlopm, run)

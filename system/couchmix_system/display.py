@@ -53,6 +53,23 @@ SHAPE_SLACK = 0.02  # aspect ratios this close count as the same shape
 # Common names for sizes, for the Settings screen.
 NAMES = {(3840, 2160): "4K", (2560, 1440): "1440p", (1920, 1080): "1080p", (1280, 720): "720p",
          (720, 576): "576p", (720, 480): "480p"}
+ROTATED_TRANSFORMS = frozenset({"90", "270", "flipped-90", "flipped-270"})
+INTERNAL_CONNECTORS = ("DSI-", "eDP-", "LVDS-")
+
+
+def is_rotated(transform):
+    return transform in ROTATED_TRANSFORMS
+
+
+def is_internal_output(name):
+    return bool(name) and name.startswith(INTERNAL_CONNECTORS)
+
+
+def logical_size(mode, transform="normal"):
+    """Logical (width, height) after output rotation."""
+    if mode is None:
+        return 0, 0
+    return (mode.height, mode.width) if is_rotated(transform) else (mode.width, mode.height)
 
 
 @dataclass(frozen=True)
@@ -76,24 +93,27 @@ class Mode:
         size = f"{self.width}x{self.height}"
         return f"{size}@{self.mhz / 1000:.3f}Hz" if self.mhz else size
 
-    def label(self):
-        size = f"{self.width}x{self.height}"
-        name = NAMES.get((self.width, self.height))
+    def label(self, transform="normal"):
+        width, height = logical_size(self, transform)
+        size = f"{width}x{height}"
+        name = NAMES.get((width, height))
         text = f"{name} ({size})" if name else size
         if self.mhz:
             text += ", " + f"{self.mhz / 1000:.2f}".rstrip("0").rstrip(".") + " Hz"
         return text
 
-    def wire(self):
-        return {"id": self.key, "width": self.width, "height": self.height, "hz": round(self.mhz / 1000, 3),
-                "label": self.label()}
+    def wire(self, transform="normal"):
+        width, height = logical_size(self, transform)
+        return {"id": self.key, "width": width, "height": height, "hz": round(self.mhz / 1000, 3),
+                "label": self.label(transform)}
 
 
-def scale_for(mode):
+def scale_for(mode, transform="normal"):
     """The scale an output in mode is put at (above): 2 for 4K."""
     if mode is None:
         return 1
-    return max(1, min(mode.width // 1920, mode.height // 1080))
+    width, height = logical_size(mode, transform)
+    return max(1, min(width // 1920, height // 1080))
 
 
 def scale_arg(scale):
@@ -112,6 +132,7 @@ class Output:
     preferred: Mode = None
     current: Mode = None
     scale: float = 1.0
+    transform: str = "normal"
 
     @property
     def display(self):
@@ -129,7 +150,7 @@ class Output:
     def fingerprint(self):
         """Everything but the current mode: when this changes, it's another
         TV, cable or port, and the mode is picked again."""
-        return (self.name, self.display, self.enabled, tuple(self.modes), self.preferred)
+        return (self.name, self.display, self.enabled, tuple(self.modes), self.preferred, self.transform)
 
 
 def text_or_none(v):
@@ -143,6 +164,7 @@ def parse_json(text):
         o = Output(str(h["name"]), text_or_none(h.get("make")), text_or_none(h.get("model")),
                    text_or_none(h.get("serial")), bool(h.get("enabled")))
         o.scale = float(h.get("scale") or 1.0)
+        o.transform = str(h.get("transform") or "normal")
         for m in h.get("modes") or []:
             mode = Mode(int(m["width"]), int(m["height"]), round(float(m.get("refresh") or 0) * 1000))
             o.add(mode, bool(m.get("preferred")), bool(m.get("current")))
@@ -154,17 +176,19 @@ def same_shape(a, b):
     return abs(a.width * b.height - b.width * a.height) <= SHAPE_SLACK * b.width * a.height
 
 
-def pick(output, override=None):
+def pick(output, override=None, transform=None):
     """(mode, why) for an output, by the rules above; (None, None) when no
     rule applies (a headless output with one custom mode, say). why is
     "yours", "1080p60", "largest" or "preferred"."""
     modes = output.modes
+    rot = output.transform if transform is None else transform
     if override is not None and override in modes:
         return override, "yours"
-    hd = [m for m in modes if (m.width, m.height) == (1920, 1080) and abs(m.mhz - 60000) <= 500]
+    hd = [m for m in modes if logical_size(m, rot) == (1920, 1080) and abs(m.mhz - 60000) <= 500]
     if hd:
         return min(hd, key=lambda m: abs(m.mhz - 60000)), "1080p60"
-    fit = [m for m in modes if m.width <= 1920 and m.height <= 1080 and m.mhz >= 49500]
+    fit = [m for m in modes
+           if logical_size(m, rot)[0] <= 1920 and logical_size(m, rot)[1] <= 1080 and m.mhz >= 49500]
     pref = output.preferred
     if pref:
         fit = [m for m in fit if same_shape(m, pref)] or fit
@@ -209,18 +233,24 @@ class Randr:
             self.error = "wlr-randr's output couldn't be read"
             return None
 
-    def set_mode(self, output, mode, scale=None):
-        """(True, None), or (False, why). With a scale, the mode and the
-        scale in one configuration: one commit."""
+    def set_mode(self, output, mode, scale=None, transform=None):
+        """(True, None), or (False, why). With a scale or transform, apply in one commit."""
         args = ["--output", output, "--mode", mode.arg()]
         if scale is not None:
             args += ["--scale", scale_arg(scale)]
+        if transform is not None:
+            args += ["--transform", transform]
         out, err = self.call(args)
         return out is not None, err
 
     def set_scale(self, output, scale):
         """(True, None), or (False, why). No modeset."""
         out, err = self.call(["--output", output, "--scale", scale_arg(scale)])
+        return out is not None, err
+
+    def set_enabled(self, output, enabled):
+        """(True, None), or (False, why). Enable or disable a dockable output."""
+        out, err = self.call(["--output", output, "--on" if enabled else "--off"])
         return out is not None, err
 
     def recreate(self, output):
@@ -233,6 +263,8 @@ class Randr:
             return False, err
         args = ["--output", output.name, "--on", "--mode", output.current.arg(),
                 "--scale", scale_arg(output.scale)]
+        if output.transform != "normal":
+            args += ["--transform", output.transform]
         out, err = self.call(args)
         if out is not None:
             return True, None
@@ -310,9 +342,13 @@ class Display:
     player chooses is a trial first: it goes back by itself after TRIAL_S
     unless kept, in case the TV shows nothing in it."""
 
-    def __init__(self, randr, settings, log, clock, invented=None, scanout=None):
+    def __init__(self, randr, settings, log, clock, invented=None, scanout=None,
+                 *, internal_panel=False, dockable=False, internal_transform="90"):
         self.randr, self.settings, self.log, self.clock = randr, settings, log, clock
         self.scanout = scanout
+        self.internal_panel = internal_panel
+        self.dockable = dockable
+        self.internal_transform = internal_transform
         # connector -> (width, height, Hz) of a mode the kernel command line
         # made up that the TV doesn't list (see edid.py), or None.
         self.invented = invented or (lambda name: None)
@@ -328,10 +364,55 @@ class Display:
     def override(self, o):
         return Mode.from_key(self.overrides().get(o.display))
 
+    def desired_transform(self, o):
+        """Portrait handheld panels without compositor-applied rotation default to landscape."""
+        if (self.internal_panel and is_internal_output(o.name) and o.transform == "normal"
+                and o.preferred and o.preferred.width < o.preferred.height):
+            return self.internal_transform
+        return o.transform
+
     def want(self, o):
         if self.trial and self.trial["output"] == o.name and self.trial["mode"] in o.modes:
             return self.trial["mode"], "trial"
-        return pick(o, self.override(o))
+        return pick(o, self.override(o), transform=self.desired_transform(o))
+
+    def _sync_docking(self, outputs, why):
+        if not self.dockable or not outputs:
+            return outputs
+        internal = [o for o in outputs if is_internal_output(o.name)]
+        external = [o for o in outputs if not is_internal_output(o.name)]
+        if not internal:
+            return outputs
+        toggled = False
+        if external:
+            for o in external:
+                if not o.enabled and not self.failed_lately(o, ("enabled", True)):
+                    ok, err = self.randr.set_enabled(o.name, True)
+                    self.log("dock_output", output=o.name, enabled=True, why=why, ok=ok, error=err)
+                    toggled = True
+                    if not ok:
+                        self.failed[(o.fingerprint(), ("enabled", True))] = self.clock()
+            for o in internal:
+                if o.enabled and not self.failed_lately(o, ("enabled", False)):
+                    ok, err = self.randr.set_enabled(o.name, False)
+                    self.log("dock_output", output=o.name, enabled=False, why=why, ok=ok, error=err)
+                    toggled = True
+                    if not ok:
+                        self.failed[(o.fingerprint(), ("enabled", False))] = self.clock()
+        else:
+            for o in internal:
+                if not o.enabled and not self.failed_lately(o, ("enabled", True)):
+                    ok, err = self.randr.set_enabled(o.name, True)
+                    self.log("dock_output", output=o.name, enabled=True, why=why, ok=ok, error=err)
+                    toggled = True
+                    if not ok:
+                        self.failed[(o.fingerprint(), ("enabled", True))] = self.clock()
+        if toggled:
+            again = self.randr.outputs()
+            if again:
+                self.drop_invented(again)
+                return again
+        return outputs
 
     def refresh(self, why):
         """Read the outputs and put each in its mode. True if any changed."""
@@ -340,21 +421,27 @@ class Display:
             changed = self.outputs != [] or self.error != self.randr.error
             self.outputs, self.error = [], self.randr.error
             return changed
+        self.drop_invented(outputs)
+        outputs = self._sync_docking(outputs, why)
         t = self.trial
         if t and not any(o.enabled and o.name == t["output"] and o.display == t["display"] for o in outputs):
             # The TV on trial went, or another took its port: the trial was
             # for that TV, and Keep mustn't remember the mode for it.
             self.trial = None
             self.log("mode_reverted", output=t["output"], mode=t["mode"].key, why="display_changed")
-        self.drop_invented(outputs)
         tried, scaled = {}, {}
         for o in outputs:
             if not o.enabled:
                 continue
             mode, rule = self.want(o)
-            if mode is not None and mode != o.current and not self.failed_lately(o, mode):
-                scale = scale_for(mode)
-                ok, err = self.randr.set_mode(o.name, mode, scale)
+            want_transform = self.desired_transform(o)
+            need_transform = want_transform != o.transform
+            if mode is not None and (mode != o.current or need_transform) and not self.failed_lately(o, mode):
+                scale = scale_for(mode, want_transform)
+                if need_transform:
+                    ok, err = self.randr.set_mode(o.name, mode, scale, transform=want_transform)
+                else:
+                    ok, err = self.randr.set_mode(o.name, mode, scale)
                 self.log("mode_set", output=o.name, display=o.display, mode=mode.key, rule=rule, why=why,
                          was=o.current.key if o.current else None, scale=scale, ok=ok, error=err)
                 tried[o.name] = mode
@@ -364,7 +451,7 @@ class Display:
             # The mode stays (or can't be had): its scale, if it hasn't
             # it. A console updated while at 4K, a mode chosen outside the
             # rules (the dev console's, say), or a scale someone changed.
-            scale = scale_for(o.current)
+            scale = scale_for(o.current, o.transform)
             if o.current is None or o.scale == scale or self.failed_lately(o, ("scale", scale)):
                 continue
             ok, err = self.randr.set_scale(o.name, scale)
@@ -514,14 +601,17 @@ class Display:
                 continue
             auto, rule = pick(o)
             mine = self.override(o)
+            t = o.transform
             outs.append({"name": o.name, "display": o.display,
-                         "mode": o.current.wire() if o.current else None, "scale": o.scale,
-                         "auto": auto.wire() if auto else None, "rule": rule,
-                         "override": mine.wire() if mine in o.modes else None,
-                         "preferred": o.preferred.wire() if o.preferred else None,
-                         "modes": [m.wire() for m in o.modes]})
+                         "mode": o.current.wire(t) if o.current else None, "scale": o.scale,
+                         "auto": auto.wire(t) if auto else None, "rule": rule,
+                         "override": mine.wire(t) if mine in o.modes else None,
+                         "preferred": o.preferred.wire(t) if o.preferred else None,
+                         "modes": [m.wire(t) for m in o.modes]})
         trial = None
         if self.trial:
-            trial = {"output": self.trial["output"], "mode": self.trial["mode"].wire(),
+            out_obj = self.first(self.trial["output"])
+            t = out_obj.transform if out_obj else "normal"
+            trial = {"output": self.trial["output"], "mode": self.trial["mode"].wire(t),
                      "seconds": max(0, round(self.trial["until"] - self.clock(), 1))}
         return {"outputs": outs, "trial": trial, "error": self.error}

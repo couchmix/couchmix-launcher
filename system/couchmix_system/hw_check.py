@@ -25,7 +25,8 @@ def firmware_package(blob):
                             ("amdgpu/", "amd-graphics"), ("intel/sof", "sof-signed"),
                             ("intel/ibt", "iwlwifi"), ("iwlwifi-", "iwlwifi"),
                             ("mediatek/", "mediatek"), ("rtl", "realtek"), ("rtw", "realtek"),
-                            ("ath", "atheros"), ("qca/", "atheros"), ("brcm/", "brcm80211")):
+                            ("ath", "atheros"), ("qca/", "atheros"), ("qcom/", "qcom-soc"),
+                            ("brcm/", "brcm80211")):
         if blob.startswith(prefix):
             return "firmware-" + package
     return "check the device driver's Debian firmware package"
@@ -66,23 +67,28 @@ def network_checks(sys_root, check, add):
         add("INFO", "No Wi-Fi interface (Ethernet present)")
 
 
-def audio_sink_check(sys_root, check, run):
+def audio_sink_check(sys_root, check, run, policy="display_first"):
+    label = "Audio sink" if policy == "handheld" else "TV audio sink"
     ok, dump = run(["pw-dump"])
     if not ok:
-        check("TV audio sink", False, dump)
+        check(label, False, dump)
         return
     try:
         sinks, _ = sound.Wpctl.parse_state(dump)
-        outputs = [s.description for s in sinks if s.display_audio]
-        audio_classes = ("0x0401", "0x0403", "0x0480")
-        intel_audio = any(hardware.read(p / "vendor") == "0x8086" and hardware.read(p / "class").startswith(audio_classes)
-                          for p in (sys_root / "bus/pci/devices").glob("*"))
-        hint = "Connect and turn on the HDMI or DisplayPort TV."
-        if intel_audio:
-            hint += " On Intel, check firmware-sof-signed and alsa-ucm-conf."
-        check("TV audio sink", bool(outputs), ", ".join(outputs) or hint)
+        if policy == "handheld":
+            outputs = [s.description for s in sinks if s.handheld_audio]
+            hint = "Check PipeWire, ALSA UCM2 and Qualcomm ADSP firmware."
+        else:
+            outputs = [s.description for s in sinks if s.display_audio]
+            audio_classes = ("0x0401", "0x0403", "0x0480")
+            intel_audio = any(hardware.read(p / "vendor") == "0x8086" and hardware.read(p / "class").startswith(audio_classes)
+                              for p in (sys_root / "bus/pci/devices").glob("*"))
+            hint = "Connect and turn on the HDMI or DisplayPort TV."
+            if intel_audio:
+                hint += " On Intel, check firmware-sof-signed and alsa-ucm-conf."
+        check(label, bool(outputs), ", ".join(outputs) or hint)
     except sound.AudioError as e:
-        check("TV audio sink", False, str(e))
+        check(label, False, str(e))
 
 
 def collect(*, console_dir=None, sys_root=Path("/sys"), dev_root=Path("/dev"),
@@ -90,7 +96,8 @@ def collect(*, console_dir=None, sys_root=Path("/sys"), dev_root=Path("/dev"),
     home = home or Path.home()
     image_console = Path("/opt/couchmix/console")
     probe = hardware.runner_probe(console_dir or (image_console if image_console.is_dir() else home / "couchmix-console"))
-    hw = hardware.classify(load_profile(), sys_root=sys_root, dev_root=dev_root)
+    profile = load_profile()
+    hw = hardware.classify(profile, sys_root=sys_root, dev_root=dev_root)
     checks = []
 
     def add(level, label, detail=""):
@@ -120,7 +127,7 @@ def collect(*, console_dir=None, sys_root=Path("/sys"), dev_root=Path("/dev"),
         add("INFO", "No Bluetooth adapter", "Use a USB pad or connect a Bluetooth adapter for wireless pads.")
     check_command("Input service", "systemctl", "--user", "is-active", "couchmix-input")
     check_command("PipeWire outputs", "wpctl", "status")
-    audio_sink_check(sys_root, check, run)
+    audio_sink_check(sys_root, check, run, policy=profile["audio"]["policy"])
     return {"model": info.model_name(), "hardware": hw, "probe": probe, "checks": checks}
 
 

@@ -397,5 +397,47 @@ class RealWpctl(unittest.TestCase):
             w.volume(57)
 
 
+class HandheldPolicy(unittest.TestCase):
+    def setUp(self):
+        self.game_bus = Sink(10, "couchmix-game-sink", "Couchmix Game Audio")
+        self.speaker = Sink(20, "alsa_output.platform-sound.HiFi__Speaker__sink", "AYN-Odin2 Speaker", "AYN-Odin2", "HiFi")
+        self.headphones = Sink(21, "alsa_output.platform-sound.HiFi__Headphones__sink", "AYN-Odin2 Headphones", "AYN-Odin2", "HiFi")
+        self.dp = Sink(22, "alsa_output.platform-sound.HiFi__DisplayPort__sink", "AYN-Odin2 DisplayPort", "AYN-Odin2", "HiFi")
+        self.bt = Sink(30, "bluez_output.AA_BB_CC_DD_EE_FF.1", "AirPods")
+
+    def test_undocked_prefers_bluetooth_then_headphones_then_speaker_ignoring_game_bus(self):
+        self.assertEqual(pick_sink([self.game_bus, self.dp, self.speaker], "DSI-1", policy="handheld"), self.speaker)
+        # When both Speaker and Headphones nodes exist (ALSA UCM keeps both),
+        # default to Speaker unless WirePlumber's jack detection made Headphones default.
+        self.assertEqual(pick_sink([self.game_bus, self.dp, self.speaker, self.headphones], "DSI-1",
+                                   default=self.speaker.name, policy="handheld"), self.speaker)
+        self.assertEqual(pick_sink([self.game_bus, self.dp, self.speaker, self.headphones], "DSI-1",
+                                   default=self.headphones.name, policy="handheld"), self.headphones)
+        self.assertEqual(pick_sink([self.game_bus, self.dp, self.speaker, self.headphones], "DSI-1",
+                                   policy="handheld"), self.speaker)
+        self.assertEqual(pick_sink([self.game_bus, self.dp, self.speaker, self.headphones, self.bt], "DSI-1",
+                                   default=self.speaker.name, policy="handheld"), self.bt)
+        self.assertIsNone(pick_sink([self.game_bus, Sink(11, "auto_null", "Dummy Output")], "DSI-1", policy="handheld"))
+
+    def test_docked_prefers_displayport_and_falls_back_when_monitor_has_no_audio(self):
+        self.assertEqual(pick_sink([self.game_bus, self.speaker, self.headphones, self.dp], "DP-1", policy="handheld"),
+                         self.dp)
+        self.assertEqual(pick_sink([self.game_bus, self.speaker, self.headphones], "DP-1",
+                                   default=self.headphones.name, policy="handheld"), self.headphones)
+        self.assertEqual(pick_sink([self.game_bus, self.speaker, self.headphones], "DP-1",
+                                   default=self.speaker.name, policy="handheld"), self.speaker)
+
+    def test_sound_sync_accepts_handheld_policy(self):
+        audio = FakeAudio([self.game_bus, self.speaker, self.dp], default=self.game_bus.name)
+        settings = FakeSettings(volume=70, muted=False)
+        events = []
+        s = Sound(audio, settings, lambda kind, **f: events.append((kind, f)), policy="handheld")
+        self.assertTrue(s.sync("DSI-1"))
+        self.assertEqual(s.sink, self.speaker)
+        self.assertIsNone(s.error)
+        self.assertTrue(s.sync("DP-1"))
+        self.assertEqual(s.sink, self.dp)
+
+
 if __name__ == "__main__":
     unittest.main()

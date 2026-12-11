@@ -1,0 +1,16 @@
+Armbian trixie/main ARM64 package index and archive signing key
+https://apt.armbian.com/dists/trixie/InRelease
+https://apt.armbian.com/armbian.key
+OpenPGP fingerprint 8CFA83D13EB2181EEF5843E41EB30FAF236099FE
+
+Armbian SM8550 mainline kernel and device trees (linux-image-current-sm8550 26.11.6, 6.18.67, S1843)
+https://github.com/armbian/build
+
+Armbian firmware archive (armbian-firmware 26.11.6, SA5c2a)
+https://github.com/armbian/firmware/tree/5c2a0a4b2f438a2dcb60720face971d263286d8b
+
+AYN Odin 2 ALSA UCM2 configuration (BSD-3-Clause, commit 39a2034f)
+https://github.com/AYNTechnologies/alsa-ucm-conf/tree/39a2034f56bc990059cf20d3d6ef3e85fdb0e924
+
+OpenABL SM8550 UEFI bootloader (GPL-3.0-or-later, flashed separately to abl_a/abl_b)
+https://github.com/OpenHandheldCollective/OpenABL

@@ -81,16 +81,23 @@ class FakeRandr:
             self.error = "failed to connect to display"
             return None
         return [Output(o.name, o.make, o.model, o.serial, o.enabled, list(o.modes), o.preferred, o.current,
-                       o.scale) for o in self.outs]
+                       o.scale, o.transform) for o in self.outs]
 
-    def set_mode(self, name, m, scale=None):
-        self.sets.append((name, m.key))
+    def set_mode(self, name, m, scale=None, transform=None):
+        self.sets.append((name, m.key) if transform is None else (name, m.key, transform))
         o = next(o for o in self.outs if o.name == name)
         if m not in o.modes or m.key in self.refuse:
             return False, "failed to apply configuration"
         o.current = m
         if scale is not None:
             o.scale = float(scale)
+        if transform is not None:
+            o.transform = transform
+        return True, None
+
+    def set_enabled(self, name, enabled):
+        o = next(o for o in self.outs if o.name == name)
+        o.enabled = enabled
         return True, None
 
     def set_scale(self, name, scale):
@@ -677,6 +684,55 @@ class ScanoutRecovery(unittest.TestCase):
         self.assertEqual(self.randr.recreates, ["HDMI-A-1"])
         self.assertTrue(all(output.enabled for output in self.randr.outs))
         self.assertEqual([output.current for output in self.randr.outs], [mode("1920x1080@60000")] * 2)
+
+
+class HandheldDisplay(unittest.TestCase):
+    def _panel(self, transform="270"):
+        m120 = Mode(1080, 1920, 120000)
+        m60 = Mode(1080, 1920, 60000)
+        o = Output("DSI-1", enabled=True, transform=transform)
+        o.add(m120, preferred=True, current=m120)
+        o.add(m60)
+        return o
+
+    def test_rotated_portrait_panel_picks_1080p60_and_reports_landscape_labels(self):
+        panel = self._panel("270")
+        picked, rule = pick(panel)
+        self.assertEqual((picked, rule), (Mode(1080, 1920, 60000), "1080p60"))
+        self.assertEqual(scale_for(picked, "270"), 1)
+        self.assertEqual(picked.wire("270")["label"], "1080p (1920x1080), 60 Hz")
+        self.assertEqual(picked.wire("270")["width"], 1920)
+        self.assertEqual(picked.wire("270")["height"], 1080)
+        self.assertEqual(picked.wire("270")["id"], "1080x1920@60000")
+
+    def test_unrotated_portrait_internal_panel_auto_rotates_to_90(self):
+        randr = FakeRandr()
+        randr.outs = [self._panel("normal")]
+        d = Display(randr, FakeSettings(), lambda *a, **kw: None, lambda: 10.0,
+                    scanout=FakeScanout(), internal_panel=True, dockable=True)
+        d.refresh("start")
+        self.assertEqual(randr.outs[0].transform, "90")
+        self.assertEqual(randr.outs[0].current, Mode(1080, 1920, 60000))
+        self.assertEqual(d.wire()["outputs"][0]["mode"]["label"], "1080p (1920x1080), 60 Hz")
+
+    def test_docking_switches_between_internal_dsi_and_external_dp(self):
+        randr = FakeRandr()
+        dsi = self._panel("270")
+        dp = Output("DP-1", make="LG", model="TV", enabled=True)
+        dp_mode = Mode(1920, 1080, 60000)
+        dp.add(dp_mode, preferred=True, current=dp_mode)
+        randr.outs = [dsi, dp]
+        d = Display(randr, FakeSettings(), lambda *a, **kw: None, lambda: 10.0,
+                    scanout=FakeScanout(), internal_panel=True, dockable=True)
+        d.refresh("hotplug")
+        self.assertFalse(randr.outs[0].enabled)
+        self.assertTrue(randr.outs[1].enabled)
+        self.assertEqual(d.first().name, "DP-1")
+        # Undock: DP-1 disappears, DSI-1 turns back on.
+        randr.outs = [randr.outs[0]]
+        d.refresh("hotplug")
+        self.assertTrue(randr.outs[0].enabled)
+        self.assertEqual(d.first().name, "DSI-1")
 
 
 if __name__ == "__main__":

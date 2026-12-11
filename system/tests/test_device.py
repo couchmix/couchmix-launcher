@@ -12,6 +12,7 @@ class DeviceProfiles(unittest.TestCase):
         boards = {"pi5": ("arm64", "pi-tryboot", "V3D_"),
                   "rock5c": ("arm64", "rk-uboot", "PAN_"),
                   "opi5b": ("arm64", "rk-uboot", "PAN_"),
+                  "odin2portal": ("arm64", "uefi-grub", "FD_"),
                   "x86_64": ("amd64", "uefi-grub", "RADV_")}
         for board, (arch, backend, gpu) in boards.items():
             path = Path(__file__).resolve().parents[2] / "image/boards" / board / "device.json"
@@ -35,7 +36,7 @@ class DeviceProfiles(unittest.TestCase):
             dt = root / "proc/device-tree/compatible"
             dt.parent.mkdir(parents=True)
             for compat, board in ((b"xunlong,orangepi-5b", "opi5b"), (b"radxa,rock-5c", "rock5c"),
-                                  (b"brcm,bcm2712", "pi5")):
+                                  (b"brcm,bcm2712", "pi5"), (b"ayn,odin2portal", "odin2portal")):
                 dt.write_bytes(compat + b"\0")
                 self.assertEqual(device.load_profile(root=root)["board"], board)
             dt.write_bytes(b"rockchip,rk3588s-orangepi-5\0rockchip,rk3588\0")

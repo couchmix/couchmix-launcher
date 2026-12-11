@@ -114,7 +114,7 @@ def classify(profile, *, sys_root="/sys", dev_root="/dev"):
     attached = [g for g in gpus if g["connected"]]
     supported = [g for g in gpus if g["render_nodes"] and
                  (g["driver"] in SUPPORTED.get(g["vendor"], ()) or
-                  (not g["pci"] and g["driver"] in ("v3d", "panthor", "panfrost")))]
+                  (not g["pci"] and g["driver"] in ("v3d", "panthor", "panfrost", "msm", "msm_dpu")))]
     pci = [g for g in gpus if g["pci"]]
     warnings = []
     if any(g["vendor"] == "0x10de" for g in attached) or (pci and all(g["vendor"] == "0x10de" for g in pci)):

@@ -83,6 +83,16 @@ elif [ -n "$cpart" ]; then
     grep -aFq 'setenv rootdev "PARTUUID=${cmx_target}"' /work/slot.cmd
     echo "Verified both raw Rockchip bootloader stages against the installed $board package"
   fi
+  if grep -qx BOARD_FAMILY=armbian-sm8550 /mnt/root/etc/couchmix-release; then
+    [[ $cpart = 1 && $root_part = 2 && $(named_part ROOT_B) = 3 && $(named_part DATA) = 4 ]]
+    cmp /mnt/card/EFI/BOOT/BOOTAA64.EFI /mnt/root/usr/local/lib/couchmix-updater/BOOTAA64.EFI
+    cmp /mnt/card/EFI/BOOT/grub.cfg /mnt/root/usr/local/lib/couchmix-updater/grub.cfg.in
+    a=$(sfdisk --part-uuid "$IMG" 2)
+    b=$(sfdisk --part-uuid "$IMG" 3)
+    grep -Fq "root_a_uuid=${a,,}" /mnt/card/EFI/couchmix/slots.cfg
+    grep -Fq "root_b_uuid=${b,,}" /mnt/card/EFI/couchmix/slots.cfg
+    echo "Verified SM8550 UEFI GRUB selector against the installed image"
+  fi
   df -h /mnt/root /mnt/card
 else
   echo "Missing Couchmix live or factory partitions" >&2
