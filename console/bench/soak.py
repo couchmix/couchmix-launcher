@@ -1408,7 +1408,7 @@ class Soak:
                 self.ensure_idle()
         steps = [("idle", idle), ("pad", self.hands.unplug if self.hands else None),
                  ("sampler", self.sampler.finish if self.sampler else None), ("leak", self.stop_leak),
-                 ("idle_inhibit", self.inhibitor.release),
+                 ("idle_inhibit", self.inhibitor.release if getattr(self, "inhibitor", None) else None),
                  ("run.json", lambda: self.write_run(t_end=now(), wall_end=time.time()))]
         # Each on its own: the console left idle, the pad unplugged, the
         # leak stopped even when one of them fails.

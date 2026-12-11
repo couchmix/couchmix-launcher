@@ -855,9 +855,10 @@ class EndingWell(unittest.TestCase):
             ensure_idle=lambda: calls.append("idle"), hands=types.SimpleNamespace(unplug=raises(OSError("gone"))),
             sampler=types.SimpleNamespace(finish=lambda: calls.append("sampler")),
             stop_leak=lambda: calls.append("leak"),
+            inhibitor=types.SimpleNamespace(release=lambda: calls.append("idle_inhibit")),
             write_run=lambda **kw: calls.append("run.json"))
         soak.Soak.teardown(fake)
-        self.assertEqual(calls, ["idle", "sampler", "leak", "run.json"])
+        self.assertEqual(calls, ["idle", "sampler", "leak", "idle_inhibit", "run.json"])
         self.assertTrue(any("pad: OSError: gone" in m for m in self.logged), self.logged)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "soak.md")))
 
