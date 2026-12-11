@@ -90,8 +90,8 @@ class Pure(unittest.TestCase):
             self.assertFalse(password_ok(bad), bad)
 
     def test_why_it_failed(self):
-        self.assertEqual(classify(4, "Error: Connection activation failed: (7) Secrets were required, but not "
-                                     "provided."), "wrong_password")
+        no_secrets = "Error: Connection activation failed: (7) Secrets were required, but not provided."
+        self.assertEqual(classify(4, no_secrets), "wrong_password")
         self.assertEqual(classify(10, "Error: No network with SSID 'x' found."), "out_of_range")
         self.assertEqual(classify(4, "Error: Connection activation failed: (53) The Wi-Fi network could not be "
                                      "found."), "out_of_range")
@@ -99,6 +99,90 @@ class Pure(unittest.TestCase):
         self.assertEqual(classify(4, "Error: Connection activation failed: (5) IP configuration could not be "
                                      "reserved"), "no_internet")
         self.assertEqual(classify(4, "Error: something else"), "failed")
+        # Real wrong password: 4-way handshake fails -> config -> need-auth (SUPPLICANT_DISCONNECT=8).
+        wrong_pw_states = [(40, 30, 0), (50, 40, 0), (60, 50, 0), (40, 60, 0), (50, 40, 0), (60, 50, 8), (120, 60, 7)]
+        self.assertEqual(classify(4, no_secrets, states=wrong_pw_states, has_psk=True), "wrong_password")
+        self.assertEqual(classify(4, no_secrets, states=wrong_pw_states, has_psk=False), "wrong_password")
+        # Weak signal / AP association reject timeout: association took too long -> config -> need-auth (NONE=0).
+        assoc_timeout_states = [
+            (110, 100, 60), (30, 110, 60),  # old connection disconnecting
+            (40, 30, 0), (50, 40, 0), (60, 50, 0), (40, 60, 0), (50, 40, 0), (60, 50, 0), (120, 60, 7),
+            (30, 120, 0), (40, 30, 0), (50, 40, 0), (60, 50, 8), (120, 60, 7),  # subsequent autoconnect ignored
+        ]
+        self.assertEqual(classify(4, no_secrets, states=assoc_timeout_states, has_psk=True), "timed_out")
+        self.assertEqual(classify(4, no_secrets, states=assoc_timeout_states, has_psk=False), "timed_out")
+        # Saved profile genuinely missing stored secrets: fails straight after initial config -> need-auth (NONE=0).
+        missing_secret_states = [(40, 30, 0), (50, 40, 0), (60, 50, 0), (120, 60, 7)]
+        self.assertEqual(classify(4, no_secrets, states=missing_secret_states, has_psk=False), "wrong_password")
+
+    def test_parse_state_changes(self):
+        sample = "\n".join([
+            "signal time=1.0 sender=org.freedesktop.DBus -> destination=:1.9 serial=2 "
+            "path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameAcquired",
+            '   string ":1.9"',
+            "signal time=2.0 sender=:1.5 -> destination=(null destination) serial=10 "
+            "path=/org/freedesktop/NetworkManager/Devices/3; "
+            "interface=org.freedesktop.NetworkManager.Device; member=StateChanged",
+            "   uint32 60",
+            "   uint32 50",
+            "   uint32 0",
+            "signal time=2.1 sender=:1.5 -> destination=(null destination) serial=11 "
+            "path=/org/freedesktop/NetworkManager/Devices/9; "
+            "interface=org.freedesktop.NetworkManager.Device; member=StateChanged",
+            "   uint32 60",
+            "   uint32 50",
+            "   uint32 8",
+            "signal time=2.2 sender=:1.5 -> destination=(null destination) serial=12 "
+            "path=/org/freedesktop/NetworkManager/Devices/3; "
+            "interface=org.freedesktop.NetworkManager.Device; member=StateChanged",
+            "   uint32 120",
+            "   uint32 60",
+            "   uint32 7",
+        ])
+        self.assertEqual(
+            network.parse_state_changes(sample, path="/org/freedesktop/NetworkManager/Devices/3"),
+            [(60, 50, 0), (120, 60, 7)],
+        )
+
+    def test_state_watch_subprocess_captures_assoc_timeout(self):
+        """_StateWatch runs dbus-monitor around con up, parses StateChanged for
+        the Wi-Fi device path, and terminates the child cleanly."""
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="couchmix-statewatch-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        fake_nmcli = os.path.join(tmp, "nmcli")
+        fake_mon = os.path.join(tmp, "dbus-monitor")
+        with open(fake_nmcli, "w") as f:
+            f.write("#!/bin/sh\necho /org/freedesktop/NetworkManager/Devices/3\n")
+        os.chmod(fake_nmcli, 0o755)
+        with open(fake_mon, "w") as f:
+            f.write(
+                "#!/usr/bin/env python3\n"
+                "import signal, sys, time\n"
+                "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+                "p = '/org/freedesktop/NetworkManager/Devices/3'\n"
+                "print('signal time=1.0 sender=org.freedesktop.DBus -> destination=:1.1 serial=1 "
+                "path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameAcquired', flush=True)\n"
+                "print('   string \":1.1\"', flush=True)\n"
+                "for new, old, reason in [(40,30,0),(50,40,0),(60,50,0),(40,60,0),(50,40,0),(60,50,0),(120,60,7)]:\n"
+                "    print(f'signal time=2.0 sender=:1.5 -> destination=(null destination) serial=2 path={p}; "
+                "interface=org.freedesktop.NetworkManager.Device; member=StateChanged', flush=True)\n"
+                "    print(f'   uint32 {new}', flush=True)\n"
+                "    print(f'   uint32 {old}', flush=True)\n"
+                "    print(f'   uint32 {reason}', flush=True)\n"
+                "while True:\n"
+                "    time.sleep(1)\n"
+            )
+        os.chmod(fake_mon, 0o755)
+        nm = Nmcli(path=fake_nmcli, dbus_monitor=fake_mon)
+        with nm.watch_states("wlan0") as watch:
+            states = watch.stop(wait_failed=True)
+        self.assertEqual(states[-2:], [(60, 50, 0), (120, 60, 7)])
+        self.assertEqual(
+            classify(4, "Error: Connection activation failed: (7) Secrets were required, but not provided.",
+                     states=states, has_psk=True),
+            "timed_out",
+        )
 
     def test_addresses(self):
         # `ip -o addr show` on a console on Wi-Fi with IPv6, and a stale
@@ -284,7 +368,24 @@ class NetworkTests:
         st = self.settled()
         self.assertEqual((st["wifi"]["ssid"], st["connectivity"]), (HOME, "full"))
         self.assertNotEqual(st["wifi"]["uuid"], HOME_UUID, "its new connection is the one up")
-        self.assertEqual(self.names(), sorted(["netplan-wlan0-" + HOME, HOME]))
+        self.assertEqual(self.names(), [HOME], "superseded profile for the same SSID is removed")
+
+    def test_joining_with_working_password_replaces_broken_preseed_profile(self):
+        """A stale broken profile for the same SSID (e.g. mistyped preseed
+        named 'Upstairs') is replaced once a new password succeeds, instead of
+        creating 'Upstairs 2' alongside an autoconnect broken profile."""
+        broken_uuid = "eeeeeeee-1111-2222-3333-444444444444"
+        w = world(active={"wlan0": None, "eth0": None})
+        self.also_saved(w, UP, broken_uuid, psk="wrong preseed", name=UP)
+        net = self.start(w)
+        n, _ = net.join(UP, UP_PW)
+        j = self.done(n)
+        self.assertEqual((j["result"], j["error"]), ("joined", None))
+        st = self.settled()
+        self.assertEqual((st["wifi"]["ssid"], st["connectivity"]), (UP, "full"))
+        self.assertNotEqual(st["wifi"]["uuid"], broken_uuid)
+        self.assertEqual(self.names(), sorted(["netplan-wlan0-" + HOME, UP]),
+                         "broken same-SSID profile removed, other SSIDs untouched, no 'Upstairs 2'")
 
     def test_out_of_range(self):
         w = world()

@@ -76,10 +76,40 @@ class InstallerTests(unittest.TestCase):
                 wifi.write_text('{"ssid":"test"}')
                 i.cache_preseeds()
                 wifi.unlink()
+                # A second live-USB boot with no fresh preseeds keeps the cache.
+                i.cache_preseeds()
                 i.copy_preseeds(esp)
                 self.assertEqual(seed.stat().st_mode & 0o777, 0o700)
                 self.assertEqual((esp / wifi.name).read_text(), '{"ssid":"test"}')
                 self.assertEqual((seed / wifi.name).stat().st_mode & 0o777, 0o600)
+
+    def test_copy_live_state_carries_bt_wifi_and_country_privately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bt, nm, country, data = root / "bt", root / "nm", root / "wifi-country", root / "data"
+            pad = bt / "44:F7:9F:49:22:CA/E4:17:D8:C5:97:08"
+            pad.mkdir(parents=True)
+            (pad / "info").write_text("[General]\nName=Pro Controller\n")
+            (pad / "escape").symlink_to("/etc/passwd")
+            nm.mkdir()
+            (nm / "Azule.nmconnection").write_text("[connection]\nid=Azule\n")
+            (nm / "ignored.txt").write_text("nope")
+            (nm / "link.nmconnection").symlink_to("/etc/passwd")
+            country.write_text("US\n")
+            with (patch.object(i, "LIVE_BLUETOOTH", bt), patch.object(i, "LIVE_NM_CONNECTIONS", nm),
+                  patch.object(i, "LIVE_WIFI_COUNTRY", country)):
+                i.copy_live_state(data)
+            copied_bt = data / "system/bluetooth/44:F7:9F:49:22:CA/E4:17:D8:C5:97:08/info"
+            self.assertEqual(copied_bt.read_text(), "[General]\nName=Pro Controller\n")
+            self.assertEqual(copied_bt.stat().st_mode & 0o777, 0o600)
+            self.assertFalse((copied_bt.parent / "escape").exists())
+            copied_nm = data / "system/nm/system-connections/Azule.nmconnection"
+            self.assertEqual(copied_nm.read_text(), "[connection]\nid=Azule\n")
+            self.assertEqual(copied_nm.stat().st_mode & 0o777, 0o600)
+            self.assertFalse((copied_nm.parent / "ignored.txt").exists())
+            self.assertFalse((copied_nm.parent / "link.nmconnection").exists())
+            self.assertEqual((data / "system/wifi-country").read_text(), "US\n")
+            self.assertEqual((data / "system/wifi-country").stat().st_mode & 0o777, 0o644)
 
     def test_repair_marker_identifies_restored_slot_to_the_updater(self):
         with tempfile.TemporaryDirectory() as tmp:

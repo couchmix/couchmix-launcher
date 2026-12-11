@@ -68,7 +68,7 @@ class InstallationScreens:
         if self.install_submitted:
             return []
         if self.installer.get("phase") == "done":
-            return [("restart", "Restart")]
+            return [("poweroff", "Shut down")]
         if self.installer.get("phase") == "installing":
             return []
         disks = self.installer.get("disks") or []
@@ -88,7 +88,7 @@ class InstallationScreens:
         phase = self.installer.get("phase")
         message = self.installer.get("message")
         if phase == "done":
-            message = message or "Unplug the USB drive and press A to restart."
+            message = message or "Press A to shut down, then unplug the USB drive and turn your console back on."
         elif phase == "ready":
             notice = next(iter(self.sys.get("device", {}).get("warnings") or []), None)
             message = (f"{notice} Try from USB first. See Settings → About for details." if notice else
@@ -148,9 +148,10 @@ class InstallationScreens:
             if disk and disk.get("id"):
                 self.confirm = {"cmd": choice, "id": disk["path"], "disk_id": disk.get("id"),
                                 "name": self.disk_label(disk)}
-        elif action == "confirm" and choice == "restart":
-            if self.send_system("power", action="reboot"):
-                self.start_powering("reboot")
+        elif action == "confirm" and choice in ("poweroff", "restart"):
+            power = "poweroff" if choice == "poweroff" else "reboot"
+            if self.send_system("power", action=power):
+                self.start_powering(power)
 
     @staticmethod
     def install_dialog(confirmation):

@@ -28,9 +28,10 @@ Joining never cuts the console off:
     [connectivity] in its configuration, so it says full for any network
     with a route), a probe of our own does. A check that fails or doesn't
     answer is not a yes.
-  - It worked: autoconnect on, named as the network, so it's there after a
-    reboot (NetworkManager saves it; on the Pi, as a netplan file). The
-    connections that were there stay as they were.
+  - It worked: autoconnect on, any older saved connection for the same
+    network is removed, and the new one is named as the network, so it's
+    there after a reboot (NetworkManager saves it; on the Pi, as a netplan
+    file). Connections for other networks stay as they were.
   - It failed: the trial connection is deleted and the network that was in
     use is brought back, for as long as that takes (the way back, below).
     A trial left by a crash is cleared at the next start, unless it's up
@@ -81,8 +82,8 @@ any join does, and says why it failed (a saved password that's wrong
 now, the router's changed).
 
 Errors are a word the launcher turns into a sentence: wrong_password,
-out_of_range, no_internet, portal, needs_password, unsupported (WEP and
-802.1X networks), no_wifi, failed.
+timed_out, out_of_range, no_internet, portal, needs_password, unsupported
+(WEP and 802.1X networks), no_wifi, failed.
 
 The slow work (a join takes seconds, nmcli itself 20-50 ms a call on the
 Pi) runs on a thread of its own, one job at a time; the service's loop is
@@ -124,6 +125,18 @@ WIFI_TYPES = ("802-11-wireless", "wifi")
 CONNECTIVITY = ("full", "limited", "portal", "none", "unknown")
 SSID_MAX = 32  # bytes
 ULA = ipaddress.ip_network("fc00::/7")  # unique local IPv6: a home's own, as an IPv4 192.168 is
+# NetworkManager NMDeviceState / NMDeviceStateReason values used to distinguish
+# a real wrong password (supplicant disconnect during 4-way handshake) from an
+# association timeout on a weak link (both end with (7) no-secrets in nmcli).
+NM_STATE_DISCONNECTED = 30
+NM_STATE_PREPARE = 40
+NM_STATE_CONFIG = 50
+NM_STATE_NEED_AUTH = 60
+NM_STATE_FAILED = 120
+NM_REASON_NONE = 0
+NM_REASON_NO_SECRETS = 7
+NM_REASON_SUPPLICANT_DISCONNECT = 8
+NM_REASON_SUPPLICANT_TIMEOUT = 10
 
 
 def split(line):
@@ -226,14 +239,80 @@ def probe(url=PROBE_URL, timeout=PROBE_S):
     return "portal"
 
 
-def classify(rc, err):
-    """Why a connection didn't come up, from nmcli's exit code and words
+def parse_state_changes(text, path=None):
+    """(new_state, old_state, reason) tuples from dbus-monitor's output for
+    org.freedesktop.NetworkManager.Device.StateChanged."""
+    out = []
+    want = False
+    nums = []
+    for line in (text or "").splitlines():
+        if not line.startswith((" ", "\t")):
+            if want and len(nums) >= 3:
+                out.append(tuple(nums[:3]))
+            want = ("interface=org.freedesktop.NetworkManager.Device;" in line
+                    and "member=StateChanged" in line
+                    and (not path or f"path={path};" in line))
+            nums = []
+        elif want:
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "uint32" and parts[1].isdigit():
+                nums.append(int(parts[1]))
+    if want and len(nums) >= 3:
+        out.append(tuple(nums[:3]))
+    return out
+
+
+def association_timed_out(states, has_psk=False):
+    """True when NetworkManager's Device.StateChanged sequence shows activation
+    failed with (7) no-secrets after its association timer expired rather than
+    after a supplicant/4-way-handshake rejection.
+
+    On a wrong password NetworkManager logs "disconnected during association,
+    asking for new key" and emits config(50) -> need-auth(60) with reason
+    SUPPLICANT_DISCONNECT(8), then need-auth(60) -> failed(120) with reason
+    NO_SECRETS(7). When association times out (weak signal or AP rejecting
+    association before the 4-way handshake), NetworkManager logs "association
+    took too long" and emits config(50) -> need-auth(60) with reason NONE(0)
+    (after the initial secrets fetch already passed need-auth -> prepare), then
+    need-auth(60) -> failed(120) with reason NO_SECRETS(7).
+    """
+    if not states:
+        return False
+    fail_idx = next((i for i, (new, old, reason) in enumerate(states)
+                     if new == NM_STATE_FAILED and old == NM_STATE_NEED_AUTH
+                     and reason == NM_REASON_NO_SECRETS), None)
+    if fail_idx is None:
+        return False
+    attempt = states[:fail_idx]
+    last_disc = max((i for i, (new, _, _) in enumerate(attempt) if new == NM_STATE_DISCONNECTED), default=-1)
+    attempt = attempt[last_disc + 1:]
+    last_auth = next(((new, old, reason) for new, old, reason in reversed(attempt)
+                      if new == NM_STATE_NEED_AUTH and old == NM_STATE_CONFIG), None)
+    if last_auth is None:
+        return False
+    reason = last_auth[2]
+    if reason == NM_REASON_SUPPLICANT_DISCONNECT:
+        return False
+    if reason == NM_REASON_SUPPLICANT_TIMEOUT:
+        return True
+    if reason != NM_REASON_NONE:
+        return False
+    return has_psk or any(new == NM_STATE_PREPARE and old == NM_STATE_NEED_AUTH for new, old, _ in attempt)
+
+
+def classify(rc, err, states=None, has_psk=False):
+    """Why a connection didn't come up, from nmcli's exit code, words
     (it says NetworkManager's reason with its number: "(7) Secrets were
-    required, but not provided")."""
+    required, but not provided"), and optional Device.StateChanged transitions
+    observed during activation."""
     e = err or ""
     if rc == 10 or "No network with SSID" in e or "(53)" in e or "could not be found" in e:
         return "out_of_range"
-    if "(7)" in e or "Secrets were required" in e or "(8)" in e or "supplicant" in e.lower():
+    if "(7)" in e or "Secrets were required" in e:
+        if association_timed_out(states, has_psk=has_psk):
+            return "timed_out"
+        return "wrong_password"
+    if "(8)" in e or "supplicant" in e.lower():
         return "wrong_password"
     if "(5)" in e or "IP configuration" in e:
         return "no_internet"
@@ -242,14 +321,111 @@ def classify(rc, err):
     return "failed"
 
 
+class _StateWatch:
+    """Watches NetworkManager Device.StateChanged signals on one device via
+    dbus-monitor for the duration of a single `nmcli con up` call."""
+
+    def __init__(self, nm, dev):
+        self.nm = nm
+        self.dev = dev
+        self.path = None
+        self.proc = None
+        self.lines = []
+        self.thread = None
+        self.ready = threading.Event()
+        self.failed = threading.Event()
+
+    def __enter__(self):
+        if not self.nm.dbus_monitor or self.nm.run is not subprocess.run:
+            return self
+        rc, out, _ = self.nm("-t", "-g", "GENERAL.DBUS-PATH", "dev", "show", self.dev)
+        path = out.strip() if rc == 0 else ""
+        if not path.startswith("/org/freedesktop/NetworkManager/Devices/"):
+            return self
+        self.path = path
+        rule = (f"type='signal',path='{path}',"
+                "interface='org.freedesktop.NetworkManager.Device',member='StateChanged'")
+        try:
+            self.proc = subprocess.Popen(
+                [self.nm.dbus_monitor, "--system", rule],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=self.nm.env,
+            )
+        except OSError:
+            self.proc = None
+            return self
+        self.thread = threading.Thread(target=self._read, name="nm-state-watch", daemon=True)
+        self.thread.start()
+        self.ready.wait(0.5)
+        return self
+
+    def _read(self):
+        in_sc = False
+        nums = []
+        try:
+            for line in self.proc.stdout:
+                self.lines.append(line)
+                if not self.ready.is_set():
+                    self.ready.set()
+                if not line.startswith((" ", "\t")):
+                    in_sc = ("interface=org.freedesktop.NetworkManager.Device;" in line
+                             and "member=StateChanged" in line
+                             and f"path={self.path};" in line)
+                    nums = []
+                elif in_sc:
+                    parts = line.split()
+                    if len(parts) == 2 and parts[0] == "uint32" and parts[1].isdigit():
+                        nums.append(int(parts[1]))
+                        if len(nums) == 3:
+                            if nums[0] == NM_STATE_FAILED:
+                                self.failed.set()
+                            in_sc = False
+        except OSError:
+            pass
+        finally:
+            self.ready.set()
+
+    def stop(self, wait_failed=False):
+        if self.proc is None:
+            return []
+        if wait_failed:
+            self.failed.wait(0.15)
+        try:
+            self.proc.terminate()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=1.0)
+            except OSError:
+                pass
+        if self.thread:
+            self.thread.join(timeout=1.0)
+        try:
+            if self.proc.stdout:
+                self.proc.stdout.close()
+        except OSError:
+            pass
+        self.proc = None
+        return parse_state_changes("".join(self.lines), path=self.path)
+
+    def __exit__(self, *_):
+        self.stop()
+
+
 class Nmcli:
     """nmcli, run with English words (its errors are read) and a timeout.
     run is subprocess.run or a test's stand-in. Calls return (returncode,
     stdout, stderr); returncode None when there's no nmcli at all."""
 
-    def __init__(self, path="nmcli", run=subprocess.run, dbus_send="dbus-send"):
-        self.path, self.run, self.dbus_send = path, run, dbus_send
+    def __init__(self, path="nmcli", run=subprocess.run, dbus_send="dbus-send", dbus_monitor="dbus-monitor"):
+        self.path, self.run, self.dbus_send, self.dbus_monitor = path, run, dbus_send, dbus_monitor
         self.env = {**os.environ, "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}
+
+    def watch_states(self, dev):
+        return _StateWatch(self, dev)
 
     def check_available(self):
         """NetworkManager's ConnectivityCheckAvailable: whether it checks for
@@ -671,7 +847,8 @@ class Network:
         kind = near["kind"] if near else ("psk" if password else "open")
         if kind == "unsupported":
             return self.job(n, state="done", result="failed", error="unsupported")
-        saved = [p for p in self.profiles if p["ssid"] == ssid and not p["id"].startswith(TRIAL)]
+        saved = sorted((p for p in self.profiles if p["ssid"] == ssid and not p["id"].startswith(TRIAL)),
+                       key=lambda p: (not p["autoconnect"], -p["last_used"]))
         trial = None
         ids = [p["uuid"] for p in saved]
         if password is None and saved:
@@ -700,15 +877,17 @@ class Network:
                 return self.job(n, state="done", result="failed", error="failed")
             target = trial
         self.end_back(back, "join")
-        return self.connect(n, ssid, target, trial, bool(saved), old, was_online, dev)
+        return self.connect(n, ssid, target, trial, bool(saved), old, was_online, dev, has_psk=password is not None)
 
-    def connect(self, n, ssid, target, trial, saved, old, was_online, dev):
+    def connect(self, n, ssid, target, trial, saved, old, was_online, dev, has_psk=False):
         """A join's own try at target: kept if it works, else the trial
         goes and the way back to old starts."""
         self.job(n, state="connecting", following=False)
         t0 = time.monotonic()
-        rc, _, err = self.nm("-w", JOIN_S, "con", "up", "uuid", target, timeout=JOIN_S + 15)
-        error = None if rc == 0 else classify(rc, err)
+        with self.nm.watch_states(dev) as watch:
+            rc, _, err = self.nm("-w", JOIN_S, "con", "up", "uuid", target, timeout=JOIN_S + 15)
+            states = watch.stop(wait_failed=rc != 0)
+        error = None if rc == 0 else classify(rc, err, states=states, has_psk=has_psk)
         conn = None
         if rc == 0:
             self.job(n, state="checking")
@@ -719,7 +898,8 @@ class Network:
                 error = "portal" if conn == "portal" else "no_internet"
         self.log("network_join", ssid=ssid, ok=error is None, new=bool(trial), saved=saved,
                  took_s=round(time.monotonic() - t0, 1), rc=rc, error=error, connectivity=conn,
-                 detail=(err or "")[:300] if rc else None, old=(old or {}).get("ssid"))
+                 detail=(err or "")[:300] if rc else None, old=(old or {}).get("ssid"),
+                 **({"states": [list(s) for s in states[-8:]]} if rc and states else {}))
         # Up, but no internet: kept if the console wasn't online before (it's
         # no worse off), else it goes back to what worked.
         keep = error is None or (rc == 0 and not (old and was_online))
@@ -763,14 +943,26 @@ class Network:
         return uuid, None if uuid else "the new connection isn't listed"
 
     def keep(self, uuid, ssid):
-        """The trial worked: named as the network (unless another
-        connection has that name), and autoconnect on, so it's used again
-        after a reboot."""
-        taken = {p["id"] for p in self.profiles if p["uuid"] != uuid}
+        """The trial worked: autoconnect on, any superseded saved profiles
+        for the same SSID removed, and named as the network (falling back
+        to "<ssid> 2", ... only if another connection still holds that name)."""
+        rc, _, err = self.nm("con", "modify", "uuid", uuid, "connection.autoconnect", "yes")
+        if rc != 0:
+            self.log("network_keep", ssid=ssid, ok=False, error=err[:300])
+            return
+        removed = set()
+        for p in self.profiles:
+            if p["uuid"] != uuid and p["ssid"] == ssid and not p["id"].startswith(TRIAL):
+                drc, _, derr = self.nm("con", "delete", "uuid", p["uuid"])
+                if drc == 0:
+                    removed.add(p["uuid"])
+                else:
+                    self.log("network_keep_prune", ssid=ssid, old_id=p["id"], ok=False, error=derr[:300])
+        taken = {p["id"] for p in self.profiles if p["uuid"] != uuid and p["uuid"] not in removed}
         name, i = ssid, 2
         while name in taken:
             name, i = f"{ssid} {i}", i + 1
-        rc, _, err = self.nm("con", "modify", "uuid", uuid, "connection.id", name, "connection.autoconnect", "yes")
+        rc, _, err = self.nm("con", "modify", "uuid", uuid, "connection.id", name)
         if rc != 0:
             self.log("network_keep", ssid=ssid, ok=False, error=err[:300])
 

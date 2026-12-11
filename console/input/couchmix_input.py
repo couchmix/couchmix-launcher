@@ -151,6 +151,7 @@ time it's connected, on pads that have one) and its presses.
 import argparse
 import ctypes
 import ctypes.util
+import fcntl
 import json
 import os
 import selectors
@@ -632,6 +633,40 @@ class PadWatch:
         return len(times) >= self.polls and times[-1] - times[0] < 1.0
 
 
+def blocking_ro_fds(path, proc_fd="/proc/self/fd"):
+    """Open fds pointing to path that are O_RDONLY without O_NONBLOCK.
+
+    Debian trixie's SDL2 2.32.4 leaks one such fd inside LINUX_JoystickOpen ->
+    GetSensorByJoystick whenever a motion-sensor pad (Switch Pro, DualSense,
+    ...) is connected and another pad with no evdev uniq (uinput, wired USB
+    pads) is opened: it opens the event node O_RDONLY|O_CLOEXEC, calls
+    EVIOCGUNIQ, and returns NULL on ENOENT without closing the fd. SDL2's own
+    kept joystick fd always gets fcntl(F_SETFL, O_NONBLOCK) in
+    PrepareJoystickHwdata, so closing any new blocking O_RDONLY fd on that path
+    after SDL_GameControllerOpen reclaims only the leaked probe fd.
+    """
+    want = (path, path + " (deleted)")
+    accmode = getattr(os, "O_ACCMODE", os.O_RDONLY | os.O_WRONLY | os.O_RDWR)
+    try:
+        names = os.listdir(proc_fd)
+    except OSError:
+        return set()
+    found = set()
+    for name in names:
+        if not name.isdigit():
+            continue
+        fd = int(name)
+        try:
+            if os.readlink(os.path.join(proc_fd, name)) not in want:
+                continue
+            flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        except OSError:
+            continue
+        if (flags & accmode) == os.O_RDONLY and not (flags & os.O_NONBLOCK):
+            found.add(fd)
+    return found
+
+
 # ── SDL through ctypes ──
 
 class SDL:
@@ -728,10 +763,18 @@ class SDL:
 
     def open(self, index):
         """(controller, name, event node, raw Home button or None, has Home)."""
+        node = self.node(index)
+        path = f"/dev/input/{node}" if node else None
+        before = blocking_ro_fds(path) if path else set()
         gc = self.lib.SDL_GameControllerOpen(index)
+        if path:
+            for fd in blocking_ro_fds(path) - before:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         if not gc:
             return None
-        node = self.node(index)
         name = (self.lib.SDL_GameControllerName(gc) or b"").decode(errors="replace")
         bind = self.lib.SDL_GameControllerGetBindForButton(gc, GUIDE)
         # SDL_CONTROLLER_BINDTYPE_BUTTON: the raw button Home is mapped from.

@@ -126,6 +126,8 @@ def signal_bars(signal):
 def why(error, ssid):
     """The plain sentence for why a join didn't work."""
     return {"wrong_password": "That password didn't work.",
+            "timed_out": f"{ssid} didn't respond in time.",
+            "timed_out_password": f"{ssid} still didn't respond in time. Check the password.",
             "busy": "The console is busy with another network. Try again in a moment.",
             "out_of_range": f"{ssid} is out of range.",
             "no_internet": f"{ssid} has no internet.",
@@ -333,7 +335,7 @@ class NetSetup:
         a long one what to do, once, unless the screen said just that.
         What's said is taken back at the end if nobody has seen it yet
         (drop_held)."""
-        j["failed"] = job.get("error") or "failed"
+        j["failed"] = "timed_out_password" if self.timed_out_again(job, j) else (job.get("error") or "failed")
         if self.on_join_screen(j):
             j["seen"] = True
             if job.get("long"):
@@ -341,7 +343,7 @@ class NetSetup:
             return
         if not j.get("seen") and (job.get("slow") or job.get("long")):
             j["seen"] = True
-            title, line, _ = join_words({**job, "long": False})
+            title, line, _ = join_words({**self.display_job(job, j), "long": False})
             j["told"] = f"{title}. {line}"
             self.say(j["told"])
             j.setdefault("said", []).append(j["told"])
@@ -759,7 +761,7 @@ class NetSetup:
                 "note": note, "tone": tone, "hints": self.kb_hints("Join", shift=not kb.symbols)}
 
     # ── joining ──
-    def start_join(self, ssid, password, frm, kb=None):
+    def start_join(self, ssid, password, frm, kb=None, timeouts=0):
         """Ask couchmix-system to join; the join screen follows it."""
         self.log("wifi_join_press", ssid=ssid, password=password is not None, frm=frm)
         if self.net_busy():
@@ -767,7 +769,10 @@ class NetSetup:
         if not self.send_net("wifi_join", ssid=ssid, **({"password": password} if password else {})):
             return
         self.new_net_job("join", ssid, frm)
-        self.wifi = {"ssid": ssid, "kb": kb, "error": None, "from": frm}
+        secure = bool(kb) or (self.network_of(ssid) or {"secure": True})["secure"]
+        self.net_job["timeouts"] = timeouts
+        self.net_job["secure"] = secure
+        self.wifi = {"ssid": ssid, "kb": kb, "error": None, "from": frm, "timeouts": timeouts, "secure": secure}
         self.picker = None
         self.set_screen("wifijoin")
 
@@ -813,7 +818,7 @@ class NetSetup:
         if j.get("seen") and job.get("result") in ("fell_back", "fallback_failed"):
             self.say(back_line(job))  # why it failed was on the screen, or in a toast
         else:
-            title, line, _ = join_words(job)
+            title, line, _ = join_words(self.display_job(job, j))
             self.say(f"{title}. {line}" if line else f"{title}.")
         self.net_job = None
 
@@ -836,9 +841,11 @@ class NetSetup:
 
     def press_wifijoin(self, action):
         """While it joins B leaves (the toast says how it went); once it's
-        done A is Done (Next in the setup), or Try again after a wrong
-        password (Enter password, for a network joined without one), and B
-        is Done."""
+        done A is Done (Next in the setup), Try again after a wrong password
+        or second consecutive timeout (back to the keyboard) or a first
+        timeout (retry immediately with the same password), or Enter password
+        for a saved network whose password failed or timed out twice, and B is
+        Done."""
         job = self.join_job()
         w = self.wifi or {}
         if job.get("state") != "done":
@@ -850,6 +857,10 @@ class NetSetup:
         if action == "confirm" and self.join_again(job):
             self.net_job = None
             return self.open_wifipass(w["ssid"], w["from"], keep=w["kb"])
+        if action == "confirm" and self.retry_join(job):
+            self.net_job = None
+            pw = w["kb"].value() if w.get("kb") else None
+            return self.start_join(w["ssid"], pw, w["from"], kb=w.get("kb"), timeouts=w.get("timeouts", 0) + 1)
         if action == "confirm" and self.password_again(job):
             self.net_job = None
             return self.open_wifipass(w["ssid"], w["from"])
@@ -859,15 +870,34 @@ class NetSetup:
     def wrong_password(self, job):
         return job.get("error") == "wrong_password" and job.get("result") != "joined"
 
+    def timed_out_again(self, job, meta=None):
+        """Second (or later) consecutive timeout on a secured network: some
+        routers silently drop a bad password instead of rejecting it, so point
+        the user back to the password."""
+        m = self.wifi if meta is None else meta
+        return (job.get("error") == "timed_out" and job.get("result") != "joined"
+                and bool((m or {}).get("secure")) and (m or {}).get("timeouts", 0) >= 1)
+
+    def display_job(self, job, meta=None):
+        if self.timed_out_again(job, meta):
+            return {**job, "error": "timed_out_password"}
+        return job
+
     def join_again(self, job):
         """Try again: back to the keyboard, with what was typed."""
-        return self.wrong_password(job) and bool((self.wifi or {}).get("kb"))
+        return (self.wrong_password(job) or self.timed_out_again(job)) and bool((self.wifi or {}).get("kb"))
+
+    def retry_join(self, job):
+        """Try again: first association timeout (or an open network's timeout),
+        retry immediately without making the user re-type their password."""
+        return (job.get("error") == "timed_out" and job.get("result") != "joined"
+                and not self.timed_out_again(job))
 
     def password_again(self, job):
-        """A saved network joined as it was, whose password didn't work
-        (the router's changed): the keyboard, empty, where Done alone
+        """A saved secured network joined as it was, whose password didn't work
+        (or timed out twice in a row): the keyboard, empty, where Done alone
         would leave nothing to do."""
-        return self.wrong_password(job) and not (self.wifi or {}).get("kb")
+        return (self.wrong_password(job) or self.timed_out_again(job)) and not (self.wifi or {}).get("kb")
 
     def finish_join(self, job, next_step):
         w = self.wifi or {}
@@ -886,11 +916,12 @@ class NetSetup:
         if self.screen != "wifijoin" or not self.wifi:
             return {}
         job = self.join_job()
-        title, line, tone = join_words(job, b=self.glyph("B"))
+        title, line, tone = join_words(self.display_job(job), b=self.glyph("B"))
         done = job.get("state") == "done"
         setup = (self.wifi or {}).get("from") == "setup" and self.setup
-        button = "" if not done else "Try again" if self.join_again(job) else "Enter password" \
-            if self.password_again(job) else "Next" if setup and job.get("result") == "joined" else "Done"
+        button = "" if not done else "Try again" if (self.join_again(job) or self.retry_join(job)) \
+            else "Enter password" if self.password_again(job) else "Next" if setup and job.get("result") == "joined" \
+            else "Done"
         return {"title": self.safe_text(title, 120), "line": self.safe_text(line, 300), "tone": tone,
                 "done": done, "button": button}
 
@@ -898,7 +929,9 @@ class NetSetup:
     def check_setup(self):
         """Start it when couchmix-system wants it and nothing's in the
         way: no game, the screens up."""
-        if (self.screen != "install" and self.setup is None and self.setup_wanted and self.state_known and self.state == "idle"
+        if (self.screen != "install"
+                and not (self.screen == "pairing" and self.pair_return == "install")
+                and self.setup is None and self.setup_wanted and self.state_known and self.state == "idle"
                 and not self.powering and self.look() == "content"):
             self.start_setup()
 

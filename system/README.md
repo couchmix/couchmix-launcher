@@ -78,8 +78,9 @@ patching labwc itself.
 - **Sound:** 80%, unmuted, on the TV's HDMI or DisplayPort sink.
   Steps of 5%. A volume change unmutes.
 - **Power:** a game in front is quit the way Quit does (it saves), with up to
-  10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`).
-  `--power-dry-run` asks logind `CanReboot`/`CanPowerOff` instead.
+  10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`, or
+  `reboot --firmware-setup` for `firmware_setup`).
+  `--power-dry-run` asks logind `CanReboot`/`CanPowerOff`/`CanRebootToFirmwareSetup` instead.
 - **Wi-Fi:** NetworkManager does it, through `nmcli`, as the console's user
   (the factory image supplies the polkit rule). A new
   network gets a connection of its own, autoconnect off until it works;

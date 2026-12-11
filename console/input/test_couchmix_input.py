@@ -2667,6 +2667,72 @@ class RuntimeAndShutdownTest(unittest.TestCase):
         svc.close()
         self.assertEqual(closed_slots, [0])
 
+    def test_sdl_open_reclaims_leaked_blocking_ro_fd_only(self):
+        """SDL2 2.32.4's GetSensorByJoystick leaks an O_RDONLY|O_CLOEXEC (no
+        O_NONBLOCK) fd on the event node when EVIOCGUNIQ fails. SDL.open must
+        close that newly leaked probe fd while leaving both pre-existing fds
+        and SDL's own O_NONBLOCK joystick fd open."""
+        tmp = tempfile.mkdtemp(prefix="cmx-input-fdleak-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        node_path = os.path.join(tmp, "event7")
+        with open(node_path, "wb"):
+            pass
+
+        # Pre-existing blocking O_RDONLY fd on the same path must not be closed.
+        pre_fd = os.open(node_path, os.O_RDONLY | os.O_CLOEXEC)
+        self.addCleanup(lambda: os.close(pre_fd) if _fd_open(pre_fd) else None)
+        opened_fds = {}
+
+        class FakeLib:
+            def SDL_JoystickPathForIndex(self, idx):
+                return b"/dev/input/event7"
+
+            def SDL_GameControllerOpen(self, idx):
+                # Simulate SDL2 leaking a blocking O_RDONLY probe fd alongside
+                # opening its real O_NONBLOCK joystick fd.
+                opened_fds["leaked"] = os.open(node_path, os.O_RDONLY | os.O_CLOEXEC)
+                if idx == 0:
+                    opened_fds["kept"] = os.open(node_path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+                    return 0x1234
+                return 0
+
+            def SDL_GameControllerName(self, gc):
+                return b"X360 Controller"
+
+            def SDL_GameControllerGetBindForButton(self, gc, btn):
+                return ci.SDL.Bind(1, 8, 0)
+
+        def _fd_open(fd):
+            try:
+                os.fstat(fd)
+                return True
+            except OSError:
+                return False
+
+        sdl = object.__new__(ci.SDL)
+        sdl.lib = FakeLib()
+        orig_blocking = ci.blocking_ro_fds
+
+        def fake_blocking(path):
+            return orig_blocking(node_path if path == "/dev/input/event7" else path)
+
+        ci.blocking_ro_fds = fake_blocking
+        self.addCleanup(setattr, ci, "blocking_ro_fds", orig_blocking)
+
+        res = sdl.open(0)
+        self.assertIsNotNone(res)
+        self.assertEqual(res[2], "event7")
+        self.assertFalse(_fd_open(opened_fds["leaked"]), "leaked blocking O_RDONLY probe fd must be closed")
+        self.assertTrue(_fd_open(opened_fds["kept"]), "SDL's O_NONBLOCK joystick fd must stay open")
+        self.assertTrue(_fd_open(pre_fd), "pre-existing fd must stay open")
+        os.close(opened_fds["kept"])
+
+        # Even if SDL_GameControllerOpen fails (returns 0), a probe fd leaked
+        # before failure must still be closed.
+        self.assertIsNone(sdl.open(1))
+        self.assertFalse(_fd_open(opened_fds["leaked"]), "probe fd leaked on failed open must be closed")
+        self.assertTrue(_fd_open(pre_fd))
+
 
 if __name__ == "__main__":
     unittest.main()

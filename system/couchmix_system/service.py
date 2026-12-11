@@ -19,7 +19,7 @@ whenever something in them changes:
              "error": null | "No TV audio output." | "PipeWire isn't answering."},
    "device": {board, family, arch, form_factor, model, install_method, power, audio, display,
               input, diagnostics, gpus, hardware_warnings},
-   "power": null | {"action": "reboot|poweroff",
+   "power": null | {"action": "reboot|poweroff|firmware_setup",
                     "state": "quitting|going|failed|dry_run", "detail": ...},
    "network": {"available": bool, "error": str | null,
                "ethernet": null | {"device", "state", "connected"},   (only when plugged in)
@@ -30,7 +30,7 @@ whenever something in them changes:
                "job": null | {"n", "kind": "join|forget", "ssid",
                               "state": "starting|connecting|checking|falling_back|forgetting|done",
                               "result": null | "joined|fell_back|fallback_failed|failed|forgotten",
-                              "error": null | "wrong_password|out_of_range|no_internet|portal|needs_password|
+                              "error": null | "wrong_password|timed_out|out_of_range|no_internet|portal|needs_password|
                                                unsupported|no_wifi|failed", "back_to": ssid | null,
                               "following": bool, "slow": bool, "long": bool, "in_range": bool | null,
                               "instead": bool},
@@ -128,13 +128,13 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         every enabled output through wlopm
                                         -> power; off is refused while a game
                                         is launching or running
-  {"cmd": "power", "action": "reboot" | "poweroff"}
+  {"cmd": "power", "action": "reboot" | "poweroff" | "firmware_setup"}
       quits a game in front the way Quit does, so it saves; waits for it to
       exit (up to 10 s, or as long as the supervisor's reply says the quit
       can take, which is longer while a game loads: at most 60 s); then
       calls logind through systemctl. With
       --power-dry-run it asks logind whether it would (CanReboot,
-      CanPowerOff) instead, and does nothing.
+      CanPowerOff, CanRebootToFirmwareSetup) instead, and does nothing.
   {"cmd": "wifi_scan"}                  a fresh look at what's nearby, at most every 10 s
                                         (the launcher asks while its Network screen is up)
   {"cmd": "wifi_join", "ssid": name, "password": "..." (a secured network that isn't saved)}
@@ -771,8 +771,8 @@ class Service:
     def power_start(self, action):
         if self.installer.wire()["phase"] == "installing":
             return {"ok": False, "error": "Disk installation is in progress."}
-        if action not in ("reboot", "poweroff"):
-            return {"ok": False, "error": "action is reboot or poweroff"}
+        if action not in ("reboot", "poweroff", "firmware_setup"):
+            return {"ok": False, "error": "action is reboot, poweroff, or firmware_setup"}
         if self.power and self.power["state"] in ("quitting", "going"):
             return {"ok": False, "error": "busy", "detail": f"already doing {self.power['action']}"}
         self.power_n += 1
@@ -819,16 +819,18 @@ class Service:
 
     def logind(self, action):
         """(ok, detail). systemctl asks logind over D-Bus; polkit lets the
-        user of the active seat session reboot and power off."""
+        user of the active seat session reboot, power off, and enter UEFI setup."""
         if self.args.power_dry_run:
-            method = "CanReboot" if action == "reboot" else "CanPowerOff"
+            method = {"reboot": "CanReboot", "poweroff": "CanPowerOff",
+                      "firmware_setup": "CanRebootToFirmwareSetup"}[action]
             out = info.run_text(self.run, ["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
                                            "org.freedesktop.login1.Manager", method])
             m = re.search(r'"([\w-]+)"', out or "")
             return True, f"logind answers {m[1] if m else 'nothing'} to {method}"
+        command = (["systemctl", "--no-ask-password", "reboot", "--firmware-setup"]
+                   if action == "firmware_setup" else ["systemctl", "--no-ask-password", action])
         try:
-            r = self.run(["systemctl", "--no-ask-password", action], capture_output=True, text=True,
-                         timeout=30)
+            r = self.run(command, capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired) as e:
             return False, str(e)[:300]
         return r.returncode == 0, (r.stderr or "").strip()[:300] or None

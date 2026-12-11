@@ -38,6 +38,20 @@ class Blob(C.Structure):
     _fields_ = [("id", U32), ("length", U32), ("data", C.c_void_p)]
 
 
+class Resources(C.Structure):
+    _fields_ = [("count_fbs", C.c_int), ("fbs", P32),
+                ("count_crtcs", C.c_int), ("crtcs", P32),
+                ("count_connectors", C.c_int), ("connectors", P32),
+                ("count_encoders", C.c_int), ("encoders", P32),
+                ("min_width", U32), ("max_width", U32),
+                ("min_height", U32), ("max_height", U32)]
+
+
+class Connector(C.Structure):
+    _fields_ = [("connector_id", U32), ("encoder_id", U32),
+                ("connector_type", U32), ("connector_type_id", U32)]
+
+
 class Mode(C.Structure):
     _fields_ = [("clock", U32), *[(name, C.c_uint16) for name in
                 ("hdisplay", "hsync_start", "hsync_end", "htotal", "hskew",
@@ -53,10 +67,15 @@ def _library():
         "drmModeGetProperty": (C.POINTER(Property), [C.c_int, U32]),
         "drmModeGetPlaneResources": (C.POINTER(Planes), [C.c_int]),
         "drmModeGetPropertyBlob": (C.POINTER(Blob), [C.c_int, U32]),
+        "drmModeGetResources": (C.POINTER(Resources), [C.c_int]),
+        "drmModeGetConnectorCurrent": (C.POINTER(Connector), [C.c_int, U32]),
+        "drmModeGetConnectorTypeName": (C.c_char_p, [U32]),
         "drmModeFreeObjectProperties": (None, [C.POINTER(Properties)]),
         "drmModeFreeProperty": (None, [C.POINTER(Property)]),
         "drmModeFreePlaneResources": (None, [C.POINTER(Planes)]),
         "drmModeFreePropertyBlob": (None, [C.POINTER(Blob)]),
+        "drmModeFreeResources": (None, [C.POINTER(Resources)]),
+        "drmModeFreeConnector": (None, [C.POINTER(Connector)]),
     }
     for name, (result, arguments) in signatures.items():
         function = getattr(lib, name)
@@ -73,18 +92,52 @@ class Scanout:
     def _connector(self, name):
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,63}", name):
             raise ValueError("Invalid DRM output name")
-        matches = glob.glob(os.path.join(self.root, "card*-" + name, "connector_id"))
+        matches = [path for path in glob.glob(os.path.join(self.root, "card*-" + name))
+                   if os.path.isdir(path)]
         if len(matches) != 1:
             raise OSError("No unique DRM connector for " + name)
         path = matches[0]
-        card = os.path.basename(os.path.dirname(path)).removesuffix("-" + name)
+        card = os.path.basename(path).removesuffix("-" + name)
         if not re.fullmatch(r"card[0-9]+", card):
             raise OSError("Invalid DRM card name")
-        with open(path) as source:
-            connector = int(source.read().strip())
-        if not 0 < connector <= 0xFFFFFFFF:
-            raise ValueError("Invalid DRM connector ID")
+        id_path = os.path.join(path, "connector_id")
+        connector = None
+        if os.path.isfile(id_path):
+            with open(id_path) as source:
+                connector = int(source.read().strip())
+            if not 0 < connector <= 0xFFFFFFFF:
+                raise ValueError("Invalid DRM connector ID")
         return os.path.join(self.devices, card), connector
+
+    def _connector_id(self, fd, name):
+        """Resolve a connector ID via libdrm on kernels without sysfs connector_id (e.g. 6.1)."""
+        lib = self._lib
+        pointer = lib.drmModeGetResources(fd)
+        if not pointer:
+            raise OSError("Could not read DRM resources")
+        matches = []
+        try:
+            resources = pointer.contents
+            if resources.count_connectors < 0 or resources.count_connectors > 4096 or (
+                    resources.count_connectors and not resources.connectors):
+                raise ValueError("Invalid DRM connector array")
+            for index in range(resources.count_connectors):
+                cid = int(resources.connectors[index])
+                conn_ptr = lib.drmModeGetConnectorCurrent(fd, cid)
+                if not conn_ptr:
+                    continue
+                try:
+                    conn = conn_ptr.contents
+                    type_name = lib.drmModeGetConnectorTypeName(conn.connector_type)
+                    if type_name and f"{type_name.decode('ascii')}-{conn.connector_type_id}" == name:
+                        matches.append(cid)
+                finally:
+                    lib.drmModeFreeConnector(conn_ptr)
+        finally:
+            lib.drmModeFreeResources(pointer)
+        if len(matches) != 1 or not 0 < matches[0] <= 0xFFFFFFFF:
+            raise OSError("No unique DRM connector for " + name)
+        return matches[0]
 
     def _properties(self, fd, object_id, kind, names):
         lib = self._lib
@@ -181,6 +234,8 @@ class Scanout:
                 for capability in (2, 3):  # UNIVERSAL_PLANES, ATOMIC (drm.h)
                     if self._lib.drmSetClientCap(fd, capability, 1) != 0:
                         raise OSError("DRM atomic plane queries are unsupported")
+                if connector is None:
+                    connector = self._connector_id(fd, output_name)
                 return self._read(fd, connector)
             finally:
                 os.close(fd)
