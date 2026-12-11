@@ -234,6 +234,7 @@ QUIT_WAIT_MAX_S = 60.0
 SUSPEND_WATCH_S = 20.0
 SUSPEND_POLL_S = 0.25
 SLEEP_BATTERY_SETTLE_S = 1.0
+IDLE_LEASE_MAX_S = 7 * 86400  # 7 days cap for timed idle-power inhibits
 SUP_RETRY_S = 1.0
 DRM_EVERY_S = 1.0
 HOTPLUG_CHECKS_S = (0.5, 2.0, 5.0)  # labwc takes a moment to bring an output up
@@ -413,6 +414,8 @@ class Service:
         self.last_boot_offset = self.boot_offset()
         self.resume_seq = 0
         self.suspend_alarm = None
+        self.idle_socket_inhibits = {}  # Conn -> reason
+        self.idle_leases = {}  # key -> {"until": monotonic, "reason": str}
         os.makedirs(args.results, exist_ok=True)
         # Before anything logs: the settings' load does, for a file it can't
         # read.
@@ -581,6 +584,8 @@ class Service:
         idle_power = {"sleep_s": pwr["sleep_s"], "poweroff_s": pwr["poweroff_s"]}
         if self.resume_seq:
             idle_power["resume_seq"] = self.resume_seq
+        if self.idle_inhibited():
+            idle_power["inhibited"] = True
         disp = {**self.display.wire(), "screen": screen}
         br = self.backlight.wire()
         if br is not None:
@@ -1146,8 +1151,55 @@ class Service:
             for msg in msgs:
                 self.handle_sup(msg)
 
+    # ── idle-power inhibits (soaks and claims) ──
+    def prune_idle_inhibits(self):
+        now = time.monotonic()
+        expired = [k for k, v in self.idle_leases.items() if v["until"] <= now]
+        for k in expired:
+            v = self.idle_leases.pop(k)
+            self.log("idle_inhibit_expired", key=k, reason=v["reason"])
+        if expired:
+            self.publish()
+
+    def idle_inhibited(self):
+        now = time.monotonic()
+        return bool(self.idle_socket_inhibits) or any(v["until"] > now for v in self.idle_leases.values())
+
+    def inhibit_idle_cmd(self, msg, client=None):
+        raw_s = msg.get("seconds")
+        reason = msg.get("reason")
+        reason = reason.strip()[:80] if isinstance(reason, str) and reason.strip() else "unspecified"
+        key = msg.get("key")
+        if key is not None and (not isinstance(key, str) or not key.strip() or len(key) > 64):
+            return {"ok": False, "error": "key must be a non-empty string (<= 64 chars)"}
+        if raw_s == 0 and not isinstance(raw_s, bool):
+            if key is not None:
+                removed = self.idle_leases.pop(key.strip(), None) is not None
+                self.log("idle_inhibit_released", mode="lease", key=key.strip(), had=removed)
+            elif client is not None and client in self.idle_socket_inhibits:
+                self.idle_socket_inhibits.pop(client, None)
+                self.log("idle_inhibit_released", mode="socket", had=True)
+            else:
+                removed = self.idle_leases.pop("default", None) is not None
+                self.log("idle_inhibit_released", mode="lease", key="default", had=removed)
+            return {"ok": True, "inhibited": self.idle_inhibited(), "mode": "released"}
+        if raw_s is None:
+            if client is None:
+                return {"ok": False, "error": "socket-bound inhibit requires a client connection"}
+            self.idle_socket_inhibits[client] = reason
+            self.log("idle_inhibit", mode="socket", reason=reason)
+            return {"ok": True, "inhibited": True, "mode": "socket"}
+        if isinstance(raw_s, bool) or not isinstance(raw_s, (int, float)) or not (0 < raw_s <= IDLE_LEASE_MAX_S):
+            return {"ok": False, "error": f"seconds is omitted (socket), 0 (release), or up to {IDLE_LEASE_MAX_S}"}
+        lease_key = key.strip() if key is not None else "default"
+        secs = float(raw_s)
+        self.idle_leases[lease_key] = {"until": time.monotonic() + secs, "reason": reason}
+        self.after(secs, self.prune_idle_inhibits)
+        self.log("idle_inhibit", mode="lease", key=lease_key, seconds=round(secs, 2), reason=reason)
+        return {"ok": True, "inhibited": True, "mode": "lease", "key": lease_key, "seconds": secs}
+
     # ── clients ──
-    def command(self, msg):
+    def command(self, msg, client=None):
         cmd = msg.get("cmd")
         if cmd == "install_status":
             self.installer.refresh()
@@ -1236,6 +1288,8 @@ class Service:
             self.settings.save()
             self.log("auto_poweroff_set", poweroff_s=off)
             return {"ok": True, "seconds": off}
+        if cmd == "inhibit_idle":
+            return self.inhibit_idle_cmd(msg, client=client)
         if cmd == "screen_power":
             on = msg.get("on")
             if not isinstance(on, bool):
@@ -1316,6 +1370,10 @@ class Service:
             except (KeyError, ValueError):
                 pass
             c.close()
+        if c in self.idle_socket_inhibits:
+            reason = self.idle_socket_inhibits.pop(c)
+            self.log("idle_inhibit_released", mode="socket", reason=reason, why="disconnect")
+            self.publish()
 
     def client_io(self, c, mask):
         if mask & selectors.EVENT_WRITE:
@@ -1331,7 +1389,7 @@ class Service:
                 # Never a Wi-Fi password: only that there was one.
                 self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items() if k != "t"})
                 try:
-                    r = self.command(msg)
+                    r = self.command(msg, client=c)
                 except Exception as e:  # noqa: BLE001
                     # A bug in one command is that command's error, not the
                     # end of the service.

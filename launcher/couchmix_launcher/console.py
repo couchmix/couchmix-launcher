@@ -632,6 +632,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.low_battery = False  # said, until charged or above hysteresis threshold
         self.resume_seq = 0  # last seen suspend-resume sequence from couchmix-system
         self.idle_power_sent = False  # idle suspend/poweroff already sent for this idle period
+        self.idle_inhibited_was = False  # whether couchmix-system held an active idle inhibit
         # Home's place and the room background, kept in launcher-state.json
         # across restarts.
         self.place_path = place_path
@@ -3578,11 +3579,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         idle = self.sys.get("idle_power") or {}
         return idle.get("poweroff_s", AUTO_POWEROFF_DEFAULT)
 
+    def idle_power_inhibited(self):
+        return bool((self.sys.get("idle_power") or {}).get("inhibited"))
+
     def idle_power_setting(self):
         """(action, seconds) for idle sleep (handhelds with suspend, unless
         docked to an external display) or idle poweroff (wired consoles and
-        docked handhelds), or (None, None) when disabled/unavailable."""
-        if not self.system.up:
+        docked handhelds), or (None, None) when disabled/unavailable/inhibited."""
+        if not self.system.up or self.idle_power_inhibited():
             return None, None
         if self.can_suspend() and not self.is_docked():
             s = self.auto_sleep_setting()
@@ -3786,6 +3790,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.low_battery = False
         self.resume_seq = 0
         self.idle_power_sent = False
+        self.idle_inhibited_was = False
         self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
         self.devpair_answered = None
         self.devpair_since = None
@@ -3824,6 +3829,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             if rseq > self.resume_seq:
                 self.resume_seq = rseq
                 self.on_resume()
+            now_inhibited = bool(idle_power.get("inhibited"))
+            if self.idle_inhibited_was and not now_inhibited:
+                self.active_at = self.clock()
+                self.idle_power_sent = False
+            self.idle_inhibited_was = now_inhibited
             now_displays = {(o["name"], o["display"]) for o in self.sys["display"]["outputs"]}
             new_display = self.seen_displays is not None and bool(now_displays - self.seen_displays)
             self.seen_displays = now_displays
@@ -3952,6 +3962,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             "sleep_s": secs(p.get("sleep_s"), AUTO_SLEEP_DEFAULT),
             "poweroff_s": secs(p.get("poweroff_s"), AUTO_POWEROFF_DEFAULT),
             "resume_seq": seq if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0 else 0,
+            "inhibited": p.get("inhibited") is True,
         }
 
     @staticmethod

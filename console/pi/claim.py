@@ -33,11 +33,64 @@ import contextlib
 import fcntl
 import json
 import os
+import socket
 import sys
 import time
 
 GAVE_UP = 75  # EX_TEMPFAIL: someone else holds the Pi, try later
 POLL_S = 10.0
+IDLE_LEASE_MAX_S = 7 * 86400
+
+
+def default_system_socket():
+    env = os.environ.get("COUCHMIX_SYSTEM_SOCKET")
+    if env:
+        return env
+    candidates = []
+    rt = os.environ.get("XDG_RUNTIME_DIR")
+    if rt:
+        candidates.append(os.path.join(rt, "couchmix-system.sock"))
+    candidates.append(f"/run/user/{os.getuid()}/couchmix-system.sock")
+    candidates.append("/tmp/couchmix-system.sock")
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return candidates[0]
+
+
+def inhibit_idle(seconds, *, reason="claim", key="claim", sock_path=None):
+    """Best-effort timed idle-power lease (or release when seconds == 0) on
+    couchmix-system so a claimed console doesn't auto-sleep or auto-shut down."""
+    path = sock_path or default_system_socket()
+    if not path or not os.path.exists(path):
+        return False
+    secs = 0 if seconds <= 0 else min(max(1, int(seconds + 0.5)), IDLE_LEASE_MAX_S)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(1.0)
+        s.connect(path)
+        s.sendall((json.dumps({"cmd": "inhibit_idle", "key": key, "reason": reason, "seconds": secs}) + "\n").encode())
+        buf = b""
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            s.settimeout(max(0.05, deadline - time.monotonic()))
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                msg = json.loads(line)
+                if msg.get("reply_to") == "inhibit_idle":
+                    return bool(msg.get("ok"))
+    except (OSError, ValueError):
+        return False
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+    return False
 
 
 def default_path():
@@ -199,6 +252,7 @@ def main(argv=None):
     p.add_argument("--no-wait", action="store_true", help=f"exit {GAVE_UP} instead of waiting")
     p.add_argument("--force", action="store_true", help="release: someone else's claim too")
     p.add_argument("--file", default=None, help="the claim (default ~/couchmix/claim.json)")
+    p.add_argument("--system-socket", default=None, help="couchmix-system socket for idle-power leases")
     a = p.parse_intermixed_args(argv)
     w = a.words
 
@@ -215,6 +269,8 @@ def main(argv=None):
         return 0
     if w[0] == "release" and len(w) == 2:
         ok, msg = release(w[1], a.force, a.file)
+        if ok:
+            inhibit_idle(0, reason=f"claim:{w[1]}", key="claim", sock_path=a.system_socket)
         print(msg)
         return 0 if ok else 1
     if w[0] == "wait" and len(w) <= 2:
@@ -230,6 +286,7 @@ def main(argv=None):
         while True:
             ok, c = try_take(who, what, minutes, a.file)
             if ok:
+                inhibit_idle(minutes * 60, reason=f"claim:{who}", key="claim", sock_path=a.system_socket)
                 print(f"Claimed by {who!r} for {what!r} until {when(c['until'])}.")
                 return 0
             if not wait_turn(who, a.no_wait, a.file):

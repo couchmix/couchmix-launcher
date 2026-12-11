@@ -64,6 +64,7 @@ from pathlib import Path
 import platform
 import random
 import re
+import select
 import shutil
 import signal
 import socket
@@ -954,6 +955,84 @@ class Watchdog(threading.Thread):
         os._exit(3)
 
 
+class IdleInhibitor:
+    """Hold a socket-bound idle-power inhibit on couchmix-system for the
+    lifetime of a soak run. If the soak exits or is killed, the kernel closes
+    the socket and couchmix-system releases the inhibit automatically."""
+
+    def __init__(self, path, reason="soak", log=None):
+        self.path = path
+        self.reason = reason
+        self.log = log
+        self.sock = None
+
+    def _alive(self):
+        if self.sock is None:
+            return False
+        try:
+            r, _, _ = select.select([self.sock], [], [], 0)
+            while r:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    return False
+                r, _, _ = select.select([self.sock], [], [], 0)
+            return True
+        except OSError:
+            return False
+
+    def acquire(self):
+        self.release()
+        if not self.path or not os.path.exists(self.path):
+            return False
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(2.0)
+            s.connect(self.path)
+            s.sendall((json.dumps({"cmd": "inhibit_idle", "reason": self.reason}) + "\n").encode())
+            buf = b""
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                s.settimeout(max(0.05, deadline - time.monotonic()))
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    msg = json.loads(line)
+                    if msg.get("reply_to") == "inhibit_idle":
+                        if msg.get("ok"):
+                            s.settimeout(None)
+                            self.sock = s
+                            return True
+                        s.close()
+                        return False
+        except (OSError, ValueError):
+            pass
+        try:
+            s.close()
+        except OSError:
+            pass
+        return False
+
+    def ensure(self):
+        """Drain unread events and re-acquire if couchmix-system restarted."""
+        if self._alive():
+            return True
+        ok = self.acquire()
+        if ok and self.log:
+            self.log("re-acquired couchmix-system idle inhibit")
+        return ok
+
+    def release(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+
 class Soak:
     def __init__(self, a):
         self.a = a
@@ -980,6 +1059,7 @@ class Soak:
         self.leak = None
         self.logs = {name: Recent(os.path.join(a.results, f)) for name, f in LOGS.items()}
         self.con = Console(a.socket)
+        self.inhibitor = IdleInhibitor(getattr(a, "system_socket", None), log=self.log)
         self.hands = Hands(self.input_rng) if a.pad == "uinput" else None
         self.systemd = shutil.which("systemctl") is not None and \
             (unit_show(["couchmix-supervisor.service"]).get("couchmix-supervisor.service") or {}).get(
@@ -1218,6 +1298,8 @@ class Soak:
     # ── setup ──
     def setup(self):
         a = self.a
+        if self.inhibitor.acquire():
+            self.log("held couchmix-system idle inhibit for this soak")
         self.con.connect(30)
         self.ensure_idle()
         self.reboot_dry_run = os.path.exists(os.path.expanduser("~/.config/couchmix/reboot-dry-run"))
@@ -1286,6 +1368,7 @@ class Soak:
             self.sampler.start()
             while not self.stop.is_set() and now() < self.end:
                 self.beat()
+                self.inhibitor.ensure()
                 try:
                     self.periodic("library")
                     if self.stop.is_set() or now() >= self.end:
@@ -1325,6 +1408,7 @@ class Soak:
                 self.ensure_idle()
         steps = [("idle", idle), ("pad", self.hands.unplug if self.hands else None),
                  ("sampler", self.sampler.finish if self.sampler else None), ("leak", self.stop_leak),
+                 ("idle_inhibit", self.inhibitor.release),
                  ("run.json", lambda: self.write_run(t_end=now(), wall_end=time.time()))]
         # Each on its own: the console left idle, the pad unplugged, the
         # leak stopped even when one of them fails.
@@ -2394,6 +2478,7 @@ def main(argv=None):
                    help="built QA projects produced by console/carts/Makefile")
     r.add_argument("--dev", default=os.path.join(home, "dev"))
     r.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
+    r.add_argument("--system-socket", default=claim.default_system_socket())
     r.add_argument("--results", default=os.path.join(home, "results"))
     r.add_argument("--github", default=os.path.join(home, "github"))
     r.add_argument("--data", default=os.path.join(home, "data"))

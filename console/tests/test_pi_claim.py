@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -405,6 +406,89 @@ class Tools(Home):
         self.put("session-b")
         with mock.patch.object(soak, "leak_main", lambda a: None):
             self.assertEqual(self.soak("leak"), 0)
+
+
+class IdleInhibitClients(Home):
+    """claim.py takes/releases a timed lease; soak.IdleInhibitor holds a
+    socket-bound inhibit and re-acquires if couchmix-system restarts."""
+
+    def start_fake_system(self, sock_path):
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        srv.listen(8)
+        srv.settimeout(0.05)
+        seen = []
+        conns = []
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    c, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                conns.append(c)
+                c.settimeout(1.0)
+                try:
+                    c.sendall(b'{"event":"system","idle_power":{}}\n')
+                    line = c.makefile("r").readline()
+                    if line:
+                        msg = json.loads(line)
+                        seen.append(msg)
+                        c.sendall((json.dumps({"reply_to": msg.get("cmd"), "ok": True,
+                                               "inhibited": msg.get("seconds") != 0}) + "\n").encode())
+                except OSError:
+                    pass
+
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+
+        def close_all():
+            stop.set()
+            srv.close()
+            for c in conns:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            th.join(2.0)
+
+        self.addCleanup(close_all)
+        return seen, conns
+
+    def test_claim_takes_and_releases_timed_lease(self):
+        sock_path = os.path.join(self.tmp.name, "system.sock")
+        seen, _ = self.start_fake_system(sock_path)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = claim.main(["session-a", "soak", "30", "--file", self.path, "--system-socket", sock_path])
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen[-1], {"cmd": "inhibit_idle", "key": "claim", "reason": "claim:session-a", "seconds": 1800})
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = claim.main(["release", "session-a", "--file", self.path, "--system-socket", sock_path])
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen[-1], {"cmd": "inhibit_idle", "key": "claim", "reason": "claim:session-a", "seconds": 0})
+
+    def test_soak_inhibitor_holds_drains_and_reacquires_after_restart(self):
+        sock_path = os.path.join(self.tmp.name, "system.sock")
+        seen, conns = self.start_fake_system(sock_path)
+        inh = soak.IdleInhibitor(sock_path, reason="soak")
+        self.addCleanup(inh.release)
+        self.assertTrue(inh.acquire())
+        self.assertEqual(seen, [{"cmd": "inhibit_idle", "reason": "soak"}])
+
+        # Broadcast event pushed by couchmix-system is drained cleanly by ensure().
+        conns[-1].sendall(b'{"event":"system","idle_power":{"inhibited":true}}\n')
+        self.assertTrue(inh.ensure())
+        self.assertEqual(len(seen), 1, "still on the original connection")
+
+        # Server drops the client (simulating couchmix-system restart): ensure() re-acquires.
+        conns[-1].close()
+        time.sleep(0.05)
+        self.assertTrue(inh.ensure())
+        self.assertEqual(len(seen), 2)
+        inh.release()
 
 
 if __name__ == "__main__":

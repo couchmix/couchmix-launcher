@@ -401,6 +401,7 @@ python3 -m couchmix_system --send '{"cmd": "keep_mode"}'
 python3 -m couchmix_system --send '{"cmd": "power", "action": "reboot"}' --follow 15
 python3 -m couchmix_system --send '{"cmd": "screen_power", "on": false}'   # the TV loses signal
 python3 -m couchmix_system --send '{"cmd": "set_screen_off", "seconds": 60}'
+python3 -m couchmix_system --send '{"cmd": "inhibit_idle", "key": "bench", "seconds": 3600, "reason": "soak"}'
 python3 -m couchmix_system --send '{"cmd": "devmode"}'                  # developer mode, as it is
 python3 -m couchmix_system --send '{"cmd": "devmode_pair", "accept": false}'   # Don't allow, for what's on the TV
 python3 -m couchmix_system --send '{"cmd": "wifi_country"}'       # the country, and the setup's list

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -851,6 +852,122 @@ class WakeAlarmTests(unittest.TestCase):
         # Disabled or missing rtc_dir degrades cleanly to no-op.
         self.assertIsNone(handheld.WakeAlarm(enabled=False).arm(60))
         self.assertIsNone(handheld.WakeAlarm(enabled=True, rtc_dir="/no/such/rtc").arm(60))
+
+
+class IdleInhibitTests(unittest.TestCase):
+    def test_socket_bound_and_keyed_timed_leases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = argparse.Namespace(
+                listen=os.path.join(tmp, "system.sock"),
+                socket=os.path.join(tmp, "sup.sock"),
+                results=os.path.join(tmp, "results"),
+                settings=os.path.join(tmp, "settings.json"),
+                wlr_randr="wlr-randr",
+                wlopm="wlopm",
+                drm=os.path.join(tmp, "no-drm"),
+                kernel_cmdline=os.path.join(tmp, "no-cmdline"),
+                power_supply=os.path.join(tmp, "no-ps"),
+                rtc_dir=os.path.join(tmp, "no-rtc"),
+                backlight=os.path.join(tmp, "no-bl"),
+                input_dir=os.path.join(tmp, "no-input"),
+                sys_input=os.path.join(tmp, "no-sys-input"),
+                power_dry_run=True,
+                launcher_dir=tmp,
+                console_dir=tmp,
+                runner_stamp=os.path.join(tmp, "no-stamp"),
+                nmcli="no-nmcli",
+                way_back=os.path.join(tmp, "way-back.json"),
+                setup_marker=os.path.join(tmp, "first-setup"),
+                iw="no-iw",
+                boot_cmdline=os.path.join(tmp, "no-boot-cmdline"),
+                iso3166=os.path.join(tmp, "no-iso"),
+                regdb=os.path.join(tmp, "no-regdb"),
+                time_zone_marker=os.path.join(tmp, "no-tz-marker"),
+                time_zone_how=os.path.join(tmp, "tz.json"),
+                timedatectl="no-timedatectl",
+                time_zone_url="",
+                localtime=os.path.join(tmp, "no-localtime"),
+                zoneinfo=os.path.join(tmp, "no-zoneinfo"),
+                machine_id=os.path.join(tmp, "no-machine-id"),
+                devmode_root=tmp,
+                devmode_port=0,
+                devmode_keys=os.path.join(tmp, "auth_keys"),
+                devmode_host_key=os.path.join(tmp, "host_key"),
+                devmode_helper=os.path.join(tmp, "no-helper"),
+                devmode_groups=(),
+                mdns_publish=None,
+            )
+            profile = device.profile_for("pi5")
+            audio = FakeAudio([Sink(55, "alsa_output.hdmi", "HDMI", "Audio")], default="alsa_output.hdmi")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+                                      announcer=FakeAnnouncer())
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.02)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                obs = Lines(args.listen)
+                first = obs.wait(lambda m: m.get("event") == "system")
+                self.assertNotIn("inhibited", first["idle_power"])
+
+                # 1. Socket-bound inhibit holds while connected, releases automatically on disconnect.
+                soak_cli = Lines(args.listen)
+                soak_cli.wait(lambda m: m.get("event") == "system")
+                mark = len(obs.msgs)
+                rep = soak_cli.call("inhibit_idle", reason="soak")
+                self.assertEqual(rep, {"ok": True, "inhibited": True, "mode": "socket", "reply_to": "inhibit_idle"})
+                ev = obs.wait(lambda m: m.get("event") == "system" and m["idle_power"].get("inhibited") is True,
+                              since=mark)
+                self.assertIsNotNone(ev)
+                mark = len(obs.msgs)
+                soak_cli.sock.shutdown(socket.SHUT_RDWR)
+                soak_cli.close()
+                ev = obs.wait(lambda m: m.get("event") == "system" and "inhibited" not in m["idle_power"],
+                              since=mark)
+                self.assertIsNotNone(ev)
+
+                # 2. Timed lease holds and auto-expires.
+                t0 = time.monotonic()
+                rep = obs.call("inhibit_idle", key="claim", reason="claim:test", seconds=0.25)
+                self.assertTrue(rep["ok"] and rep["inhibited"] and rep["mode"] == "lease")
+                ev = obs.state(lambda m: m["idle_power"].get("inhibited") is True)
+                self.assertIsNotNone(ev)
+                mark = len(obs.msgs)
+                ev = obs.wait(lambda m: m.get("event") == "system" and "inhibited" not in m["idle_power"],
+                              since=mark)
+                self.assertIsNotNone(ev)
+                self.assertGreaterEqual(time.monotonic() - t0, 0.2)
+
+                # 3. Multiple keyed leases: releasing one keeps inhibit until all are released.
+                self.assertTrue(obs.call("inhibit_idle", key="claim", seconds=600)["inhibited"])
+                self.assertTrue(obs.call("inhibit_idle", key="other", seconds=600)["inhibited"])
+                rep = obs.call("inhibit_idle", key="claim", seconds=0)
+                self.assertEqual((rep["ok"], rep["inhibited"], rep["mode"]), (True, True, "released"))
+                rep = obs.call("inhibit_idle", key="other", seconds=0)
+                self.assertEqual((rep["ok"], rep["inhibited"], rep["mode"]), (True, False, "released"))
+
+                # 4. Bad arguments rejected.
+                for bad in ({"seconds": True}, {"seconds": -5}, {"seconds": service.IDLE_LEASE_MAX_S + 1},
+                            {"key": "", "seconds": 60}):
+                    self.assertFalse(obs.call("inhibit_idle", **bad)["ok"], bad)
+                obs.sock.shutdown(socket.SHUT_RDWR)
+                obs.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
 
 
 if __name__ == "__main__":

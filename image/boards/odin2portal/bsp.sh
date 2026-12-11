@@ -98,9 +98,11 @@ ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="rgb:[lr][1-4]", RUN+="/bin/chg
 RULES
 
 # Allow couchmix-system (in group video) to arm /sys/class/rtc/rtc0/wakealarm
-# for periodic silent battery checks during suspend.
+# for periodic silent battery checks during suspend, and disable Vol+ (gpio-keys)
+# wakeup so bumping volume in a bag only leaves Power and RTC as wake sources.
 cat >/etc/udev/rules.d/65-couchmix-odin2portal-rtc.rules <<'RULES'
 ACTION=="add|change", SUBSYSTEM=="rtc", KERNEL=="rtc0", RUN+="/bin/chgrp video /sys%p/wakealarm", RUN+="/bin/chmod 0664 /sys%p/wakealarm"
+ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="gpio-keys", ATTR{power/wakeup}="disabled"
 RULES
 cat >/etc/systemd/system/couchmix-odin2portal-backlight.service <<'UNIT'
 [Unit]

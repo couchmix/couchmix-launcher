@@ -403,6 +403,37 @@ class HandheldSleepAndPower(SystemBase):
         self.assertEqual(c.sleep, "awake")
         self.assertEqual(c.toasts_said, [])
 
+    def test_idle_inhibit_blocks_idle_power_and_resets_countdown_on_release(self):
+        # Wired console: screen still turns off at 5m, but 4h auto-poweroff stays blocked while inhibited.
+        c = self.connect()
+        wired_inhibited = {**system_state(), "idle_power": {"sleep_s": 900, "poweroff_s": 14400, "inhibited": True}}
+        c.on_system(wired_inhibited)
+        self.idle(20000, step=60)
+        self.assertEqual(c.sleep, "off")
+        self.assertIsNone(self.system.last("power"))
+
+        # Releasing the inhibit starts a fresh 4h countdown without immediately shutting down or waking screen.
+        wired_free = {**system_state(), "idle_power": {"sleep_s": 900, "poweroff_s": 14400}}
+        c.on_system(wired_free)
+        self.assertEqual(c.sleep, "off")
+        self.assertIsNone(self.system.last("power"))
+        self.idle(14300, step=60)
+        self.assertIsNone(self.system.last("power"))
+        self.idle(120, step=10)
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "poweroff"})
+
+        # Handheld: auto-sleep blocked while inhibited, then fires 15m after release.
+        c2 = self.connect()
+        c2.on_system(self.odin_state(idle_power={"sleep_s": 900, "poweroff_s": 14400, "inhibited": True}))
+        self.system.sent.clear()
+        self.idle(1800, step=30)
+        self.assertIsNone(self.system.last("power"))
+        c2.on_system(self.odin_state(idle_power={"sleep_s": 900, "poweroff_s": 14400}))
+        self.idle(880, step=20)
+        self.assertIsNone(self.system.last("power"))
+        self.idle(30, step=5)
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "suspend"})
+
 
 if __name__ == "__main__":
     unittest.main()
