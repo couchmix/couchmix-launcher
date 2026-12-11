@@ -73,6 +73,20 @@ ram = { value = 32, label = "8–32 GB", base = 8 }
 bw = { value = 47, label = "25–47 GB/s*", base = 25 }
 price = { value = 220, label = "~$220" }
 
+[ayn-odin-2-portal]
+name = "AYN Odin 2 Portal"
+type = "Handheld"
+arch = "ARM64"
+tier = "Modern 3D"
+
+[ayn-odin-2-portal.guide]
+setup_time = "15–25 minutes"
+intro = "Turn the Odin 2 Portal into a Couchmix handheld with a 7-inch 1080p OLED screen, built-in controls and sleep/resume. You’ll install Couchmix to internal storage over USB-C, with optional Android dual-boot."
+photo = { file = "ayn-odin-2-portal.webp", width = 900, height = 600, alt = "Black AYN Odin 2 Portal handheld viewed from the front, showing the 7-inch screen, thumbsticks with illuminated rings, D-pad and ABXY buttons." }
+board = "odin2portal"
+setup_cost = "$260–$345"
+description = "Complete Couchmix setup guide for the AYN Odin 2 Portal: where to buy, required accessories, estimated time, step-by-step USB-C Fastboot flashing instructions, and tested hardware details."
+
 [playstation-5-pro]
 name = "PlayStation 5 Pro"
 type = "Console"

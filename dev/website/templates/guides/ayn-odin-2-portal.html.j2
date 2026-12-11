@@ -1,0 +1,165 @@
+{% extends "guide.html.j2" %}
+
+{% block accessories %}
+<dl class="manual-parts manual-kit">
+  <div><dt>Handheld</dt><dd>
+    <span class="part-name"><a href="https://www.ayntec.com/products/odin2-portal">AYN Odin 2 Portal</a></span>
+    The Base (8 GB / 128 GB), Pro (12 GB / 512 GB) and Max (16 GB / 1 TB) models use the same image. Screen, controls, speakers, Wi-Fi 7 and battery are built in. <a href="#buy">Where to buy</a>
+  </dd></div>
+  <div><dt>Computer</dt><dd>
+    <span class="part-name">macOS, Linux or Windows computer</span>
+    Used once to flash Couchmix over USB-C Fastboot. Allow about 10 GiB of temporary space for the unpacked image and sparse chunks.
+  </dd></div>
+  <div><dt>Cable</dt><dd>
+    <span class="part-name">USB-C data cable</span>
+    Connects the bottom USB-C port on the handheld to your computer. Charge-only phone cables won’t show up in Fastboot.
+  </dd></div>
+  <div><dt>Charger</dt><dd>
+    <span class="part-name">USB-C PD power adapter</span>
+    Charge the handheld above 50% before flashing the bootloader.
+  </dd></div>
+</dl>
+<p>To play on a TV, add a USB-C DisplayPort Alt Mode dock—such as the <a href="https://www.ayntec.com/products/odin-2-super-dock">AYN Odin 2 Super Dock</a>—or a USB-C-to-HDMI adapter along with a Bluetooth controller. Both are optional.</p>
+{% endblock %}
+
+{% block setup %}
+<h3 id="enter-fastboot">1. Prepare the handheld and enter Fastboot</h3>
+<p><strong>Back up anything you want to keep in Android.</strong> The first install partitions the internal UFS drive, which wipes Android’s user data even if you keep a dual-boot slice. Charge the handheld to at least 50% before starting.</p>
+<ol>
+  <li>Power the Odin 2 Portal completely off.</li>
+  <li>Hold <strong>Volume Down + Power</strong> until the Fastboot screen appears, then release both buttons. Check that <code>DEVICE STATE</code> reads <code>UNLOCKED</code> (AYN ships Odin 2 Portal units unlocked).</li>
+  <li>Connect the handheld’s bottom USB-C port to your computer with a USB-C data cable.</li>
+</ol>
+<div class="manual-tip" role="note">
+  <strong>Bootloader replacement</strong>
+  <p>The first flash replaces the stock bootloader (<code>abl_a</code> and <code>abl_b</code>) with verified OpenABL v1.3 so the handheld can boot Linux UEFI GRUB and dual-boot Android. Keep your stock EDL recovery package handy before confirming the prompt.</p>
+</div>
+
+<h3 id="write-storage">2. Install Couchmix over USB-C</h3>
+<p>Install the Couchmix CLI on your computer. It downloads and verifies the <code>odin2portal</code> image, Android <code>fastboot</code>, OpenABL v1.3 and the RAM repartition bootstrapper.</p>
+{{ cli_installers() }}
+<div data-tabs>
+  <div class="manual-tabs" role="tablist" aria-label="Internal storage layout">
+    <button type="button" role="tab" data-tab="dualboot" id="dualboot-tab" aria-controls="dualboot-panel" aria-selected="true">Dual-boot with Android</button>
+    <button type="button" role="tab" data-tab="couchmix-only" id="couchmix-only-tab" aria-controls="couchmix-only-panel" aria-selected="false" tabindex="-1">Couchmix only</button>
+  </div>
+  <div role="tabpanel" data-panel="dualboot" id="dualboot-panel" aria-labelledby="dualboot-tab" tabindex="0">
+    <p><strong>Default layout:</strong> keeps a fresh 24 GiB Android <code>userdata</code> partition alongside Couchmix’s A/B system slots and persistent <code>DATA</code> partition (about 69 GiB free on the 128 GB Base model, or more on Pro and Max). Pass <code>--keep-android 32G</code> to reserve a different size for Android.</p>
+    {{ command('Install Couchmix (dual-boot)', 'couchmix flash --board ' ~ device.guide.board ~ ' --no-prepare') }}
+  </div>
+  <div role="tabpanel" data-panel="couchmix-only" id="couchmix-only-panel" aria-labelledby="couchmix-only-tab" tabindex="0" hidden>
+    <p><strong>Full internal storage:</strong> removes Android’s <code>userdata</code> partition and gives the entire user area (about 93 GiB on the 128 GB Base model) to Couchmix games and saves.</p>
+    {{ command('Install Couchmix only', 'couchmix flash --board ' ~ device.guide.board ~ ' --keep-android 0 --no-prepare') }}
+  </div>
+</div>
+<ol>
+  <li>Run the command with the Odin 2 Portal connected in Fastboot. Press <strong>Enter</strong> to probe the handheld over USB, verify its serial number and confirm the prompt.</li>
+  <li>The CLI installs OpenABL v1.3, reboots into OpenABL Fastboot, boots a RAM-only partitioner to create <code>COUCHMIX</code>, <code>ROOT_A</code>, <code>ROOT_B</code> and <code>DATA</code> on UFS, and automatically returns to Fastboot.</li>
+  <li>Sparse images for <code>ROOT_A</code>, <code>DATA</code> and the <code>COUCHMIX</code> EFI partition flash over USB-C and the handheld reboots into Couchmix. Allow 4–6 minutes for the entire process.</li>
+</ol>
+{{ wifi_setup() }}
+<details>
+  <summary>Older Odin 2 Portal with an ICNA3512 OLED panel</summary>
+  <p>Couchmix defaults to the Visionox <code>vtdr6130</code> panel used on newer units. If you have an earlier unit with the Chipone <code>icna3512</code> panel, pass <code>--panel icna3512</code> while flashing—or switch afterwards without wiping saves using the troubleshooting command below.</p>
+</details>
+
+<h3 id="first-boot">3. First boot and Wi-Fi</h3>
+<p>Disconnect the USB-C cable once Couchmix finishes flashing and restarts. Leave the handheld powered for about 60 seconds while it initializes console keys and starts the launcher.</p>
+<p>Because the Odin 2 Portal has a built-in gamepad and internal 1080p OLED display, Couchmix skips controller pairing and the TV check automatically and takes you straight to Wi-Fi setup.</p>
+
+<h3 id="first-game">4. Connect, personalize and play</h3>
+<ol>
+  <li>Pick your Wi-Fi network and enter the password with the on-screen keyboard (preconfigured Wi-Fi skips this step).</li>
+  <li>Create a player profile on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or search for a GitHub <code>owner/repo</code> to install a <code>linux-arm64</code> game.</li>
+  <li>Adjust OLED screen brightness in <strong>Settings → Display</strong>, thumbstick ring lighting in <strong>Settings → Controllers → Stick lights</strong>, and sleep timers in <strong>Settings → Power</strong>.</li>
+</ol>
+<p>Press <strong>Home</strong> during play to return to the launcher with your game paused in memory. Use the physical volume buttons to change speaker or headphone volume, and press the <strong>Power</strong> button to sleep, restart or shut down. Sleep uses suspend-to-RAM and wakes back to your paused game; periodic silent battery checks shut down cleanly before the battery runs flat.</p>
+<details>
+  <summary>Docking to a TV</summary>
+  <p>Plug the handheld into a USB-C DisplayPort Alt Mode dock or USB-C-to-HDMI adapter. Couchmix switches automatically from the internal OLED to the TV, routes audio over DisplayPort/HDMI, and pauses 15-minute Auto sleep while docked so Bluetooth controllers can wake the TV.</p>
+</details>
+<details>
+  <summary>Playtest your own game</summary>
+  <p>Enable <strong>Settings → Developer mode</strong> on the handheld. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest wirelessly on the Odin 2 Portal. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
+</details>
+{% endblock %}
+
+{% block troubleshooting %}
+<details>
+  <summary>Screen stays black after “Booting Linux”</summary>
+  <p>Early Odin 2 Portal units ship with a Chipone <code>icna3512</code> OLED panel rather than the newer Visionox <code>vtdr6130</code> panel. Hold <strong>Volume Down + Power</strong> to return to OpenABL Fastboot and reflash with the alternate panel device tree while keeping your data:</p>
+  {{ command('Switch to ICNA3512 panel', 'couchmix flash --board ' ~ device.guide.board ~ ' --panel icna3512 --keep-data') }}
+</details>
+<details>
+  <summary>Fastboot doesn’t detect the handheld</summary>
+  <p>Try a known USB-C data cable and connect directly to your computer rather than through an unpowered hub. Verify the handheld shows <strong>FastBoot Mode</strong> and <code>DEVICE STATE - UNLOCKED</code>. On Linux, check udev permissions for Google Fastboot (<code>18d1:d00d</code>); on Windows, install the Google USB / WinUSB Fastboot driver if Device Manager shows an unrecognized Android device.</p>
+</details>
+<details>
+  <summary>Boot back into Android (dual-boot)</summary>
+  <p>Power off or restart while holding <strong>Volume Down + Power</strong> to open OpenABL. Use the volume buttons to select <strong>Switch Boot mode</strong> to Android and press Power. The first Android boot after repartitioning runs Android’s initial setup wizard because <code>userdata</code> was recreated.</p>
+</details>
+<details>
+  <summary>Repair Couchmix and keep your saves</summary>
+  <p>Enter OpenABL Fastboot (or pass <code>--console &lt;name&gt;</code> while Couchmix is running to reboot into Fastboot hands-free). Repair restores both A/B system slots while keeping games, profiles, settings and saves on the <code>DATA</code> partition.</p>
+  {{ command('Repair the Odin 2 Portal', 'couchmix flash --repair --board ' ~ device.guide.board) }}
+</details>
+{% endblock %}
+
+{% block buy %}
+<p>We tested the Base model (8 GB RAM, 128 GB UFS). The Pro (12 GB / 512 GB) and Max (16 GB / 1 TB) models add memory and internal storage for larger game libraries and use the same Couchmix image.</p>
+<dl class="manual-parts">
+  <div><dt>Manufacturer</dt><dd><a href="https://www.ayntec.com/products/odin2-portal">AYN’s Odin 2 Portal store page</a> sells the Base, Pro and Max configurations in Black, White and Indigo.</dd></div>
+  <div><dt>Accessories</dt><dd>AYN also offers the <a href="https://www.ayntec.com/products/odin-2-super-dock">Odin 2 Super Dock</a> for TV play, the <a href="https://www.ayntec.com/products/odin-2-portal-carrying-case">carrying case</a> and the <a href="https://www.ayntec.com/products/odin2-portal-tpu-grip">TPU grip</a>.</dd></div>
+  <div><dt>Regional sellers</dt><dd>If direct stock is backordered, check <a href="https://www.amazon.com/s?k=AYN+Odin+2+Portal">Amazon listings</a> and confirm the model is the <strong>Odin 2 Portal</strong> (7-inch OLED), not the 6-inch LCD Odin 2.</dd></div>
+</dl>
+{% endblock %}
+
+{% block tested %}
+<p>We tested the AYN Odin 2 Portal Base (8 GB RAM, 128 GB UFS) in handheld mode over Wi-Fi, installed to internal UFS via touchless USB-C Fastboot with 24 GiB Android dual-boot.</p>
+<table class="tested-table" aria-label="{{ device.full_name }} test configuration">
+  <tbody>
+    <tr>
+      <th scope="row">Handheld model</th>
+      <td>AYN Odin 2 Portal Base (8 GB RAM + 128 GB internal UFS; Pro 12/512 GB and Max 16 GB/1 TB share the <code>odin2portal</code> image)</td>
+    </tr>
+    <tr>
+      <th scope="row">Memory tested</th>
+      <td>8 GB LPDDR5X (<code>7456 MB</code> OS-visible total; cgroup-backed Adreno GEM accounting; Couchmix tier: <code>high</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">SoC &amp; CPU</th>
+      <td>Qualcomm Snapdragon 8 Gen 2 / QCS8550 (<code>SM8550</code>) &mdash; Octa-core (1&times; Cortex-X3 + 2&times; Cortex-A715 + 2&times; Cortex-A710 + 3&times; Cortex-A510, <code>aarch64</code>, 4 KiB pages)</td>
+    </tr>
+    <tr>
+      <th scope="row">GPU &amp; Graphics stack</th>
+      <td>Qualcomm Adreno 740 via <code>msm</code> / <code>msm_dpu</code> + Mesa <code>26.1.6-1~bpo13+1</code> (<code>freedreno</code> / <code>turnip</code>: OpenGL ES 3.2, OpenGL 4.6, Vulkan 1.4)</td>
+    </tr>
+    <tr>
+      <th scope="row">Display tested</th>
+      <td>Built-in 7-inch <code>1080&times;1920</code> OLED on <code>DSI-1</code> (landscape-rotated <code>1920&times;1080</code>, 60/120 Hz, <code>panel-visionox-vtdr6130-o2p</code>; older <code>panel-chipone-icna35xx</code> supported via <code>--panel icna3512</code>; sysfs backlight <code>ae96000.dsi.0</code>); USB-C DisplayPort Alt Mode (<code>DP-1</code>) docking supported</td>
+    </tr>
+    <tr>
+      <th scope="row">Audio</th>
+      <td>Built-in stereo speakers (<code>aw88166</code> amps + AYN Odin 2 ALSA UCM2, PipeWire sink <code>Built-in Audio Speaker playback</code>), 3.5 mm headphone jack and USB-C DP audio</td>
+    </tr>
+    <tr>
+      <th scope="row">Wi-Fi &amp; Bluetooth</th>
+      <td>Qualcomm WCN7850 Wi-Fi 7 (<code>ath12k_pci</code>, PCI <code>17cb:1107</code>, <code>wlp1s0</code>) + Qualcomm Bluetooth 5.4 (<code>hci0</code>, UART)</td>
+    </tr>
+    <tr>
+      <th scope="row">Storage tested</th>
+      <td>128 GB internal UFS LUN 0 (<code>sda</code>, 107 GiB usable; dual-boot with 24 GiB Android <code>userdata</code>, 128 MiB <code>COUCHMIX</code> ESP, 4 GiB A/B <code>ROOT_A/B</code> and 69.3 GiB persistent <code>DATA</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">Controls, RGB &amp; Power</th>
+      <td>Built-in <code>AYN Odin2 Gamepad</code>, physical <code>Vol+</code>/<code>Vol&minus;</code> keys with hold-to-repeat, <code>pmic_pwrkey</code> power menu, thumbstick RGB rings (<code>leds-group-multicolor</code>, <code>rgb:l1..4</code>/<code>rgb:r1..4</code>), 8000 mAh battery (<code>qcom_battmgr</code>), PSCI <code>deep</code> suspend-to-RAM with silent <code>rtc0</code> battery protection</td>
+    </tr>
+    <tr>
+      <th scope="row">OS, Kernel &amp; Bootloader</th>
+      <td>Debian 13 (trixie), Linux <code>6.18.67-current-sm8550</code>, OpenABL v1.3 + monolithic ARM64 UEFI GRUB A/B slots, read-only root</td>
+    </tr>
+  </tbody>
+</table>
+<p>We verified touchless USB-C Fastboot flashing with OpenABL and UFS repartitioning, built-in gamepad and volume keys, OLED brightness and thumbstick RGB ring controls, Wi-Fi 7 and PipeWire speaker audio, low-battery warnings and PSCI deep suspend/resume.</p>
+<p class="manual-credit">Product image from <a href="https://www.ayntec.com/products/odin2-portal">AYN</a>.</p>
+{% endblock %}
