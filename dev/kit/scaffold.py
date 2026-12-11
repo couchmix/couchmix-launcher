@@ -11,10 +11,11 @@ try:
 except ImportError:  # Python 3.10
     tomllib = None
 
-TEMPLATES = ("starter", "cmake", "make", "rust", "go", "zig", "godot", "defold", "dotnet", "generic")
+TEMPLATES = ("starter", "cmake", "make", "rust", "go", "zig", "godot", "defold", "dotnet", "web", "generic")
 LABELS = {
     "starter": "the Couchmix starter (build.py)", "cmake": "CMake", "make": "Make", "rust": "Rust (Cargo)",
-    "go": "Go", "zig": "Zig", "godot": "Godot 4", "defold": "Defold", "dotnet": ".NET", "generic": "a game folder",
+    "go": "Go", "zig": "Zig", "godot": "Godot 4", "defold": "Defold", "dotnet": ".NET",
+    "web": "a web game", "generic": "a game folder",
 }
 WORKFLOW = Path(".github") / "workflows" / "release.yml"
 ACTION = "couchmix/release-action@v1"
@@ -71,6 +72,14 @@ def safe_name(value, fallback):
     return value if isinstance(value, str) and NAME.fullmatch(value) else fallback
 
 
+def _object(path):
+    try:
+        data = json.loads(_read(path))
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def yaml_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
@@ -78,6 +87,9 @@ def yaml_quote(value):
 def detect(root):
     """The project's kind, by the first build file found."""
     root = Path(root)
+    metadata = _object(root / "couchmix.json")
+    if "entry" in metadata:
+        return "web"
     checks = (
         ("starter", ("build.py",)),
         ("cmake", ("CMakeLists.txt",)),
@@ -93,6 +105,8 @@ def detect(root):
             return template
     if any(root.glob("*.csproj")):
         return "dotnet"
+    if "exec" not in metadata and any((root / name).is_file() for name in ("index.html", "package.json")):
+        return "web"
     return "generic"
 
 
@@ -282,6 +296,26 @@ def plan(root, template, *, slug, build=None, detected_program=None):
     launch program the console would find on its own, or None."""
     root = Path(root)
     notes = []
+    if template == "web":
+        scripts = _object(root / "package.json").get("scripts")
+        npm_build = isinstance(scripts, dict) and scripts.get("build")
+        workflow = HEADER + """jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+""" + CHECKOUT
+        if npm_build:
+            install = "npm ci" if (root / "package-lock.json").is_file() else "npm install"
+            workflow += run_step("Install dependencies", install)
+        if build or npm_build:
+            workflow += run_step("Build", build or "npm run build")
+        workflow += f"      - uses: {ACTION}\n        with:\n          arch: web\n"
+        if npm_build:
+            workflow += "          dir: dist\n"
+            notes.append(f"Check that the web build writes dist/index.html. If needed, change dir in {WORKFLOW}.")
+        elif not (root / "index.html").is_file() and "entry" not in _object(root / "couchmix.json"):
+            notes.append('Add index.html or set "entry" in couchmix.json to the HTML file that starts the game.')
+        return Plan(template, workflow, notes=notes)
     if template == "starter":
         starter = "--with" in _read(root / "build.py") and "native" in _read(root / "build.py")
         command = "python3 build.py --force --with native" if starter else "python3 build.py"

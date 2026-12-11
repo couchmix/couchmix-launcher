@@ -69,6 +69,15 @@ class Manifest(unittest.TestCase):
                     ["bin/game", "\ud800"], ["bin/game", "x" * (manifest.MAX_ARG_LEN + 1)]):
             self.refused("bad_exec", {"exec": bad})
 
+    def test_html_entry(self):
+        for bad in (None, [], 42, "", "main.js", "file:///index.html", "/app/game.html",
+                    "../game.html", "sub/../game.html", "sub//game.html", "x\x00.html", r"folder\game.html"):
+            with self.subTest(bad=bad):
+                self.refused("bad_exec", {"entry": bad})
+        self.refused("bad_exec", {"entry": "index.html", "exec": ["bin/game"]})
+        for env in ({}, {"NODE_OPTIONS": "--require /app/script.js"}):
+            self.refused("bad_env", {"entry": "index.html", "env": env})
+
     def test_env(self):
         self.assertEqual(self.ok(env={"GAME_DATA": "/app/assets"}).env, {"GAME_DATA": "/app/assets"})
         for k in ("LD_PRELOAD", "COUCHMIX_HEARTBEAT_FD", "COUCHMIX_VRAM_BUDGET", "HOME", "PATH",
@@ -170,6 +179,57 @@ class DirectoryGame(unittest.TestCase):
         for cover in ("cover.jpeg", "cover.jpg", "cover.png"):
             self.file(cover, b"cover")
             self.assertEqual(manifest.load_tree(self.root, arch="arm64").cover, cover)
+
+    def test_web_entry_is_portable_and_resolves_inside_the_jail(self):
+        self.file("index.html", b"<script src='main.js'></script>")
+        self.file("assets/module.wasm", b"\x00asm")
+        for arch in (None, "arm64", "amd64", "web", "auto"):
+            with self.subTest(arch=arch):
+                game = manifest.load_tree(self.root, arch=arch)
+                self.assertEqual((game.arch, game.entry, game.program), ("web", "index.html", "index.html"))
+                self.assertEqual((game.exec, game.candidates, game.env), ([], (), {}))
+                self.assertEqual(game.host_exec(), ["/runtime/couchmix-web", "/app/index.html"])
+        self.file("demo/Intro page.html", b"")
+        self.file("cover.jpg", b"")
+        self.configure(entry="demo/Intro page.html", title="Test", players=3, internet=True,
+                       hardware={"tier": "light"}, native_scale=True)
+        game = manifest.load_tree(self.root)
+        self.assertEqual(game.host_exec(), ["/runtime/couchmix-web", "/app/demo/Intro page.html"])
+        self.assertEqual((game.name, game.cover, game.players, game.hardware), ("Test", "cover.jpg", 3, {"tier": "light"}))
+        self.assertTrue(game.internet and game.native_scale)
+        self.configure(entry="demo/missing.html")
+        with self.assertRaisesRegex(manifest.Refused, "missing"):
+            manifest.load_tree(self.root)
+
+    def test_web_and_native_entry_conflicts(self):
+        self.file("index.html", b"")
+        program = self.file("bin/game", elf(), 0o755)
+        for arch in ("auto", "web", "amd64", "arm64"):
+            with self.assertRaisesRegex(manifest.Refused, "exec.*entry") as c:
+                manifest.load_tree(self.root, arch=arch)
+            self.assertFalse(c.exception.candidates)
+        self.configure(exec=["bin/game"])
+        native = manifest.load_tree(self.root, arch="auto")
+        self.assertIsNone(native.entry)
+        self.assertEqual(native.arch, "arm64")
+        with self.assertRaisesRegex(manifest.Refused, "web game"):
+            manifest.load_tree(self.root, arch="web")
+        self.configure(entry="index.html")
+        with self.assertRaisesRegex(manifest.Refused, "ELF"):
+            manifest.load_tree(self.root)
+        program.unlink()
+        self.file("assets/hidden.dat", elf(interp=False))
+        with self.assertRaisesRegex(manifest.Refused, "ELF.*assets/hidden.dat"):
+            manifest.load_tree(self.root)
+
+    @unittest.skipIf(os.name == "nt", "creating Windows symlinks requires a host privilege")
+    def test_web_entry_never_follows_a_link(self):
+        self.file("page.html", b"")
+        alias = self.root / "index.html"
+        alias.symlink_to("page.html")
+        for selection in (None, {"index.html": alias}):
+            with self.assertRaisesRegex(manifest.Refused, "link"):
+                manifest.load_tree(self.root, source_files=selection)
 
     def test_explicit_program_anywhere_and_launch_options(self):
         self.file("scripts/go", b"#!/usr/bin/env python3\n", 0o755)
@@ -405,6 +465,18 @@ class DirectoryGame(unittest.TestCase):
 
 
 class Architecture(unittest.TestCase):
+    def test_web_is_an_archive_target_only(self):
+        self.assertNotIn("web", architecture.PROFILES)
+        with self.assertRaises(ValueError):
+            architecture.normalize_arch("web")
+        for suffix in ("-web.tar.gz", "-web.zip", "-HTML5.zip", "-html5.TAR.GZ"):
+            self.assertEqual(architecture.asset_target("game" + suffix), "web")
+            self.assertIsNone(architecture.asset_arch("game" + suffix))
+        for name in (None, "game-webpage.zip", "web-game.zip", "game-web.exe", "game-web.zip.sig",
+                     "game-macos-web.tar.gz", "game-windows-html5.zip", "game-linux-arm64-web.zip"):
+            self.assertIsNone(architecture.asset_target(name))
+        self.assertEqual(architecture.asset_target("game-web-linux-amd64.tar.gz"), "amd64")
+
     def test_platform_tokens_and_both_arches(self):
         for name, expected in (("linux-arm64", "arm64"), ("aarch64", "arm64"), ("arm64-linux", "arm64"),
                                ("linux-X64", "amd64"), ("x86_64", None), ("amd64-linux", "amd64"),

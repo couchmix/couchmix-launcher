@@ -597,6 +597,7 @@ class Command(unittest.TestCase):
         self.assertIn("--dev-bind /dev/dri/card1 /dev/dri/card1", s)
         self.assertNotIn(jail.JAIL_SHIM, s)
         self.assertIn(f"--size {jail.TMP_BYTES} --tmpfs /tmp", s)
+        self.assertIn(f"--dev /dev --perms 1777 --size {jail.SHM_BYTES} --tmpfs /dev/shm", s)
         self.assertIn(f"--size {jail.RUN_BYTES} --tmpfs /run", s)
         self.assertIn(f"--ro-bind-try /nonexistent/pulse/native /run/user/{os.getuid()}/pulse/native", s)
         self.assertNotIn("pipewire-0", s)

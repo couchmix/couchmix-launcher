@@ -1050,6 +1050,8 @@ def cmd_pack(args):
         say(json.dumps(report))
     else:
         runs = f"runs {' '.join(report['exec'])}" if report["exec"] else "players choose its program"
+        if report["entry"]:
+            runs = f"opens {report['entry']}"
         say(f"Packed {report['files']} files ({report['title']}, {runs}) into "
             f"{report['path']} ({report['size']:,} bytes)", stream)
         say(f"sha256 {report['sha256']}", stream)
@@ -1550,7 +1552,7 @@ def dev_session(args, project, target, captures, reset_save=False):
                         copy_mac_screenshot(filename)
                 elif key == "c":
                     result = resolve_game(project)
-                    say(f"Native entry point: {result.exec[0]}")
+                    say(f"{'Web' if result.entry else 'Native'} entry point: {result.program}")
             except (Fail, OSError, ValueError, subprocess.TimeoutExpired) as error:
                 say(clean_text(error, 1024), sys.stderr)
             watcher.wait(min(POLL, 0.05) if terminal.tty else POLL)
@@ -1799,13 +1801,15 @@ def cmd_screenshot(args, target, project):
 
 
 def cmd_check(args):
+    from kit import pack
     try:
         project = game_project()
         project.arch = args.arch
         project.build(profile="release")
         result = resolve_game(project)
-        report = {"ok": True, "game": project.game, "runtime": "native",
-                  "arch": result.arch, "path": result.exec[0], "args": result.exec[1:]}
+        pack.check_target(result, args.arch)
+        report = {"ok": True, "game": project.game, "runtime": "web" if result.entry else "native",
+                  "arch": result.arch, "path": result.program, "args": result.exec[1:]}
     except (OSError, ValueError, Fail) as e:
         if not args.json:
             raise Fail(str(e)) from e
@@ -3056,9 +3060,9 @@ def main(argv=None):
     s.add_argument("--force", action="store_true", help="write it again")
     s.add_argument("--agents", action="store_true",
                    help="write the TV playtest loop in AGENTS.md")
-    s.add_argument("--template", default="auto",
-                   choices=("auto", "starter", "cmake", "make", "rust", "go", "zig", "godot", "defold", "dotnet",
-                            "generic"),
+    dev_modules()
+    from kit import scaffold
+    s.add_argument("--template", default="auto", choices=("auto", *scaffold.TEMPLATES),
                    help="the kind of project, for its release workflow (default: detected)")
     s.add_argument("--no-workflow", action="store_true",
                    help="don't write .github/workflows/release.yml")
@@ -3070,7 +3074,6 @@ def main(argv=None):
     s.add_argument("--agents", action="store_true", help="write the TV playtest loop in AGENTS.md")
     s.set_defaults(fn=cmd_new)
 
-    dev_modules()
     s = sub.add_parser("upgrade", help="install the latest Couchmix development kit")
     s.set_defaults(fn=cmd_upgrade)
     s = sub.add_parser("uninstall", help="remove the installed Couchmix CLI and its local data")
@@ -3105,9 +3108,9 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_screenshot)
 
-    arch_option = {"choices": ("arm64", "amd64", "auto"), "default": "auto",
-                  "help": "target game architecture (auto detects the built executable)"}
-    s = sub.add_parser("check", parents=[common], help="validate the Linux launch target locally")
+    arch_option = {"choices": ("arm64", "amd64", "web", "auto"), "default": "auto",
+                   "help": "release target (auto detects a native executable or HTML entry)"}
+    s = sub.add_parser("check", parents=[common], help="validate the native or web launch target locally")
     s.add_argument("--arch", **arch_option)
     s.add_argument("--json", action="store_true")
     s.add_argument("--static", action="store_true", help=argparse.SUPPRESS)
@@ -3133,8 +3136,9 @@ def main(argv=None):
     s.add_argument("--dir", dest="pack_dir", metavar="DIR",
                    help="the built game folder, like dist (default: the project, as couchmix dev syncs it)")
     s.add_argument("-o", "--output", metavar="PATH",
-                   help="the archive to write (default: build/NAME-linux-ARCH.tar.gz)")
-    s.add_argument("--asset-name", metavar="NAME", help="the archive's file name (default: NAME-linux-ARCH.tar.gz)")
+                   help="the archive to write (default: under build/)")
+    asset_help = "the archive's file name (default: NAME-linux-ARCH.tar.gz or NAME-web.tar.gz)"
+    s.add_argument("--asset-name", metavar="NAME", help=asset_help)
     s.add_argument("--no-build", action="store_true", help="don't run couchmix-dev.json's build first")
     s.add_argument("--json", action="store_true", help="as JSON, for a program (or a coding agent)")
     s.set_defaults(fn=cmd_pack)
@@ -3146,7 +3150,7 @@ def main(argv=None):
     s.add_argument("--upload", action="store_true",
                    help="build, pack and upload here with gh, not in GitHub Actions")
     s.add_argument("--dir", dest="pack_dir", metavar="DIR", help="with --upload: the built game folder (as pack --dir)")
-    s.add_argument("--asset-name", metavar="NAME", help="the archive's file name (default: NAME-linux-ARCH.tar.gz)")
+    s.add_argument("--asset-name", metavar="NAME", help=asset_help)
     s.add_argument("-o", "--output", metavar="PATH", help="with --upload: keep the archive here")
     s.add_argument("--no-build", action="store_true", help="don't run couchmix-dev.json's build first")
     s.add_argument("--prerelease", action=argparse.BooleanOptionalAction, default=None,

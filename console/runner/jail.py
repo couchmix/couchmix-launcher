@@ -40,6 +40,7 @@ VRAM_LIBRARY = "libVkLayer_couchmix_vram.so"
 VRAM_MANIFEST = "VkLayer_couchmix_vram.json"
 JAIL_VRAM_DIR = "/run/couchmix/vulkan/implicit_layer.d"
 TMP_BYTES = 256 << 20
+SHM_BYTES = 256 << 20
 RUN_BYTES = 16 << 20
 # The game's own cache directory (the supervisor's caches/<id>/), split into
 # two subdirectories bound separately into the jail:
@@ -245,6 +246,8 @@ class Jail:
             gpu_prefixes = device_profile.load_profile()["gpu"]["env_prefixes"]
         self.pass_prefixes = PASS_PREFIXES + tuple(gpu_prefixes)
         self.man = man
+        if man.arch == "web":
+            raise RuntimeError("This system version cannot launch web games yet.")
         self.fullscreen = fullscreen
         self.environ = dict(os.environ if environ is None else environ)
         self.allow_software_gpu = (hardware.software_gpu_allowed(self.environ) if allow_software_gpu is None
@@ -390,7 +393,8 @@ class Jail:
         else:
             a += ["--dir", "/save"]
         a += ["--size", str(TMP_BYTES), "--tmpfs", "/tmp",
-              "--proc", "/proc", "--dev", "/dev"]
+              "--proc", "/proc", "--dev", "/dev",
+              "--perms", "1777", "--size", str(SHM_BYTES), "--tmpfs", "/dev/shm"]
         if self.cache_dir:
             a += ["--bind", os.path.join(self.cache_dir, "mesa"), JAIL_CACHE,
                   "--bind", os.path.join(self.cache_dir, "xdg"), JAIL_XDG_CACHE]

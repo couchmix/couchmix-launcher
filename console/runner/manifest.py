@@ -1,7 +1,7 @@
-"""Read a native game directory for the console or the developer CLI.
+"""Read a native or web game directory for the console or the developer CLI.
 
-An optional couchmix.json describes the game. Without an explicit exec,
-look for a single native executable or executable script in the root and bin/.
+An optional couchmix.json describes the game. Without an explicit exec or
+entry, look for index.html or a native program in the root and bin/.
 Paths in manifests and launch commands always use forward slashes.
 """
 
@@ -171,23 +171,34 @@ class Manifest:
         if type(self.players) is not int or not 1 <= self.players <= 8:
             raise Refused("manifest_damaged", '"players" must be an integer from 1 to 8')
         self.cover = cover
-        self.arch = None  # Filled by load_tree once native files have been checked.
+        self.arch = None  # Native ABI or "web", filled by load_tree.
         self.hardware = parse_hardware(obj["hardware"]) if "hardware" in obj else None
         self.internet = obj.get("internet", False)
         if type(self.internet) is not bool:
             raise Refused("manifest_damaged", '"internet" must be true or false')
 
-        exe = obj.get("exec")
-        if not isinstance(exe, list) or not exe:
-            raise Refused("bad_exec", "\"exec\" isn't a list with the program first")
-        if len(exe) > MAX_ARGS:
-            raise Refused("bad_exec", f"\"exec\" has more than {MAX_ARGS} items")
-        for a in exe:
-            if not _valid_text(a, MAX_ARG_LEN):
-                raise Refused("bad_exec", f"\"exec\" has an item that isn't a string of at most {MAX_ARG_LEN} bytes")
-        if not path_inside(exe[0]):
-            raise Refused("bad_exec", f"the program {exe[0][:200]!r} must be a relative path inside the game directory")
-        self.exec = list(exe)
+        self.entry = obj.get("entry")
+        if "entry" in obj:
+            if "exec" in obj:
+                raise Refused("bad_exec", 'choose either "exec" or "entry" in couchmix.json')
+            if not (_valid_text(self.entry, MAX_ARG_LEN) and path_inside(self.entry)
+                    and self.entry.lower().endswith(".html")):
+                raise Refused("bad_exec", '"entry" must be a relative .html path inside the game directory')
+            if "env" in obj:
+                raise Refused("bad_env", 'web games cannot set "env" in couchmix.json')
+            self.exec = []
+        else:
+            exe = obj.get("exec")
+            if not isinstance(exe, list) or not exe:
+                raise Refused("bad_exec", "\"exec\" isn't a list with the program first")
+            if len(exe) > MAX_ARGS:
+                raise Refused("bad_exec", f"\"exec\" has more than {MAX_ARGS} items")
+            for a in exe:
+                if not _valid_text(a, MAX_ARG_LEN):
+                    raise Refused("bad_exec", f"\"exec\" has an item that isn't a string of at most {MAX_ARG_LEN} bytes")
+            if not path_inside(exe[0]):
+                raise Refused("bad_exec", f"the program {exe[0][:200]!r} must be a relative path inside the game directory")
+            self.exec = list(exe)
         self.static_elf = False  # Set by load_tree after inspecting the entry point.
         self.explicit_exec = False  # True when couchmix.json specifies exec.
         self.candidates = ()  # Discovered launch programs when exec is omitted.
@@ -215,10 +226,12 @@ class Manifest:
 
     @property
     def program(self):
-        return self.exec[0]
+        return self.entry or self.exec[0]
 
     def host_exec(self):
         """The command inside the jail, where the game is mounted at /app."""
+        if self.entry:
+            return ["/runtime/couchmix-web", "/app/" + self.entry]
         return ["/app/" + self.program, *self.exec[1:]]
 
 
@@ -464,6 +477,24 @@ def _resolve_arch(files, arch, programs, skip_program=None):
     return target
 
 
+def _check_web(files, game, implicit, source_files):
+    if game.entry not in files:
+        raise Refused("bad_exec", f"the HTML entry {game.entry!r} is missing from the game directory")
+    # Source selections flatten internal aliases for native games. Don't let
+    # that change the web entry, including a link in one of its parents.
+    if source_files is not None and Path(os.path.abspath(source_files[game.entry])) != files[game.entry][0]:
+        raise Refused("bad_tree", f"the HTML entry {game.entry!r} must not be a link")
+    for rel, (path, executable) in files.items():
+        with _regular_file(path) as stream:
+            head = stream.read(4)
+        if implicit and (head == b"\x7fELF" or (
+                head.startswith(b"#!") and executable and rel.rpartition("/")[0] in ("", "bin"))):
+            raise Refused("bad_exec", f"found both index.html and {rel!r}; set exec for a native game "
+                                      "or remove native binaries and set entry for a web game in couchmix.json")
+        if head == b"\x7fELF":
+            raise Refused("bad_elf", f"web games cannot include native ELF files ({rel!r})")
+
+
 def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -> Manifest:
     """Validate an unpacked game and resolve its launch command without executing it.
 
@@ -471,13 +502,13 @@ def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -
     the folder name. The caller must keep this tree stable during validation and use.
     The developer CLI can pass a filtered mapping of game filenames to source paths.
     The console always inventories the installed directory and verifies its file modes.
-    When couchmix.json omits exec and program is supplied, that relative path must be
-    one of the discovered native launch programs. arch=None uses the host ABI.
-    A packager may pass "auto" to infer a target from the entry point and its libraries.
+    When neither exec nor entry is specified, program can select among native
+    launch programs. arch=None uses the host ABI. Both native hosts support web
+    games. A packager may use "auto" to infer a target or "web" to require HTML.
     """
     root = Path(os.path.abspath(path))
     try:
-        if arch != "auto":
+        if arch not in ("auto", "web"):
             arch = architecture.host_arch() if arch is None else architecture.normalize_arch(arch)
         files = _files(root) if source_files is None else _source_files(root, source_files)
         obj = {}
@@ -486,8 +517,17 @@ def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -
                 obj = loads(stream.read(MANIFEST_MAX + 1))
         cover = next((name for name in COVERS if name in files), None)
         fallback_title = title or root.name or "Untitled game"
-        explicit = "exec" in obj
-        if explicit:
+        implicit_web = "exec" not in obj and "entry" not in obj and "index.html" in files
+        if implicit_web:
+            obj["entry"] = "index.html"
+        if "entry" in obj:
+            man = Manifest(obj, title=fallback_title, cover=cover)
+            _check_web(files, man, implicit_web, source_files)
+            man.arch = "web"
+            return man
+        if arch == "web":
+            raise Refused("bad_exec", 'a web game needs index.html or "entry" instead of "exec" in couchmix.json')
+        if "exec" in obj:
             man = Manifest(obj, title=fallback_title, cover=cover)
             if man.program not in files:
                 raise Refused("bad_exec", f"the program {man.program!r} is missing from the game directory")
@@ -522,7 +562,8 @@ def load_tree(path, *, title=None, source_files=None, program=None, arch=None) -
                 raise first_error
             label = "native" if arch == "auto" else architecture.PROFILES[arch].aliases[0]
             raise Refused("bad_exec", f"place one executable {label} program or #! script in the root or bin/, "
-                                      "mark it executable, or set exec in couchmix.json")
+                                      "or add index.html for a web game. Set exec or entry in couchmix.json "
+                                      "to choose another path")
         elif len(found) > 1:
             # Verify manifest metadata and bundled libraries before offering a program picker.
             Manifest({**obj, "exec": [next(iter(found))]}, title=fallback_title, cover=cover)

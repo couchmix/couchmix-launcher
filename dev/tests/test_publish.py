@@ -526,6 +526,14 @@ class GitHubAction(GitHubFake):
                                       "INPUT_ASSET_NAME": "other-linux-arm64.tar.gz"})
         self.assertEqual((rc, self.outputs()["asset"]), (0, "other-linux-arm64.tar.gz"), out + err)
 
+    def test_web_action_publishes_portable_bundle(self):
+        write(self.root / "couchmix.json", '{"title":"Moon Race", "entry":"index.html"}')
+        write(self.root / "dist/index.html", "<canvas>")
+        rc, out, err = self.action(INPUT_DIR="dist", INPUT_ARCH="web")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.outputs()["asset"], "moon-race-web.tar.gz")
+        self.assertEqual([a["name"] for a in self.published("v0.2.0-beta.1")["assets"]], ["moon-race-web.tar.gz"])
+
     def test_refuses_a_branch_push_and_bad_inputs(self):
         for inputs, words in (({"GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "main"}, "'main', not a tag"),
                               ({"GITHUB_REF_TYPE": None, "GITHUB_REF_NAME": None}, "no tag"),
