@@ -25,8 +25,22 @@ class Peer(socketserver.StreamRequestHandler):
         for line in self.rfile:
             msg = json.loads(line)
             cmd = msg["cmd"]
+            console.commands.append(cmd)
             reply = {"reply_to": cmd, "ok": True}
-            if cmd == "dev_register":
+            if cmd == "web_runtime":
+                if console.runtime is None:
+                    reply.update(ok=False, error="unknown command")
+                else:
+                    reply.update(console.runtime)
+            elif cmd == "install_web_runtime":
+                path = console.database.parent / msg["stage"] / "bundle"
+                console.uploads.append((path, path.read_bytes(), path.stat().st_mode & 0o777))
+                if console.reject_runtime:
+                    reply.update(ok=False, error="runtime refused")
+                else:
+                    console.runtime["installed"] = True
+                    reply.update(installed=True)
+            elif cmd == "dev_register":
                 if console.lose_registration == "before commit":
                     return
                 if console.reject:
@@ -70,6 +84,8 @@ class DirectoryDeployment(unittest.TestCase):
             db.execute("CREATE TABLE games(id TEXT PRIMARY KEY, asset_id TEXT)")
 
         server.record, server.reject, server.game = {}, False, None
+        server.runtime, server.reject_runtime = None, False
+        server.commands, server.uploads = [], []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -84,6 +100,81 @@ class DirectoryDeployment(unittest.TestCase):
 
     def sync(self, pinned=False):
         return cmdev.sync_game(self.agent, self.project, pinned)
+
+    def web_project(self):
+        from kit import web_runtime
+
+        (self.game / "game").unlink()
+        (self.game / "index.html").write_text("<title>Star Haul</title>")
+        self.project.arch = self.agent.hello["arch"]
+        payload = b"\x00runtime\nbytes\xff"
+        self.server.runtime = {
+            "release": "web-runtime-v72", "installed": False,
+            "asset": f"couchmix-web-runtime-{self.project.arch}.tar.zst",
+            "sha256": hashlib.sha256(payload).hexdigest(), "size": len(payload),
+        }
+        self.enterContext(mock.patch.object(web_runtime, "cache_root", return_value=self.root / "laptop-cache"))
+        fetch = self.enterContext(mock.patch.object(web_runtime, "_release_stream", return_value=io.BytesIO(payload)))
+        return payload, fetch
+
+    def test_web_sync_uses_the_console_pin_and_reuses_the_laptop_cache_offline(self):
+        payload, fetch = self.web_project()
+        self.assertEqual(self.sync(), 1)
+        fetch.assert_called_once_with("https://github.com/couchmix/couchmix-launcher/releases/download/"
+                                      "web-runtime-v72/" + self.server.runtime["asset"])
+        self.assertEqual(self.server.commands, ["status", "web_runtime", "install_web_runtime", "dev_register"])
+        path, data, mode = self.server.uploads[0]
+        self.assertRegex(path.parent.name, r"^web-push-[a-z0-9_]{8}$")
+        self.assertEqual((data, mode), (payload, 0o600))
+        self.assertFalse(path.parent.exists())
+        self.assertEqual([p.name for p in self.target.iterdir()], ["index.html"])
+
+        # A second offline console can request the same bundle, even on push.
+        self.server.runtime["installed"] = False
+        fetch.side_effect = AssertionError("laptop is offline")
+        self.assertEqual(self.sync(True), 0)
+        self.assertTrue(self.server.record["pinned"])
+        self.assertEqual([data for _, data, _ in self.server.uploads], [payload, payload])
+        self.assertFalse(list(self.server.database.parent.glob("web-push-*")))
+
+    def test_web_sync_skips_the_runtime_when_installed(self):
+        self.web_project()
+        self.server.runtime["installed"] = True
+        with mock.patch("kit.web_runtime.bundle", side_effect=AssertionError("unnecessary download")):
+            self.assertEqual(self.sync(), 1)
+        self.assertEqual(self.server.commands, ["status", "web_runtime", "dev_register"])
+        self.assertFalse(self.server.uploads)
+
+    def test_refused_runtime_preserves_previous_game_and_cleans_staging(self):
+        self.sync()
+        self.assertNotIn("web_runtime", self.server.commands)
+        old = self.target.stat().st_ino
+        _, fetch = self.web_project()
+        self.server.reject_runtime = True
+        with self.assertRaisesRegex(cmdev.Fail, "runtime refused"):
+            self.sync()
+        self.assertEqual(self.target.stat().st_ino, old)
+        self.assertTrue((self.target / "game").exists())
+        self.assertFalse(list(self.server.database.parent.glob("web-push-*")))
+        self.assertEqual(self.server.commands.count("dev_register"), 1)
+        self.server.reject_runtime = False
+        self.assertEqual(self.sync(), 1)
+        fetch.assert_called_once()
+
+    def test_web_sync_on_old_console_requires_update_before_any_upload(self):
+        _, fetch = self.web_project()
+        self.server.runtime = None
+        with self.assertRaisesRegex(cmdev.Fail, "Couchmix update"):
+            self.sync()
+        fetch.assert_not_called()
+        self.assertFalse(self.target.exists())
+
+    def test_guest_rejects_a_changed_runtime_before_supervisor_install(self):
+        with self.assertRaisesRegex(cmdev.Fail, "changed during sync"):
+            self.agent.op("put_runtime", data=b"tampered", sha256="0" * 64)
+        self.agent.close()
+        self.assertFalse(list(self.server.database.parent.glob("web-push-*")))
+        self.assertNotIn("install_web_runtime", self.server.commands)
 
     def test_remote_arch_reaches_the_build_before_upload(self):
         class SystemPeer(socketserver.StreamRequestHandler):

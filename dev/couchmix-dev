@@ -817,6 +817,21 @@ def sync_game(agent, project, pinned, tick=None):
             executable = executable or bool(path.stat().st_mode & 0o111)
         specs[name] = (digest.hexdigest(), 0o755 if executable else 0o644)
     checked(agent, "status")  # establish the library connection before modifying the directory
+    if target.entry:
+        from kit.web_runtime import bundle
+        pin = agent.sup("web_runtime")
+        if not pin.get("ok"):
+            raise Fail("This console needs a Couchmix update to run web games.")
+        if not pin.get("installed"):
+            archive = bundle(pin, agent.hello["arch"], tick)
+            say("Sending the web runtime to the console…")
+            try:
+                staged = agent.op("put_runtime", src=archive, sha256=pin["sha256"], timeout=180)
+                checked(agent, "install_web_runtime", stage=staged["stage"], timeout=180)
+            finally:
+                if not agent.closed:
+                    with suppress(Fail, OSError):
+                        agent.op("finish")
     try:
         reply = agent.op("begin", slug=project.name, files=specs, timeout=180)
         for name in reply["missing"]:

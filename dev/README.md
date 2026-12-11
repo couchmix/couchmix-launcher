@@ -1,6 +1,6 @@
 # Developing games for Couchmix
 
-Build native Linux ARM64 and AMD64 games on your laptop and sync them to a Couchmix console over SSH.
+Build [web games](#web-games) or native Linux ARM64 and AMD64 games on your laptop and sync them to a Couchmix console over SSH.
 
 ## Install and pair
 
@@ -64,6 +64,26 @@ The computer needs OpenSSH with `ssh-keygen -Y`. Repair can decompress with Pyth
 
 ## Start a game
 
+### Web games
+
+For a static web game, put `index.html` and its assets in one folder and run the following commands from that folder.
+
+```sh
+couchmix init
+couchmix check --arch web
+couchmix dev
+```
+
+Press `q` to end the session. Use `couchmix push --launch` to keep the game on the TV or `couchmix pack --arch web` to create `build/<game>-web.tar.gz` for both CPU architectures. An existing project can use `"entry": "play.html"` in `couchmix.json` to select a different starting page.
+
+For npm projects with a build script, the generated workflow builds once and releases `dist/`. To pack an existing build locally, run `couchmix pack --arch web --dir dist --no-build`. Local Dev follows the project’s Git ignore rules. To playtest a generated export that Git ignores, copy the contents of `dist/` to a separate game folder outside the repository and run `couchmix dev` there. See the [web game guide](../docs/DEVELOPING.md#web-games) for controller input, saves, media and browser limits.
+
+If the console needs the shared runtime, `dev`, `run` and `push` can install it over SSH even when only the laptop has internet access. The kit verifies the size and SHA-256 specified by the console on both download and cache reuse. To work entirely offline, first sync a web game while connected. A new OS release can require a different bundle.
+
+The cache lives under `$XDG_CACHE_HOME/couchmix/runtimes/web/` on macOS and Linux (default `~/.cache/couchmix/runtimes/web/`) or `%LOCALAPPDATA%\couchmix\runtimes\web` on Windows. Each SHA-256 has its own directory.
+
+### Native games
+
 ```sh
 couchmix new my-game
 cd my-game
@@ -83,7 +103,9 @@ For an existing game, put the target console’s native executable and its asset
 }
 ```
 
-Place `cover.png` or `cover.jpg` at the root. Run `couchmix init` to set up an existing project. It detects a starter, CMake, Make, Rust, Go, Zig, Godot 4, Defold, or .NET project, or a plain game folder. It then writes any missing `couchmix-dev.json`, `couchmix.json`, and `.github/workflows/release.yml`. Existing files are kept unless you pass `--force`. Use `--template` to override detection, and `--no-workflow` or `--no-manifest` to skip a file. Optional laptop configuration goes in `couchmix-dev.json`.
+### Project configuration
+
+Place `cover.png` or `cover.jpg` at the root. Run `couchmix init` to set up an existing project. It detects web games, the starter, CMake, Make, Rust, Go, Zig, Godot 4, Defold, .NET and plain game folders. It then writes any missing `couchmix-dev.json`, `couchmix.json`, and `.github/workflows/release.yml`. Existing files are kept unless you pass `--force`. Use `--template` to override detection, and `--no-workflow` or `--no-manifest` to skip a file. Optional laptop configuration goes in `couchmix-dev.json`.
 
 ```json
 {
@@ -93,7 +115,7 @@ Place `cover.png` or `cover.jpg` at the root. Run `couchmix init` to set up an e
 }
 ```
 
-The build runs on your laptop. Include its output in the game folder and keep the executable visible to Git’s ignore rules. Each sync sends changed files and atomically publishes a complete directory to the console. Saves persist across updates.
+The build runs on your laptop. Include its output in the game folder and keep the launch files visible to Git’s ignore rules. Each sync sends changed files and atomically publishes a complete directory to the console. Saves persist across updates.
 
 ## Playtest and deploy
 
@@ -102,7 +124,7 @@ The build runs on your laptop. Include its output in the game folder and keep th
 | `couchmix dev` | Play on the TV, follow logs and performance, and restart on edits. |
 | `couchmix run` | Sync and launch once. Add `--reset-save` to start with a fresh save for the active profile. |
 | `couchmix push` | Keep the game in the library. Add `--launch` to play immediately. |
-| `couchmix check --json` | Build and validate the native entry point locally. |
+| `couchmix check --json` | Build and validate the native or web entry point locally. |
 | `couchmix input --pad 1 a right:500ms` | Send controller input to the console. |
 | `couchmix screenshot -o frame.png` | Capture the TV output. |
 | `couchmix logs --no-follow` | Print the latest run’s log. The default follows new output. |
@@ -125,7 +147,7 @@ Use `couchmix use` to choose among paired TVs and `couchmix forget` to remove a 
 
 Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:v1`. `dev/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
 
-`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. The separate action repository needs an optional `arch` input with `default: auto`; GitHub exposes it as `INPUT_ARCH`. After the dual-architecture SDK is published on `main`, release the updated action and move its `v1` tag to that commit.
+`.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. GitHub passes the action’s optional `arch` input as `INPUT_ARCH`. The CLI accepts `auto` (the default), `arm64`, `amd64` and `web`.
 
 ## Verify the kit
 

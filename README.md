@@ -11,8 +11,10 @@ library. Home on the controller pauses a game and brings the launcher back.
 
 Open **Search** to find a public GitHub game by keyword or enter its
 `owner/repo`. **Discover** lists repositories with the `couchmix-game`
-topic. Open the game page to install the Linux release for your console, play it, or
-check for an update. Saves stay with the player's profile across updates.
+topic. The console picks a native Linux build when available or a web build
+otherwise. It downloads a shared runtime with the first web game. Open the
+game page to install, play or update. Saves stay with the player's profile
+across updates.
 
 To play a local build, pair your laptop in developer mode and run
 `couchmix dev` in your project. The kit syncs the game folder over SSH.
@@ -23,7 +25,7 @@ Use `couchmix push` to keep a build in the library. [Development kit](dev/README
 | Guide | Contents |
 |---|---|
 | [Console images](image/README.md) | Build, verify, and flash a board image or the PC installer. |
-| [Making games](docs/DEVELOPING.md) | ARM64 and AMD64 game folders, GitHub Releases, controller input, storage, and local playtesting. |
+| [Making games](docs/DEVELOPING.md) | Web, ARM64 and AMD64 game folders, GitHub Releases, controller input, storage, and local playtesting. |
 | [Console services](console/README.md) | Supervisor, sandboxed runner, library, input, Bluetooth, device setup, and diagnostics. |
 | [Launcher](launcher/README.md) | The Qt Quick interface and Python backend. |
 | [System services](system/README.md) | Display, sound, networking, developer pairing, and power. |

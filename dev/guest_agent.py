@@ -293,7 +293,7 @@ class Sync:
         self.missing = {}
 
     def begin(self, slug, files):
-        if self.lock or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
+        if self.stage or self.lock or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
             raise ValueError("Invalid game slug or unfinished sync.")
         root = CM / "dev"
         root.mkdir(parents=True, exist_ok=True)
@@ -333,6 +333,17 @@ class Sync:
             self.missing[name] = (digest, mode)
         return {"missing": list(self.missing)}
 
+    def put_runtime(self, msg, stream):
+        """Stage one framed upload. Only the supervisor can accept the OS pin."""
+        digest = msg["sha256"]
+        if (self.stage or self.lock or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or type(msg["size"]) is not int or not 0 < msg["size"] <= 512 << 20):
+            raise ValueError("Invalid runtime transfer.")
+        self.stage = Path(tempfile.mkdtemp(prefix="web-push-", dir=CM / "meta"))
+        self.missing["bundle"] = (digest, 0o600)
+        self.put({**msg, "path": "bundle"}, stream)
+        return {"stage": self.stage.name}
+
     def put(self, msg, stream):
         name, size = msg["path"], msg["size"]
         if self.stage is None or name not in self.missing or type(size) is not int or size < 0:
@@ -368,7 +379,7 @@ class Sync:
     def publish(self, title, pinned):
         if self.accepted:
             return
-        if not self.stage or self.missing or self.keep_stage:
+        if not self.lock or not self.stage or self.missing or self.keep_stage:
             raise ValueError("Incomplete deployment.")
         # Commit the directory entries for both newly uploaded and hardlinked files.
         for _, _, _, fd in os.fwalk(self.stage, topdown=False):
@@ -465,6 +476,8 @@ def main():
                     result = op_stats(msg)
                 elif op == "begin":
                     result = sync.begin(msg["slug"], msg["files"])
+                elif op == "put_runtime":
+                    result = sync.put_runtime(msg, stream)
                 elif op == "put":
                     sync.put(msg, stream)
                 elif op == "publish":
@@ -476,7 +489,7 @@ def main():
                 emit({"r": msg["id"], "ok": True, **result})
             except (EOFError, OSError, ValueError, KeyError, sqlite3.Error) as error:
                 emit({"r": msg["id"], "ok": False, "error": str(error)})
-                if op == "put":
+                if op in ("put", "put_runtime"):
                     break  # input may be mid-frame
     finally:
         sync.close()
