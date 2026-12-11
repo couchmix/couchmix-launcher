@@ -39,8 +39,16 @@ done
 
 boot() {
     local slot=$1 trial=$2 access=${3:-off}
-    timeout 30 qemu-system-x86_64 -machine pc -m 512 -nographic -nic none -monitor none \
-        -no-reboot -bios "$bios" -drive "file=disk.img,format=raw,if=virtio,readonly=$access" >serial.log 2>&1
+    # Advance U-Boot's clocks with guest instructions so scheduling pauses
+    # on a busy CI runner don't advance the guest timers. Keep a host deadline.
+    local rc
+    timeout 30 qemu-system-x86_64 -icount shift=3,sleep=off -rtc clock=vm \
+        -machine pc -m 512 -nographic -nic none -monitor none \
+        -no-reboot -bios "$bios" -drive "file=disk.img,format=raw,if=virtio,readonly=$access" >serial.log 2>&1 || {
+        rc=$?
+        cat serial.log >&2
+        exit "$rc"
+    }
     if ! grep -Fq "SENTINEL $slot couchmix.spike_trial=$trial couchmix.spike_slot=$slot" serial.log; then
         cat serial.log >&2
         exit 1

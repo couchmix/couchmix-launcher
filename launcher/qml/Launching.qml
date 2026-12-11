@@ -14,6 +14,7 @@ Item {
     property bool shown
     readonly property real u: root.u
     readonly property var info: backend.launch
+    readonly property bool measured: (info.progress ?? -1) >= 0
     readonly property bool art: info.cover !== undefined && info.cover.bg !== undefined
 
     visible: shown
@@ -59,7 +60,7 @@ Item {
 
         Item { width: 1; height: 36 * launching.u }
 
-        // A block sweeping back and forth: how long a launch takes isn't known.
+        // Normal startup has no total. A runtime download reports bytes.
         Rectangle {
             id: track
             anchors.horizontalCenter: parent.horizontalCenter
@@ -70,7 +71,16 @@ Item {
             clip: true
 
             Rectangle {
+                visible: launching.measured
+                width: track.width * (launching.info.progress ?? 0)
+                height: track.height
+                radius: track.radius
+                color: Theme.text
+            }
+
+            Rectangle {
                 id: sweep
+                visible: !launching.measured
                 width: track.width / 4
                 height: track.height
                 radius: track.radius
@@ -78,7 +88,7 @@ Item {
             }
 
             SequentialAnimation {
-                running: launching.shown && !root.frozen
+                running: launching.shown && !launching.measured && !root.frozen
                 loops: Animation.Infinite
                 onRunningChanged: backend.anim("progress", running)
                 XAnimator { target: sweep; from: 0; to: track.width - sweep.width; duration: 900; easing.type: Easing.InOutSine }

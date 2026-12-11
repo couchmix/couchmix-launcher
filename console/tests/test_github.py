@@ -27,6 +27,7 @@ from runner.architecture import host_arch
 
 
 class Response(io.BytesIO):
+    status = 200
     headers = {}
 
 
@@ -263,12 +264,51 @@ class Discovery(unittest.TestCase):
         native = asset(b"x", "game-linux-arm64.tar.gz")
         invalid = ["game-linux-arm64.zip", "game-linux-aarch64.tar.gz", "linux-amd64.tar.gz",
                    "game-arm64.tar.gz", "game-2-linux-arm64.tar.gz", "game-linux-x86_64.tar.gz",
-                   "game-aarch64-darwin.tar.gz", "game-v1-linux-amd64.tar.gz", "game-aarch64.tar.gz"]
+                   "game-aarch64-darwin.tar.gz", "game-v1-linux-amd64.tar.gz", "game-aarch64.tar.gz",
+                   "game-web.zip", "game-html5.zip", "game-windows-web.tar.gz", "game-2-html5.tar.gz",
+                   "other-web.tar.gz", "game-Web.tar.gz", "game-web-amd64.tar.gz", "web.tar.gz"]
         candidates = [asset(b"x", name) for name in invalid]
         for tag in ("v1", "game/v1"):
             self.assertEqual(github.assets_by_arch(release(tag, assets=candidates), GID), {})
             self.assertEqual(github.assets_by_arch(release(tag, assets=candidates + [native]), GID),
                              {"arm64": native})
+
+    def test_native_precedes_web_on_each_release_including_cached_and_older_tags(self):
+        arm = asset(b"arm", "game-linux-arm64.tar.gz", "v2")
+        web = asset(b"web", "game-web.tar.gz", "v2")
+        html = asset(b"html", "game-html5.tar.gz", "game/v1")
+        self.network.routes[RELEASES] = [
+            release("other/v3", assets=[web]),
+            release("v2", assets=[web, arm]),
+            release("game/v1", assets=[html, asset(b"x", "other-web.tar.gz")]),
+        ]
+        for arch, target, chosen in (("arm64", "arm64", arm), ("amd64", "web", web)):
+            client = github.GitHub(self.tmp.name, self.network.open, arch=arch)
+            latest = client.release(GID)
+            self.assertEqual((latest["tag"], latest["target"], latest["asset"]), ("v2", target, chosen))
+            older = client.releases(GID, tag="game/v1")
+            self.assertEqual((older["selected"]["target"], older["selected"]["asset"]), ("web", html))
+            self.assertFalse(older["unsupported_arch"])
+        self.assertEqual(self.network.calls.count(RELEASES), 1)
+
+    def test_shared_tag_prefers_web_name_over_html5_alias_for_the_requested_game(self):
+        pong = asset(b"web", "pong-web.tar.gz")
+        html = asset(b"alias", "pong-html5.tar.gz")
+        frog = asset(b"frog", "frog-web.tar.gz")
+        for candidates in ([html, pong, frog], [frog, pong, html]):
+            shared = release("v1", assets=candidates)
+            self.assertEqual(github.asset_for(shared, f"github:{REPO}/pong"), pong)
+            self.assertEqual(github.asset_for(shared, f"github:{REPO}/frog"), frog)
+            self.assertIsNone(github.release_entry(shared, GID))
+
+    def test_web_prerelease_does_not_report_a_missing_native_build_on_stable(self):
+        self.network.routes[RELEASES] = [
+            release("v2", prerelease=True, assets=[asset(b"x", "game-web.tar.gz", "v2")]),
+        ]
+        found = self.client.releases(GID)
+        self.assertIsNone(found["selected"])
+        self.assertTrue(found["has_prereleases"])
+        self.assertFalse(found["unsupported_arch"])
 
     def test_large_release_keeps_its_published_download_size(self):
         artifact = {**asset(b"x"), "size": (1 << 30) + 1}

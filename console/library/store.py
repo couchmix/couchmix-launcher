@@ -18,7 +18,7 @@ from pathlib import Path
 
 from runner.saves import DISK_RESERVE
 
-from . import archives
+from . import archives, web_runtime
 from .game_data import GameData, remove_tree
 from .github import CACHE_TTL, CHANNELS, GitHub, ReleaseError, newer
 from .registry import SLUG, canonical_id, directory_record, github_target, parts, tree_size
@@ -49,12 +49,13 @@ class Store:
         self.meta = self.root / "meta"
         self.saves = self.root / "saves"
         self.caches = self.root / "caches"
+        self.runtimes = self.root / "runtimes"
         self.github = self.root / "github"
         self.locks = self.meta / "dev-locks"
         self.downloads = GameData(self.root / "data")
         self.local = threading.local()
         self.stage_cleanup = threading.RLock()
-        self.transfer = threading.Lock()  # one writer consumes the disk space budget at a time
+        self.transfer = threading.Lock()  # serialize game installs
         for path in (self.dev, self.meta, self.saves, self.github, self.locks, self.meta / "github-locks"):
             path.mkdir(parents=True, exist_ok=True)
         with (self.meta / "library-init.lock").open("a") as lock:
@@ -398,6 +399,8 @@ class Store:
             except (ValueError, FileNotFoundError):
                 continue
         self.downloads.reconcile(row[0] for row in self.db.execute("SELECT id FROM installed_games"))
+        web_runtime.collect_uploads(self.meta)
+        web_runtime.collect(self.runtimes / "web")
 
     def register(self, slug, title=None, pinned=False, generation=None):
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or slug != slug.lower() or type(pinned) is not bool:
@@ -667,6 +670,14 @@ class Store:
             "downgrade": bool(update_needed and newer(local["tag"], latest)),
         }
 
+    def web_runtime(self):
+        return web_runtime.installed(self.runtimes / "web")
+
+    def ensure_web_runtime(self, progress=None, *, archive=None):
+        # The runtime has its own cross-process lock and reserve checks. A
+        # launch should not wait for an unrelated game download to finish.
+        return web_runtime.ensure(self.runtimes / "web", self.client, progress, archive=archive)
+
     def install(self, gid, progress=None, *, tag=None):
         try:
             return self._install(gid, progress, tag)
@@ -702,6 +713,7 @@ class Store:
                     "not_found", "No compatible Couchmix .tar.gz asset in the latest GitHub Release."
                 )
             tag, asset, prerelease = chosen["tag"], chosen["asset"], chosen["prerelease"]
+            target = chosen["target"]
             # Choosing a pre-release by hand opts this game in, so the page
             # doesn't offer to go straight back to the stable release.
             opt_in = wanted is not None and prerelease and channel == "stable"
@@ -709,6 +721,8 @@ class Store:
             fingerprint = self.client.fingerprint(asset)
             prior = self.db.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
             if prior and prior["asset_id"] == fingerprint and prior["tag"] == tag:
+                if target == "web":
+                    self.ensure_web_runtime(progress)
                 with self.db:
                     self.db.execute("UPDATE games SET prerelease=? WHERE id=?", (prerelease, gid))
                     self.db.execute("DELETE FROM game_updates WHERE game=?", (gid,))
@@ -724,8 +738,9 @@ class Store:
                 if progress:
                     progress("verifying", asset["size"], asset["size"])
                 try:
-                    archives.unpack(archive, unpacked, asset["name"])
-                    record = directory_record(gid, unpacked, tag=tag, asset_id=fingerprint, prerelease=prerelease)
+                    archives.unpack(archive, unpacked, asset["name"], allow_links=target != "web")
+                    record = directory_record(gid, unpacked, tag=tag, asset_id=fingerprint,
+                                              prerelease=prerelease, target=target)
                 except (
                     EOFError,
                     OSError,
@@ -737,6 +752,9 @@ class Store:
                     if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
                         raise
                     raise ReleaseError("bad_archive", f"Could not install release: {exc}") from exc
+                if target == "web":
+                    archive.unlink()
+                    self.ensure_web_runtime(progress)
                 dest = parent / ("release-" + secrets.token_hex(12))
                 cover = str(dest / Path(record.cover).relative_to(unpacked)) if record.cover else None
                 unpacked.rename(dest)
@@ -856,6 +874,7 @@ class Store:
             "total": (fs.f_blocks - fs.f_bfree + fs.f_bavail) * fs.f_frsize,
             "reserve": DISK_RESERVE,
             "games_bytes": size,
+            "runtimes_bytes": tree_size(self.runtimes),
             "games": count,
             "saves_bytes": tree_size(self.saves),
             "data_bytes": sum(u.bytes for u in usage) if None not in usage else None,

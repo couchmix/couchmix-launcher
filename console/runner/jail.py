@@ -228,7 +228,7 @@ class Jail:
     def __init__(self, root, save_dir, man, *, fullscreen=False,
                  environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
                  die_with_parent=True, cache_dir=None, allow_software_gpu=None,
-                 network=None, data_dir=None, gpu_prefixes=None):
+                 network=None, data_dir=None, gpu_prefixes=None, web_runtime=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
@@ -246,8 +246,11 @@ class Jail:
             gpu_prefixes = device_profile.load_profile()["gpu"]["env_prefixes"]
         self.pass_prefixes = PASS_PREFIXES + tuple(gpu_prefixes)
         self.man = man
+        self.web_runtime = None
         if man.arch == "web":
-            raise RuntimeError("This system version cannot launch web games yet.")
+            if not web_runtime:
+                raise RuntimeError("The web runtime is missing.")
+            self.web_runtime = os.path.abspath(web_runtime)
         self.fullscreen = fullscreen
         self.environ = dict(os.environ if environ is None else environ)
         self.allow_software_gpu = (hardware.software_gpu_allowed(self.environ) if allow_software_gpu is None
@@ -261,7 +264,7 @@ class Jail:
         # game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
         self.extra_env.pop("LD_PRELOAD", None)
-        if man.static_elf:
+        if man.static_elf or self.web_runtime:
             self.extra_env.pop("COUCHMIX_DEV_TRACE", None)
         self.shim = None
         if self.extra_env.get("COUCHMIX_DEV_TRACE") == "1":
@@ -330,6 +333,8 @@ class Jail:
             e["COUCHMIX_VRAM_LAYER"] = "1"
         e.update(self.extra_env)
         e.update(self.man.env)  # the manifest can't set any key above (manifest.env_key_allowed)
+        if self.web_runtime:
+            e["LD_LIBRARY_PATH"] = "/runtime/lib"
         return e
 
     def proxy_flags(self):
@@ -386,6 +391,8 @@ class Jail:
                 a += ["--ro-bind", "/dev/null", path]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
               "--ro-bind", self.root, "/app"]
+        if self.web_runtime:
+            a += ["--ro-bind", self.web_runtime, "/runtime"]
         if self.data_dir:
             a += ["--bind", self.data_dir, "/data"]
         if self.save_dir:

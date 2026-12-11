@@ -8,9 +8,11 @@ import sqlite3
 import threading
 import time
 
+from library import web_runtime
 from library.github import CHANNELS, ReleaseError
 from library.registry import github_target, parts
 from library.store import MissingGame, Store
+from runner import web_runtime_pins
 from runner.manifest import Refused
 from runner.saves import chmod_dirs_nofollow
 
@@ -18,11 +20,12 @@ PROFILE_COMMANDS = {"profiles", "add_profile", "edit_profile", "set_profile", "d
 LIBRARY_COMMANDS = PROFILE_COMMANDS | {
     "library", "game", "github_search", "github_cover", "dev_register", "download", "update", "check_update",
     "remove", "set_internet", "clear_save", "clear_data", "storage",
-    "set_channel", "set_default_channel",
+    "set_channel", "set_default_channel", "web_runtime", "install_web_runtime",
 }
-LIBRARY_MUTATIONS = LIBRARY_COMMANDS - {"profiles", "library", "game", "storage", "github_search", "github_cover", "check_update"}
+LIBRARY_MUTATIONS = LIBRARY_COMMANDS - {"profiles", "library", "game", "storage", "github_search", "github_cover", "check_update", "web_runtime"}
 # Commands that name no game, or validate their own.
-UNSCOPED = PROFILE_COMMANDS | {"library", "storage", "github_search", "dev_register", "set_default_channel"}
+UNSCOPED = PROFILE_COMMANDS | {"library", "storage", "github_search", "dev_register", "set_default_channel",
+                              "web_runtime", "install_web_runtime"}
 ERRORS = (ValueError, OSError, sqlite3.Error, Refused)
 
 
@@ -236,6 +239,15 @@ class LibraryService:
                 result = self.store.set_channel(gid, channel)
                 self.changed()
                 return {"ok": True, **result}
+            if cmd == "web_runtime":
+                pin = web_runtime_pins.ASSETS[self.store.client.arch]
+                return {"ok": True, "release": web_runtime_pins.RELEASE, **pin,
+                        "installed": self.store.web_runtime() is not None}
+            if cmd == "install_web_runtime":
+                stage = msg.get("stage")
+                if not isinstance(stage, str) or not web_runtime.UPLOAD.fullmatch(stage):
+                    return bad_request("Invalid runtime upload.")
+                return self.submit(cmd, msg, conn)
             if cmd == "dev_register":
                 key = self.store.register(msg.get("slug"), msg.get("title"), msg.get("pinned", False),
                                           generation=msg.get("generation"))
@@ -292,6 +304,35 @@ class LibraryService:
             return {"ok": True, "id": msg["id"]}
         return None
 
+    def prepare_web_game(self, game):
+        """The active slot can request a new pin after an OS upgrade.
+        Run on the launch worker so the TV can still cancel or open Home."""
+        installed = self.store.web_runtime()
+        if installed:
+            return installed
+        last = 0
+
+        def progress(state, got, total):
+            nonlocal last
+            with self.sup.lock:
+                if game.kill_reason or self.sup.game is not game:
+                    raise ReleaseError("cancelled", "Launch cancelled.")
+                now = time.monotonic()
+                if got and got != total and now - last < 0.25:
+                    return
+                if got:
+                    last = now
+                self.sup.broadcast({"event": "web_runtime", "game": game.game_id, "state": state,
+                                    "got": got, "total": total}, droppable=0 < got < total)
+
+        try:
+            progress("web_runtime", 0, 0)
+            runtime = self.store.ensure_web_runtime(progress=progress)
+            progress("ready", 0, 0)
+            return runtime
+        finally:
+            self.store.close()
+
     def install(self, cmd, gid, tag=None):
         started = time.monotonic()
         last = 0
@@ -299,14 +340,14 @@ class LibraryService:
         def progress(state, got, total):
             nonlocal last
             now = time.monotonic()
-            if state == "downloading" and got != total and now - last < 0.25:
+            if state in ("downloading", "web_runtime") and 0 < got < total and now - last < 0.25:
                 return
             last = now
             event = {"event": "download", "id": gid, "state": state, "updating": cmd == "update",
                      "got": got, "total": total, "rate": int(got / max(now - started, 0.001))}
             with self.sup.lock:
                 self.installing[gid] = event
-                self.sup.broadcast(event, droppable=state == "downloading")
+                self.sup.broadcast(event, droppable=state in ("downloading", "web_runtime") and 0 < got < total)
 
         return self.store.install(gid, progress=progress, tag=tag)
 
@@ -323,6 +364,10 @@ class LibraryService:
                 payload = {"cover_file": self.store.tile_cover(gid, ref), "ref": ref}
             elif cmd == "storage":
                 payload = self.store.storage()
+            elif cmd == "install_web_runtime":
+                archive = self.store.meta / msg["stage"] / "bundle"
+                self.store.ensure_web_runtime(archive=archive)
+                payload = {"installed": True}
             elif install:
                 payload = {"game": self.install(cmd, gid, release_tag(msg.get("tag")))}
             else:

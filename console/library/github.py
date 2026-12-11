@@ -1,4 +1,4 @@
-"""Anonymous, cached repository discovery and native GitHub Release downloads."""
+"""Anonymous, cached repository discovery and GitHub Release downloads."""
 
 import hashlib
 import json
@@ -112,6 +112,8 @@ def assets_by_arch(release, gid, *, allow_prerelease=False):
             or not isinstance(release.get("assets"), list)):
         return {}
     names = {f"{slug}-linux-{arch}.tar.gz": arch for arch in PROFILES}
+    names[f"{slug}-web.tar.gz"] = "web"
+    names[f"{slug}-html5.tar.gz"] = "web"
     assets = {}
     for asset in release["assets"]:
         if not isinstance(asset, dict):
@@ -129,25 +131,33 @@ def assets_by_arch(release, gid, *, allow_prerelease=False):
         if (parsed.scheme != "https" or parsed.netloc != "github.com"
                 or not parsed.path.lower().startswith("/" + repo + "/releases/download/")):
             continue
-        assets[names[name]] = asset
+        # Prefer the canonical web filename over its alias in either upload order.
+        if name != f"{slug}-html5.tar.gz" or "web" not in assets:
+            assets[names[name]] = asset
     return assets
 
 
-def asset_for(release, gid, arch=None, *, allow_prerelease=False):
+def _choose_asset(release, gid, arch, *, allow_prerelease):
     arch = normalize_arch(arch) if arch is not None else host_arch()
-    return assets_by_arch(release, gid, allow_prerelease=allow_prerelease).get(arch)
+    assets = assets_by_arch(release, gid, allow_prerelease=allow_prerelease)
+    target = arch if arch in assets else "web"
+    return target, assets.get(target)
+
+
+def asset_for(release, gid, arch=None, *, allow_prerelease=False):
+    return _choose_asset(release, gid, arch, allow_prerelease=allow_prerelease)[1]
 
 
 def release_entry(release, gid, order=0, *, arch=None):
-    """An installable release: its tag, pre-release flag and native asset, or None."""
-    tag = _tag(release)
-    asset = asset_for(release, gid, arch, allow_prerelease=True) if tag else None
+    """An installable release with its native or fallback web asset, or None."""
+    target, asset = _choose_asset(release, gid, arch, allow_prerelease=True)
     if not asset:
         return None
     published = release.get("published_at") or release.get("created_at") or ""
     return {
-        "tag": tag,
+        "tag": _tag(release),
         "prerelease": bool(release.get("prerelease")),
+        "target": target,
         "asset": asset,
         "size": asset["size"],
         "published_at": published if isinstance(published, str) else "",
@@ -455,7 +465,7 @@ class GitHub:
         return listed, min(observations)
 
     def select_release(self, gid, listed, *, channel, tag=None):
-        """Select among releases with this game's exact tag scope and native asset."""
+        """Select among releases with this game's exact tag scope and a compatible asset."""
         entries = [e for i, r in enumerate(listed) if (e := release_entry(r, gid, i, arch=self.arch))]
         stables = [e for e in entries if not e["prerelease"]]
         ordered = newest_first(entries)
@@ -479,7 +489,7 @@ class GitHub:
             for release in listed:
                 if _tag(release) and (tag is None or _tag(release) == tag):
                     available.update(assets_by_arch(release, gid, allow_prerelease=True))
-        unsupported = bool(available and self.arch not in available)
+        unsupported = bool(available and self.arch not in available and "web" not in available)
         return {
             "unsupported_arch": unsupported,
             "available_arches": sorted(available) if unsupported else [],

@@ -33,6 +33,28 @@ class DirectoryGames(unittest.TestCase):
         self.network.routes[github.API + "/repos/" + REPO] = META
         self.network.routes[CATALOG] = MANIFEST
 
+    def test_reconcile_only_reclaims_abandoned_runtime_uploads(self):
+        stage = self.store.meta / "web-push-1234abcd"
+        stage.mkdir()
+        upload = stage / "bundle"
+        upload.write_bytes(b"partial")
+        other = self.store.meta / "web-push-keep"
+        other.mkdir()
+        link = self.store.meta / "web-push-abcdefgh"
+        link.symlink_to(other)
+        for directory in (self.store.meta, stage):
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.store.reconcile()
+                self.assertTrue(upload.exists())
+            finally:
+                os.close(fd)
+        self.store.reconcile()
+        self.assertFalse(stage.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(other.is_dir())
+
     def release(self, tag, data=None):
         return self.publish((tag, False, data))[0]
 
@@ -507,6 +529,30 @@ class DirectoryGames(unittest.TestCase):
             self.assertEqual(failure.exception.kind, "bad_archive")
             self.assertEqual(self.store.game(GID)["install_dir"], current["install_dir"])
             self.assertEqual(len(list(Path(current["install_dir"]).parent.iterdir())), 1)
+
+    def test_web_and_native_siblings_bootstrap_only_the_web_game(self):
+        web = {"entry": "play.html"}
+        self.network.routes[CATALOG] = {"games": {"game": ENTRY, "game-2": web}}
+        native_data = tar_game()
+        web_data = tar_game(b"Hello", "play.html", {"games": {"game-2": web}})
+        native = asset(native_data)
+        browser = asset(web_data, "game-2-html5.tar.gz")
+        self.network.routes[RELEASES] = [{"tag_name": "v1", "assets": [browser, native]}]
+        self.network.routes[native["browser_download_url"]] = native_data
+        self.network.routes[browser["browser_download_url"]] = web_data
+        with patch.object(self.store, "ensure_web_runtime") as ensure:
+            first = self.store.install(GID)
+            ensure.assert_not_called()
+            second = self.store.install(GID + "-2")
+            ensure.assert_called_once()
+        self.assertTrue((Path(first["install_dir"]) / "bin/game").exists())
+        self.assertEqual((Path(second["install_dir"]) / "play.html").read_bytes(), b"Hello")
+
+    def test_native_release_cannot_substitute_a_web_entry(self):
+        web = {"games": {"game": {"entry": "play.html"}}}
+        self.release("v1", tar_game(b"Hello", "play.html", web))
+        with self.assertRaisesRegex(github.ReleaseError, "release target"):
+            self.store.install(GID)
 
     def test_siblings_share_the_release_but_own_their_files_and_preferences(self):
         sibling = GID + "-2"

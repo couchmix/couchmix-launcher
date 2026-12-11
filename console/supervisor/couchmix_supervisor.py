@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run native Couchmix games and serve the RoomGlass control socket.
+"""Run Couchmix games and serve the RoomGlass control socket.
 
 One JSON command per line. Library and GitHub commands are implemented in
 library_service. A launch identifies its installation by dev:slug or
@@ -25,6 +25,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from library.github import ReleaseError
 from library.registry import parts
 from updater.service import COMMANDS as UPDATE_COMMANDS, UpdateService
 from supervisor.library_service import LibraryService, LIBRARY_COMMANDS, LIBRARY_MUTATIONS  # noqa: E402
@@ -498,6 +499,7 @@ class Game:
         self.cgroup_frozen = False
         self.rumble_muted = False
         self.dev_trace = False
+        self.web_runtime = None
         self.log_lock = threading.Lock()
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
@@ -940,12 +942,20 @@ class Supervisor:
             compatibility = hardware.evaluate(game.man.hardware, self.hardware_profile)
             if compatibility["status"] == "refuse":
                 raise cartmanifest.Refused(compatibility["reason"], compatibility["detail"])
+            if game.man.arch == "web" and not game.kill_reason:
+                game.web_runtime = self.library.prepare_web_game(game)
             if game.data_path and initial is None:
                 initial = data_usage(game.data_path)
         except cartmanifest.Refused as exc:
             problem = (exc.reason, exc.detail)
+        except ReleaseError as exc:
+            problem = (exc.kind, exc.detail)
         except OSError as exc:
             problem = ("not_installed", str(exc))
+        except Exception as exc:
+            # Never strand a launch (or its install lock) on a worker failure.
+            self.events.write("launch_error", game=game.game_id, trace=traceback.format_exc())
+            problem = ("internal_error", str(exc))
         game.go.wait(max(0.0, game.pads_due - time.monotonic()))
         nodes = game.pads or []
         # On the console udev makes the nodes (couchmix-pad-node), a moment
@@ -1034,7 +1044,7 @@ class Supervisor:
             k, _, v = kv.partition("=")
             extra_env[k] = v
         trace_requested = extra_env.pop("COUCHMIX_DEV_TRACE", None) == "1"
-        g.dev_trace = ((gid or "").startswith("dev:") and not man.static_elf
+        g.dev_trace = ((gid or "").startswith("dev:") and not man.static_elf and man.arch != "web"
                        and (trace_requested or getattr(self.args, "dev_backtraces", False)))
         if g.dev_trace:
             extra_env["COUCHMIX_DEV_TRACE"] = "1"
@@ -1054,6 +1064,7 @@ class Supervisor:
             "cache_dir": g.cache_path,
             "data_dir": g.data_path,
             "network": g.internet,
+            "web_runtime": g.web_runtime,
         }
         j = None
         try:

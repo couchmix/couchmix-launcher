@@ -1,9 +1,11 @@
 """Discover signed releases and resume their downloads from GitHub's canonical URL."""
+import errno
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import re
+import time
 from urllib.parse import quote
 
 from library.github import ReleaseError, compact_releases
@@ -61,12 +63,16 @@ def candidate(client, board, installed, channel, signers, failed=None, refresh=F
     return None
 
 
-def download(client, url, directory, manifest, interrupted, progress):
-    """A partial is specific to the signed digest. Every retry resolves the redirect afresh."""
+def download(client, url, directory, manifest, interrupted, progress, *, keep_free=None, retry_delay=0):
+    """Resume by digest. Allow for the OTA installer's second copy or a runtime's unpacked tree."""
+    if keep_free is None:
+        keep_free = RESERVE + manifest["size"]
     path = Path(directory) / (manifest["sha256"] + ".part")
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("Invalid partial download file")
     for attempt in range(3):
         try:
-            _transfer(client, url, path, manifest["size"], interrupted, progress)
+            _transfer(client, url, path, manifest["size"], interrupted, progress, keep_free)
             break
         except ReleaseError as error:
             # Re-open the canonical URL to replace an expired redirect or
@@ -74,22 +80,24 @@ def download(client, url, directory, manifest, interrupted, progress):
             expired = getattr(error.__cause__, "code", None) == 410
             if attempt == 2 or (error.kind not in ("offline", "forbidden") and not expired):
                 raise
+            if retry_delay:
+                time.sleep(retry_delay * 2 ** attempt)
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if digest != manifest["sha256"]:
         path.unlink()
-        raise ValueError("Console update bundle checksum mismatch")
+        raise ValueError("Bundle checksum mismatch")
     return path
 
 
-def _transfer(client, url, path, total, interrupted, progress):
+def _transfer(client, url, path, total, interrupted, progress, keep_free):
     done = path.stat().st_size if path.exists() else 0
     if done > total:
         path.unlink()
         done = 0
     def check_space():
-        if shutil.disk_usage(path.parent).free < RESERVE + 2 * total - done:
-            raise OSError("Not enough space to stage and verify the update with 1 GiB free")
+        if shutil.disk_usage(path.parent).free < keep_free + total - done:
+            raise OSError(errno.ENOSPC, "Not enough space to stage and verify the bundle")
         if interrupted():
             raise InterruptedError("Console update download paused")
     check_space()
@@ -108,11 +116,11 @@ def _transfer(client, url, path, total, interrupted, progress):
                     check_space()
                     chunk = response.read(min(total - done, 1 << 20))
                     if not chunk:
-                        raise ReleaseError("offline", "Incomplete update download")
+                        raise ReleaseError("offline", "Incomplete bundle download")
                     out.write(chunk)
                     done += len(chunk)
                     progress(done / total)
                 if response.read(1):
-                    raise ValueError("Update download exceeded the signed size")
+                    raise ValueError("Bundle download exceeded the expected size")
                 out.flush()
                 os.fsync(out.fileno())

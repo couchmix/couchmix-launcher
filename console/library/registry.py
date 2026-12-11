@@ -1,4 +1,4 @@
-"""Installed native game identities and metadata shared by both delivery paths."""
+"""Installed game identities and metadata shared by both delivery paths."""
 
 import os
 import re
@@ -84,17 +84,19 @@ class Record:
     prerelease: bool = False
 
 
-def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, prerelease=False):
+def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, prerelease=False, target=None):
     source, slug = parts(gid)
     if path.is_symlink() or not path.is_dir():
         raise ValueError("The game directory is missing.")
     expected = slug.rsplit("/", 1)[-1]
     try:
-        game = manifest.load_tree(path, title=title or expected)
+        game = manifest.load_tree(path, title=title or expected, arch=target)
     except manifest.Refused as exc:
         raise ValueError(str(exc)) from exc
     if game.slug != expected:
         raise ValueError(f"Expected game {expected!r} in couchmix.json, found {game.slug!r}.")
+    if target is not None and target != game.arch:
+        raise ValueError("The game does not match its release target.")
     cover = (path / game.cover) if game.cover else None
     return Record(
         gid,
