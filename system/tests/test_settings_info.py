@@ -42,6 +42,18 @@ class SettingsFile(unittest.TestCase):
         self.write(json.dumps({"sound": {"volume": 300, "muted": True}}))
         self.assertEqual(load(self.path)["sound"], {"volume": 80, "muted": True})
 
+    def test_stick_lights_settings_sanitized(self):
+        self.write(json.dumps({
+            "stick_lights": {"enabled": True, "color": "#FF6B2C", "brightness": 73, "mode": "breathe"},
+        }))
+        self.assertEqual(load(self.path)["stick_lights"], {
+            "enabled": True, "color": "#ff6b2c", "brightness": 75, "mode": "breathe",
+        })
+        self.write(json.dumps({
+            "stick_lights": {"enabled": "yes", "color": "orange", "brightness": True, "mode": "../bad"},
+        }))
+        self.assertNotIn("stick_lights", load(self.path))
+
     def test_the_screen_off_timer(self):
         def screen(display):
             self.write(json.dumps({"display": display}))

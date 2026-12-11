@@ -91,7 +91,8 @@ Item {
                     height: 84 * pick.u
                     focused: modelData.focused === true
                     fill: focused ? Theme.focusTint : "transparent"
-                    readonly property real rightEdge: width - 31 * pick.u - (modelData.check === true ? 56 * pick.u : 0)
+                    readonly property bool hasSwatch: (modelData.swatch || "") !== ""
+                    readonly property real rightEdge: width - 31 * pick.u - (modelData.check === true ? 56 * pick.u : 0) - (hasSwatch ? 44 * pick.u : 0)
                     readonly property real textAvail: Math.max(0, rightEdge - 31 * pick.u)
                     readonly property real detailRoom: Math.max(0, textAvail - 20 * pick.u)
 
@@ -125,6 +126,19 @@ Item {
                         font.family: Theme.sans
                         font.weight: Theme.medium
                         font.pixelSize: 28 * pick.u
+                    }
+                    Rectangle {
+                        objectName: "pickerSwatch"
+                        visible: row.hasSwatch
+                        anchors.right: parent.right
+                        anchors.rightMargin: 31 * pick.u + (row.modelData.check === true ? 56 * pick.u : 0)
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 24 * pick.u
+                        height: width
+                        radius: width / 2
+                        color: row.hasSwatch ? row.modelData.swatch : "transparent"
+                        border.width: 1.5 * pick.u
+                        border.color: Qt.alpha(row.labelColor, 0.35)
                     }
                     Icon {
                         objectName: "pickerTick"

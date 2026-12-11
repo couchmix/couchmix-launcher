@@ -45,5 +45,20 @@
       "TU_",
       "IR3_"
     ]
+  },
+  "leds": {
+    "stick_lights": {
+      "backend": "sysfs-multicolor",
+      "devices": [
+        "rgb:l1",
+        "rgb:l2",
+        "rgb:l3",
+        "rgb:l4",
+        "rgb:r1",
+        "rgb:r2",
+        "rgb:r3",
+        "rgb:r4"
+      ]
+    }
   }
 }

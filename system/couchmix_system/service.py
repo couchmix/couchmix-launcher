@@ -51,7 +51,10 @@ whenever something in them changes:
                         "last": null | {"result": "added|declined|expired|write_failed|card",
                                         "fingerprint", "comment", "name", "added", "n"}}},
    "identity": {"id": "21a43c32dcb2" | null, "name": "couchmix.local",
-                "addresses": ["192.168.1.20", "fd00::20", ...]}}
+                "addresses": ["192.168.1.20", "fd00::20", ...]},
+   "stick_lights": {"enabled": bool, "mode": "solid", "modes": ["solid", ...],
+                    "color": "#ff6b2c", "brightness": 50, "writable": bool,
+                    "backend": "sysfs-multicolor"}   (only when stick LED hardware is present)}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
   once; power is null again after them.
@@ -123,6 +126,9 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         sink at the new level (-> "ticked"), at
                                         most one every 0.12 s
   {"cmd": "mute"}                       toggle
+  {"cmd": "stick_lights", "enabled": bool, "color": "#rrggbb", "brightness": 5-100,
+                          "step": integer, "mode": "solid"}
+                                        any subset of fields; persists to settings.json
   {"cmd": "set_screen_off", "seconds": 0 | 10-86400}
   {"cmd": "screen_power", "on": true | false}
                                         every enabled output through wlopm
@@ -206,7 +212,7 @@ import threading
 import time
 import traceback
 
-from . import announce, devhelper, devmode, display, edid, handheld, hardware, info, installer, network, timezone, wificountry
+from . import announce, devhelper, devmode, display, edid, handheld, hardware, info, installer, network, stick_lights, timezone, wificountry
 from .device import load_profile
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, screen_off_ok
@@ -414,6 +420,11 @@ class Service:
             enabled=self.profile["display"]["internal_panel"],
             sys_root=getattr(args, "backlight", None) or "/sys/class/backlight",
         )
+        self.stick_lights = stick_lights.StickLights(
+            self.settings, self.log,
+            config=(self.profile.get("leds") or {}).get("stick_lights"),
+            sys_leds=getattr(args, "leds", None) or "/sys/class/leds",
+        )
         self.volkeys = handheld.VolumeKeys(
             self.on_volume_key, self.log,
             enabled=self.profile["form_factor"] == "handheld",
@@ -560,6 +571,9 @@ class Service:
         bat = self.battery.wire()
         if bat is not None:
             st["battery"] = bat
+        sl = self.stick_lights.wire()
+        if sl is not None:
+            st["stick_lights"] = sl
         return st
 
     def publish(self):
@@ -653,10 +667,14 @@ class Service:
             self.read_screen_power()  # some of it may have taken
         self.log("output_power", on=on, outputs=names, ok=err is None, error=err,
                  took_ms=round((time.monotonic() - t0) * 1000), why=why, power=self.screen_power)
-        if on and err is None:
-            if self.backlight.enabled:
-                self.backlight.refresh(apply_saved=True)
-            self.check_display_soon()
+        if err is None:
+            if on:
+                if self.backlight.enabled:
+                    self.backlight.refresh(apply_saved=True)
+                self.stick_lights.resume()
+                self.check_display_soon()
+            else:
+                self.stick_lights.suspend()
         return err
 
     # ── handheld battery & volume keys ──
@@ -1050,6 +1068,15 @@ class Service:
             else:
                 return {"ok": False, "error": "brightness takes step or percent"}
             return {"ok": True, "percent": self.backlight.percent} if ok else {"ok": False, "error": err}
+        if cmd == "stick_lights":
+            ok, err = self.stick_lights.configure(
+                enabled=msg.get("enabled"),
+                color=msg.get("color"),
+                brightness=msg.get("brightness"),
+                step=msg.get("step"),
+                mode=msg.get("mode"),
+            )
+            return {"ok": True, "stick_lights": self.stick_lights.wire()} if ok else {"ok": False, "error": err}
         if cmd == "set_screen_off":
             off = msg.get("seconds")
             if not screen_off_ok(off):
@@ -1196,6 +1223,8 @@ class Service:
         self.backlight.refresh(apply_saved=True)
         self.battery.refresh()
         power, err = self.read_screen_power()
+        self.stick_lights.suspended = self.screen_power == "off"
+        self.stick_lights.refresh(apply_saved=True)
         self.log("output_power_read", outputs=power, error=err, power=self.screen_power)
         sd_notify("READY=1")
         if self.battery.enabled:
@@ -1365,6 +1394,7 @@ def main(argv=None):
     p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
     p.add_argument("--power-supply", default="/sys/class/power_supply", help="where battery sysfs entries live")
     p.add_argument("--backlight", default="/sys/class/backlight", help="where internal panel backlight sysfs entries live")
+    p.add_argument("--leds", default="/sys/class/leds", help="where LED class sysfs entries live (for stick lights)")
     p.add_argument("--input-dir", default="/dev/input", help="where evdev nodes live (for handheld volume keys)")
     p.add_argument("--sys-input", default="/sys/class/input", help="where evdev sysfs capabilities live")
     p.add_argument("--nmcli", default="nmcli", help="the nmcli command, for Wi-Fi (NetworkManager)")

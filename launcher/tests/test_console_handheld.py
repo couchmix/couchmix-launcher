@@ -137,6 +137,102 @@ class HandheldSettingsAndHeader(SystemBase):
         self.assertIsNone(c.toast)
         self.assertEqual(c.toast_queue, [])
 
+    def test_controllers_stick_lights_hidden_without_hardware_and_controls_when_present(self):
+        c = self.settings()
+        self.to("controllers")
+        self.assertNotIn("Stick lights", [g["label"] for g in c.settings_view()["groups"]])
+
+        # Handheld with stick lights (initially off).
+        sl_off = {
+            "enabled": False,
+            "mode": "solid",
+            "modes": ["solid"],
+            "color": "#ff6b2c",
+            "brightness": 50,
+            "writable": True,
+            "backend": "sysfs-multicolor",
+        }
+        base = {**system_state(), "device": ODIN_DEVICE, "display": ODIN_DSI_DISPLAY, "stick_lights": sl_off}
+        c.on_system(base)
+        groups = c.settings_view()["groups"]
+        sl_group = next(g for g in groups if g["label"] == "Stick lights")
+        self.assertEqual([(r["kind"], r["label"], r["detail"], r["swatch"]) for r in sl_group["rows"]],
+                         [("picker", "Color", "Off", "")])
+
+        # Navigate into Controllers -> Stick lights -> Color and open the color picker.
+        self.press("confirm")
+        while self.focused() != "Color":
+            self.press("down")
+        self.press("confirm")
+        pv = c.picker_view()
+        self.assertEqual(pv["title"], "Stick lights")
+        self.assertEqual(pv["rows"][0]["label"], "Off")
+        self.assertTrue(pv["rows"][0]["check"])
+        self.assertEqual(pv["rows"][0]["swatch"], "")
+        self.assertEqual(pv["rows"][1]["label"], "Orange")
+        self.assertEqual(pv["rows"][1]["swatch"], "#ff6b2c")
+
+        # Choose Orange -> enables stick lights with #ff6b2c.
+        self.system.sent.clear()
+        self.press("down", "confirm")
+        self.assertEqual(self.system.sent, [{"cmd": "stick_lights", "enabled": True, "color": "#ff6b2c"}])
+        self.assertEqual(c.picker_view(), {})
+
+        # Once enabled, Brightness slider appears and Left/Right steps brightness.
+        sl_on = {**sl_off, "enabled": True, "color": "#ff6b2c", "brightness": 50}
+        c.on_system({**base, "stick_lights": sl_on})
+        sl_group = next(g for g in c.settings_view()["groups"] if g["label"] == "Stick lights")
+        self.assertEqual([(r["kind"], r["label"], r["detail"], r["swatch"]) for r in sl_group["rows"]], [
+            ("picker", "Color", "Orange", "#ff6b2c"),
+            ("volume", "Brightness", "50%", ""),
+        ])
+        self.press("down")
+        self.assertEqual(self.focused(), "Brightness")
+        self.system.sent.clear()
+        self.press("right", "left")
+        self.assertEqual(self.system.sent, [
+            {"cmd": "stick_lights", "step": 1},
+            {"cmd": "stick_lights", "step": -1},
+        ])
+
+        # Turning off from the Color picker sends enabled=False.
+        self.press("up", "confirm")
+        self.assertEqual([r["label"] for r in c.picker_view()["rows"] if r["check"]], ["Orange"])
+        self.system.sent.clear()
+        self.press("up", "confirm")
+        self.assertEqual(self.system.sent, [{"cmd": "stick_lights", "enabled": False}])
+
+    def test_stick_lights_effect_picker_for_multimode_hardware_and_readonly_state(self):
+        c = self.settings()
+        self.to("controllers")
+        sl_multi = {
+            "enabled": True,
+            "mode": "solid",
+            "modes": ["solid", "breathe", "rainbow"],
+            "color": "#00d4ff",
+            "brightness": 70,
+            "writable": True,
+            "backend": "hid-aura",
+        }
+        base = {**system_state(), "device": ODIN_DEVICE, "stick_lights": sl_multi}
+        c.on_system(base)
+        sl_group = next(g for g in c.settings_view()["groups"] if g["label"] == "Stick lights")
+        self.assertEqual([r["label"] for r in sl_group["rows"]], ["Color", "Effect", "Brightness"])
+
+        self.press("confirm")
+        while self.focused() != "Effect":
+            self.press("down")
+        self.press("confirm")
+        self.assertEqual(c.picker_view()["title"], "Stick lights effect")
+        self.system.sent.clear()
+        self.press("down", "confirm")
+        self.assertEqual(self.system.sent, [{"cmd": "stick_lights", "mode": "breathe"}])
+
+        # Read-only hardware shows a note and disables interaction.
+        c.on_system({**base, "stick_lights": {**sl_multi, "writable": False}})
+        sl_group = next(g for g in c.settings_view()["groups"] if g["label"] == "Stick lights")
+        self.assertIn("can't be changed", sl_group["note"])
+
 
 class HandheldFirstSetup(NetBase):
     def test_builtin_pad_and_internal_panel_skip_pairing_and_tv_check(self):

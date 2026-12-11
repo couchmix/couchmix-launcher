@@ -25,10 +25,20 @@ class DeviceProfiles(unittest.TestCase):
     def test_invalid_profile_is_never_guessed(self):
         profile = device.profile_for("pi5")
         for bad in ({}, dict(profile, boot={}), dict(profile, input=dict(power_button_names=["", None])),
-                    dict(profile, schema=True), dict(profile, schema=999), dict(profile, arch="amd64")):
+                    dict(profile, schema=True), dict(profile, schema=999), dict(profile, arch="amd64"),
+                    dict(profile, leds="bad"),
+                    dict(profile, leds={"stick_lights": {"backend": ""}}),
+                    dict(profile, leds={"stick_lights": {"backend": "sysfs-multicolor", "devices": ["../evil"]}})):
             with self.subTest(value=bad), patch.object(device, "trusted_text", return_value=json.dumps(bad)):
                 with self.assertRaises(ValueError):
                     device.load_profile()
+
+    def test_older_installed_profile_inherits_optional_leds(self):
+        older = dict(device.profile_for("odin2portal"))
+        older.pop("leds", None)
+        with patch.object(device, "trusted_text", return_value=json.dumps(older)):
+            loaded = device.load_profile()
+            self.assertEqual(loaded["leds"], device.profile_for("odin2portal")["leds"])
 
     def test_legacy_release_dt_and_simulator(self):
         with tempfile.TemporaryDirectory() as tmp:

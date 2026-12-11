@@ -88,7 +88,7 @@ Fader {
             id: side
             objectName: "setPane"
             width: parent.width
-            spacing: (set.info.focus === 0 ? 22 : 48) * set.u
+            spacing: (set.info.focus === 0 || set.groups.length > 2 ? 22 : 48) * set.u
 
             Repeater {
                 model: set.groups
@@ -246,7 +246,9 @@ Fader {
                 id: label
                 objectName: "setRowLabel"
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, parent.width - (inline.visible ? inline.implicitWidth + 20 * set.u : 0)
+                width: Math.min(implicitWidth, parent.width
+                                - (swatch.shown ? swatch.width + 12 * set.u : 0)
+                                - (inline.visible ? inline.implicitWidth + 20 * set.u : 0)
                                 - (right.visible ? right.implicitWidth + 24 * set.u : 0)
                                 - (tick.visible ? tick.width + 20 * set.u : 0)
                                 - (chevron.visible ? chevron.width + 20 * set.u : 0) - player.implicitWidth
@@ -283,12 +285,27 @@ Fader {
                 color: set.panelInk("muted", r.focused)
                 stroke: 2
             }
+            // Optional color swatch before the inline picker value (e.g. Stick lights).
+            Rectangle {
+                id: swatch
+                objectName: "setRowSwatch"
+                readonly property bool shown: r.kind === "picker" && (r.row.swatch || "") !== ""
+                visible: shown
+                x: label.width + 20 * set.u
+                anchors.verticalCenter: parent.verticalCenter
+                width: 22 * set.u
+                height: width
+                radius: width / 2
+                color: shown ? r.row.swatch : "transparent"
+                border.width: 1.5 * set.u
+                border.color: Qt.alpha(r.labelColor, 0.35)
+            }
             // The TV mode picker shows the current mode beside its name.
             Text {
                 id: inline
                 readonly property bool mine: r.kind === "picker"
                 visible: mine && text !== ""
-                x: label.width + 20 * set.u
+                x: label.width + 20 * set.u + (swatch.shown ? swatch.width + 12 * set.u : 0)
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: mine ? r.row.detail || "" : ""

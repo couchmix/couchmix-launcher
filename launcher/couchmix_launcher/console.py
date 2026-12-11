@@ -129,6 +129,24 @@ PROFILE_ERRORS = {"bad_name": "That name can't be used. Try another.",
                   "last_profile": "The last profile can't be deleted."}
 ROOM_BACKGROUNDS = {"auto": "Automatic", "dawn": "Dawn", "midday": "Midday",
                     "golden-hour": "Golden hour", "dusk": "Dusk", "late-night": "Late night"}
+STICK_LIGHT_COLORS = [
+    ("#ff6b2c", "Orange"),
+    ("#ff2e2e", "Red"),
+    ("#ffaa00", "Amber"),
+    ("#22e555", "Green"),
+    ("#00d4ff", "Cyan"),
+    ("#2e6bff", "Blue"),
+    ("#9b4dff", "Purple"),
+    ("#ff4da6", "Pink"),
+    ("#ffffff", "White"),
+]
+STICK_LIGHT_COLOR_NAMES = dict(STICK_LIGHT_COLORS)
+STICK_LIGHT_MODES = {
+    "solid": "Solid",
+    "breathe": "Breathing",
+    "rainbow": "Rainbow",
+    "pulse": "Pulse",
+}
 NOT_ANSWERING = "The console isn't answering. Try again in a moment."
 
 REASONS = {
@@ -3728,6 +3746,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                         "display": self.clean_display(msg.get("display")),
                         "sound": sound,
                         "battery": self.clean_battery(msg.get("battery")),
+                        "stick_lights": self.clean_stick_lights(msg.get("stick_lights")),
                         "power": power if isinstance(power, dict) else None}
             key_seq = sound.get("key_seq") or 0
             if key_seq > self.sound_key_seq:
@@ -3766,7 +3785,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif rt == "set_screen_off" and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))
-        elif rt in ("set_mode", "keep_mode", "revert_mode", "volume", "mute", "brightness", "power") and not msg.get("ok"):
+        elif rt in ("set_mode", "keep_mode", "revert_mode", "volume", "mute", "brightness", "stick_lights", "power") and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             if rt == "power":
                 verb = POWER_WORDS.get(self.powering, ("do that",))[0].lower()
@@ -3846,6 +3865,34 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         charging = b.get("charging") is True
         return {"percent": int(max(0, min(100, pct))), "status": safe(status, 20),
                 "charging": charging, "low": b.get("low") is True}
+
+    @staticmethod
+    def clean_stick_lights(v):
+        if not isinstance(v, dict):
+            return None
+        br = number(v.get("brightness"))
+        color = string(v.get("color"))
+        mode = string(v.get("mode"))
+        if br is None or not color or not mode:
+            return None
+        color = color.lower()
+        if len(color) != 7 or color[0] != "#" or not all(ch in "0123456789abcdef" for ch in color[1:]):
+            return None
+        raw_modes = v.get("modes") if isinstance(v.get("modes"), list) else []
+        modes = [safe(m, 32) for m in raw_modes if string(m)] or [safe(mode, 32)]
+        return {
+            "enabled": v.get("enabled") is True,
+            "mode": safe(mode, 32),
+            "modes": modes,
+            "color": color,
+            "brightness": int(max(5, min(100, br))),
+            "writable": v.get("writable") is True,
+            "backend": safe(v.get("backend") or "", 40),
+        }
+
+    @staticmethod
+    def stick_light_color_label(color):
+        return STICK_LIGHT_COLOR_NAMES.get((color or "").lower()) or safe((color or "").upper(), 16)
 
     @staticmethod
     def clean_display(d):
@@ -4147,6 +4194,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.send_system("volume", step=1 if action == "right" else -1)
         elif action in ("left", "right") and act[0] == "brightness":
             self.send_system("brightness", step=1 if action == "right" else -1)
+        elif action in ("left", "right") and act[0] == "stick_lights_brightness":
+            self.send_system("stick_lights", step=1 if action == "right" else -1)
         elif action in ("back", "left"):
             self.pane = False
             self.log("focus_moved", screen="settings", **{"from": list(act), "to": self.set_sel})
@@ -4162,7 +4211,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif what in ("update_check", "update_cancel", "update_ack_rollback"):
             if not self.sup.send(cmd=what):
                 self.say(NOT_ANSWERING)
-        elif what in ("modes", "screen_off", "background", "channel_default", "update_channel"):
+        elif what in ("modes", "screen_off", "background", "channel_default", "update_channel",
+                      "stick_lights_color", "stick_lights_mode"):
             self.open_picker(what)
         elif what == "padmenu":
             self.open_picker("pad", address=act[1], key=act[2])
@@ -4226,6 +4276,16 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
             return [(s, label, "") for s, label in SCREEN_OFF_CHOICES]
+        if kind == "stick_lights_color":
+            items = [("off", "Off", "")] + [(hex_code, name, "") for hex_code, name in STICK_LIGHT_COLORS]
+            sl = self.sys.get("stick_lights") or {}
+            cur = sl.get("color")
+            if sl.get("enabled") and cur and cur not in STICK_LIGHT_COLOR_NAMES:
+                items.append((cur, cur.upper(), ""))
+            return items
+        if kind == "stick_lights_mode":
+            modes = (self.sys.get("stick_lights") or {}).get("modes") or ()
+            return [(m, STICK_LIGHT_MODES.get(m, m.capitalize()), "") for m in modes]
         if kind == "pad":
             p = self.picker or {}
             items = [("test", "Test", "")] if self.pad_by_key(p.get("key")) else []
@@ -4265,6 +4325,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.background
         if kind == "screen_off":
             return self.screen_setting()
+        if kind == "stick_lights_color":
+            sl = self.sys.get("stick_lights") or {}
+            return sl.get("color") if sl.get("enabled") else "off"
+        if kind == "stick_lights_mode":
+            return (self.sys.get("stick_lights") or {}).get("mode")
         if kind in ("pad", "net", "choose_program"):
             return None
         if kind == "game_program":
@@ -4341,6 +4406,13 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
+            elif p["kind"] == "stick_lights_color":
+                if chosen == "off":
+                    self.send_system("stick_lights", enabled=False)
+                else:
+                    self.send_system("stick_lights", enabled=True, color=chosen)
+            elif p["kind"] == "stick_lights_mode":
+                self.send_system("stick_lights", mode=chosen)
             elif p["kind"] == "pad" and chosen == "test":
                 self.open_padtest(p["key"])
             elif p["kind"] == "tzregion":
@@ -4375,6 +4447,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return "Room background"
         if p.get("kind") == "screen_off":
             return "Screen off after"
+        if p.get("kind") == "stick_lights_color":
+            return "Stick lights"
+        if p.get("kind") == "stick_lights_mode":
+            return "Stick lights effect"
         if p.get("kind") == "pad":
             return self.bt_name(p.get("address"))
         if p.get("kind") == "net":
@@ -4418,6 +4494,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if p.get("kind") == "game_program":
             return (self.screen == "game" and self.page == p.get("id")
                     and (self.page_rec or {}).get("state") == "installed")
+        if p.get("kind") in ("stick_lights_color", "stick_lights_mode"):
+            return self.screen == "settings" and bool(self.sys.get("stick_lights"))
         if p.get("kind") in GAME_PICKERS:
             return self.picker_game() is not None
         return self.screen in ("settings", "setuptv")
@@ -4435,7 +4513,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         first = max(0, min(self.picker["first"], n - PICKER_SHOWN))
         first = self.picker["first"] = max(i - PICKER_SHOWN + 1, min(first, i))
         chosen = self.picker_chosen()
-        rows = [{"label": safe(name, 80), "detail": safe(detail, 80), "check": mid == chosen, "focused": k == i}
+        is_color = self.picker.get("kind") == "stick_lights_color"
+        rows = [{"label": safe(name, 80), "detail": safe(detail, 80), "check": mid == chosen, "focused": k == i,
+                 "swatch": mid if is_color and mid != "off" else ""}
                 for k, (mid, name, detail) in enumerate(items)][first:first + PICKER_SHOWN]
         return {"title": self.picker_title(), "subtitle": self.picker_subtitle(), "rows": rows,
                 "more": f"{first + 1}–{min(n, first + PICKER_SHOWN)} of {n}" if n > PICKER_SHOWN else ""}
@@ -4451,7 +4531,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     # rows change under it; None on a row that's only to read.
     @staticmethod
     def setting_row(kind, label, detail="", act=None, check=False, tone="", icon="", level=-1.0, player="",
-                    signal=-1, lock=False):
+                    signal=-1, lock=False, swatch=""):
         """kind: "choice" (a tick when it's the one chosen), "picker" (what's
         chosen; A opens the list to choose from), "action",
         "pad" (with its player after its name), "volume" (a bar at level,
@@ -4459,7 +4539,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         its value, detail) or "net" (a network: its signal, 0 to 4 bars,
         and a lock when it's secured)."""
         return {"kind": kind, "label": safe(label, 120), "player": player, "detail": safe(detail, 200), "act": act,
-                "check": check, "tone": tone, "icon": icon, "level": float(level), "signal": signal, "lock": lock}
+                "check": check, "tone": tone, "icon": icon, "level": float(level), "signal": signal, "lock": lock,
+                "swatch": swatch}
 
     @staticmethod
     def setting_group(label="", rows=(), note="", tone="muted", window=0):
@@ -4564,7 +4645,25 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             pads.append((slot, R("pad", safe(p.get("name") or "Controller", 60), detail, ("test", p["key"]),
                                  tone=tone, icon="pad", player=self.player(slot))))
         rows = [row for _, row in sorted(pads, key=lambda s: (s[0] is None, s[0] or 0))]
-        out.append(G(rows=rows or [R("info", "No controllers yet")], window=PADS_SHOWN))
+        sl = self.sys.get("stick_lights")
+        pad_window = (2 if not self.bt.up else 3) if sl else PADS_SHOWN
+        out.append(G(rows=rows or [R("info", "No controllers yet")], window=pad_window))
+        if sl:
+            writable = sl["writable"]
+            enabled = sl["enabled"]
+            color = sl["color"]
+            sl_rows = [R("picker", "Color", self.stick_light_color_label(color) if enabled else "Off",
+                         ("stick_lights_color",) if writable else None, swatch=color if enabled else "")]
+            if enabled and len(sl["modes"]) > 1:
+                sl_rows.append(R("picker", "Effect", STICK_LIGHT_MODES.get(sl["mode"], sl["mode"].capitalize()),
+                                 ("stick_lights_mode",) if writable else None))
+            if enabled:
+                br = sl["brightness"]
+                sl_rows.append(R("volume", "Brightness", f"{br}%",
+                                 ("stick_lights_brightness",) if writable else None,
+                                 level=br / 100, tone="" if writable else "muted"))
+            out.append(G("Stick lights", sl_rows,
+                         note="" if writable else "Stick lights can't be changed right now."))
         return out
 
     @staticmethod

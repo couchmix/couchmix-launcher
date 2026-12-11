@@ -17,6 +17,7 @@ written collapse into the latest.
 import copy
 import json
 import os
+import re
 import threading
 
 DEFAULTS = {"display": {"overrides": {}, "screen_off_s": 900},
@@ -65,6 +66,22 @@ def load(path, log=None):
         data["sound"]["volume"] = int(round(vol / 5)) * 5
     if isinstance(sound.get("muted"), bool):
         data["sound"]["muted"] = sound["muted"]
+    sl = saved.get("stick_lights")
+    if isinstance(sl, dict):
+        out = {}
+        if isinstance(sl.get("enabled"), bool):
+            out["enabled"] = sl["enabled"]
+        color = sl.get("color")
+        if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            out["color"] = color.lower()
+        sbr = sl.get("brightness")
+        if isinstance(sbr, (int, float)) and not isinstance(sbr, bool) and 5 <= sbr <= 100:
+            out["brightness"] = max(5, min(100, int(round(sbr / 5)) * 5))
+        mode = sl.get("mode")
+        if isinstance(mode, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", mode):
+            out["mode"] = mode
+        if out:
+            data["stick_lights"] = out
     return data
 
 

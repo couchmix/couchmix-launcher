@@ -757,6 +757,8 @@ def check_unified(img, repo, board, records):
         check("Odin2 gamepad udev and SDL mapping installed",
               img.exists("/etc/udev/rules.d/65-couchmix-odin2-gamepad.rules")
               and "AYN Odin2 Gamepad" in img.read("/etc/environment.d/99-couchmix-odin2-gamepad.conf", ""))
+        check("Odin2 Portal stick LED udev rule installed",
+              img.exists("/etc/udev/rules.d/65-couchmix-odin2portal-leds.rules"))
     if board == "x86_64":
         check_root_files(img, repo, [
             ("/usr/local/libexec/couchmix-install-disk", "system/couchmix_system/installer.py", 0o755),

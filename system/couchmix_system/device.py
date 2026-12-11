@@ -1,4 +1,5 @@
 """Static capabilities of the installed OS slot, shared by consumers and image tools."""
+import copy
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,25 @@ def trusted_text(path: Path) -> str:
         os.close(directory)
 
 
+def _validate_leds(leds):
+    if not isinstance(leds, dict):
+        raise ValueError("invalid leds in Couchmix device profile")
+    sl = leds.get("stick_lights")
+    if sl is None:
+        return
+    if not isinstance(sl, dict):
+        raise ValueError("invalid device capability leds.stick_lights")
+    backend = sl.get("backend")
+    if not isinstance(backend, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", backend):
+        raise ValueError("invalid device capability leds.stick_lights.backend")
+    devices = sl.get("devices")
+    if devices is not None:
+        if (not isinstance(devices, list) or not devices
+                or not all(isinstance(d, str) and d and "/" not in d and d not in (".", "..") and ".." not in d
+                           for d in devices)):
+            raise ValueError("invalid device capability leds.stick_lights.devices")
+
+
 def _validate(doc):
     if not isinstance(doc, dict) or type(doc.get("schema")) is not int or doc["schema"] != 1 or not isinstance(doc.get("board"), str):
         raise ValueError("invalid Couchmix device profile")
@@ -61,6 +81,10 @@ def _validate(doc):
             or boot["backend"] not in ("pi-tryboot", "rk-uboot", "uefi-grub", "systemd-boot")
             or boot["card_mount"] != "/boot/couchmix-card"):
         raise ValueError("unsupported Couchmix boot configuration")
+    if "leds" in doc:
+        _validate_leds(doc["leds"])
+    elif "leds" in template:
+        doc = {**doc, "leds": copy.deepcopy(template["leds"])}
     return doc
 
 
