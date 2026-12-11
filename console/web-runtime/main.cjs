@@ -1,7 +1,7 @@
 const {app, BrowserWindow, Menu, session} = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
-const {origin, serve} = require('./server.cjs')
+const {origin, serve, sameOrigin} = require('./server.cjs')
 const startPads = require('./pads.cjs')
 
 const profile = '/save/webdata'
@@ -60,10 +60,10 @@ async function start() {
   window.on('close', shutdown)
   page.setWindowOpenHandler(() => ({action: 'deny'}))
   page.on('will-navigate', event => {
-    if (new URL(event.url).origin !== origin) event.preventDefault()
+    if (!sameOrigin(event.url)) event.preventDefault()
   })
   page.on('will-redirect', event => {
-    if (event.isMainFrame && new URL(event.url).origin !== origin) event.preventDefault()
+    if (event.isMainFrame && !sameOrigin(event.url)) event.preventDefault()
   })
   page.on('context-menu', event => event.preventDefault())
   page.on('will-prevent-unload', event => event.preventDefault())
@@ -73,7 +73,7 @@ async function start() {
     if (status >= 400) fail(`Could not load ${url}: HTTP ${status}`)
   })
   page.on('did-fail-load', (_, code, text, url, main) => {
-    if (main) fail(`Could not load ${url}: ${text} (${code})`)
+    if (main && code !== -3) fail(`Could not load ${url}: ${text} (${code})`)
   })
   page.on('console-message', ({level, message, sourceId, lineNumber}) => {
     console.log(`[${level}] ${sourceId}:${lineNumber} ${message}`)
@@ -86,7 +86,16 @@ async function start() {
   const intercept = page.debugger.sendCommand('Page.setInterceptFileChooserDialog', {enabled: true, cancel: true})
   stopPads = startPads(page, fail)
   const url = origin + '/' + entry.slice(5).split('/').map(encodeURIComponent).join('/')
-  await Promise.all([intercept, page.loadURL(url)])
+  // An entry page may immediately replace itself. Probe the document that
+  // actually loads, even if the original loadURL promise was superseded.
+  page.once('did-finish-load', () => checkGraphics(page).catch(fail))
+  const load = page.loadURL(url).catch(error => {
+    if (error.code !== 'ERR_ABORTED' && error.errno !== -3) throw error
+  })
+  await Promise.all([intercept, load])
+}
+
+async function checkGraphics(page) {
   // Probe in an isolated world. Electron's GPU status reports "webgl"
   // even on drivers where a WebGL2 context cannot be created.
   const renderer = await page.executeJavaScriptInIsolatedWorld(101, [{code: `(() => {

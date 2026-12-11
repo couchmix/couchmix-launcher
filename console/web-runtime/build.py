@@ -141,7 +141,12 @@ def verify(arch, out, root):
             libs = subprocess.check_output([*prefix, loader, "--inhibit-cache", "--library-path",
                                             f"{out}/lib:{base}:{base}/pulseaudio", "--list", file], text=True,
                                            env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
-            for name in re.findall(r"=> (.+?) \(0x", libs):
+            for line in libs.splitlines():
+                if "=>" not in line:
+                    continue
+                name = line.partition("=>")[2].rpartition(" (0x")[0].strip()
+                if not name or not Path(name).is_absolute():
+                    raise SystemExit(f"{file} has an unresolved dependency: {line.strip()}")
                 path = Path(name).resolve(strict=True)
                 if not (path.is_relative_to(out) or path.is_relative_to(root)):
                     raise SystemExit(f"{file} loads {path} from outside the target image")

@@ -14,10 +14,13 @@ static const char *path_for_index(int index)
 #undef main
 
 static int vibrated;
+static Uint16 motor_low, motor_high;
 
 static int motors(void *unused, Uint16 low, Uint16 high)
 {
     (void)unused;
+    motor_low = low;
+    motor_high = high;
     if (low == 65535 && high == 32768)
         vibrated = 1;
     return 0;
@@ -52,6 +55,13 @@ int main(void)
     update();
     fflush(stdout);
     char line[96];
+    /* A bad command bypassing the preload must still stop both motors. */
+    snprintf(line, sizeof(line), "3 %d 200 300 5000", pads[3].id);
+    rumble(line);
+    assert(motor_low == 200 && motor_high == 300);
+    snprintf(line, sizeof(line), "3 %d 600 700 0", pads[3].id);
+    rumble(line);
+    assert(!motor_low && !motor_high);
     while (fgets(line, sizeof(line), stdin)) {
         rumble(line);
         if (vibrated) {
