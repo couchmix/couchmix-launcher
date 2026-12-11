@@ -1121,7 +1121,7 @@ class SpuriousResumeTests(unittest.TestCase):
                 svc.request_stop()
                 th.join(5.0)
 
-    def test_spurious_wake_storm_aborts_after_max_burst_and_user_during_settle_wakes(self):
+    def test_spurious_wake_storm_stays_dark_at_capped_backoff_and_wakes_on_power(self):
         with tempfile.TemporaryDirectory() as tmp:
             ps_dir = os.path.join(tmp, "power_supply")
             rtc_dir = os.path.join(tmp, "rtc0")
@@ -1140,6 +1140,7 @@ class SpuriousResumeTests(unittest.TestCase):
             cmds = []
             offset = [0.0]
             suspends = [0]
+            capped_wake_t = [None]
 
             def fake_run(cmd, **kw):
                 cmds.append(list(cmd))
@@ -1150,6 +1151,11 @@ class SpuriousResumeTests(unittest.TestCase):
                     # Continuous 1s spurious wake storm.
                     offset[0] += 1.0
                     _write(os.path.join(rtc_dir, "since_epoch"), str(1700000000 + suspends[0]) + "\n")
+                    if suspends[0] == 5:
+                        # 5th wake enters the long 5.0s capped backoff after SUSPEND_POLL_S (0.15s);
+                        # press Power at 0.30s to prove responsive polling wakes promptly instead of waiting 5s.
+                        capped_wake_t[0] = time.monotonic()
+                        threading.Timer(0.30, lambda: _write(irqs_path, _fake_interrupts(3, 0, 120))).start()
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -1159,7 +1165,9 @@ class SpuriousResumeTests(unittest.TestCase):
                 svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
                                       run=fake_run, announcer=FakeAnnouncer(),
                                       boot_offset=lambda: offset[0],
-                                      sleep_settle_s=0.02, spurious_backoff_s=(0.02, 0.02, 0.02, 0.02))
+                                      sleep_settle_s=0.02,
+                                      spurious_backoff_s=(0.02, 0.02, 0.02, 0.04, 5.0),
+                                      spurious_poll_s=0.05)
             ready = threading.Event()
 
             def run_svc():
@@ -1179,17 +1187,195 @@ class SpuriousResumeTests(unittest.TestCase):
                 cli = Lines(args.listen)
                 cli.wait(lambda m: m.get("event") == "system")
                 self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
-                aborted = cli.wait(lambda m: m.get("event") == "system"
+                resumed = cli.wait(lambda m: m.get("event") == "system"
                                    and m.get("idle_power", {}).get("resume_seq") == 1
-                                   and m.get("power") is None, timeout=8.0)
-                self.assertIsNotNone(aborted)
-                self.assertEqual(suspends[0], handheld.SPURIOUS_MAX_BURST)
+                                   and m.get("power") is None, timeout=3.0)
+                woke_dt = time.monotonic() - capped_wake_t[0]
+                self.assertIsNotNone(resumed)
+                self.assertEqual(suspends[0], 5, "stayed dark through 5 spurious wakes without aborting screen-on")
+                self.assertLess(woke_dt, 1.5, "Power press woke promptly during 5s capped backoff")
                 self.assertEqual(_read(os.path.join(rtc_dir, "wakealarm")), "0")
                 svc.log_f.flush()
                 with open(os.path.join(args.results, "system.jsonl")) as fh:
                     logs = [json.loads(l) for l in fh]
-                self.assertTrue(any(r.get("kind") == "sleep_spurious_abort" for r in logs))
-                self.assertEqual([r for r in logs if r.get("kind") == "power_resumed"][-1]["why"], "spurious_loop")
+                spurious = [r for r in logs if r.get("kind") == "sleep_spurious_wake"]
+                self.assertEqual([r["burst"] for r in spurious], [1, 2, 3, 4, 5])
+                self.assertEqual(spurious[-1]["delay_s"], 5.0)
+                self.assertFalse(any(r.get("kind") == "sleep_spurious_abort" for r in logs))
+                res = [r for r in logs if r.get("kind") == "power_resumed"][-1]
+                self.assertEqual(res["why"], "user_during_check")
+                self.assertEqual(res["reasons"], ["irq:pmic_pwrkey"])
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+    def test_discharging_sleep_powers_off_after_max_duration_clamping_rtc_alarm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            rtc_dir = os.path.join(tmp, "rtc0")
+            drm_dir = os.path.join(tmp, "drm")
+            irqs_path = os.path.join(tmp, "interrupts")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "75\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+            _write(os.path.join(rtc_dir, "since_epoch"), "1700000000\n")
+            _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+            _write(irqs_path, _fake_interrupts(2, 0, 100))
+            _write(os.path.join(drm_dir, "card0-DSI-1", "status"), "connected\n")
+
+            args = self._make_args(tmp, ps_dir, rtc_dir, irqs_path, drm_dir)
+            cmds = []
+            offset = [0.0]
+            epoch = [1700000000]
+            suspends = [0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    return subprocess.CompletedProcess(cmd, 0, "DSI-1 on\n" if len(cmd) == 1 else "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    suspends[0] += 1
+                    if suspends[0] == 1:
+                        # Early spurious wake after 10000s (alarm armed for 14400s).
+                        offset[0] += 10000.0
+                        epoch[0] += 10000
+                        _write(os.path.join(rtc_dir, "since_epoch"), f"{epoch[0]}\n")
+                    elif suspends[0] == 2:
+                        # Scheduled 4h RTC wake (total discharging sleep = 24400s).
+                        offset[0] += 14400.0
+                        epoch[0] += 14400
+                        _write(os.path.join(rtc_dir, "since_epoch"), f"{epoch[0]}\n")
+                        _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+                    elif suspends[0] == 3:
+                        # Final clamped RTC wake after remaining 11600s (total = 36000s = limit).
+                        offset[0] += 11600.0
+                        epoch[0] += 11600
+                        _write(os.path.join(rtc_dir, "since_epoch"), f"{epoch[0]}\n")
+                        _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0],
+                                      sleep_settle_s=0.03, spurious_backoff_s=(0.03,),
+                                      spurious_poll_s=0.02,
+                                      sleep_max_discharging_s=36000)
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.01)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
+                powered_off = cli.wait(lambda m: m.get("event") == "system"
+                                       and (m.get("power") or {}).get("action") == "poweroff"
+                                       and (m.get("power") or {}).get("state") == "going", timeout=5.0)
+                self.assertIsNotNone(powered_off)
+                self.assertEqual(suspends[0], 3)
+                self.assertIn(["systemctl", "--no-ask-password", "poweroff"], cmds)
+                self.assertNotIn(["wlopm", "--on", "HDMI-A-1"], cmds, "never turned screen on before timeout poweroff")
+                svc.log_f.flush()
+                with open(os.path.join(args.results, "system.jsonl")) as fh:
+                    logs = [json.loads(l) for l in fh]
+                armed = [r["seconds"] for r in logs if r.get("kind") == "sleep_alarm_armed"]
+                self.assertEqual(armed, [14400, 14400, 11600])
+                to_logs = [r for r in logs if r.get("kind") == "sleep_timeout_poweroff"]
+                self.assertEqual(len(to_logs), 1)
+                self.assertEqual(to_logs[0]["total_slept_s"], 36000.0)
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+    def test_charging_sleep_does_not_power_off_after_max_duration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            rtc_dir = os.path.join(tmp, "rtc0")
+            drm_dir = os.path.join(tmp, "drm")
+            irqs_path = os.path.join(tmp, "interrupts")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "90\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Charging\n")
+            _write(os.path.join(rtc_dir, "since_epoch"), "1700000000\n")
+            _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+            _write(irqs_path, _fake_interrupts(2, 0, 100))
+            _write(os.path.join(drm_dir, "card0-DSI-1", "status"), "connected\n")
+
+            args = self._make_args(tmp, ps_dir, rtc_dir, irqs_path, drm_dir)
+            cmds = []
+            offset = [0.0]
+            epoch = [1700000000]
+            suspends = [0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    return subprocess.CompletedProcess(cmd, 0, "DSI-1 on\n" if len(cmd) == 1 else "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    suspends[0] += 1
+                    offset[0] += 14400.0
+                    epoch[0] += 14400
+                    _write(os.path.join(rtc_dir, "since_epoch"), f"{epoch[0]}\n")
+                    if suspends[0] <= 2:
+                        _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+                    else:
+                        _write(irqs_path, _fake_interrupts(4, 0, 120))
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0],
+                                      sleep_settle_s=0.03, spurious_backoff_s=(0.03,),
+                                      spurious_poll_s=0.02,
+                                      sleep_max_discharging_s=20000)
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.01)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
+                resumed = cli.wait(lambda m: m.get("event") == "system"
+                                   and m.get("idle_power", {}).get("resume_seq") == 1
+                                   and m.get("power") is None, timeout=5.0)
+                self.assertIsNotNone(resumed)
+                self.assertEqual(suspends[0], 3, "stayed asleep past limit while charging until Power wake")
+                self.assertNotIn(["systemctl", "--no-ask-password", "poweroff"], cmds)
                 cli.close()
             finally:
                 svc.request_stop()

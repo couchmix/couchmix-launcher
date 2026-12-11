@@ -21,12 +21,13 @@ BATTERY_LOW_PCT = 15
 BATTERY_CRITICAL_PCT = 5
 BATTERY_CRITICAL_POLLS = 2
 BATTERY_SLEEP_POWEROFF_PCT = 8
+SLEEP_MAX_DISCHARGING_S = 12 * 3600  # power off after 12 hours asleep while discharging
 SLEEP_CHECK_HIGH_S = 14400  # >30% or charging: wake every 4 hours to check battery
 SLEEP_CHECK_MED_S = 3600    # 16-30% discharging: wake every 1 hour
 SLEEP_CHECK_LOW_S = 1800    # <=15% discharging: wake every 30 minutes
 SPURIOUS_SHORT_SLEEP_S = 10.0
-SPURIOUS_MAX_BURST = 5
-SPURIOUS_BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 16.0)
+SPURIOUS_BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 16.0, 60.0)
+SPURIOUS_CHECK_POLL_S = 0.25
 BRIGHTNESS_STEP = 5
 BRIGHTNESS_MIN_PCT = 5
 BRIGHTNESS_MAX_PCT = 100

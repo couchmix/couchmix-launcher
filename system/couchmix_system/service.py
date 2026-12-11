@@ -200,6 +200,7 @@ system.jsonl.1 and a new one starts.
 import argparse
 import heapq
 import json
+import math
 import os
 import re
 import selectors
@@ -406,7 +407,8 @@ class JsonLog:
 class Service:
     def __init__(self, args, randr=None, audio=None, run=subprocess.run, announcer=None,
                  boot_offset=None, sleep_check_s=None, sleep_settle_s=SLEEP_BATTERY_SETTLE_S,
-                 spurious_backoff_s=None):
+                 spurious_backoff_s=None, spurious_poll_s=handheld.SPURIOUS_CHECK_POLL_S,
+                 sleep_max_discharging_s=handheld.SLEEP_MAX_DISCHARGING_S):
         self.args = args
         self.run = run
         self.boot_offset = boot_offset or boottime_offset
@@ -415,6 +417,8 @@ class Service:
         self.spurious_backoff_s = (
             handheld.SPURIOUS_BACKOFF_S if spurious_backoff_s is None else tuple(spurious_backoff_s)
         )
+        self.spurious_poll_s = spurious_poll_s
+        self.sleep_max_discharging_s = sleep_max_discharging_s
         self.last_boot_offset = self.boot_offset()
         self.resume_seq = 0
         self.suspend_alarm = None
@@ -947,6 +951,8 @@ class Service:
         p["checking"] = False
         if why != "spurious_wake_resuspend":
             p["spurious_burst"] = 0
+        if why not in ("spurious_wake_resuspend", "battery_check_resuspend"):
+            p["sleep_discharging_s"] = 0.0
         self.log("power_go", action=p["action"], why=why)
         self.publish()
         self.settings.flush()
@@ -960,6 +966,11 @@ class Service:
             self.suspend_alarm = None
             if self.wake_alarm.enabled:
                 interval = self.sleep_check_s(self.battery.state)
+                if (self.sleep_max_discharging_s and self.battery.state
+                        and not self.battery.state.get("charging")):
+                    rem = self.sleep_max_discharging_s - p.get("sleep_discharging_s", 0.0)
+                    if rem > 0:
+                        interval = max(1, min(interval, int(math.ceil(rem))))
                 target = self.wake_alarm.arm(interval)
                 self.suspend_alarm = target
                 self.log("sleep_alarm_armed", seconds=interval, epoch=target,
@@ -1003,7 +1014,9 @@ class Service:
                 p["wake_kind"] = "rtc"
                 p["spurious_burst"] = 0
                 self.log("sleep_battery_wake", slept_s=round(slept, 2), epoch=alarm)
-                self.after(self.sleep_settle_s, lambda: self._finish_sleep_battery_check(n, slept))
+                ready_at = time.monotonic() + self.sleep_settle_s
+                self.after(min(self.sleep_settle_s, self.spurious_poll_s),
+                           lambda: self._wait_sleep_check(n, slept, ready_at))
                 return
             if not rtc_fired and not intentional:
                 self.last_boot_offset = self.boot_offset()
@@ -1012,11 +1025,6 @@ class Service:
                 else:
                     p["spurious_burst"] = 0
                 burst = p["spurious_burst"]
-                if burst >= handheld.SPURIOUS_MAX_BURST:
-                    self.log("sleep_spurious_abort", slept_s=round(slept, 2), burst=burst,
-                             irqs=(after or {}).get("irqs"))
-                    self._finish_resume(slept, why="spurious_loop")
-                    return
                 delay = max(self.sleep_settle_s,
                             handheld.spurious_resuspend_delay(burst, self.spurious_backoff_s))
                 p["checking"] = True
@@ -1024,7 +1032,9 @@ class Service:
                 p["wake_kind"] = "spurious"
                 self.log("sleep_spurious_wake", slept_s=round(slept, 2), burst=burst,
                          delay_s=round(delay, 2), irqs=(after or {}).get("irqs"))
-                self.after(delay, lambda: self._finish_sleep_battery_check(n, slept))
+                ready_at = time.monotonic() + delay
+                self.after(min(delay, self.spurious_poll_s),
+                           lambda: self._wait_sleep_check(n, slept, ready_at))
                 return
             self._finish_resume(slept, why="resumed", reasons=reasons if explicit_user else None)
             return
@@ -1036,6 +1046,34 @@ class Service:
             return
         self.after(SUSPEND_POLL_S, lambda: self._watch_resume(n, pre_offset, deadline))
 
+    def _wait_sleep_check(self, n, slept_s, ready_at):
+        p = self.power
+        if not p or p["n"] != n or p["action"] != "suspend" or not p.get("checking"):
+            return
+        intentional, reasons, _ = self.wake_guard.classify_resume(self.suspend_wake)
+        if intentional and reasons not in (["unfiltered"], ["snapshot_unavailable"]):
+            self._finish_resume(slept_s, why="user_during_check", reasons=reasons)
+            return
+        rem = ready_at - time.monotonic()
+        if rem <= 0:
+            self._finish_sleep_battery_check(n, slept_s)
+            return
+        self.after(min(rem, self.spurious_poll_s),
+                   lambda: self._wait_sleep_check(n, slept_s, ready_at))
+
+    def _silent_sleep_poweroff(self, slept_s, refused_why):
+        if self.suspend_alarm is not None:
+            self.wake_alarm.clear()
+            self.suspend_alarm = None
+        self.suspend_wake = None
+        self.last_boot_offset = self.boot_offset()
+        self.power = None
+        r = self.power_start("poweroff")
+        if r.get("ok"):
+            self.publish()
+        else:
+            self._finish_resume(slept_s, why=refused_why)
+
     def _finish_sleep_battery_check(self, n, slept_s):
         p = self.power
         if not p or p["n"] != n or p["action"] != "suspend" or not p.get("checking"):
@@ -1045,24 +1083,27 @@ class Service:
         st = self.battery.state
         if st and not st["charging"] and st["percent"] <= handheld.BATTERY_SLEEP_POWEROFF_PCT:
             self.log("sleep_battery_poweroff", slept_s=round(slept_s, 2), **st)
-            if self.suspend_alarm is not None:
-                self.wake_alarm.clear()
-                self.suspend_alarm = None
-            self.suspend_wake = None
-            self.last_boot_offset = self.boot_offset()
-            self.power = None
-            r = self.power_start("poweroff")
-            if r.get("ok"):
-                self.publish()
-            else:
-                self._finish_resume(slept_s, why="battery_poweroff_refused")
+            self._silent_sleep_poweroff(slept_s, "battery_poweroff_refused")
             return
         intentional, reasons, _ = self.wake_guard.classify_resume(self.suspend_wake)
         if intentional and reasons not in (["unfiltered"], ["snapshot_unavailable"]):
             self._finish_resume(slept_s, why="user_during_check", reasons=reasons)
             return
+        if st and st["charging"]:
+            p["sleep_discharging_s"] = 0.0
+        else:
+            p["sleep_discharging_s"] = p.get("sleep_discharging_s", 0.0) + slept_s
+        limit = self.sleep_max_discharging_s
+        tol = min(30.0, limit * 0.05) if limit else 0.0
+        if limit and st and not st["charging"] and p["sleep_discharging_s"] >= limit - tol:
+            self.log("sleep_timeout_poweroff", slept_s=round(slept_s, 2),
+                     total_slept_s=round(p["sleep_discharging_s"], 2), limit_s=limit, **st)
+            self._silent_sleep_poweroff(slept_s, "sleep_timeout_poweroff_refused")
+            return
         wake_kind = p.get("wake_kind", "rtc")
-        self.log("sleep_battery_ok", slept_s=round(slept_s, 2), wake_kind=wake_kind, **(st or {}))
+        self.log("sleep_battery_ok", slept_s=round(slept_s, 2),
+                 total_slept_s=round(p["sleep_discharging_s"], 2),
+                 wake_kind=wake_kind, **(st or {}))
         p["checking"] = False
         p["state"] = "quitting"
         why = "spurious_wake_resuspend" if wake_kind == "spurious" else "battery_check_resuspend"
