@@ -1101,8 +1101,9 @@ class Launching(Base):
         c.on_sup(dict(msg, game="a1"))
         self.assertEqual(c.launch_view()["progress"], 0.5)
         self.assertIn("web game runtime", c.launch_view()["note"])
-        c.on_sup({"event": "rejected", "game": "a1", "reason": "web_runtime_offline"})
-        self.assertIn("Connect to the internet", c.toasts_said[-1])
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "web_runtime_offline",
+                  "detail": "Connect to the internet to download the web runtime."})
+        self.assertEqual(c.toasts_said[-1].count("Connect to the internet"), 1)
 
     def test_a_refused_launch_shows_home_again(self):
         c = self.connect()

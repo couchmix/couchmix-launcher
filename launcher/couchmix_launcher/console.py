@@ -2989,7 +2989,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             text = f"{self.title_of(msg)} {REASONS.get(reason, reason or 'stopped')}."
             if reason == "data_too_large" and msg.get("game"):
                 text += " Choose Clear downloaded data in Game info to free space."
-            if msg.get("detail"):
+            if msg.get("detail") and reason != "web_runtime_offline":
                 text += f" ({safe(msg['detail'], 120)})"
             self.say(text)
         if msg.get("event") == "rejected":
