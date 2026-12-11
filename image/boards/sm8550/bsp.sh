@@ -37,12 +37,11 @@ install_sm8550_kernel() {
         /usr/local/lib/couchmix-updater/BOOTAA64.EFI
     install -D -o root -g root -m 0644 "$CM_REPO/image/boards/sm8550/grub.cfg.in" \
         /usr/local/lib/couchmix-updater/grub.cfg.in
-    # Load Qualcomm ADSP, battery manager, PWM fan, and nvmem reboot-mode so
-    # "systemctl reboot bootloader" lands back in OpenABL Fastboot hands-free.
+    # Load Qualcomm nvmem reboot-mode (so "systemctl reboot bootloader" lands
+    # back in OpenABL Fastboot hands-free) and PWM fan early. qcom_q6v5_pas and
+    # qcom_battmgr are loaded by the board firmware service after /data mounts.
     cat >/etc/modules-load.d/couchmix-sm8550.conf <<'MODS'
 nvmem-reboot-mode
-qcom_q6v5_pas
-qcom_battmgr
 pwm-fan
 MODS
 }

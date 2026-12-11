@@ -1,27 +1,36 @@
 AYN Odin 2 Portal (QCS8550) firmware and ALSA UCM provenance
 
-Build inputs:
-- armbian-firmware 26.11.6 (commit 5c2a0a4b2f438a2dcb60720face971d263286d8b)
-  https://github.com/armbian/firmware/tree/5c2a0a4b2f438a2dcb60720face971d263286d8b
-- armbian/firmware ath12k/WCN7850/hw2.0/board-2.bin (commit 2f289df00f10934c2fbbd60865ce3731fa3275b3)
-  https://github.com/armbian/firmware/blob/2f289df00f10934c2fbbd60865ce3731fa3275b3/ath12k/WCN7850/hw2.0/board-2.bin
-- AYNTechnologies/alsa-ucm-conf (commit 39a2034f56bc990059cf20d3d6ef3e85fdb0e924)
+Redistributable build inputs shipped in the image:
+- Debian firmware-nonfree 20261019-1 (packaged from upstream linux-firmware,
+  LICENSE.qcom / NOTICE.qcom / NOTICE.qca — full notices installed under
+  /usr/share/doc/couchmix-firmware-odin2portal/):
+  https://snapshot.debian.org/archive/debian/20261115T083001Z/pool/non-free-firmware/f/firmware-nonfree/
+  - firmware-qcom-soc: qcom/a740_sqe.fw, qcom/gmu_gen70200.bin (Adreno 740 GPU
+    microcode / GMU), qcom/vpu/vpu30_p4_s7.mbn and symlink qcom/vpu/vpu30_p4.mbn
+    (Qualcomm Iris VPU)
+  - firmware-atheros: ath12k/WCN7850/hw2.0/{amss.bin,m3.bin,board-2.bin}
+    (Qualcomm WCN7850 Wi-Fi 7), qca/hmtbtfw20.tlv and
+    qca/hmtnv20.{b10f,b112,b201,b202,bin} (Qualcomm Bluetooth)
+- AYNTechnologies/audioreach-topology (BSD-3-Clause, commit 37be59126ccaf89943a0921bca0de6d2b84e5419)
+  https://github.com/AYNTechnologies/audioreach-topology/tree/37be59126ccaf89943a0921bca0de6d2b84e5419
+  - Compiled from SM8550-AYN.m4 via m4 + alsatplg into qcom/sm8550/AYN-Odin2-tplg.bin
+    (and symlinked as QCS8550-AYN-ODIN2-tplg.bin).
+- AYNTechnologies/alsa-ucm-conf (BSD-3-Clause, commit 39a2034f56bc990059cf20d3d6ef3e85fdb0e924)
   https://github.com/AYNTechnologies/alsa-ucm-conf/tree/39a2034f56bc990059cf20d3d6ef3e85fdb0e924
-- ROCKNIX/distribution PR #3664 Visionox VTDR6130 Odin 2 Portal panel reference
+- ROCKNIX/distribution PR #3664 Visionox VTDR6130 Odin 2 Portal panel driver (GPL-2.0)
   (head commit 85048ac9c98d9adc2f65ca304f111e74408abbe2)
   https://github.com/ROCKNIX/distribution/pull/3664
 
-Extracted firmware blobs for local hardware testing:
-- qcom/a740_sqe.fw, qcom/gmu_gen70200.bin (Adreno 740 GPU microcode / GMU)
-- qcom/vpu/vpu30_p4.mbn (Qualcomm Iris VPU firmware)
-- qcom/sm8550/ayn/* (ADSP/CDSP/ZAP firmware, PD JSONs, AW883xx amplifier ACF)
-- qcom/sm8550/AYN-Odin2-tplg.bin, qcom/sm8550/QCS8550-AYN-ODIN2-tplg.bin
-- ath12k/WCN7850/hw2.0/* (Qualcomm WCN7850 Wi-Fi 7 firmware & board data)
-- qca/hmtbtfw20.tlv, qca/hmtnv20.* (Qualcomm WCN7850 Bluetooth firmware & NVM)
+Device-signed firmware extracted locally on first boot (NOT shipped in the image):
+- qcom/sm8550/ayn/a740_zap.mbn (from local read-only super -> vendor_a/vendor_b)
+- qcom/sm8550/ayn/cdsp.mbn, cdsp_dtb.mbn (squashed from local read-only modem_a/modem_b)
+- qcom/sm8550/ayn/odin2portal/adsp.mbn, adsp_dtb.mbn (squashed from local modem_a/modem_b)
+- qcom/sm8550/ayn/odin2portal/adspr.jsn, adsps.jsn, adspua.jsn, battmgr.jsn (local modem_a/modem_b)
+- qcom/sm8550/ayn/odin2portal/aw883xx_acf.bin (from local super -> vendor_a/vendor_b)
 
-Redistribution status (RELEASE=0):
-Device-signed Qualcomm firmware binaries (adsp.mbn, cdsp.mbn, a740_zap.mbn,
-aw883xx_acf.bin) are extracted from device images by upstream community projects
-and do not carry an upstream redistribution grant for third-party OS releases.
-Keep RELEASE=0 until redistribution clearance or on-device firmware extraction
-from Android's vendor_firmware / modem partitions is implemented.
+Redistribution status:
+Zero unlicensed device-signed OEM binaries are included in the OS image.
+All shipped firmware and topology files carry explicit upstream redistribution
+grants (LICENSE.qcom / NOTICE.qcom / NOTICE.qca / BSD-3-Clause).
+RELEASE stays 0 only until a bsp-sm8550-* mirror release is uploaded to
+couchmix/flash-tools and BSP_MIRROR is configured in board.conf.

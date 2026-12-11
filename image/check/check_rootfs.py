@@ -618,17 +618,34 @@ def check_packages(img, repo, family):
         check("no proprietary Rockchip libmali blob (upstream Mesa panfrost/panvk used)", not libmali,
               ", ".join(libmali))
     elif family == "armbian-sm8550":
-        for fw in ("qcom/a740_sqe.fw", "qcom/gmu_gen70200.bin", "qcom/sm8550/ayn/odin2portal/adsp.mbn",
-                   "ath12k/WCN7850/hw2.0/amss.bin", "qca/hmtbtfw20.tlv"):
-            check(f"SM8550 firmware {fw}", img.run("test", "-s", "/usr/lib/firmware/" + fw).returncode == 0)
+        for fw in ("qcom/a740_sqe.fw", "qcom/gmu_gen70200.bin", "qcom/vpu/vpu30_p4.mbn",
+                   "qcom/sm8550/AYN-Odin2-tplg.bin", "ath12k/WCN7850/hw2.0/amss.bin",
+                   "ath12k/WCN7850/hw2.0/board-2.bin", "qca/hmtbtfw20.tlv"):
+            check(f"SM8550 redistributable firmware {fw}",
+                  img.run("test", "-s", "/usr/lib/firmware/" + fw).returncode == 0)
+        check("Odin 2 Portal device firmware symlink points to /data",
+              img.link("/usr/lib/firmware/qcom/sm8550/ayn") == "/data/system/firmware/qcom/sm8550/ayn")
+        oem_leaks = [
+            name for name in ("adsp.mbn", "adsp_dtb.mbn", "cdsp.mbn", "cdsp_dtb.mbn",
+                              "a740_zap.mbn", "aw883xx_acf.bin")
+            if list(Path(img.p("/usr/lib/firmware")).rglob(name))
+        ]
+        check("no unlicensed device-signed OEM firmware shipped in rootfs", not oem_leaks, ", ".join(oem_leaks))
+        check_root_files(img, repo, [
+            ("/usr/local/libexec/couchmix-odin2portal-firmware",
+             "image/boards/odin2portal/extract-firmware.py", 0o755),
+        ])
+        check("qcom_q6v5_pas deferred until device firmware extraction",
+              "blacklist qcom_q6v5_pas" in img.read("/etc/modprobe.d/couchmix-odin2portal-firmware.conf", "")
+              and bool(img.wanted("couchmix-odin2portal-firmware.service")))
         check("AYN Odin2 ALSA UCM installed",
               img.exists("/usr/share/alsa/ucm2/AYN/Odin2/AYN-Odin2.conf")
               and img.exists("/usr/share/alsa/ucm2/conf.d/sm8550/AYN-Odin2.conf"))
         mods = set(img.read("/etc/modules-load.d/couchmix-sm8550.conf", "").split())
-        check("SM8550 modules-load includes nvmem-reboot-mode and qcom_q6v5_pas",
-              {"nvmem-reboot-mode", "qcom_q6v5_pas", "qcom_battmgr", "pwm-fan"} <= mods)
+        check("SM8550 modules-load includes nvmem-reboot-mode and defers qcom_q6v5_pas",
+              {"nvmem-reboot-mode", "pwm-fan"} <= mods and "qcom_q6v5_pas" not in mods)
         abis = list(Path(img.p("/usr/lib/modules")).iterdir())
-        for module in ("nvmem-reboot-mode", "qcom_q6v5_pas", "panel-visionox-vtdr6130-o2p"):
+        for module in ("nvmem-reboot-mode", "qcom_q6v5_pas", "qcom_battmgr", "panel-visionox-vtdr6130-o2p"):
             check(f"{module} resolves for installed kernel", len(abis) == 1
                   and img.run("modprobe", "--set-version", abis[0].name, "--show-depends", module).returncode == 0)
 

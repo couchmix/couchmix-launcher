@@ -6,8 +6,11 @@ OpenPGP fingerprint 8CFA83D13EB2181EEF5843E41EB30FAF236099FE
 Armbian SM8550 mainline kernel and device trees (linux-image-current-sm8550 26.11.6, 6.18.67, S1843)
 https://github.com/armbian/build
 
-Armbian firmware archive (armbian-firmware 26.11.6, SA5c2a)
-https://github.com/armbian/firmware/tree/5c2a0a4b2f438a2dcb60720face971d263286d8b
+Debian firmware-nonfree (firmware-qcom-soc and firmware-atheros 20261019-1, upstream linux-firmware)
+https://snapshot.debian.org/archive/debian/20261115T083001Z/pool/non-free-firmware/f/firmware-nonfree/
+
+AYN Odin 2 AudioReach ALSA topology (BSD-3-Clause, commit 37be5912)
+https://github.com/AYNTechnologies/audioreach-topology/tree/37be59126ccaf89943a0921bca0de6d2b84e5419
 
 AYN Odin 2 ALSA UCM2 configuration (BSD-3-Clause, commit 39a2034f)
 https://github.com/AYNTechnologies/alsa-ucm-conf/tree/39a2034f56bc990059cf20d3d6ef3e85fdb0e924

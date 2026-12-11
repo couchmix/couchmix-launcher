@@ -6,29 +6,62 @@ board_dir=$CM_REPO/image/boards/odin2portal
 source "$CM_REPO/image/boards/sm8550/bsp.sh"
 install_sm8550_kernel qcom/qcs8550-ayn-odin2portal.dtb
 
-# Extract only the Qualcomm SM8550 / AYN Odin 2 Portal firmware files from the
-# locked Armbian firmware archive.
+# Install redistributable Qualcomm SM8550 / WCN7850 firmware from Debian
+# firmware-nonfree (20261019-1, upstream linux-firmware) and the compiled
+# BSD-3-Clause AYN AudioReach topology. Device-signed AYN blobs (ADSP, CDSP,
+# GPU ZAP, AW883xx ACF) are NOT shipped in the image; they are extracted
+# locally on first boot from the device's own read-only factory UFS partitions
+# into /data/system/firmware.
+bsp=/tmp/couchmix-bsp
 firmware=/usr/lib/firmware
-install -d "$firmware"
-dpkg-deb --fsys-tarfile /tmp/couchmix-bsp/armbian-firmware | tar -x --strip-components=3 -C "$firmware" -- \
-    ./lib/firmware/qcom/a740_sqe.fw \
-    ./lib/firmware/qcom/gmu_gen70200.bin \
-    ./lib/firmware/qcom/vpu/vpu30_p4.mbn \
-    ./lib/firmware/qcom/sm8550/AYN-Odin2-tplg.bin \
-    ./lib/firmware/qcom/sm8550/QCS8550-AYN-ODIN2-tplg.bin \
-    ./lib/firmware/qcom/sm8550/ayn \
-    ./lib/firmware/ath12k/WCN7850/hw2.0 \
-    ./lib/firmware/qca/hmtbtfw20.tlv \
-    ./lib/firmware/qca/hmtnv20.b10f \
-    ./lib/firmware/qca/hmtnv20.b112 \
-    ./lib/firmware/qca/hmtnv20.b201 \
-    ./lib/firmware/qca/hmtnv20.b202 \
-    ./lib/firmware/qca/hmtnv20.bin
-# armbian-firmware 26.11.6 dropped WCN7850 subsystem-device=1107 qmi-board-id=255
-# from board-2.bin; install the Odin 2 validated board-2.bin from armbian/firmware.
-install -m 0644 /tmp/couchmix-bsp/armbian-wcn7850-board2 \
-    "$firmware/ath12k/WCN7850/hw2.0/board-2.bin"
+doc=/usr/share/doc/couchmix-firmware-odin2portal
+install -d "$firmware/qcom/sm8550" "$doc"
+dpkg-deb --fsys-tarfile "$bsp/firmware-qcom-soc" | tar -x --strip-components=4 -C "$firmware" -- \
+    ./usr/lib/firmware/qcom/a740_sqe.fw \
+    ./usr/lib/firmware/qcom/gmu_gen70200.bin \
+    ./usr/lib/firmware/qcom/vpu/vpu30_p4_s7.mbn \
+    ./usr/lib/firmware/qcom/vpu/vpu30_p4.mbn
+dpkg-deb --fsys-tarfile "$bsp/firmware-atheros" | tar -x --strip-components=4 -C "$firmware" -- \
+    ./usr/lib/firmware/ath12k/WCN7850/hw2.0/amss.bin \
+    ./usr/lib/firmware/ath12k/WCN7850/hw2.0/m3.bin \
+    ./usr/lib/firmware/ath12k/WCN7850/hw2.0/board-2.bin \
+    ./usr/lib/firmware/qca/hmtbtfw20.tlv \
+    ./usr/lib/firmware/qca/hmtnv20.b10f \
+    ./usr/lib/firmware/qca/hmtnv20.b112 \
+    ./usr/lib/firmware/qca/hmtnv20.b201 \
+    ./usr/lib/firmware/qca/hmtnv20.b202 \
+    ./usr/lib/firmware/qca/hmtnv20.bin
+install -m 0644 "$bsp/modules/AYN-Odin2-tplg.bin" "$firmware/qcom/sm8550/AYN-Odin2-tplg.bin"
+ln -sfn AYN-Odin2-tplg.bin "$firmware/qcom/sm8550/QCS8550-AYN-ODIN2-tplg.bin"
 find "$firmware/qcom" "$firmware/ath12k" "$firmware/qca" -type f -exec chmod 0644 {} +
+ln -sfn /data/system/firmware/qcom/sm8550/ayn "$firmware/qcom/sm8550/ayn"
+
+# Extract device-signed AYN firmware from local UFS partitions on first boot,
+# deferring qcom_q6v5_pas until /data is mounted and extraction completes.
+install -D -o root -g root -m 0755 "$board_dir/extract-firmware.py" \
+    /usr/local/libexec/couchmix-odin2portal-firmware
+cat >/etc/modprobe.d/couchmix-odin2portal-firmware.conf <<'MODPROBE'
+# Loaded by couchmix-odin2portal-firmware.service after /data mounts and
+# local device-signed ADSP/CDSP firmware is extracted.
+blacklist qcom_q6v5_pas
+MODPROBE
+cat >/etc/systemd/system/couchmix-odin2portal-firmware.service <<'UNIT'
+[Unit]
+Description=Extract Odin 2 Portal device firmware and start Qualcomm DSPs
+ConditionVirtualization=!container
+After=local-fs.target couchmix-data.service
+Wants=couchmix-data.service
+Before=multi-user.target getty@tty1.service sound.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/couchmix-odin2portal-firmware
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable couchmix-odin2portal-firmware.service
 
 # Install AYN Odin 2 ALSA UCM2 definitions (speakers, headphone jack, USB-C DP audio).
 ucm_tmp=/tmp/ayn-ucm
@@ -43,8 +76,11 @@ ln -sfn ../../AYN/Odin2/AYN-Odin2.conf /usr/share/alsa/ucm2/conf.d/sm8550/ayn-AY
 install -D -m 0644 "$ucm_tmp/LICENSE" /usr/share/doc/couchmix-alsa-ucm-ayn/copyright
 rm -rf "$ucm_tmp"
 
-doc=/usr/share/doc/couchmix-firmware-odin2portal
 install -D -m 0644 "$board_dir/provenance" "$doc/provenance"
+dpkg-deb --fsys-tarfile "$bsp/firmware-qcom-soc" | tar -xO ./usr/share/doc/firmware-qcom-soc/copyright > "$doc/firmware-qcom-soc.copyright"
+dpkg-deb --fsys-tarfile "$bsp/firmware-atheros" | tar -xO ./usr/share/doc/firmware-atheros/copyright > "$doc/firmware-atheros.copyright"
+chmod 0644 "$doc/firmware-qcom-soc.copyright" "$doc/firmware-atheros.copyright"
+install -m 0644 "$bsp/modules/audioreach-topology.copyright" "$doc/audioreach-topology.copyright"
 
 # Built-in AYN Odin2 serial gamepad (rsinput): tag as joystick for SDL/udev,
 # suppress libinput mouse classification (which would draw a cursor in labwc),
@@ -119,8 +155,9 @@ WantedBy=multi-user.target
 UNIT
 systemctl enable couchmix-odin2portal-backlight.service
 
-# Bundle early-probed GPU/ADSP/Wi-Fi/BT firmware into the initramfs so msm_dpu
-# and adreno never fail direct firmware load before rootfs mounts.
+# Bundle early-probed redistributable GPU/VPU/Wi-Fi/BT firmware into the
+# initramfs so msm_dpu and adreno never fail direct firmware load before rootfs
+# mounts. Device-signed AYN DSP/ZAP blobs live on /data and load later.
 cat >/etc/initramfs-tools/hooks/couchmix-sm8550-firmware <<'HOOK'
 #!/bin/bash
 set -e
@@ -129,19 +166,14 @@ set -e
 for path in \
     qcom/a740_sqe.fw \
     qcom/gmu_gen70200.bin \
+    qcom/vpu/vpu30_p4_s7.mbn \
     qcom/vpu/vpu30_p4.mbn \
     qcom/sm8550/AYN-Odin2-tplg.bin \
-    qcom/sm8550/QCS8550-AYN-ODIN2-tplg.bin \
-    qcom/sm8550/ayn/a740_zap.mbn \
-    qcom/sm8550/ayn/cdsp.mbn \
-    qcom/sm8550/ayn/cdsp_dtb.mbn; do
+    qcom/sm8550/QCS8550-AYN-ODIN2-tplg.bin; do
     add_firmware "$path"
 done
-for f in /lib/firmware/qcom/sm8550/ayn/odin2portal/* /lib/firmware/ath12k/WCN7850/hw2.0/*; do
+for f in /lib/firmware/ath12k/WCN7850/hw2.0/*; do
     [ -f "$f" ] || continue
-    case "$(basename "$f")" in
-        cdsp.mbn|cdsp_dtb.mbn|a740_zap.mbn) continue ;;
-    esac
     add_firmware "${f#/lib/firmware/}"
 done
 for f in /lib/firmware/qca/hmtbtfw20.tlv /lib/firmware/qca/hmtnv20.*; do

@@ -1,8 +1,10 @@
-"""SM8550 / AYN Odin 2 Portal UEFI GRUB selector, APT policy, and shared-UFS firstboot tests."""
+"""SM8550 / AYN Odin 2 Portal UEFI GRUB selector, APT policy, firmware extractor, and shared-UFS firstboot tests."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import runpy
+import struct
 import sys
 import tempfile
 import unittest
@@ -13,6 +15,11 @@ SLOT_TOOL = REPO / "image/boards/odin2portal/slot.py"
 spec = importlib.util.spec_from_file_location("sm8550_board_slot", SLOT_TOOL)
 slot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(slot)
+
+FW_TOOL = REPO / "image/boards/odin2portal/extract-firmware.py"
+fw_spec = importlib.util.spec_from_file_location("odin2portal_extract_firmware", FW_TOOL)
+fw = importlib.util.module_from_spec(fw_spec)
+fw_spec.loader.exec_module(fw)
 
 
 class Sm8550Selector(unittest.TestCase):
@@ -115,7 +122,8 @@ class Sm8550BoardRegistration(unittest.TestCase):
         vendor, host, locked, pins = apt_policy.vendor_pins(REPO, "odin2portal")
         self.assertEqual((vendor, host), ("armbian", "apt.armbian.com"))
         self.assertEqual(set(pins), {"linux-image-current-sm8550", "linux-dtb-current-sm8550"})
-        self.assertEqual(len(locked), 6)
+        self.assertEqual(len(locked), 7)
+        self.assertNotIn("armbian-firmware", {row["package"] for row in locked})
 
     def test_firstboot_accepts_trailing_esp_layout_on_shared_ufs_disk(self):
         with patch.object(sys, "path", [str(REPO / "system/couchmix_system"), *sys.path]):
@@ -143,6 +151,177 @@ class Sm8550BoardRegistration(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fb["partition_table"](Path("/dev/sda"), ["COUCHMIX", "ROOT_A", "ROOT_B", "DATA"],
                                       trailing=False, esp=False)
+
+
+def _make_pil_elf32(directory, stem, segs):
+    """Create a synthetic ELF32 PIL .mdt + .bXX split firmware set."""
+    e_phoff = 52
+    e_phentsize = 32
+    e_phnum = len(segs) + 1
+    hdr_sz = e_phoff + e_phentsize * e_phnum
+    phdrs = [struct.pack("<8I", 0, 0, 0, 0, hdr_sz, 0, 0, 0)]
+    for offset, data in segs:
+        phdrs.append(struct.pack("<8I", 1, offset, 0, 0, len(data), len(data), 5, 0x1000))
+    ehdr = bytearray(52)
+    ehdr[0:16] = b"\x7fELF\x01\x01\x01" + bytes(9)
+    struct.pack_into("<I", ehdr, 28, e_phoff)
+    struct.pack_into("<HH", ehdr, 42, e_phentsize, e_phnum)
+    b00 = bytes(ehdr) + b"".join(phdrs)
+    assert len(b00) == hdr_sz
+    mdt = directory / f"{stem}.mdt"
+    mdt.write_bytes(b00 + (segs[0][1] if segs else b""))
+    (directory / f"{stem}.b00").write_bytes(b00)
+    for idx, (_offset, data) in enumerate(segs, start=1):
+        (directory / f"{stem}.b{idx:02d}").write_bytes(data)
+    return mdt, b00
+
+
+def _make_pil_elf64(directory, stem, segs):
+    """Create a synthetic ELF64 PIL .mdt + .bXX split firmware set."""
+    e_phoff = 64
+    e_phentsize = 56
+    e_phnum = len(segs) + 1
+    hdr_sz = e_phoff + e_phentsize * e_phnum
+    phdrs = [struct.pack("<IIQQQQQQ", 0, 0, 0, 0, 0, hdr_sz, 0, 0)]
+    for offset, data in segs:
+        phdrs.append(struct.pack("<IIQQQQQQ", 1, 5, offset, 0, 0, len(data), len(data), 0x1000))
+    ehdr = bytearray(64)
+    ehdr[0:16] = b"\x7fELF\x02\x01\x01" + bytes(9)
+    struct.pack_into("<Q", ehdr, 32, e_phoff)
+    struct.pack_into("<HH", ehdr, 54, e_phentsize, e_phnum)
+    b00 = bytes(ehdr) + b"".join(phdrs)
+    mdt = directory / f"{stem}.mdt"
+    mdt.write_bytes(b00)
+    (directory / f"{stem}.b00").write_bytes(b00)
+    for idx, (_offset, data) in enumerate(segs, start=1):
+        (directory / f"{stem}.b{idx:02d}").write_bytes(data)
+    return mdt, b00
+
+
+def _make_super_image(path, partitions, *, corrupt_primary_geom=False, header_size=256):
+    """Build a valid Android LP v10.2 `super` metadata image for testing."""
+    max_size = 65536
+    slot_count = 2
+    buf = bytearray(0x3000 + 2 * slot_count * max_size)
+
+    geom = bytearray(52)
+    struct.pack_into("<II", geom, 0, fw.LP_GEOMETRY_MAGIC, 52)
+    struct.pack_into("<III", geom, 40, max_size, slot_count, 4096)
+    geom[8:40] = hashlib.sha256(geom).digest()
+    buf[0x1000:0x1000 + 52] = b"\xff" * 52 if corrupt_primary_geom else geom
+    buf[0x2000:0x2000 + 52] = geom
+
+    part_entries = bytearray()
+    ext_entries = bytearray()
+    ext_idx = 0
+    for name, extents in partitions:
+        raw_name = name.encode("ascii").ljust(36, b"\x00")
+        part_entries += struct.pack("<36s4I", raw_name, 0, ext_idx, len(extents), 0)
+        for start_sector, num_sectors in extents:
+            ext_entries += struct.pack("<QIQI", num_sectors, fw.LP_TARGET_TYPE_LINEAR, start_sector, 0)
+            ext_idx += 1
+
+    part_off = 0
+    ext_off = len(part_entries)
+    tables = bytes(part_entries + ext_entries)
+    hdr = bytearray(header_size)
+    struct.pack_into("<IHHI", hdr, 0, fw.LP_HEADER_MAGIC, 10, 2, header_size)
+    struct.pack_into("<I", hdr, 44, len(tables))
+    hdr[48:80] = hashlib.sha256(tables).digest()
+    struct.pack_into("<3I", hdr, 80, part_off, len(partitions), 52)
+    struct.pack_into("<3I", hdr, 92, ext_off, ext_idx, 24)
+    hdr[12:44] = hashlib.sha256(hdr).digest()
+
+    buf[0x3000:0x3000 + header_size] = hdr
+    buf[0x3000 + header_size:0x3000 + header_size + len(tables)] = tables
+    path.write_bytes(buf)
+
+
+class OdinFirmwareExtractorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_pil_squash_elf32_and_elf64_and_errors(self):
+        src = self.root / "pil"
+        src.mkdir()
+        hash_seg = b"HASH" * 16
+        code_seg = b"CODE" * 32
+        mdt32, b00_32 = _make_pil_elf32(src, "adsp_dtb", [(0x1000, hash_seg), (0x3000, code_seg)])
+        out32 = self.root / "adsp_dtb.mbn"
+        digest = fw.pil_squash(mdt32, out32)
+        raw32 = out32.read_bytes()
+        self.assertEqual(digest, hashlib.sha256(raw32).hexdigest())
+        self.assertEqual(len(raw32), 0x3000 + len(code_seg))
+        self.assertEqual(raw32[:len(b00_32)], b00_32)
+        self.assertEqual(raw32[len(b00_32):0x1000], bytes(0x1000 - len(b00_32)))
+        self.assertEqual(raw32[0x1000:0x1000 + len(hash_seg)], hash_seg)
+        self.assertEqual(raw32[0x1000 + len(hash_seg):0x3000], bytes(0x2000 - len(hash_seg)))
+        self.assertEqual(raw32[0x3000:], code_seg)
+
+        mdt64, b00_64 = _make_pil_elf64(src, "cdsp", [(0x1000, hash_seg), (0x2000, code_seg)])
+        out64 = self.root / "cdsp.mbn"
+        fw.pil_squash(mdt64, out64)
+        raw64 = out64.read_bytes()
+        self.assertEqual(raw64[:len(b00_64)], b00_64)
+        self.assertEqual(raw64[0x1000:0x1000 + len(hash_seg)], hash_seg)
+        self.assertEqual(raw64[0x2000:0x2000 + len(code_seg)], code_seg)
+
+        # Truncated segment must fail closed.
+        (src / "cdsp.b02").write_bytes(b"short")
+        with self.assertRaisesRegex(ValueError, "does not match p_filesz"):
+            fw.pil_squash(mdt64, self.root / "bad.mbn")
+        (src / "cdsp.b02").unlink()
+        with self.assertRaises(FileNotFoundError):
+            fw.pil_squash(mdt64, self.root / "missing.mbn")
+
+    def test_parse_super_partitions_and_backup_geometry(self):
+        super_img = self.root / "super.img"
+        _make_super_image(super_img, [
+            ("system_a", [(2048, 4096)]),
+            ("vendor_a", [(4962304, 3420904)]),
+            ("vendor_b", [(9000000, 1024), (9002048, 2048)]),
+        ], corrupt_primary_geom=True)
+        parsed = fw.parse_super_partitions(super_img)
+        self.assertEqual(parsed["vendor_a"], [(4962304 * 512, 3420904 * 512)])
+        self.assertEqual(parsed["vendor_b"], [(9000000 * 512, 1024 * 512), (9002048 * 512, 2048 * 512)])
+
+        bad = self.root / "corrupt-super.img"
+        bad.write_bytes(bytes(0x4000))
+        with self.assertRaisesRegex(ValueError, "LP metadata geometry"):
+            fw.parse_super_partitions(bad)
+
+    def test_extract_from_mounts_and_idempotency(self):
+        modem = self.root / "modem"
+        vendor = self.root / "vendor"
+        dest = self.root / "dest"
+        (modem / "image").mkdir(parents=True)
+        (vendor / "firmware").mkdir(parents=True)
+        for stem in ("adsp", "adsp_dtb", "cdsp", "cdsp_dtb"):
+            _make_pil_elf32(modem / "image", stem, [(0x1000, stem.encode() * 8)])
+        for jsn in ("adspr.jsn", "adsps.jsn", "adspua.jsn", "battmgr.jsn"):
+            (modem / "image" / jsn).write_text('{"ok": true}\n')
+        (vendor / "firmware/a740_zap.mbn").write_bytes(b"\x7fELFzap")
+        (vendor / "firmware/aw883xx_acf.bin").write_bytes(b"ACFDATA")
+
+        self.assertFalse(fw.is_extracted(dest))
+        manifest = fw.extract_from_mounts(modem, vendor, dest)
+        self.assertEqual(set(manifest), set(fw.REQUIRED_FILES))
+        self.assertTrue(fw.is_extracted(dest))
+        self.assertEqual((dest / "a740_zap.mbn").read_bytes(), b"\x7fELFzap")
+        self.assertEqual((dest / "odin2portal/aw883xx_acf.bin").read_bytes(), b"ACFDATA")
+        stamp = json.loads((dest / fw.STAMP_NAME).read_text())
+        self.assertEqual(stamp["version"], 1)
+        self.assertEqual(stamp["files"], manifest)
+
+        # Already extracted -> extract_firmware returns False without touching mounts or UFS.
+        with patch.object(fw, "parse_super_partitions", side_effect=AssertionError("should not parse")):
+            self.assertFalse(fw.extract_firmware(dest, self.root / "no-devs"))
+
+        # Missing one required file invalidates extracted state.
+        (dest / "cdsp.mbn").unlink()
+        self.assertFalse(fw.is_extracted(dest))
 
 
 if __name__ == "__main__":

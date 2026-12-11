@@ -1,0 +1,475 @@
+#!/usr/bin/python3 -I
+"""Extract device-signed AYN Odin 2 Portal firmware from local UFS partitions.
+
+On first boot, mounts the device's own read-only factory Android partitions
+(`modem_a`/`modem_b` and `vendor_a`/`vendor_b` inside `super`), squashes
+split Qualcomm PIL segments (`.mdt` + `.b*`) into `.mbn` images, copies the
+matching PD JSONs and speaker amplifier tuning into
+`/data/system/firmware/qcom/sm8550/ayn`, and then loads `qcom_q6v5_pas` and
+`qcom_battmgr`.
+"""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+DEFAULT_DEST = Path("/data/system/firmware/qcom/sm8550/ayn")
+DEFAULT_PARTLABEL_DIR = Path("/dev/disk/by-partlabel")
+STAMP_NAME = ".extracted-v1"
+
+LP_GEOMETRY_MAGIC = 0x616C4467  # "gDla"
+LP_HEADER_MAGIC = 0x414C5030    # "0PLA"
+LP_TARGET_TYPE_LINEAR = 0
+LP_TARGET_TYPE_ZERO = 1
+SECTOR_SIZE = 512
+MAX_MBN_SIZE = 256 * 1024 * 1024
+
+PIL_MODEM_OUTPUTS = (
+    ("image/adsp.mdt", "odin2portal/adsp.mbn"),
+    ("image/adsp_dtb.mdt", "odin2portal/adsp_dtb.mbn"),
+    ("image/cdsp.mdt", "cdsp.mbn"),
+    ("image/cdsp_dtb.mdt", "cdsp_dtb.mbn"),
+)
+COPY_MODEM_OUTPUTS = (
+    ("image/adspr.jsn", "odin2portal/adspr.jsn"),
+    ("image/adsps.jsn", "odin2portal/adsps.jsn"),
+    ("image/adspua.jsn", "odin2portal/adspua.jsn"),
+    ("image/battmgr.jsn", "odin2portal/battmgr.jsn"),
+)
+VENDOR_OUTPUTS = (
+    ("firmware/a740_zap.mbn", "a740_zap.mbn"),
+    ("firmware/aw883xx_acf.bin", "odin2portal/aw883xx_acf.bin"),
+)
+REQUIRED_FILES = tuple(
+    [dst for _, dst in PIL_MODEM_OUTPUTS]
+    + [dst for _, dst in COPY_MODEM_OUTPUTS]
+    + [dst for _, dst in VENDOR_OUTPUTS]
+)
+
+
+def _atomic_write_bytes(dest, data, mode=0o644):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=dest.parent, prefix="." + dest.name + "-")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            os.fchmod(out.fileno(), mode)
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _atomic_copy_file(src, dest, mode=0o644):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=dest.parent, prefix="." + dest.name + "-")
+    tmp = Path(name)
+    digest = hashlib.sha256()
+    try:
+        with src.open("rb") as inp, os.fdopen(fd, "wb") as out:
+            os.fchmod(out.fileno(), mode)
+            for chunk in iter(lambda: inp.read(1 << 20), b""):
+                digest.update(chunk)
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return digest.hexdigest()
+
+
+def _parse_elf_phdrs(mdt):
+    if len(mdt) < 64 or mdt[:4] != b"\x7fELF":
+        raise ValueError("not an ELF PIL header (.mdt)")
+    ei_class, ei_data = mdt[4], mdt[5]
+    if ei_data != 1:
+        raise ValueError(f"unsupported ELF endianness: {ei_data}")
+    if ei_class == 1:
+        e_phoff, = struct.unpack_from("<I", mdt, 28)
+        e_phentsize, e_phnum = struct.unpack_from("<HH", mdt, 42)
+        if e_phentsize < 32 or e_phnum == 0 or e_phoff + e_phentsize * e_phnum > len(mdt):
+            raise ValueError("invalid ELF32 program header table")
+        segs = []
+        for i in range(e_phnum):
+            _ptype, p_offset, _vaddr, _paddr, p_filesz, _memsz, _flags, _align = struct.unpack_from(
+                "<8I", mdt, e_phoff + i * e_phentsize
+            )
+            segs.append((i, p_offset, p_filesz))
+    elif ei_class == 2:
+        e_phoff, = struct.unpack_from("<Q", mdt, 32)
+        e_phentsize, e_phnum = struct.unpack_from("<HH", mdt, 54)
+        if e_phentsize < 56 or e_phnum == 0 or e_phoff + e_phentsize * e_phnum > len(mdt):
+            raise ValueError("invalid ELF64 program header table")
+        segs = []
+        for i in range(e_phnum):
+            _ptype, _flags, p_offset, _vaddr, _paddr, p_filesz, _memsz, _align = struct.unpack_from(
+                "<IIQQQQQQ", mdt, e_phoff + i * e_phentsize
+            )
+            segs.append((i, p_offset, p_filesz))
+    else:
+        raise ValueError(f"unsupported ELF class: {ei_class}")
+    return e_phoff + e_phentsize * e_phnum, segs
+
+
+def pil_squash(mdt_path, dest_path):
+    """Combine a split Qualcomm PIL `.mdt` + `.bXX` image into a single `.mbn` file."""
+    mdt_path = Path(mdt_path)
+    dest_path = Path(dest_path)
+    mdt = mdt_path.read_bytes()
+    hdr_end, segs = _parse_elf_phdrs(mdt)
+
+    total_size = max((off + fsz for _, off, fsz in segs if fsz > 0), default=0)
+    if total_size == 0 or total_size > MAX_MBN_SIZE:
+        raise ValueError(f"invalid squashed MBN size {total_size} for {mdt_path.name}")
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=dest_path.parent, prefix="." + dest_path.name + "-")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w+b") as out:
+            os.fchmod(out.fileno(), 0o644)
+            out.truncate(total_size)
+            wrote_header = False
+            for idx, p_offset, p_filesz in segs:
+                if p_filesz == 0:
+                    continue
+                seg_path = mdt_path.with_suffix(f".b{idx:02d}")
+                if seg_path.is_file():
+                    seg_data = seg_path.read_bytes()
+                    if len(seg_data) != p_filesz:
+                        raise ValueError(
+                            f"{seg_path.name} size {len(seg_data)} does not match p_filesz {p_filesz}"
+                        )
+                elif idx == 0 and p_offset == 0 and len(mdt) >= p_filesz:
+                    seg_data = mdt[:p_filesz]
+                else:
+                    raise FileNotFoundError(f"missing PIL segment {seg_path.name} for {mdt_path.name}")
+                out.seek(p_offset)
+                out.write(seg_data)
+                if idx == 0 and p_offset == 0:
+                    wrote_header = True
+            if not wrote_header:
+                b00 = mdt_path.with_suffix(".b00")
+                hdr = b00.read_bytes() if b00.is_file() else mdt[:hdr_end]
+                out.seek(0)
+                out.write(hdr)
+            out.flush()
+            os.fsync(out.fileno())
+            out.seek(0)
+            digest = hashlib.file_digest(out, "sha256").hexdigest()
+        os.replace(tmp, dest_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return digest
+
+
+def _read_lp_geometry(fh):
+    for offset in (0x1000, 0x2000):
+        fh.seek(offset)
+        raw = fh.read(52)
+        if len(raw) < 52:
+            continue
+        magic, struct_size, checksum, max_size, slot_count, block_size = struct.unpack("<II32sIII", raw)
+        if magic != LP_GEOMETRY_MAGIC or struct_size < 52 or struct_size > 4096:
+            continue
+        fh.seek(offset)
+        full = bytearray(fh.read(struct_size))
+        if len(full) != struct_size:
+            continue
+        full[8:40] = b"\x00" * 32
+        if hashlib.sha256(full).digest() != checksum:
+            continue
+        if max_size < 256 or slot_count < 1 or slot_count > 16:
+            continue
+        return max_size, slot_count, block_size
+    raise ValueError("valid Android LP metadata geometry not found in super partition")
+
+
+def _read_lp_slot(fh, offset):
+    fh.seek(offset)
+    prefix = fh.read(128)
+    if len(prefix) < 128:
+        return None
+    magic, major, minor, header_size, header_checksum, tables_size, tables_checksum = struct.unpack_from(
+        "<IHHI32sI32s", prefix, 0
+    )
+    if magic != LP_HEADER_MAGIC or major != 10 or header_size < 128 or header_size > 4096:
+        return None
+    fh.seek(offset)
+    hdr = bytearray(fh.read(header_size))
+    if len(hdr) != header_size:
+        return None
+    hdr[12:44] = b"\x00" * 32
+    if hashlib.sha256(hdr).digest() != header_checksum:
+        return None
+    if tables_size > 16 * 1024 * 1024:
+        return None
+    fh.seek(offset + header_size)
+    tables = fh.read(tables_size)
+    if len(tables) != tables_size or hashlib.sha256(tables).digest() != tables_checksum:
+        return None
+
+    part_off, part_num, part_sz = struct.unpack_from("<3I", prefix, 80)
+    ext_off, ext_num, ext_sz = struct.unpack_from("<3I", prefix, 92)
+    if part_sz < 52 or ext_sz < 24:
+        return None
+    if part_off + part_num * part_sz > tables_size or ext_off + ext_num * ext_sz > tables_size:
+        return None
+
+    extents = []
+    for i in range(ext_num):
+        num_sectors, target_type, target_data, target_source = struct.unpack_from(
+            "<QIQI", tables, ext_off + i * ext_sz
+        )
+        extents.append((num_sectors, target_type, target_data, target_source))
+
+    partitions = {}
+    for i in range(part_num):
+        raw_name, _attrs, first_ext, num_ext, _group = struct.unpack_from(
+            "<36s4I", tables, part_off + i * part_sz
+        )
+        name = raw_name.split(b"\x00", 1)[0].decode("ascii", "replace")
+        if first_ext + num_ext > len(extents):
+            continue
+        part_exts = extents[first_ext:first_ext + num_ext]
+        if part_exts:
+            partitions[name] = part_exts
+    return partitions
+
+
+def parse_super_partitions(super_path):
+    """Parse Android LP metadata from `super` and return {name: [(offset_bytes, size_bytes), ...]}."""
+    with Path(super_path).open("rb") as fh:
+        max_size, slot_count, _block_size = _read_lp_geometry(fh)
+        primary_base = 0x3000
+        backup_base = primary_base + slot_count * max_size
+        found = {}
+        for slot in range(slot_count):
+            parsed = _read_lp_slot(fh, primary_base + slot * max_size)
+            if parsed is None:
+                parsed = _read_lp_slot(fh, backup_base + slot * max_size)
+            if not parsed:
+                continue
+            for name, raw_exts in parsed.items():
+                if name in found:
+                    continue
+                linear = []
+                valid = True
+                for num_sectors, target_type, target_data, target_source in raw_exts:
+                    if target_type != LP_TARGET_TYPE_LINEAR or target_source != 0 or num_sectors == 0:
+                        valid = False
+                        break
+                    linear.append((target_data * SECTOR_SIZE, num_sectors * SECTOR_SIZE))
+                if valid and linear:
+                    found[name] = linear
+    if not found:
+        raise ValueError(f"no readable Android LP partitions found in {super_path}")
+    return found
+
+
+def _detect_vendor_fs(super_path, first_offset):
+    with Path(super_path).open("rb") as fh:
+        fh.seek(first_offset + 1024)
+        sb = fh.read(64)
+    if len(sb) >= 58 and struct.unpack_from("<H", sb, 56)[0] == 0xEF53:
+        return "ext4", ["noload"]
+    if len(sb) >= 4 and struct.unpack_from("<I", sb, 0)[0] == 0xE0F5E1E2:
+        return "erofs", []
+    return None, []
+
+
+@contextmanager
+def _mount_readonly(dev, *, fstype=None, extra_opts=(), run=subprocess.run):
+    mnt = Path(tempfile.mkdtemp(prefix="couchmix-fw-mnt-"))
+    opts = ["ro", "noexec", "nosuid", "nodev", *extra_opts]
+    cmd = ["mount"]
+    if fstype:
+        cmd.extend(["-t", fstype])
+    cmd.extend(["-o", ",".join(opts), str(dev), str(mnt)])
+    mounted = False
+    try:
+        run(cmd, check=True)
+        mounted = True
+        yield mnt
+    finally:
+        if mounted:
+            run(["umount", str(mnt)], check=False)
+        try:
+            mnt.rmdir()
+        except OSError:
+            pass
+
+
+@contextmanager
+def _mount_super_partition(super_path, extents, *, run=subprocess.run):
+    fstype, extra = _detect_vendor_fs(super_path, extents[0][0])
+    if len(extents) == 1:
+        offset, size = extents[0]
+        opts = ["loop", f"offset={offset}", f"sizelimit={size}", *extra]
+        with _mount_readonly(super_path, fstype=fstype, extra_opts=opts, run=run) as mnt:
+            yield mnt
+        return
+
+    dmsetup = shutil.which("dmsetup")
+    if not dmsetup:
+        raise RuntimeError(
+            f"multi-extent Android vendor partition ({len(extents)} extents) requires dmsetup"
+        )
+    dm_name = f"couchmix-vendor-{os.getpid()}"
+    table_lines = []
+    logical_sector = 0
+    for offset, size in extents:
+        sectors = size // SECTOR_SIZE
+        phys_sector = offset // SECTOR_SIZE
+        table_lines.append(f"{logical_sector} {sectors} linear {super_path} {phys_sector}")
+        logical_sector += sectors
+    table = "\n".join(table_lines) + "\n"
+    created = False
+    try:
+        run([dmsetup, "create", "--readonly", dm_name], input=table.encode("ascii"), check=True)
+        created = True
+        with _mount_readonly(f"/dev/mapper/{dm_name}", fstype=fstype, extra_opts=extra, run=run) as mnt:
+            yield mnt
+    finally:
+        if created:
+            run([dmsetup, "remove", dm_name], check=False)
+
+
+def is_extracted(dest_dir):
+    dest_dir = Path(dest_dir)
+    stamp = dest_dir / STAMP_NAME
+    if not stamp.is_file() or stamp.is_symlink():
+        return False
+    for rel in REQUIRED_FILES:
+        path = dest_dir / rel
+        if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+            return False
+    return True
+
+
+def _wait_for_any(partlabel_dir, names, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        for name in names:
+            cand = partlabel_dir / name
+            if cand.exists():
+                return cand
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.2)
+
+
+def extract_from_mounts(modem_root, vendor_root, dest_dir):
+    """Extract all required Odin 2 Portal firmware files from mounted modem and vendor trees."""
+    modem_root = Path(modem_root)
+    vendor_root = Path(vendor_root)
+    dest_dir = Path(dest_dir)
+    manifest = {}
+
+    for src_rel, dst_rel in PIL_MODEM_OUTPUTS:
+        src = modem_root / src_rel
+        if not src.is_file():
+            raise FileNotFoundError(f"missing {src_rel} in modem partition")
+        manifest[dst_rel] = pil_squash(src, dest_dir / dst_rel)
+
+    for src_rel, dst_rel in COPY_MODEM_OUTPUTS:
+        src = modem_root / src_rel
+        if not src.is_file():
+            raise FileNotFoundError(f"missing {src_rel} in modem partition")
+        manifest[dst_rel] = _atomic_copy_file(src, dest_dir / dst_rel)
+
+    for src_rel, dst_rel in VENDOR_OUTPUTS:
+        src = vendor_root / src_rel
+        if src.is_file():
+            manifest[dst_rel] = _atomic_copy_file(src, dest_dir / dst_rel)
+        elif src_rel.endswith(".mbn") and (vendor_root / (src_rel[:-4] + ".mdt")).is_file():
+            manifest[dst_rel] = pil_squash(vendor_root / (src_rel[:-4] + ".mdt"), dest_dir / dst_rel)
+        else:
+            raise FileNotFoundError(f"missing {src_rel} in vendor partition")
+
+    _atomic_write_bytes(
+        dest_dir / STAMP_NAME,
+        (json.dumps({"version": 1, "files": manifest}, indent=2, sort_keys=True) + "\n").encode("ascii"),
+        mode=0o644,
+    )
+    return manifest
+
+
+def extract_firmware(dest_dir=DEFAULT_DEST, partlabel_dir=DEFAULT_PARTLABEL_DIR, *, run=subprocess.run, force=False):
+    dest_dir = Path(dest_dir)
+    partlabel_dir = Path(partlabel_dir)
+    if not force and is_extracted(dest_dir):
+        return False
+
+    if dest_dir == DEFAULT_DEST:
+        res = run(["mountpoint", "-q", "--", "/data"], check=False)
+        if res.returncode != 0:
+            raise RuntimeError("/data is not mounted; refusing to extract firmware into rootfs")
+
+    modem_candidates = [partlabel_dir / n for n in ("modem_a", "modem_b")]
+    if not any(p.exists() for p in modem_candidates):
+        _wait_for_any(partlabel_dir, ("modem_a", "modem_b"))
+    super_dev = _wait_for_any(partlabel_dir, ("super",))
+    if super_dev is None:
+        raise FileNotFoundError(f"super partition not found under {partlabel_dir}")
+
+    super_parts = parse_super_partitions(super_dev)
+    vendor_candidates = [name for name in ("vendor_a", "vendor_b") if name in super_parts]
+    if not vendor_candidates:
+        raise FileNotFoundError(f"neither vendor_a nor vendor_b found in {super_dev}")
+
+    last_err = None
+    for modem_name in ("modem_a", "modem_b"):
+        modem_dev = partlabel_dir / modem_name
+        if not modem_dev.exists():
+            continue
+        for vendor_name in vendor_candidates:
+            try:
+                with _mount_readonly(modem_dev, fstype="vfat", run=run) as modem_mnt, \
+                     _mount_super_partition(super_dev, super_parts[vendor_name], run=run) as vendor_mnt:
+                    extract_from_mounts(modem_mnt, vendor_mnt, dest_dir)
+                return True
+            except (FileNotFoundError, ValueError, subprocess.CalledProcessError) as exc:
+                last_err = exc
+    raise RuntimeError(f"could not extract Odin 2 Portal firmware from UFS partitions: {last_err}")
+
+
+def load_dsp_modules(*, run=subprocess.run):
+    for mod in ("qcom_q6v5_pas", "qcom_battmgr"):
+        run(["modprobe", mod], check=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dest", type=Path, default=DEFAULT_DEST)
+    parser.add_argument("--partlabel-dir", type=Path, default=DEFAULT_PARTLABEL_DIR)
+    parser.add_argument("--extract-only", action="store_true",
+                        help="extract firmware without loading kernel modules")
+    parser.add_argument("--force", action="store_true",
+                        help="re-extract even if the stamp and files are already present")
+    args = parser.parse_args(argv)
+    try:
+        extracted = extract_firmware(args.dest, args.partlabel_dir, force=args.force)
+        if extracted:
+            print(f"Extracted Odin 2 Portal device firmware into {args.dest}")
+        if not args.extract_only:
+            load_dsp_modules()
+    except Exception as exc:
+        print(f"couchmix-odin2portal-firmware: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
