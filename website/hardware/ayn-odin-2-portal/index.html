@@ -122,7 +122,7 @@
 </div>
 
 <h3 id="write-storage">2. Install Couchmix over USB-C</h3>
-<p>Install the Couchmix CLI on your computer. It automatically downloads and verifies Android <code>fastboot</code> (Linux x64, macOS and Windows), OpenABL v1.3, and the RAM repartition bootstrapper (<code>flash-tools-v2</code>).</p>
+<p>Install the Couchmix CLI on your computer. It automatically downloads and verifies Android <code>fastboot</code> (Linux x64, macOS and Windows), OpenABL v1.3, the RAM repartition bootstrapper, and the latest <code>odin2portal</code> image.</p>
 <details>
   <summary>Install on macOS or Linux</summary>
   <div class="code-block">
@@ -155,10 +155,6 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 </div>
   <p>The installer verifies the download and installs Python if needed.</p>
 </details>
-<div class="manual-tip" role="note">
-  <strong>Image availability</strong>
-  <p>Prebuilt <code>odin2portal</code> OS images publish starting with the next release (or weekly prerelease). Until then, build an image locally with <code>image/build.sh --board odin2portal</code> and add <code>--image PATH</code> to the commands below (the bootstrapper, OpenABL, and <code>fastboot</code> still download and verify automatically).</p>
-</div>
 <div data-tabs>
   <div class="manual-tabs" role="tablist" aria-label="Internal storage layout">
     <button type="button" role="tab" data-tab="dualboot" id="dualboot-tab" aria-controls="dualboot-panel" aria-selected="true">Dual-boot with Android</button>
