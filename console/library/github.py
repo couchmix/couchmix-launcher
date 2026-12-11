@@ -224,8 +224,9 @@ class GitHub:
         self.open = opener or build_opener(GitHubRedirect()).open
         self.network_lock = threading.Lock()
         self.cover_lock = threading.Lock()
-        with closing(sqlite3.connect(self.database)) as db:
+        with closing(sqlite3.connect(self.database, timeout=12)) as db:
             db.executescript("""
+                PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS responses(url TEXT PRIMARY KEY, expires REAL, body BLOB);
                 CREATE TABLE IF NOT EXISTS backoff(resource TEXT PRIMARY KEY, until REAL);
                 DELETE FROM responses WHERE url LIKE 'https://raw.githubusercontent.com/%'
@@ -281,7 +282,7 @@ class GitHub:
             resource = "search" if "/search/repositories?" in url else "core"
         # API calls share a rate budget. Independent raw manifests load concurrently.
         lock = self.network_lock if resource != "raw" else nullcontext()
-        with lock, closing(sqlite3.connect(self.database)) as db:
+        with lock, closing(sqlite3.connect(self.database, timeout=12)) as db:
             now = time.time()
             old = db.execute("SELECT expires,body FROM responses WHERE url=?", (url,)).fetchone()
             if old:
@@ -369,7 +370,7 @@ class GitHub:
             repo = repository(metadata.get("full_name"))
             ref = metadata.get("default_branch") or "HEAD"
             games = self._catalog(repo, ref)
-        except (ValueError, OSError):
+        except (ValueError, OSError, sqlite3.OperationalError):
             # A single missing, invalid or unreachable catalog cannot break Discover.
             return []
         if exact is not None:
@@ -404,7 +405,7 @@ class GitHub:
     def default_game(self, gid, *, refresh=False):
         """Require membership in the public repository, including for direct downloads."""
         repo, slug = github_target(gid)
-        metadata = self.api("/repos/" + repo, optional=True)
+        metadata = self.api("/repos/" + repo, optional=True, refresh=refresh)
         if not metadata or metadata.get("private"):
             raise ReleaseError("not_found", "Public GitHub repository not found.")
         ref = metadata.get("default_branch") or "HEAD"

@@ -44,7 +44,7 @@ def release_argv(env, arch=None):
     if game:
         argv.append(f"--game={game}")
     directory = read_input(env, "dir")
-    if directory and directory != ".":
+    if directory:
         argv.append(f"--dir={directory}")
     prerelease = read_input(env, "prerelease").lower() or "auto"
     if prerelease not in ("auto", "true", "false"):

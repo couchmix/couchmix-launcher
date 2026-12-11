@@ -136,6 +136,22 @@ class Discovery(unittest.TestCase):
         self.assertEqual(self.client.preview(GID), result)
         self.assertEqual(self.network.calls.count(url), 1)
 
+    def test_refresh_rechecks_missing_repo_and_default_branch_after_debounce(self):
+        url = github.API + "/repos/" + REPO
+        self.network.routes[url] = 404
+        with patch.object(github.time, "time", return_value=100) as now:
+            self.assertEqual(self.client.search(REPO), [])
+            self.network.routes[url] = META
+            with self.assertRaises(github.ReleaseError):
+                self.client.default_game(GID, refresh=True)
+            now.return_value += 11
+            self.assertEqual(self.client.default_game(GID, refresh=True), ("main", ENTRY))
+            self.network.routes[url] = {**META, "default_branch": "trunk"}
+            self.network.routes[github.RAW + f"/{REPO}/trunk/couchmix.json"] = MANIFEST
+            now.return_value += 11
+            self.assertEqual(self.client.default_game(GID, refresh=True), ("trunk", ENTRY))
+        self.assertEqual(self.network.calls.count(url), 3)
+
     def test_access_denied_does_not_poison_rate_limit_bucket(self):
         path = github.API + "/repos/private/thing"
         self.network.routes[path] = 403
@@ -202,10 +218,11 @@ class Discovery(unittest.TestCase):
         self.assertEqual(self.network.calls[-1], url)
 
     def test_discovery_fetches_manifests_concurrently_and_skips_unusable_catalogs(self):
-        repos = ["ok", "flat", "offline", "bad", "missing"]
+        repos = ["ok", "flat", "offline", "bad", "missing", "busy"]
         url = github.API + "/search/repositories?q=topic%3Acouchmix-game+archived%3Afalse&per_page=24"
         self.network.routes[url] = {"items": [{"full_name": "x/" + name} for name in repos]}
-        for repo, content in zip(repos, [MANIFEST, ENTRY, TimeoutError(), b"invalid json", 404]):
+        for repo, content in zip(repos, [MANIFEST, ENTRY, TimeoutError(), b"invalid json", 404,
+                                         sqlite3.OperationalError("database is locked")]):
             self.network.routes[github.RAW + f"/x/{repo}/HEAD/couchmix.json"] = content
         barrier = threading.Barrier(len(repos), timeout=5)
 

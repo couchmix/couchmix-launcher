@@ -9,8 +9,10 @@ from runner import manifest
 
 def git_root(start):
     """Find the worktree even in an SDK container without trusted Git config."""
+    start = Path(start).resolve()
+    home = Path.home().resolve()
     for parent in (start, *start.parents):
-        if parent != start and parent == Path.home():
+        if parent != start and parent == home:
             break
         if (parent / ".git").exists():  # also a file in a linked worktree
             return parent
@@ -52,7 +54,19 @@ def game_root(repo, entry):
     return root
 
 
+def game_roots(repo, games):
+    """Resolve available paths without requiring every sibling to be checked out."""
+    for slug, entry in games.items():
+        try:
+            root = game_root(repo, entry)
+        except Fail:
+            # The selected game is always checked separately, including failures.
+            continue
+        yield slug, root
+
+
 def select(start, game):
+    start = Path(start).resolve()
     repo = locate(start)
     games = read(repo)
     if game is not None:
@@ -62,12 +76,12 @@ def select(start, game):
     elif len(games) == 1:
         name = next(iter(games))
     else:
-        matches = [slug for slug, entry in games.items() if repo / entry.get("path", ".") == start]
+        matches = [slug for slug, root in game_roots(repo, games) if root == start]
         if len(matches) != 1:
             raise Fail(f"couchmix.json has multiple games ({', '.join(games)}). "
                        "Pass --game <slug> or run inside a game folder.")
         name = matches[0]
-    return repo, name, game_root(repo, games[name])
+    return repo, name, game_root(repo, games[name]), games
 
 
 def encode(games, *, pretty=False):

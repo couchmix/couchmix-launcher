@@ -520,7 +520,7 @@ class GitHubAction(GitHubFake):
     def action(self, **inputs):
         env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": REPO_NAME, "GITHUB_REF_TYPE": "tag",
                "GITHUB_REF_NAME": "v0.2.0-beta.1", "GITHUB_OUTPUT": str(self.temp / "outputs"),
-               "GITHUB_STEP_SUMMARY": str(self.temp / "summary"), "INPUT_DIR": ".", "INPUT_TAG": "",
+               "GITHUB_STEP_SUMMARY": str(self.temp / "summary"), "INPUT_DIR": "", "INPUT_TAG": "",
                "INPUT_GAME": "", "INPUT_PRERELEASE": "auto", "INPUT_GENERATE-NOTES": "true",
                "INPUT_TOKEN": "secret"}
         env.update(inputs)
@@ -569,6 +569,10 @@ class GitHubAction(GitHubFake):
         self.assertEqual(rc, 1)
         self.assertIn("--game", out)
         write(self.root / "games/other/bin/game", elf(), 0o755)
+        for directory in (".", "./"):
+            rc, out, err = self.action(INPUT_TAG="other/v1.0.1", INPUT_GAME="other", INPUT_DIR=directory)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("parent of the game folder", out)
         rc, out, err = self.action(INPUT_TAG="other/v1.0.1", INPUT_GAME="other")
         self.assertEqual((rc, self.outputs()["asset"]), (0, "other-linux-arm64.tar.gz"), out + err)
 

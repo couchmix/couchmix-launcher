@@ -383,6 +383,61 @@ class Pack(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "couchmix.json").read_text()), original)
         self.assertEqual((one / "dist/couchmix.json").read_text(), "stale build")
 
+    def test_root_game_excludes_nested_games_from_sync_watch_check_and_pack(self):
+        games = {"hub": {"exec": ["start"]}, "pong": {"path": "games/pong", "exec": ["bin/game"]}}
+        write(self.root / "couchmix.json", json.dumps({"games": games}))
+        write(self.root / "start", "#!/bin/sh\nexit 0\n")
+        write(self.root / "games/readme", "shared")
+        sibling = self.root / "games/pong"
+        write(sibling / "bin/game", elf(machine=EM_X86_64))
+        write(sibling / "couchmix-dev.json", "{}")
+        project = cmdev.Project(self.root, "hub")
+        self.assertEqual(set(project.game_files()), {"start", "games/readme", "couchmix.json"})
+        for patterns in (["**/*"], ["games/**/*", "start"]):
+            project.watch = patterns
+            before = project.scan()
+            self.assertIn("games/readme", before)
+            write(sibling / "extra.dat", str(patterns))
+            self.assertEqual(project.scan(), before)
+        rc, out, err = run("check", "--game", "hub", "--arch", "arm64", cwd=self.root)
+        self.assertEqual(rc, 0, out + err)
+        rc, report, err = self.pack_json("--game", "hub", "--arch", "arm64")
+        self.assertEqual(rc, 0, (report, err))
+        self.assertEqual(set(members(report["path"])), {"start", "games/readme", "couchmix.json"})
+
+    def test_shared_folder_uses_per_game_title_fallback(self):
+        games = {"pong": {"exec": ["game"]}, "star-racer": {"exec": ["game"]}}
+        write(self.root / "couchmix.json", json.dumps({"games": games}))
+        write(self.root / "game", elf())
+        for slug, title in (("pong", "Pong"), ("star-racer", "Star Racer")):
+            rc, report, err = self.pack_json("--game", slug)
+            self.assertEqual((rc, report.get("title")), (0, title), err)
+            self.assertEqual(cmdev.resolve_game(cmdev.Project(self.root, slug)).name, title)
+
+    def test_current_directory_matches_internal_symlink_but_not_broken_sibling(self):
+        games = {"pong": {"path": "games/pong", "exec": ["game"]},
+                 "other": {"path": "loop", "exec": ["game"]}}
+        write(self.root / "couchmix.json", json.dumps({"games": games}))
+        folder = self.root / "packages/pong"
+        write(folder / "game", elf())
+        (self.root / "games").mkdir()
+        (self.root / "games/pong").symlink_to(folder, target_is_directory=True)
+        (self.root / "loop").symlink_to("loop", target_is_directory=True)
+        rc, report, err = self.pack_json(cwd=folder)
+        self.assertEqual((rc, report.get("asset")), (0, "pong-linux-arm64.tar.gz"), (report, err))
+
+    def test_symlinked_home_dotfiles_repo_is_not_a_game_repo(self):
+        home = self.root.parent
+        (home / ".git").mkdir()
+        alias = home / "home-link"
+        alias.symlink_to(home, target_is_directory=True)
+        with mock.patch.object(Path, "home", return_value=alias):
+            self.assertEqual(cmdev.Project(self.root).repo, self.root.resolve())
+            rc, out, err = run("init", cwd=self.root)
+            self.assertEqual(rc, 0, out + err)
+        self.assertFalse((home / "couchmix.json").exists())
+        self.assertTrue((self.root / ".github/workflows/release.yml").exists())
+
     def test_sole_game_uses_its_own_build_directory_and_slug(self):
         entry = {"path": "games/one", "exec": ["bin/game"]}
         write(self.root / "couchmix.json", json.dumps({"games": {"paddle": entry}}))

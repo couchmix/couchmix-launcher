@@ -662,7 +662,7 @@ def refusal(r):
 
 
 class LocalConfig:
-    def __init__(self, root):
+    def __init__(self, root, *, slug=None):
         from kit.new import game_title
         self.root = Path(root).resolve()
         self.dir = str(self.root)
@@ -670,7 +670,7 @@ class LocalConfig:
         self.cfg = json.loads(self.path.read_text(encoding="utf-8-sig")) if self.path.exists() else {}
         if not isinstance(self.cfg, dict):
             raise Fail(f"{self.path} must contain a JSON object")
-        self.title = self.cfg.get("name") or game_title(self.root.name)
+        self.title = self.cfg.get("name") or game_title(slug or self.root.name)
         self.build_cmd = self.cfg.get("build", "")
         self.watch = self.cfg.get("watch") or ["**/*"]
         if (not isinstance(self.title, str) or not isinstance(self.build_cmd, str)
@@ -686,26 +686,36 @@ class Project(LocalConfig):
         start = Path(start).resolve()
         if not start.is_dir():
             raise Fail(f"{start} isn't a game directory")
-        self.repo, self.name, root = catalog.select(start, game)
-        super().__init__(root)
+        self.repo, self.name, root, games = catalog.select(start, game)
+        super().__init__(root, slug=self.name)
+        self.nested = self.nested_games(games)
         self.manifest_path = self.repo / "couchmix.json"
         self.game = "dev:" + self.name
         self.arch = "auto"
         self.created_outputs = set() if self.build_cmd and self.watch == ["**/*"] else None
         self.watch_filter = None
 
+    def nested_games(self, games):
+        # Entries sharing this directory share files. A game in its own
+        # directory below us owns its entire subtree, including its config.
+        from kit import catalog
+        return {path for _, path in catalog.game_roots(self.repo, games) if self.root in path.parents}
+
     def entry(self):
         # Re-read on each sync so edits to the root manifest reach a running dev session.
         from kit import catalog
-        entry = catalog.read(self.repo).get(self.name)
+        games = catalog.read(self.repo)
+        entry = games.get(self.name)
         if not entry or catalog.game_root(self.repo, entry) != self.root:
             raise Fail(f"{self.name} was removed or moved in couchmix.json. Restart the command.")
+        self.nested = self.nested_games(games)
         return entry
 
     def game_files(self):
         from kit import catalog
+        entry = self.entry()
         files = self.source_files()
-        files["couchmix.json"] = catalog.encode({self.name: self.entry()})
+        files["couchmix.json"] = catalog.encode({self.name: entry})
         return files
 
     def build(self, tick=None, profile="dev"):
@@ -746,8 +756,12 @@ class Project(LocalConfig):
                         candidates[rel] = child
                         invalid[rel] = f"Link escapes the project, is broken or forms a cycle: {rel}"
                         continue
+                    if any(resolved.is_relative_to(root) for root in self.nested):
+                        continue
                 if child.is_dir():
-                    walk(child, ancestors | {child.resolve()})
+                    target = child.resolve()
+                    if target not in self.nested:
+                        walk(child, ancestors | {target})
                 elif child.is_file():
                     candidates[rel] = child
                 else:
@@ -767,10 +781,14 @@ class Project(LocalConfig):
         if self.watch == ["**/*"]:
             files = self.source_files()
         else:
-            files = {os.path.relpath(path, self.dir).replace(os.sep, "/"): Path(path)
-                     for pat in self.watch for path in glob.iglob(os.path.join(glob.escape(self.dir), pat),
-                                                                 recursive=True, include_hidden=True)
-                     if os.path.isfile(path)}
+            files = {}
+            for pat in self.watch:
+                pattern = os.path.join(glob.escape(self.dir), pat)
+                for name in glob.iglob(pattern, recursive=True, include_hidden=True):
+                    path = Path(name)
+                    if not path.is_file() or (self.nested and not self.nested.isdisjoint(path.resolve().parents)):
+                        continue
+                    files[os.path.relpath(path, self.dir).replace(os.sep, "/")] = path
         files[PROJECT_FILE] = self.path
         files["couchmix.json"] = self.manifest_path
         snapshot = {}
