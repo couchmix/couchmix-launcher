@@ -81,6 +81,25 @@ class BatteryTests(unittest.TestCase):
             _write(os.path.join(tmp, "qcom-battery", "status"), "Full\n")
             self.assertTrue(bat.refresh())
             self.assertEqual(bat.wire(), {"percent": 100, "status": "full", "charging": True, "low": False})
+            self.assertFalse(bat.should_shutdown)
+
+    def test_critical_shutdown_requires_sustained_polls_and_cancels_on_charge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(os.path.join(tmp, "battery", "type"), "Battery\n")
+            _write(os.path.join(tmp, "battery", "present"), "1\n")
+            _write(os.path.join(tmp, "battery", "capacity"), "5\n")
+            _write(os.path.join(tmp, "battery", "status"), "Discharging\n")
+
+            bat = handheld.Battery(enabled=True, sys_root=tmp)
+            bat.refresh()
+            self.assertFalse(bat.should_shutdown, "single dip must not trigger immediate shutdown")
+            bat.refresh()
+            self.assertTrue(bat.should_shutdown, "two consecutive critical discharging polls trigger shutdown")
+
+            # Plugging in clears the shutdown condition immediately.
+            _write(os.path.join(tmp, "battery", "status"), "Charging\n")
+            bat.refresh()
+            self.assertFalse(bat.should_shutdown)
 
 
 class BacklightTests(unittest.TestCase):
@@ -347,6 +366,18 @@ class HandheldServiceTests(unittest.TestCase):
                 ev = cli.wait(lambda m: m.get("event") == "system" and m["sound"].get("key_seq") == 1)
                 self.assertIsNotNone(ev)
                 self.assertEqual(ev["sound"]["volume"], 85)
+
+                # Sustained critical discharging battery triggers clean poweroff (dry-run in test).
+                _write(os.path.join(ps_dir, "battery", "capacity"), "4\n")
+                _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+                svc.after(0, svc.battery_poll)
+                ev = cli.wait(lambda m: m.get("event") == "system" and m.get("battery", {}).get("percent") == 4)
+                self.assertIsNotNone(ev)
+                self.assertIsNone(ev["power"])
+                svc.after(0, svc.battery_poll)
+                ev = cli.wait(lambda m: m.get("event") == "system"
+                              and (m.get("power") or {}).get("action") == "poweroff")
+                self.assertIsNotNone(ev)
                 cli.close()
             finally:
                 svc.request_stop()

@@ -104,7 +104,9 @@ class FastbootUnitTests(unittest.TestCase):
         target = fb.FastbootTarget("496cb7ec", "Odin2Portal", True, "OpenABL-1.3", 1, {"userdata": 1})
         self.assertEqual(fb.resolve_slot_layout(target), custom)
         other = fb.FastbootTarget("99999999", "Odin2Portal", True, "OpenABL-1.3", 1, {})
-        self.assertEqual(fb.resolve_slot_layout(other)["root_a_part"], 18)
+        with self.assertRaisesRegex(Fail, "no cached UFS slot UUIDs"):
+            fb.resolve_slot_layout(other)
+        self.assertEqual(fb.resolve_slot_layout(other, allow_defaults=True)["root_a_part"], 18)
         with self.assertRaises(Fail):
             fb.save_layout("496cb7ec", {"root_a_part": 19, "root_b_part": 19,
                                         "root_a_uuid": fb.DEFAULT_ROOT_A_UUID, "root_b_uuid": fb.DEFAULT_ROOT_B_UUID})
@@ -365,6 +367,7 @@ class FastbootCliTests(unittest.TestCase):
         }, battery_soc_ok=True, battery_mv=4200)
         openabl_target = fb.FastbootTarget("496cb7ec", "OpenABL", True, "1.3", 0x30000000, stock_target.partitions,
                                            battery_soc_ok=True, battery_mv=4200)
+        fb.save_layout("496cb7ec", fb.default_layout(stock_target), board="odin2portal")
         recorded = []
         with mock.patch.object(flash_host, "recovery_devices", return_value=[dev]), \
              mock.patch.object(flash.flash_tools, "resolve", return_value=mock.Mock(executable=Path("/bin/fastboot"))), \
@@ -450,6 +453,27 @@ class FastbootCliTests(unittest.TestCase):
                 0,
             )
         self.assertEqual(events, ["reboot", "repair_slots"])
+
+    def test_direct_flash_fails_closed_without_cached_uuids_or_console(self):
+        img = self.home / "couchmix-odin2portal-v1.img"
+        img.write_bytes(bytes(4096 * 4))
+        part = fat.Partition("odin2portal", 1, 2, True)
+        parts = {"COUCHMIX": part, "ROOT_A": fat.Partition("odin2portal", 3, 2, True),
+                 "DATA": fat.Partition("odin2portal", 5, 2, True)}
+        dev = flash_host.Recovery("fastboot", "usb1", True)
+        target = fb.FastbootTarget("496cb7ec", "OpenABL", True, "1.3", 0x30000000, {
+            "COUCHMIX": fb.MIN_ESP_SIZE, "ROOT_A": fb.ROOT_SLOT_SIZE,
+            "ROOT_B": fb.ROOT_SLOT_SIZE, "DATA": fb.MIN_DATA_SIZE,
+        })
+        with mock.patch.object(flash, "choose_target", return_value=("recovery", dev)), \
+             mock.patch.object(flash, "still_connected", return_value=dev), \
+             mock.patch.object(fb, "probe", return_value=target), \
+             mock.patch.object(fb, "flash_board") as p_flash, \
+             mock.patch.object(flash.flash_tools, "resolve", return_value=mock.Mock(executable=Path("/bin/fastboot"))), \
+             mock.patch.object(fat, "locate", return_value=part), \
+             mock.patch.object(fat, "locate_all", return_value=(part, parts)):
+            self.fail_cli("--board", "odin2portal", "--image", img, "--yes", text="no cached UFS slot UUIDs")
+        p_flash.assert_not_called()
 
 
 if __name__ == "__main__":

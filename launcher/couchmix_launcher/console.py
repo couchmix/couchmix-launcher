@@ -604,6 +604,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.power_wait_until = None
         self.power_last = None  # (when, via) of the last power press, for its echo
         self.low_storage = False  # said, until there's room again
+        self.low_battery = False  # said, until charged or above hysteresis threshold
         # Home's place and the room background, kept in launcher-state.json
         # across restarts.
         self.place_path = place_path
@@ -3700,6 +3701,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.sys = {}
         self.sound_key_seq = 0
         self.volume_toast = None
+        self.low_battery = False
         self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
         self.devpair_answered = None
         self.devpair_since = None
@@ -3740,6 +3742,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.liven_pairing("display")
             self.screen_power_seen()
             self.check_sleep()  # Screen off after may have changed
+            self.check_battery()
             self.on_country_state(msg.get("wifi_country"))
             self.on_net_state(msg.get("network"))
             self.on_setup_state(msg.get("setup"))
@@ -3771,6 +3774,18 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.say(f"The console couldn't {verb} right now.")
             else:
                 self.say(safe(msg.get("error") or "That didn't work.", 200))
+
+    def check_battery(self):
+        """A toast once when handheld battery drops to low (<=15% discharging),
+        re-armed once plugged in or back above 20%."""
+        bat = self.sys.get("battery")
+        if not bat:
+            return
+        if bat["low"] and not self.low_battery:
+            self.say(f"Battery is low ({bat['percent']}%). Plug in to charge.")
+            self.low_battery = True
+        elif bat["charging"] or bat["percent"] >= 20:
+            self.low_battery = False
 
     def on_volume_key_state(self, sound):
         """Show a quiet, in-place updating toast when physical handheld volume keys move."""

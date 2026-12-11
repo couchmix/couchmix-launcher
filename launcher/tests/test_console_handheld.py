@@ -58,6 +58,16 @@ class HandheldSettingsAndHeader(SystemBase):
         c.on_system(msg)
         self.assertEqual(c.header_view()["battery"],
                          {"percent": 68, "status": "discharging", "charging": False, "low": False})
+        self.assertEqual(c.toasts_said, [])
+
+        # Dropping to low battery shows a one-shot toast, does not spam on 14%, re-arms after charging.
+        c.on_system({**msg, "battery": {"percent": 15, "status": "discharging", "charging": False, "low": True}})
+        self.assertEqual(c.toasts_said, ["Battery is low (15%). Plug in to charge."])
+        c.on_system({**msg, "battery": {"percent": 14, "status": "discharging", "charging": False, "low": True}})
+        self.assertEqual(len(c.toasts_said), 1)
+        c.on_system({**msg, "battery": {"percent": 14, "status": "charging", "charging": True, "low": False}})
+        c.on_system({**msg, "battery": {"percent": 13, "status": "discharging", "charging": False, "low": True}})
+        self.assertEqual(c.toasts_said[-1], "Battery is low (13%). Plug in to charge.")
 
     def test_display_brightness_slider_and_commands(self):
         c = self.connect()

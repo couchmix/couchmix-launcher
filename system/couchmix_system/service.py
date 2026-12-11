@@ -422,6 +422,7 @@ class Service:
             after=self.after,
         )
         self.volume_key_seq = 0
+        self.battery_shutdown_asked = False
         self.device = {}
         self.wlopm = Wlopm(args.wlopm, run)
         self.screen_power = "on"  # until wlopm says otherwise at start
@@ -659,10 +660,26 @@ class Service:
         return err
 
     # ── handheld battery & volume keys ──
+    def _check_battery_shutdown(self):
+        if not self.battery.should_shutdown:
+            if self.battery.state and self.battery.state.get("charging"):
+                self.battery_shutdown_asked = False
+            return
+        if self.battery_shutdown_asked or self.power:
+            return
+        self.battery_shutdown_asked = True
+        self.log("battery_critical_poweroff", **(self.battery.wire() or {}))
+        r = self.power_start("poweroff")
+        if r.get("ok"):
+            self.publish()
+        else:
+            self.battery_shutdown_asked = False
+
     def battery_poll(self):
         if self.battery.refresh():
             self.log("battery", **(self.battery.wire() or {}))
             self.publish()
+        self._check_battery_shutdown()
         if self.battery.enabled and self.running:
             self.after(handheld.BATTERY_EVERY_S, self.battery_poll)
 

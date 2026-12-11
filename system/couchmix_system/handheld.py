@@ -17,6 +17,9 @@ KEY_VOLUMEUP = 115
 LETTERS = {*range(16, 26), *range(30, 39), *range(44, 51)}
 
 BATTERY_EVERY_S = 15.0
+BATTERY_LOW_PCT = 15
+BATTERY_CRITICAL_PCT = 5
+BATTERY_CRITICAL_POLLS = 2
 BRIGHTNESS_STEP = 5
 BRIGHTNESS_MIN_PCT = 5
 BRIGHTNESS_MAX_PCT = 100
@@ -51,6 +54,7 @@ class Battery:
         self.enabled = bool(enabled)
         self.sys_root = sys_root
         self.state = None
+        self.critical_streak = 0
 
     def _find_battery(self):
         try:
@@ -70,31 +74,42 @@ class Battery:
     def refresh(self):
         if not self.enabled:
             self.state = None
+            self.critical_streak = 0
             return False
         path = self._find_battery()
         if not path:
             changed = self.state is not None
             self.state = None
+            self.critical_streak = 0
             return changed
         cap = _read_int(os.path.join(path, "capacity"))
         if cap is None:
             changed = self.state is not None
             self.state = None
+            self.critical_streak = 0
             return changed
         percent = max(0, min(100, cap))
         raw_status = (_read_text(os.path.join(path, "status")) or "Unknown").lower().replace(" ", "_")
         if raw_status not in ("charging", "discharging", "full", "not_charging"):
             raw_status = "unknown"
         charging = raw_status in ("charging", "full")
+        if percent <= BATTERY_CRITICAL_PCT and not charging:
+            self.critical_streak += 1
+        else:
+            self.critical_streak = 0
         nxt = {
             "percent": percent,
             "status": raw_status,
             "charging": charging,
-            "low": percent <= 15 and not charging,
+            "low": percent <= BATTERY_LOW_PCT and not charging,
         }
         changed = nxt != self.state
         self.state = nxt
         return changed
+
+    @property
+    def should_shutdown(self):
+        return bool(self.state and self.critical_streak >= BATTERY_CRITICAL_POLLS)
 
     def wire(self):
         return dict(self.state) if self.state else None

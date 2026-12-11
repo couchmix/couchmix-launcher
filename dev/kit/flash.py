@@ -468,6 +468,10 @@ def _run_fastboot(args, command, pair_key, *, board, image_board, path, wifi, pr
             if flags["keep_data"]:
                 raise Fail("--keep-data requires an existing Couchmix UFS partition layout without --repartition")
             flash_fastboot.resolve_bootstrap(board, flags["bootstrap"])
+        elif console is None and target is not None:
+            # Fail before confirming or writing COUCHMIX ESP if this host has
+            # no verified slot UUIDs for the device's existing GPT table.
+            flash_fastboot.resolve_slot_layout(target)
 
         say(f"Image: {clean_text(path.name, 255)} ({part.board}, {total:,} bytes)")
         ident = (f"{board} ({target.product}, serial {target.serial})" if target

@@ -183,7 +183,7 @@ def default_layout(target):
     }
 
 
-def resolve_slot_layout(target, *, override_layout=None):
+def resolve_slot_layout(target, *, override_layout=None, allow_defaults=False):
     if override_layout:
         checked = _validate_layout(override_layout)
         if not checked:
@@ -192,14 +192,13 @@ def resolve_slot_layout(target, *, override_layout=None):
     stored = load_layout(target.serial)
     if stored:
         return stored
-    layout = default_layout(target)
-    say(
-        f"Note: no cached UFS slot UUIDs for serial {target.serial}; assuming Couchmix "
-        f"bootstrapper defaults (ROOT_A=p{layout['root_a_part']}). Pass --console ID if "
-        "this device was partitioned manually.",
-        stream=sys.stderr,
+    if allow_defaults:
+        return default_layout(target)
+    raise Fail(
+        f"no cached UFS slot UUIDs for serial {target.serial}; pass --console ID to read the "
+        "device's existing GPT partition UUIDs over SSH, or pass --repartition to recreate the "
+        "Couchmix UFS layout with known UUIDs"
     )
-    return layout
 
 
 def run_fastboot(exe, args, device, work, *, capture=True, timeout=600):
