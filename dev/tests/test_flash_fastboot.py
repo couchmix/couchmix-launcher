@@ -206,7 +206,8 @@ class FastbootUnitTests(unittest.TestCase):
         cache_tools.mkdir(parents=True, exist_ok=True)
         cached_boot = cache_tools / "odin2portal-bootstrap.img"
         cached_boot.write_bytes(_fake_bootimg("console=tty0"))
-        with mock.patch.object(fb.flash_tools, "resolve_bootstrap", return_value=None):
+        with mock.patch.dict(fb.flash_tools.SHA256, {}, clear=True), \
+             mock.patch.object(fb.flash_tools, "resolve_bootstrap", return_value=None):
             with self.assertRaisesRegex(Fail, "unverified cached bootstrap"):
                 fb.resolve_bootstrap("odin2portal")
             import hashlib
