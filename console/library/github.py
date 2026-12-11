@@ -376,13 +376,11 @@ class GitHub:
     def _tiles(self, metadata, tokens=(), *, exact=None):
         if not isinstance(metadata, dict) or metadata.get("private"):
             return []
-        try:
-            repo = repository(metadata.get("full_name"))
-            ref = metadata.get("default_branch") or "HEAD"
-            games = self._catalog(repo, ref)
-        except (ValueError, OSError, sqlite3.OperationalError):
-            # A single missing, invalid or unreachable catalog cannot break Discover.
-            return []
+        repo = repository(metadata.get("full_name"))
+        ref = metadata.get("default_branch") or "HEAD"
+        games = self._catalog(repo, ref)
+        if not games:
+            raise ReleaseError("not_found", f"Could not find couchmix.json at the root of {repo}.")
         if exact is not None:
             return [tile(repo, ref, exact, games[exact])] if exact in games else []
         if tokens and len(games) > 1:
@@ -408,8 +406,16 @@ class GitHub:
         criteria = " ".join(filter(None, (query, "topic:couchmix-game", "archived:false")))
         result = self.api("/search/repositories?" + urlencode({"q": criteria, "per_page": 24}))
         tokens = query.casefold().split()
+
+        def discover(metadata):
+            # One unavailable catalog should only affect its own repository.
+            try:
+                return self._tiles(metadata, tokens)
+            except (ValueError, OSError, sqlite3.OperationalError):
+                return []
+
         with ThreadPoolExecutor(max_workers=8, thread_name_prefix="catalog") as pool:
-            batches = pool.map(lambda meta: self._tiles(meta, tokens), result["items"][:24])
+            batches = pool.map(discover, result["items"][:24])
             return [game for batch in batches for game in batch]
 
     def default_game(self, gid, *, refresh=False):

@@ -60,14 +60,16 @@ jobs:
 
       - name: Check generated website
         if: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_offers)) }}
-        run: "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --check
+        run: |
+          "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --check
 
       - name: Stage website for Pages
         env:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           if [ -n "$PAGES_BASE_URL" ]; then
-            "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --site-url "$PAGES_BASE_URL"
+            # Pages reports HTTP while the custom domain's certificate is pending.
+            "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --site-url "https://${PAGES_BASE_URL#*://}"
           fi
           rm -rf "$RUNNER_TEMP/site"
           cp -a website "$RUNNER_TEMP/site"

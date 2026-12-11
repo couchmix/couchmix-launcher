@@ -344,7 +344,8 @@ class Pack(unittest.TestCase):
 
     def test_monorepo_selection_and_contents(self):
         subprocess.run(["git", "init", "-q", self.root], check=True)
-        first = {"title": "Pong", "path": "games/one", "exec": ["bin/game", "-f"], "players": 2}
+        standalone = {"title": "Pong", "exec": ["bin/game", "-f"], "players": 2}
+        first = {**standalone, "path": "games/one"}
         other = {"path": "games/two", "exec": ["bin/game"]}
         original = {"games": {"Pong": first, "pong-2": other}}
         write(self.root / "couchmix.json", json.dumps(original))
@@ -368,7 +369,7 @@ class Pack(unittest.TestCase):
             self.assertEqual(report["asset"], "pong-linux-arm64.tar.gz")
             with tarfile.open(report["path"]) as tar:
                 self.assertEqual(tar.getnames(), ["bin/game", "couchmix.json", "cover.jpeg"])
-                self.assertEqual(json.load(tar.extractfile("couchmix.json")), {"games": {"pong": first}})
+                self.assertEqual(json.load(tar.extractfile("couchmix.json")), {"games": {"pong": standalone}})
                 self.assertEqual(tar.extractfile("cover.jpeg").read(), b"pong cover")
         rc, report, _ = self.pack_json("--game", "pong-2", cwd=one)
         self.assertEqual((rc, report["asset"]), (0, "pong-2-linux-amd64.tar.gz"))
@@ -379,9 +380,30 @@ class Pack(unittest.TestCase):
         self.assertEqual(rc, 0, (report, err))
         with tarfile.open(report["path"]) as tar:
             self.assertEqual(tar.getnames(), ["bin/game", "couchmix.json", "cover.jpeg"])
-            self.assertEqual(json.load(tar.extractfile("couchmix.json")), {"games": {"pong": first}})
+            self.assertEqual(json.load(tar.extractfile("couchmix.json")), {"games": {"pong": standalone}})
+        unpacked = Path(self.temp.name) / "unpacked"
+        unpacked.mkdir()
+        archives.unpack(report["path"], unpacked, report["asset"])
+        rc, out, err = run("check", "--json", cwd=unpacked)
+        self.assertEqual((rc, json.loads(out).get("game")), (0, "dev:pong"), (out, err))
         self.assertEqual(json.loads((self.root / "couchmix.json").read_text()), original)
         self.assertEqual((one / "dist/couchmix.json").read_text(), "stale build")
+
+    def test_deepest_containing_folder_wins_unless_selected_or_ambiguous(self):
+        games = {"hub": {"exec": ["start"]}, "pong": {"path": "games/pong", "exec": ["play"]},
+                 "demo": {"path": "games/pong/demo", "exec": ["try"]}}
+        write(self.root / "couchmix.json", json.dumps({"games": games}))
+        folder = self.root / "games/pong/demo/src"
+        folder.mkdir(parents=True)
+        self.assertEqual(cmdev.Project(folder).game, "dev:demo")
+        self.assertEqual(cmdev.Project(folder, "PONG").game, "dev:pong")
+        self.assertEqual(cmdev.Project(folder, "hub").game, "dev:hub")
+        self.assertEqual(cmdev.Project(self.root / "games").game, "dev:hub")
+        games["twin"] = games["demo"]
+        write(self.root / "couchmix.json", json.dumps({"games": games}))
+        with self.assertRaisesRegex(cmdev.Fail, "demo, twin.*--game"):
+            cmdev.Project(folder)
+        self.assertEqual(cmdev.Project(folder, "twin").game, "dev:twin")
 
     def test_root_game_excludes_nested_games_from_sync_watch_check_and_pack(self):
         games = {"hub": {"exec": ["start"]}, "pong": {"path": "games/pong", "exec": ["bin/game"]}}

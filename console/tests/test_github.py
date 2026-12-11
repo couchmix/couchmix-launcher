@@ -239,10 +239,26 @@ class Discovery(unittest.TestCase):
     def test_direct_lookup_and_preview_require_a_valid_game(self):
         self.network.routes[RELEASES] = [release("v1")]
         self.network.routes[CATALOG] = {"games": {"game": {**ENTRY, "players": 9}}}
-        self.assertEqual(self.client.search(REPO), [])
+        for query in (REPO, REPO + "/game"):
+            with self.assertRaisesRegex(github.ReleaseError, "Invalid couchmix.json.*players"):
+                self.client.search(query)
         with self.assertRaises(github.ReleaseError) as exc:
             self.client.preview(GID)
         self.assertEqual(exc.exception.kind, "not_found")
+
+    def test_direct_lookup_reports_missing_or_unreachable_manifest(self):
+        for index, (response, kind, message) in enumerate((
+            (404, "not_found", "couchmix.json"),
+            (TimeoutError(), "offline", "network"),
+            (429, "rate_limited", "rate limited"),
+        )):
+            with self.subTest(kind=kind):
+                repo = f"sample/project-{index}"
+                self.network.routes[github.API + "/repos/" + repo] = {**META, "full_name": repo}
+                self.network.routes[github.RAW + f"/{repo}/main/couchmix.json"] = response
+                with self.assertRaisesRegex(github.ReleaseError, message) as exc:
+                    self.client.search(repo + "/game")
+                self.assertEqual(exc.exception.kind, kind)
 
     def test_strict_assets_reject_third_party_names_and_sibling_prefixes(self):
         native = asset(b"x", "game-linux-arm64.tar.gz")

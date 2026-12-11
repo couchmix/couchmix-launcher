@@ -64,7 +64,7 @@ The computer needs OpenSSH with `ssh-keygen -Y`. Repair can decompress with Pyth
 
 ## Start a game
 
-For an existing game, run `couchmix init` in its folder. The CLI recognizes web games, the native starter, CMake, Make, Rust, Go, Zig, Godot 4, Defold, .NET and plain game folders. It writes `couchmix-dev.json`, a repository-root `couchmix.json` and a GitHub release workflow. Use `--template` to override detection or `--no-workflow` to skip the workflow. Use `--force` to regenerate the selected entry and its local settings and workflow. Other games keep their entries.
+For an existing game, run `couchmix init` in its folder. The CLI recognizes web games, the native starter, CMake, Make, Rust, Go, Zig, Godot 4, Defold, .NET and plain game folders. It writes `couchmix-dev.json`, a repository-root `couchmix.json` and a GitHub release workflow. Use `--template` to override detection or `--no-workflow` to skip the workflow. Use `--force` to regenerate the selected entry and its local settings and workflow. Other games keep their entries. For an old flat manifest, `couchmix init --force` replaces the file from scratch. Save any custom settings you want to keep first.
 
 ### Web games
 
@@ -138,7 +138,7 @@ Run `couchmix init` in each game subfolder of a Git checkout, or use `couchmix n
 }
 ```
 
-Use `--game` with `dev`, `run`, `push`, `check`, `pack` or `release`. If omitted, the CLI selects the only game or the one whose path matches the current folder. A build runs in the selected game’s folder. Relative `--dir` and `-o` paths are relative to where you run the command.
+Use `--game` with `dev`, `run`, `push`, `check`, `pack` or `release`. If omitted, the CLI selects the only game or the closest game folder at or above the current directory. Pass the slug explicitly when games share a folder. A build runs in the selected game’s folder. Relative `--dir` and `-o` paths are relative to where you run the command.
 
 ```sh
 couchmix check --game pong
@@ -148,7 +148,7 @@ cd games/karts
 couchmix push --launch
 ```
 
-Each sync or archive contains a root `couchmix.json` with just the selected entry. The kit ignores any copy of that file in `--dir`. A cover already in the built folder takes precedence over the game folder’s cover.
+Each sync or archive contains a root `couchmix.json` with just the selected entry. The kit omits the repository-relative `path` so the copy works as a standalone game. It ignores any manifest in `--dir`. A cover already in the built folder takes precedence over the game folder’s cover.
 
 The kit skips nested game directories when watching, syncing or packing a game's source tree. Two entries pointing at the same directory share its files. In this example, `couchmix pack --game racer --arch web` packages `games/karts/index.html` and its assets in `racer-web.tar.gz`.
 

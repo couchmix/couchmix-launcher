@@ -476,7 +476,9 @@ class DirectoryGames(unittest.TestCase):
         self.assertEqual(self.network.calls, [github.API + "/repos/" + REPO, CATALOG, RELEASES])
 
     def test_only_three_part_github_ids_and_canonical_slug_keys(self):
-        for gid in ("github:sample/game", "github:sample/game/..", "github:sample/game/pong/oops",
+        with self.assertRaisesRegex(ValueError, "github:owner/repo/slug"):
+            self.store.install("github:sample/game")
+        for gid in ("github:sample/game/..", "github:sample/game/pong/oops",
                     "github:sample/../game", "github:sample/game/.hidden", "github:sample/game/"):
             with self.subTest(gid=gid), self.assertRaises(ValueError):
                 self.store.install(gid)

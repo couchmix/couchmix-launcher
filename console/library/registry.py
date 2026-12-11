@@ -22,7 +22,7 @@ def github_target(gid):
     """Split a GitHub game ID into a repository and the game's manifest key."""
     if isinstance(gid, str) and gid.startswith("github:"):
         repo, _, slug = gid[7:].rpartition("/")
-        if SLUG.fullmatch(slug):
+        if repo.count("/") == 1 and SLUG.fullmatch(slug):
             return repository(repo), slug.lower()
     raise ValueError("Expected github:owner/repo/slug.")
 

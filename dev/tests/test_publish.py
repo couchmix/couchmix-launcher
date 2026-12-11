@@ -105,6 +105,21 @@ class Release(GitHubFake):
         rc, report, err = self.release("v0.2.0-beta.1")
         self.assertEqual((rc, report["prerelease"]), (0, True), err)
 
+    def test_shared_workflow_rejects_scoped_tags_before_push_but_allows_direct_upload(self):
+        write(self.root / ".github/workflows/release.yml", "on:\n  push:\n    tags: ['v*']\n")
+        self.commit()
+        tag = "moon-race/v1.0.0"
+        for options in (("--dry-run",), ()):
+            rc, report, err = self.release(tag, *options)
+            self.assertEqual(rc, 1, (report, err))
+            self.assertIn("release.yml", report["error"])
+            self.assertIn("Use v1.0.0", report["error"])
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(git("tag", "--list", cwd=self.root), "")
+        self.assertEqual(git("ls-remote", "--tags", "origin", cwd=self.root), "")
+        rc, report, err = self.release(tag, "--upload")
+        self.assertEqual((rc, report.get("tag")), (0, tag), (report, err))
+
     def test_per_game_workflow_tag_mode_and_explicit_upload(self):
         write(self.root / "games/paddle/bin/game", elf(), 0o755)
         write(self.root / "games/paddle/cover.png", "cover")

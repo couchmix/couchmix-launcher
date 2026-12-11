@@ -552,8 +552,12 @@ class Release:
     def run(self):
         tag = check_tag(self.args.tag, self.project.name)
         mode = self.mode()
-        if mode == "tag" and self.workflow.name != "release.yml" and "/" not in tag:
-            tag = check_tag(f"{self.project.name}/{tag}", self.project.name)
+        if mode == "tag":
+            if self.workflow.name == "release.yml" and "/" in tag:
+                raise Fail(f"{self.workflow} uses shared version tags. Use {tag.split('/')[1]} "
+                           f"or pass --upload to publish {tag} directly.")
+            if self.workflow.name != "release.yml" and "/" not in tag:
+                tag = check_tag(f"{self.project.name}/{tag}", self.project.name)
         repo = self.repository()
         prerelease = self.prerelease(tag)
         if self.args.dry_run:
