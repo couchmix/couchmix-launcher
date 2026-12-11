@@ -22,6 +22,8 @@ BRIGHTNESS_MIN_PCT = 5
 BRIGHTNESS_MAX_PCT = 100
 DEFAULT_RAW_MIN = 100
 DEFAULT_RAW_MAX = 3413
+VOLUME_REPEAT_DELAY_S = 0.35
+VOLUME_REPEAT_EVERY_S = 0.09
 
 
 def _read_text(path):
@@ -228,13 +230,17 @@ def is_volume_key_device(node_name, sys_input="/sys/class/input"):
 class VolumeKeys:
     """Watch dedicated hardware Volume Up / Down evdev nodes on a selectors loop."""
 
-    def __init__(self, on_step, log, *, enabled=False, input_dir="/dev/input", sys_input="/sys/class/input"):
+    def __init__(self, on_step, log, *, enabled=False, input_dir="/dev/input", sys_input="/sys/class/input",
+                 after=None):
         self.on_step = on_step
         self.log = log
         self.enabled = bool(enabled)
         self.input_dir = input_dir
         self.sys_input = sys_input
+        self.after = after
         self.fds = {}  # fd -> path
+        self.held = {}  # (fd, code) -> +1 | -1
+        self.repeat_seq = 0
 
     def open_all(self, sel):
         if not self.enabled:
@@ -258,11 +264,28 @@ class VolumeKeys:
         if opened:
             self.log("volume_keys", devices=opened)
 
+    def _arm_repeat(self, delay):
+        self.repeat_seq += 1
+        if not self.after or not self.held:
+            return
+        seq = self.repeat_seq
+        self.after(delay, lambda: self._repeat_tick(seq))
+
+    def _repeat_tick(self, seq):
+        if seq != self.repeat_seq or not self.held:
+            return
+        delta = sum(self.held.values())
+        if delta:
+            self.on_step(delta)
+        if seq == self.repeat_seq and self.held and self.after:
+            self.after(VOLUME_REPEAT_EVERY_S, lambda: self._repeat_tick(seq))
+
     def handle_read(self, fd, sel):
         path = self.fds.get(fd)
         if path is None:
             return
         steps = 0
+        held_changed = False
         try:
             while True:
                 data = os.read(fd, INPUT_EVENT.size * 16)
@@ -271,20 +294,35 @@ class VolumeKeys:
                     break
                 for off in range(0, len(data) - (len(data) % INPUT_EVENT.size), INPUT_EVENT.size):
                     _, _, ev_type, code, value = INPUT_EVENT.unpack_from(data, off)
-                    if ev_type == EV_KEY and value in (1, 2):
-                        if code == KEY_VOLUMEUP:
-                            steps += 1
-                        elif code == KEY_VOLUMEDOWN:
-                            steps -= 1
+                    if ev_type != EV_KEY or code not in (KEY_VOLUMEUP, KEY_VOLUMEDOWN):
+                        continue
+                    delta = 1 if code == KEY_VOLUMEUP else -1
+                    if value == 1:
+                        steps += delta
+                        self.held[(fd, code)] = delta
+                        held_changed = True
+                    elif value == 0:
+                        if self.held.pop((fd, code), None) is not None:
+                            held_changed = True
+                    elif value == 2 and self.after is None:
+                        steps += delta
         except BlockingIOError:
             pass
         except OSError:
             self._drop(fd, sel)
+        if held_changed:
+            self._arm_repeat(VOLUME_REPEAT_DELAY_S)
         if steps:
             self.on_step(steps)
 
     def _drop(self, fd, sel):
         self.fds.pop(fd, None)
+        dropped_held = False
+        for key in [k for k in self.held if k[0] == fd]:
+            self.held.pop(key, None)
+            dropped_held = True
+        if dropped_held:
+            self._arm_repeat(VOLUME_REPEAT_DELAY_S)
         try:
             sel.unregister(fd)
         except (KeyError, ValueError):
@@ -295,5 +333,7 @@ class VolumeKeys:
             pass
 
     def close(self, sel):
+        self.held.clear()
+        self.repeat_seq += 1
         for fd in list(self.fds):
             self._drop(fd, sel)

@@ -4380,6 +4380,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return "Release channel"
         if p.get("kind") == "version":
             return "Choose a version"
+        if (self.sys.get("display") or {}).get("brightness"):
+            return "Display mode"
         return "TV mode"
 
     def picker_subtitle(self):

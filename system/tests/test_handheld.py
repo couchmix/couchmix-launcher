@@ -187,6 +187,60 @@ class VolumeKeysTests(unittest.TestCase):
             sel.close()
             os.close(w_fd)
 
+    def test_hold_to_repeat_and_release_cancels(self):
+        steps = []
+        scheduled = []
+        vk = handheld.VolumeKeys(steps.append, lambda *a, **k: None, enabled=True,
+                                 after=lambda delay, fn: scheduled.append((delay, fn)))
+        sel = selectors.DefaultSelector()
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        vk.fds[r_fd] = "/dev/input/event3"
+        sel.register(r_fd, selectors.EVENT_READ, ("volkey", r_fd))
+        try:
+            # Press Vol+ without releasing: immediate step + initial delay timer armed.
+            os.write(w_fd, handheld.INPUT_EVENT.pack(1, 0, handheld.EV_KEY, handheld.KEY_VOLUMEUP, 1))
+            vk.handle_read(r_fd, sel)
+            self.assertEqual(steps, [1])
+            self.assertEqual(len(scheduled), 1)
+            self.assertEqual(scheduled[0][0], handheld.VOLUME_REPEAT_DELAY_S)
+
+            # Fire initial delay tick -> repeats and schedules steady cadence.
+            _, fn1 = scheduled.pop(0)
+            fn1()
+            self.assertEqual(steps, [1, 1])
+            self.assertEqual(len(scheduled), 1)
+            self.assertEqual(scheduled[0][0], handheld.VOLUME_REPEAT_EVERY_S)
+
+            # Fire steady repeat tick -> steps again.
+            _, fn2 = scheduled.pop(0)
+            fn2()
+            self.assertEqual(steps, [1, 1, 1])
+            self.assertEqual(len(scheduled), 1)
+
+            # Release Vol+ -> pending repeat timer becomes a no-op.
+            os.write(w_fd, handheld.INPUT_EVENT.pack(2, 0, handheld.EV_KEY, handheld.KEY_VOLUMEUP, 0))
+            vk.handle_read(r_fd, sel)
+            _, stale = scheduled.pop(0)
+            stale()
+            self.assertEqual(steps, [1, 1, 1])
+            self.assertEqual(scheduled, [])
+
+            # Kernel EV_REP (value=2) is ignored when timer repeat is active (no double stepping).
+            os.write(w_fd, handheld.INPUT_EVENT.pack(3, 0, handheld.EV_KEY, handheld.KEY_VOLUMEDOWN, 1))
+            os.write(w_fd, handheld.INPUT_EVENT.pack(3, 1, handheld.EV_KEY, handheld.KEY_VOLUMEDOWN, 2))
+            vk.handle_read(r_fd, sel)
+            self.assertEqual(steps, [1, 1, 1, -1])
+            # Closing cancels any held repeat.
+            vk.close(sel)
+            for _, fn in scheduled:
+                fn()
+            self.assertEqual(steps, [1, 1, 1, -1])
+        finally:
+            vk.close(sel)
+            sel.close()
+            os.close(w_fd)
+
 
 class HandheldServiceTests(unittest.TestCase):
     def test_service_exposes_battery_brightness_and_volume_keys(self):

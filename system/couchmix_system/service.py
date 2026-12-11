@@ -419,6 +419,7 @@ class Service:
             enabled=self.profile["form_factor"] == "handheld",
             input_dir=getattr(args, "input_dir", None) or "/dev/input",
             sys_input=getattr(args, "sys_input", None) or "/sys/class/input",
+            after=self.after,
         )
         self.volume_key_seq = 0
         self.device = {}

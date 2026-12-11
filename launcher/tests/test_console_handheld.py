@@ -82,12 +82,18 @@ class HandheldSettingsAndHeader(SystemBase):
             {"cmd": "brightness", "step": 1},
         ])
 
+        # Mode picker modal title says "Display mode" on handhelds.
+        self.press("down", "confirm")
+        self.assertEqual(c.picker_view()["title"], "Display mode")
+
     def test_tv_display_settings_unchanged_without_brightness(self):
         c = self.settings()
         self.to("display")
         groups = c.settings_view()["groups"]
         self.assertEqual(groups[0]["label"], "TV mode")
         self.assertNotIn("Brightness", [g["label"] for g in groups])
+        self.press("confirm", "confirm")
+        self.assertEqual(c.picker_view()["title"], "TV mode")
 
     def test_hardware_volume_key_toast_updates_in_place_and_skips_sound_and_game(self):
         c = self.connect()
