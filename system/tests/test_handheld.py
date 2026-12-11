@@ -854,6 +854,419 @@ class WakeAlarmTests(unittest.TestCase):
         self.assertIsNone(handheld.WakeAlarm(enabled=True, rtc_dir="/no/such/rtc").arm(60))
 
 
+def _fake_interrupts(pwrkey_cpu0=0, pwrkey_cpu1=0, glink_count=1000):
+    return (
+        "           CPU0       CPU1       CPU2       CPU3\n"
+        f" 33:   {pwrkey_cpu0:8d}   {pwrkey_cpu1:8d}          0          0 pmic_arb 20382256 Edge      pmic_pwrkey\n"
+        f"180:          0          0          0          0 pmic_arb 102826547 Edge      pm8xxx_rtc_alarm\n"
+        f"249: {glink_count:10d}          0          0          0     ipcc 196608 Edge      glink-smem\n"
+    )
+
+
+class WakeGuardTests(unittest.TestCase):
+    def test_snapshot_and_classify_triggers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            irqs_path = os.path.join(tmp, "interrupts")
+            ps_dir = os.path.join(tmp, "power_supply")
+            drm_dir = os.path.join(tmp, "drm")
+            _write(irqs_path, _fake_interrupts(0, 0, 1000))
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "qcom-battmgr-usb", "type"), "USB\n")
+            _write(os.path.join(ps_dir, "qcom-battmgr-usb", "online"), "0\n")
+            _write(os.path.join(drm_dir, "card0-DSI-1", "status"), "connected\n")
+            _write(os.path.join(drm_dir, "card0-DP-1", "status"), "disconnected\n")
+
+            wg = handheld.WakeGuard(
+                enabled=True, irq_names=("pmic_pwrkey",),
+                proc_interrupts=irqs_path, sys_power_supply=ps_dir, drm_root=drm_dir,
+            )
+            before = wg.snapshot()
+            self.assertEqual(before["irqs"], {"pmic_pwrkey": 0})
+            self.assertEqual(before["power"], {"qcom-battmgr-usb": 0})
+            self.assertEqual(before["displays"], ())
+
+            # Only glink-smem advanced (ADSP battery tick) -> spurious wake.
+            _write(irqs_path, _fake_interrupts(0, 0, 1008))
+            ok, reasons, _ = wg.classify_resume(before)
+            self.assertFalse(ok)
+            self.assertEqual(reasons, [])
+
+            # Power button pressed -> intentional wake.
+            _write(irqs_path, _fake_interrupts(1, 1, 1008))
+            ok, reasons, _ = wg.classify_resume(before)
+            self.assertTrue(ok)
+            self.assertEqual(reasons, ["irq:pmic_pwrkey"])
+
+            # Charger plugged in without power button -> intentional wake.
+            _write(irqs_path, _fake_interrupts(0, 0, 1012))
+            _write(os.path.join(ps_dir, "qcom-battmgr-usb", "online"), "1\n")
+            ok, reasons, _ = wg.classify_resume(before)
+            self.assertTrue(ok)
+            self.assertEqual(reasons, ["power:qcom-battmgr-usb"])
+
+            # External DP dock connected -> intentional wake.
+            _write(os.path.join(ps_dir, "qcom-battmgr-usb", "online"), "0\n")
+            _write(os.path.join(drm_dir, "card0-DP-1", "status"), "connected\n")
+            ok, reasons, _ = wg.classify_resume(before)
+            self.assertTrue(ok)
+            self.assertEqual(reasons, ["display:DP-1"])
+
+            # Fails open when IRQ is absent from /proc/interrupts or guard is disabled.
+            missing = handheld.WakeGuard(enabled=True, irq_names=("no_such_irq",), proc_interrupts=irqs_path)
+            self.assertIsNone(missing.snapshot())
+            self.assertEqual(missing.classify_resume(None)[:2], (True, ["unfiltered"]))
+
+
+class SpuriousResumeTests(unittest.TestCase):
+    def _make_args(self, tmp, ps_dir, rtc_dir, irqs_path, drm_dir):
+        return argparse.Namespace(
+            listen=os.path.join(tmp, "system.sock"),
+            socket=os.path.join(tmp, "sup.sock"),
+            results=os.path.join(tmp, "results"),
+            settings=os.path.join(tmp, "settings.json"),
+            wlr_randr="wlr-randr",
+            wlopm="wlopm",
+            drm=drm_dir,
+            kernel_cmdline=os.path.join(tmp, "no-cmdline"),
+            power_supply=ps_dir,
+            rtc_dir=rtc_dir,
+            proc_interrupts=irqs_path,
+            backlight=os.path.join(tmp, "no-bl"),
+            input_dir=os.path.join(tmp, "no-input"),
+            sys_input=os.path.join(tmp, "no-sys-input"),
+            power_dry_run=False,
+            launcher_dir=tmp,
+            console_dir=tmp,
+            runner_stamp=os.path.join(tmp, "no-stamp"),
+            nmcli="no-nmcli",
+            way_back=os.path.join(tmp, "way-back.json"),
+            setup_marker=os.path.join(tmp, "first-setup"),
+            iw="no-iw",
+            boot_cmdline=os.path.join(tmp, "no-boot-cmdline"),
+            iso3166=os.path.join(tmp, "no-iso"),
+            regdb=os.path.join(tmp, "no-regdb"),
+            time_zone_marker=os.path.join(tmp, "no-tz-marker"),
+            time_zone_how=os.path.join(tmp, "tz.json"),
+            timedatectl="no-timedatectl",
+            time_zone_url="",
+            localtime=os.path.join(tmp, "no-localtime"),
+            zoneinfo=os.path.join(tmp, "no-zoneinfo"),
+            machine_id=os.path.join(tmp, "no-machine-id"),
+            devmode_root=tmp,
+            devmode_port=0,
+            devmode_keys=os.path.join(tmp, "auth_keys"),
+            devmode_host_key=os.path.join(tmp, "host_key"),
+            devmode_helper=os.path.join(tmp, "no-helper"),
+            devmode_groups=(),
+            mdns_publish=None,
+        )
+
+    def test_spurious_adsp_wake_stays_dark_and_resuspends_until_power_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            rtc_dir = os.path.join(tmp, "rtc0")
+            drm_dir = os.path.join(tmp, "drm")
+            irqs_path = os.path.join(tmp, "interrupts")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "70\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+            _write(os.path.join(ps_dir, "qcom-battmgr-usb", "type"), "USB\n")
+            _write(os.path.join(ps_dir, "qcom-battmgr-usb", "online"), "0\n")
+            _write(os.path.join(rtc_dir, "since_epoch"), "1700000000\n")
+            _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+            _write(irqs_path, _fake_interrupts(4, 0, 1000))
+            _write(os.path.join(drm_dir, "card0-DSI-1", "status"), "connected\n")
+
+            args = self._make_args(tmp, ps_dir, rtc_dir, irqs_path, drm_dir)
+            cmds = []
+            offset = [0.0]
+            epoch = [1700000000]
+            suspends = [0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    if len(cmd) == 1:
+                        return subprocess.CompletedProcess(cmd, 0, "DSI-1 on\n", "")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    suspends[0] += 1
+                    if suspends[0] <= 2:
+                        # Spurious ADSP battery wakes after 600s each (no pmic_pwrkey delta).
+                        epoch[0] += 600
+                        offset[0] += 600.0
+                        _write(os.path.join(rtc_dir, "since_epoch"), f"{epoch[0]}\n")
+                        _write(irqs_path, _fake_interrupts(4, 0, 1000 + suspends[0] * 10))
+                    else:
+                        # Real user Power press on the 3rd wake.
+                        epoch[0] += 120
+                        offset[0] += 120.0
+                        _write(os.path.join(rtc_dir, "since_epoch"), f"{epoch[0]}\n")
+                        _write(irqs_path, _fake_interrupts(6, 0, 1050))
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0],
+                                      sleep_settle_s=0.05, spurious_backoff_s=(0.02, 0.04))
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.02)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
+                resumed = cli.wait(lambda m: m.get("event") == "system"
+                                   and m.get("idle_power", {}).get("resume_seq") == 1
+                                   and m.get("power") is None, timeout=6.0)
+                self.assertIsNotNone(resumed)
+                self.assertEqual(suspends[0], 3, "two spurious wakes silently re-suspended before user Power press")
+                self.assertEqual(cmds.count(["wlopm", "--on", "HDMI-A-1"]), 1)
+                self.assertEqual(_read(os.path.join(rtc_dir, "wakealarm")), "0")
+                svc.log_f.flush()
+                with open(os.path.join(args.results, "system.jsonl")) as fh:
+                    logs = [json.loads(l) for l in fh]
+                spurious_logs = [r for r in logs if r.get("kind") == "sleep_spurious_wake"]
+                self.assertEqual(len(spurious_logs), 2)
+                self.assertEqual([r["burst"] for r in spurious_logs], [0, 0])
+                res_logs = [r for r in logs if r.get("kind") == "power_resumed"]
+                self.assertEqual(res_logs[-1]["reasons"], ["irq:pmic_pwrkey"])
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+    def test_spurious_wake_low_battery_shuts_down_dark_and_clears_alarm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            rtc_dir = os.path.join(tmp, "rtc0")
+            drm_dir = os.path.join(tmp, "drm")
+            irqs_path = os.path.join(tmp, "interrupts")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "12\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+            _write(os.path.join(rtc_dir, "since_epoch"), "1700000000\n")
+            _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+            _write(irqs_path, _fake_interrupts(2, 0, 500))
+            _write(os.path.join(drm_dir, "card0-DSI-1", "status"), "connected\n")
+
+            args = self._make_args(tmp, ps_dir, rtc_dir, irqs_path, drm_dir)
+            cmds = []
+            offset = [0.0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    return subprocess.CompletedProcess(cmd, 0, "DSI-1 on\n" if len(cmd) == 1 else "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    offset[0] += 300.0
+                    _write(os.path.join(rtc_dir, "since_epoch"), "1700000300\n")
+                    _write(os.path.join(ps_dir, "battery", "capacity"), "7\n")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0],
+                                      sleep_settle_s=0.05, spurious_backoff_s=(0.02,))
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.02)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
+                ev = cli.wait(lambda m: m.get("event") == "system"
+                              and (m.get("power") or {}).get("action") == "poweroff"
+                              and (m.get("power") or {}).get("state") == "going")
+                self.assertIsNotNone(ev)
+                self.assertIn(["systemctl", "--no-ask-password", "poweroff"], cmds)
+                self.assertNotIn(["wlopm", "--on", "HDMI-A-1"], cmds)
+                self.assertEqual(_read(os.path.join(rtc_dir, "wakealarm")), "0")
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+    def test_spurious_wake_storm_aborts_after_max_burst_and_user_during_settle_wakes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            rtc_dir = os.path.join(tmp, "rtc0")
+            drm_dir = os.path.join(tmp, "drm")
+            irqs_path = os.path.join(tmp, "interrupts")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "80\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+            _write(os.path.join(rtc_dir, "since_epoch"), "1700000000\n")
+            _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+            _write(irqs_path, _fake_interrupts(1, 0, 100))
+            _write(os.path.join(drm_dir, "card0-DSI-1", "status"), "connected\n")
+
+            args = self._make_args(tmp, ps_dir, rtc_dir, irqs_path, drm_dir)
+            cmds = []
+            offset = [0.0]
+            suspends = [0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    return subprocess.CompletedProcess(cmd, 0, "DSI-1 on\n" if len(cmd) == 1 else "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    suspends[0] += 1
+                    # Continuous 1s spurious wake storm.
+                    offset[0] += 1.0
+                    _write(os.path.join(rtc_dir, "since_epoch"), str(1700000000 + suspends[0]) + "\n")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0],
+                                      sleep_settle_s=0.02, spurious_backoff_s=(0.02, 0.02, 0.02, 0.02))
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.01)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
+                aborted = cli.wait(lambda m: m.get("event") == "system"
+                                   and m.get("idle_power", {}).get("resume_seq") == 1
+                                   and m.get("power") is None, timeout=8.0)
+                self.assertIsNotNone(aborted)
+                self.assertEqual(suspends[0], handheld.SPURIOUS_MAX_BURST)
+                self.assertEqual(_read(os.path.join(rtc_dir, "wakealarm")), "0")
+                svc.log_f.flush()
+                with open(os.path.join(args.results, "system.jsonl")) as fh:
+                    logs = [json.loads(l) for l in fh]
+                self.assertTrue(any(r.get("kind") == "sleep_spurious_abort" for r in logs))
+                self.assertEqual([r for r in logs if r.get("kind") == "power_resumed"][-1]["why"], "spurious_loop")
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+    def test_power_key_during_spurious_settle_wakes_immediately_and_clears_alarm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            rtc_dir = os.path.join(tmp, "rtc0")
+            drm_dir = os.path.join(tmp, "drm")
+            irqs_path = os.path.join(tmp, "interrupts")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "80\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+            _write(os.path.join(rtc_dir, "since_epoch"), "1700000000\n")
+            _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+            _write(irqs_path, _fake_interrupts(3, 0, 100))
+            _write(os.path.join(drm_dir, "card0-DSI-1", "status"), "connected\n")
+
+            args = self._make_args(tmp, ps_dir, rtc_dir, irqs_path, drm_dir)
+            cmds = []
+            offset = [0.0]
+            suspends = [0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    return subprocess.CompletedProcess(cmd, 0, "DSI-1 on\n" if len(cmd) == 1 else "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    suspends[0] += 1
+                    offset[0] += 120.0
+                    _write(os.path.join(rtc_dir, "since_epoch"), "1700000120\n")
+                    # Spurious wake initially; schedule a Power press midway through the 0.35s settle.
+                    threading.Timer(0.15, lambda: _write(irqs_path, _fake_interrupts(5, 0, 110))).start()
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0],
+                                      sleep_settle_s=0.35, spurious_backoff_s=(0.05,))
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.02)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
+                resumed = cli.wait(lambda m: m.get("event") == "system"
+                                   and m.get("idle_power", {}).get("resume_seq") == 1
+                                   and m.get("power") is None, timeout=5.0)
+                self.assertIsNotNone(resumed)
+                self.assertEqual(suspends[0], 1, "did not re-suspend after Power press during settle")
+                self.assertEqual(_read(os.path.join(rtc_dir, "wakealarm")), "0")
+                self.assertIn(["wlopm", "--on", "HDMI-A-1"], cmds)
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+
 class IdleInhibitTests(unittest.TestCase):
     def test_socket_bound_and_keyed_timed_leases(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -405,15 +405,20 @@ class JsonLog:
 
 class Service:
     def __init__(self, args, randr=None, audio=None, run=subprocess.run, announcer=None,
-                 boot_offset=None, sleep_check_s=None, sleep_settle_s=SLEEP_BATTERY_SETTLE_S):
+                 boot_offset=None, sleep_check_s=None, sleep_settle_s=SLEEP_BATTERY_SETTLE_S,
+                 spurious_backoff_s=None):
         self.args = args
         self.run = run
         self.boot_offset = boot_offset or boottime_offset
         self.sleep_check_s = sleep_check_s or handheld.sleep_check_interval
         self.sleep_settle_s = sleep_settle_s
+        self.spurious_backoff_s = (
+            handheld.SPURIOUS_BACKOFF_S if spurious_backoff_s is None else tuple(spurious_backoff_s)
+        )
         self.last_boot_offset = self.boot_offset()
         self.resume_seq = 0
         self.suspend_alarm = None
+        self.suspend_wake = None
         self.idle_socket_inhibits = {}  # Conn -> reason
         self.idle_leases = {}  # key -> {"until": monotonic, "reason": str}
         os.makedirs(args.results, exist_ok=True)
@@ -438,6 +443,13 @@ class Service:
         self.wake_alarm = handheld.WakeAlarm(
             enabled=self.profile["power"]["has_battery"] and self.profile["power"].get("can_suspend", False),
             rtc_dir=getattr(args, "rtc_dir", None) or "/sys/class/rtc/rtc0",
+        )
+        self.wake_guard = handheld.WakeGuard(
+            enabled=self.profile["form_factor"] == "handheld" and self.profile["power"].get("can_suspend", False),
+            irq_names=(self.profile.get("input") or {}).get("power_button_names") or (),
+            proc_interrupts=getattr(args, "proc_interrupts", None) or "/proc/interrupts",
+            sys_power_supply=getattr(args, "power_supply", None) or "/sys/class/power_supply",
+            drm_root=getattr(args, "drm", None) or "/sys/class/drm",
         )
         self.backlight = handheld.Backlight(
             self.settings, self.log,
@@ -933,6 +945,8 @@ class Service:
             return
         p["state"] = "going"
         p["checking"] = False
+        if why != "spurious_wake_resuspend":
+            p["spurious_burst"] = 0
         self.log("power_go", action=p["action"], why=why)
         self.publish()
         self.settings.flush()
@@ -950,6 +964,7 @@ class Service:
                 self.suspend_alarm = target
                 self.log("sleep_alarm_armed", seconds=interval, epoch=target,
                          battery=self.battery.wire())
+            self.suspend_wake = self.wake_guard.snapshot()
         ok, detail = self.logind(p["action"])
         p["state"] = "dry_run" if self.args.power_dry_run else "going" if ok else "failed"
         p["detail"] = detail
@@ -957,6 +972,7 @@ class Service:
         self.publish()
         if p["state"] != "going":
             if p["action"] == "suspend" and not self.args.power_dry_run:
+                self.suspend_wake = None
                 if self.suspend_alarm is not None:
                     self.wake_alarm.clear()
                     self.suspend_alarm = None
@@ -976,17 +992,41 @@ class Service:
         slept = self.boot_offset() - pre_offset
         if slept >= 0.25:
             alarm = self.suspend_alarm
-            self.suspend_alarm = None
-            if alarm is not None and self.wake_alarm.fired(alarm):
+            rtc_fired = alarm is not None and self.wake_alarm.fired(alarm)
+            intentional, reasons, after = self.wake_guard.classify_resume(self.suspend_wake)
+            explicit_user = intentional and reasons not in (["unfiltered"], ["snapshot_unavailable"])
+            if rtc_fired and not explicit_user:
+                self.suspend_alarm = None
                 self.last_boot_offset = self.boot_offset()
                 p["checking"] = True
                 p["slept_s"] = slept
+                p["wake_kind"] = "rtc"
+                p["spurious_burst"] = 0
                 self.log("sleep_battery_wake", slept_s=round(slept, 2), epoch=alarm)
                 self.after(self.sleep_settle_s, lambda: self._finish_sleep_battery_check(n, slept))
                 return
-            if alarm is not None:
-                self.wake_alarm.clear()
-            self._finish_resume(slept, why="resumed")
+            if not rtc_fired and not intentional:
+                self.last_boot_offset = self.boot_offset()
+                if slept < handheld.SPURIOUS_SHORT_SLEEP_S:
+                    p["spurious_burst"] = p.get("spurious_burst", 0) + 1
+                else:
+                    p["spurious_burst"] = 0
+                burst = p["spurious_burst"]
+                if burst >= handheld.SPURIOUS_MAX_BURST:
+                    self.log("sleep_spurious_abort", slept_s=round(slept, 2), burst=burst,
+                             irqs=(after or {}).get("irqs"))
+                    self._finish_resume(slept, why="spurious_loop")
+                    return
+                delay = max(self.sleep_settle_s,
+                            handheld.spurious_resuspend_delay(burst, self.spurious_backoff_s))
+                p["checking"] = True
+                p["slept_s"] = slept
+                p["wake_kind"] = "spurious"
+                self.log("sleep_spurious_wake", slept_s=round(slept, 2), burst=burst,
+                         delay_s=round(delay, 2), irqs=(after or {}).get("irqs"))
+                self.after(delay, lambda: self._finish_sleep_battery_check(n, slept))
+                return
+            self._finish_resume(slept, why="resumed", reasons=reasons if explicit_user else None)
             return
         if time.monotonic() >= deadline:
             if self.suspend_alarm is not None:
@@ -1005,6 +1045,10 @@ class Service:
         st = self.battery.state
         if st and not st["charging"] and st["percent"] <= handheld.BATTERY_SLEEP_POWEROFF_PCT:
             self.log("sleep_battery_poweroff", slept_s=round(slept_s, 2), **st)
+            if self.suspend_alarm is not None:
+                self.wake_alarm.clear()
+                self.suspend_alarm = None
+            self.suspend_wake = None
             self.last_boot_offset = self.boot_offset()
             self.power = None
             r = self.power_start("poweroff")
@@ -1013,12 +1057,19 @@ class Service:
             else:
                 self._finish_resume(slept_s, why="battery_poweroff_refused")
             return
-        self.log("sleep_battery_ok", slept_s=round(slept_s, 2), **(st or {}))
+        intentional, reasons, _ = self.wake_guard.classify_resume(self.suspend_wake)
+        if intentional and reasons not in (["unfiltered"], ["snapshot_unavailable"]):
+            self._finish_resume(slept_s, why="user_during_check", reasons=reasons)
+            return
+        wake_kind = p.get("wake_kind", "rtc")
+        self.log("sleep_battery_ok", slept_s=round(slept_s, 2), wake_kind=wake_kind, **(st or {}))
         p["checking"] = False
         p["state"] = "quitting"
-        self.power_go(n, "battery_check_resuspend")
+        why = "spurious_wake_resuspend" if wake_kind == "spurious" else "battery_check_resuspend"
+        self.power_go(n, why)
 
-    def _finish_resume(self, slept_s, why):
+    def _finish_resume(self, slept_s, why, reasons=None):
+        self.suspend_wake = None
         if self.suspend_alarm is not None:
             self.wake_alarm.clear()
             self.suspend_alarm = None
@@ -1026,7 +1077,8 @@ class Service:
         self.resume_seq += 1
         if self.power and self.power["action"] == "suspend":
             self.power = None
-        self.log("power_resumed", slept_s=round(slept_s, 2), why=why, seq=self.resume_seq)
+        extra = {"reasons": reasons} if reasons else {}
+        self.log("power_resumed", slept_s=round(slept_s, 2), why=why, seq=self.resume_seq, **extra)
         if self.screen_power != "on":
             err = self.set_screen_power(True, "resume")
             if err is not None:
@@ -1611,6 +1663,8 @@ def main(argv=None):
     p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
     p.add_argument("--power-supply", default="/sys/class/power_supply", help="where battery sysfs entries live")
     p.add_argument("--rtc-dir", default="/sys/class/rtc/rtc0", help="where RTC wakealarm sysfs entries live")
+    p.add_argument("--proc-interrupts", default="/proc/interrupts",
+                   help="where interrupt counts live (to distinguish user wakeups from spurious SoC wakes)")
     p.add_argument("--backlight", default="/sys/class/backlight", help="where internal panel backlight sysfs entries live")
     p.add_argument("--leds", default="/sys/class/leds", help="where LED class sysfs entries live (for stick lights)")
     p.add_argument("--input-dir", default="/dev/input", help="where evdev nodes live (for handheld volume keys)")

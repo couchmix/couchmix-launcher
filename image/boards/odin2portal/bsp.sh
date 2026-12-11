@@ -140,6 +140,14 @@ cat >/etc/udev/rules.d/65-couchmix-odin2portal-rtc.rules <<'RULES'
 ACTION=="add|change", SUBSYSTEM=="rtc", KERNEL=="rtc0", RUN+="/bin/chgrp video /sys%p/wakealarm", RUN+="/bin/chmod 0664 /sys%p/wakealarm"
 ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="gpio-keys", ATTR{power/wakeup}="disabled"
 RULES
+# On SM8550, s2idle flushes RPMh sleep sets via OS-initiated cpuidle-psci and
+# collapses DDR into self-refresh (DDR LPM 0xd4) across the full sleep, whereas
+# deep (PSCI SYSTEM_SUSPEND) leaves DDR active and logs CPU hotplug IRQ errors.
+install -d /etc/systemd/sleep.conf.d
+cat >/etc/systemd/sleep.conf.d/50-couchmix-odin2portal.conf <<'SLEEP'
+[Sleep]
+MemorySleepMode=s2idle
+SLEEP
 cat >/etc/systemd/system/couchmix-odin2portal-backlight.service <<'UNIT'
 [Unit]
 Description=Clamp Odin 2 Portal ICNA3512 OLED backlight below 12-bit ceiling

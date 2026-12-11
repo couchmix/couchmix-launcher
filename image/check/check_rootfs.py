@@ -776,6 +776,8 @@ def check_unified(img, repo, board, records):
               and "AYN Odin2 Gamepad" in img.read("/etc/environment.d/99-couchmix-odin2-gamepad.conf", ""))
         check("Odin2 Portal stick LED udev rule installed",
               img.exists("/etc/udev/rules.d/65-couchmix-odin2portal-leds.rules"))
+        check("Odin2 Portal configures s2idle for SM8550 DDR self-refresh sleep",
+              "MemorySleepMode=s2idle" in img.read("/etc/systemd/sleep.conf.d/50-couchmix-odin2portal.conf", ""))
     if board == "x86_64":
         check_root_files(img, repo, [
             ("/usr/local/libexec/couchmix-install-disk", "system/couchmix_system/installer.py", 0o755),

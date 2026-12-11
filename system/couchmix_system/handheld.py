@@ -24,6 +24,9 @@ BATTERY_SLEEP_POWEROFF_PCT = 8
 SLEEP_CHECK_HIGH_S = 14400  # >30% or charging: wake every 4 hours to check battery
 SLEEP_CHECK_MED_S = 3600    # 16-30% discharging: wake every 1 hour
 SLEEP_CHECK_LOW_S = 1800    # <=15% discharging: wake every 30 minutes
+SPURIOUS_SHORT_SLEEP_S = 10.0
+SPURIOUS_MAX_BURST = 5
+SPURIOUS_BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 16.0)
 BRIGHTNESS_STEP = 5
 BRIGHTNESS_MIN_PCT = 5
 BRIGHTNESS_MAX_PCT = 100
@@ -190,6 +193,133 @@ class WakeAlarm:
             return False
         rem = self.read()
         return rem in (0, None)
+
+
+def read_irq_counts(names, proc_interrupts="/proc/interrupts"):
+    """Sum per-CPU interrupt counts for each matching IRQ handler name."""
+    wanted = tuple(n for n in (names or ()) if n)
+    if not wanted:
+        return None
+    try:
+        with open(proc_interrupts, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    if not lines:
+        return None
+    cpus = len(lines[0].split())
+    if cpus <= 0:
+        return None
+    counts = {}
+    for line in lines[1:]:
+        if ":" not in line:
+            continue
+        _, rest = line.split(":", 1)
+        fields = rest.split()
+        if len(fields) <= cpus:
+            continue
+        try:
+            total = sum(int(fields[i]) for i in range(cpus))
+        except ValueError:
+            continue
+        desc = " ".join(fields[cpus:])
+        tokens = [t.strip(",") for t in desc.split()]
+        for name in wanted:
+            if name in tokens or desc.endswith(name):
+                counts[name] = counts.get(name, 0) + total
+    return counts or None
+
+
+def read_external_power_online(sys_root="/sys/class/power_supply"):
+    """Return {supply_name: 0|1} for non-battery supplies (USB / Mains / Wireless)."""
+    try:
+        names = sorted(os.listdir(sys_root))
+    except OSError:
+        return {}
+    out = {}
+    for name in names:
+        d = os.path.join(sys_root, name)
+        ptype = _read_text(os.path.join(d, "type"))
+        if not ptype or ptype == "Battery":
+            continue
+        val = _read_int(os.path.join(d, "online"))
+        if val is not None:
+            out[name] = 1 if val else 0
+    return out
+
+
+def read_external_displays(drm_root="/sys/class/drm"):
+    """Return sorted tuple of connected non-internal external DRM connectors."""
+    try:
+        names = sorted(os.listdir(drm_root))
+    except OSError:
+        return ()
+    connected = []
+    for name in names:
+        if "-" not in name or not name.startswith("card"):
+            continue
+        conn = name.split("-", 1)[1]
+        if conn.startswith(("DSI-", "eDP-", "LVDS-", "Writeback-")):
+            continue
+        if _read_text(os.path.join(drm_root, name, "status")) == "connected":
+            connected.append(conn)
+    return tuple(connected)
+
+
+def spurious_resuspend_delay(burst, schedule=SPURIOUS_BACKOFF_S):
+    """Extra settle delay in seconds after `burst` consecutive sub-10s spurious wakes."""
+    if burst <= 0 or not schedule:
+        return 0.0
+    return float(schedule[min(burst - 1, len(schedule) - 1)])
+
+
+class WakeGuard:
+    """Detect whether a handheld resume was caused by an intentional user trigger.
+
+    Snapshots power-button IRQ counters (/proc/interrupts), external USB/AC
+    power online flags, and connected external displays before suspend. Fails
+    open (returns intentional=True) when no configured wake IRQ could be read
+    before suspend so non-handheld or uninstrumented systems never stay dark.
+    """
+
+    def __init__(self, *, enabled=False, irq_names=(), proc_interrupts="/proc/interrupts",
+                 sys_power_supply="/sys/class/power_supply", drm_root="/sys/class/drm"):
+        self.enabled = bool(enabled)
+        self.irq_names = tuple(irq_names or ())
+        self.proc_interrupts = proc_interrupts
+        self.sys_power_supply = sys_power_supply
+        self.drm_root = drm_root
+
+    def snapshot(self):
+        if not self.enabled or not self.irq_names:
+            return None
+        irqs = read_irq_counts(self.irq_names, self.proc_interrupts)
+        if not irqs:
+            return None
+        return {
+            "irqs": irqs,
+            "power": read_external_power_online(self.sys_power_supply),
+            "displays": read_external_displays(self.drm_root),
+        }
+
+    def classify_resume(self, before):
+        """Return (intentional: bool, reasons: list[str], after: dict | None)."""
+        if not self.enabled or before is None:
+            return True, ["unfiltered"], None
+        after = self.snapshot()
+        if after is None:
+            return True, ["snapshot_unavailable"], None
+        reasons = []
+        for name, pre in before["irqs"].items():
+            post = after["irqs"].get(name)
+            if post is not None and post > pre:
+                reasons.append(f"irq:{name}")
+        for name in sorted(set(before["power"]) | set(after["power"])):
+            if before["power"].get(name) != after["power"].get(name):
+                reasons.append(f"power:{name}")
+        for conn in sorted(set(after["displays"]) - set(before["displays"])):
+            reasons.append(f"display:{conn}")
+        return bool(reasons), reasons, after
 
 
 class Backlight:
