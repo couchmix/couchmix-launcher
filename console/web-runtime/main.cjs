@@ -1,0 +1,114 @@
+const {app, BrowserWindow, Menu, session} = require('electron')
+const fs = require('node:fs')
+const path = require('node:path')
+const {origin, serve, sameOrigin} = require('./server.cjs')
+const startPads = require('./pads.cjs')
+
+const profile = '/save/webdata'
+fs.mkdirSync(profile, {recursive: true})
+app.setPath('userData', profile)
+app.setPath('sessionData', profile)
+app.setPath('crashDumps', '/tmp')
+app.setName('couchmix-game')
+process.noAsar = true
+
+let closing = false
+let window, server, stopPads
+function shutdown() {
+  if (closing) return
+  closing = true
+  stopPads?.()
+  server?.close()
+  if (app.isReady()) session.defaultSession.flushStorageData()
+}
+function fail(error) {
+  if (closing) return
+  console.error('[couchmix-web]', error)
+  shutdown()
+  app.exit(1)
+}
+
+process.on('uncaughtException', fail)
+process.on('unhandledRejection', fail)
+process.on('SIGTERM', () => app.quit())
+app.on('before-quit', shutdown)
+app.on('window-all-closed', () => app.quit())
+app.on('child-process-gone', (_, details) => {
+  if (details.reason !== 'clean-exit') fail(details)
+})
+app.on('render-process-gone', (_, contents, details) => fail(details))
+
+async function start() {
+  const entry = process.argv.at(-1)
+  if (!entry.startsWith('/app/')) throw new Error('Expected an entry under /app')
+  server = await serve('/app')
+  const ses = session.defaultSession
+  ses.setCodeCachePath(path.join(process.env.XDG_CACHE_HOME, 'code'))
+  ses.setPermissionRequestHandler((contents, permission, callback) => callback(false))
+  ses.setPermissionCheckHandler(() => false)
+  ses.on('will-download', event => event.preventDefault())
+  Menu.setApplicationMenu(null)
+  window = new BrowserWindow({
+    frame: false, fullscreen: true, backgroundColor: '#000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+      devTools: false, disableDialogs: true, spellcheck: false,
+    },
+  })
+  const page = window.webContents
+  window.on('close', shutdown)
+  page.setWindowOpenHandler(() => ({action: 'deny'}))
+  page.on('will-navigate', event => {
+    if (!sameOrigin(event.url)) event.preventDefault()
+  })
+  page.on('will-redirect', event => {
+    if (event.isMainFrame && !sameOrigin(event.url)) event.preventDefault()
+  })
+  page.on('context-menu', event => event.preventDefault())
+  page.on('will-prevent-unload', event => event.preventDefault())
+  page.on('preload-error', (_, filename, error) => fail(error))
+  // An HTTP error document can finish loading successfully.
+  page.on('did-navigate', (_, url, status) => {
+    if (status >= 400) fail(`Could not load ${url}: HTTP ${status}`)
+  })
+  page.on('did-fail-load', (_, code, text, url, main) => {
+    if (main && code !== -3) fail(`Could not load ${url}: ${text} (${code})`)
+  })
+  page.on('console-message', ({level, message, sourceId, lineNumber}) => {
+    console.log(`[${level}] ${sourceId}:${lineNumber} ${message}`)
+  })
+  page.on('dom-ready', () => {
+    page.insertCSS('* { cursor: none !important } ::-webkit-scrollbar { display: none }')
+  })
+  // Chromium's file chooser is independent of JavaScript dialogs.
+  page.debugger.attach()
+  const intercept = page.debugger.sendCommand('Page.setInterceptFileChooserDialog', {enabled: true, cancel: true})
+  stopPads = startPads(page, fail)
+  const url = origin + '/' + entry.slice(5).split('/').map(encodeURIComponent).join('/')
+  // An entry page may immediately replace itself. Probe the document that
+  // actually loads, even if the original loadURL promise was superseded.
+  page.once('did-finish-load', () => checkGraphics(page).catch(fail))
+  const load = page.loadURL(url).catch(error => {
+    if (error.code !== 'ERR_ABORTED' && error.errno !== -3) throw error
+  })
+  await Promise.all([intercept, load])
+}
+
+async function checkGraphics(page) {
+  // Probe in an isolated world. Electron's GPU status reports "webgl"
+  // even on drivers where a WebGL2 context cannot be created.
+  const renderer = await page.executeJavaScriptInIsolatedWorld(101, [{code: `(() => {
+    const gl = document.createElement('canvas').getContext('webgl2')
+    const debug = gl?.getExtension('WEBGL_debug_renderer_info')
+    const name = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)
+    gl?.getExtension('WEBGL_lose_context')?.loseContext()
+    return name
+  })()`}])
+  console.log('[couchmix-web] WebGL2', renderer)
+  if (!renderer || /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(renderer)) {
+    fail('Hardware WebGL2 is unavailable')
+  }
+}
+
+app.whenReady().then(start).catch(fail)

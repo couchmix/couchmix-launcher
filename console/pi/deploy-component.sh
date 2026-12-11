@@ -49,7 +49,7 @@ ssh -- "$host" '
 for tree in $trees; do
   set -- --exclude '__pycache__/' --exclude tests/
   case $tree in
-    console) set -- "$@" --exclude results/ --exclude sim/ --exclude /bench/ --exclude /carts/ \
+    console) set -- "$@" --exclude results/ --exclude sim/ --exclude /bench/ --exclude /carts/ --exclude /web-runtime/ \
       --exclude 'test_*.py' --exclude /bt/Dockerfile.test --exclude /bt/run-tests.sh \
       --exclude runner/couchmix-shim.so --exclude runner/couchmix-wlproxy \
       --exclude runner/couchmix-audio-fader --exclude runner/libVkLayer_couchmix_vram.so ;;

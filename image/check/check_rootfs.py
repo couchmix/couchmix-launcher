@@ -898,7 +898,7 @@ def packaged(path):
     if tree == "system" and dirs and dirs[0] == "pi":
         return False
     if tree == "console":
-        if dirs and dirs[0] in ("bench", "carts"):
+        if dirs and dirs[0] in ("bench", "carts", "web-runtime"):
             return False
         if name.startswith("test_") and name.endswith(".py"):
             return False

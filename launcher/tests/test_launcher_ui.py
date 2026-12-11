@@ -237,24 +237,30 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(dialog_box.property("texture").toString(), "")
 
         paints = {"glass": 0, "cover": 0}
-        connected = set()
+        connected = {"glass": set(), "cover": set()}
 
         def watch(item):
             if item is None:
                 return
-            cls = item.metaObject().className().split("_")[0]
-            if id(item) not in connected and hasattr(item, "painted"):
-                if cls in ("RoomGlass", "MainPaneGlass"):
-                    connected.add(id(item))
-                    item.painted.connect(lambda: paints.__setitem__("glass", paints["glass"] + 1))
-                elif cls == "Cover":
-                    connected.add(id(item))
-                    item.painted.connect(lambda: paints.__setitem__("cover", paints["cover"] + 1))
+            # Identify the two canvases by their own QML properties. Wrapping
+            # dynamic metaObjects for every delegate can leave stale PySide
+            # wrappers in later windows when Qt reuses the same addresses.
+            if hasattr(item, "painted"):
+                if item.property("edgeFade") is not None:  # RoomGlass and MainPaneGlass
+                    kind = "glass"
+                elif item.property("specKey") is not None:  # Cover
+                    kind = "cover"
+                else:
+                    kind = None
+                if kind and item not in connected[kind]:
+                    connected[kind].add(item)
+                    item.painted.connect(lambda: paints.__setitem__(kind, paints[kind] + 1))
             for child in item.childItems():
                 watch(child)
 
         watch(self.view.rootObject())
-        self.assertGreater(len(connected), 0)
+        self.assertTrue(connected["glass"])
+        self.assertTrue(connected["cover"])
 
         # Moving focus on Home scales tiles without repainting covers or glass.
         paints.update(glass=0, cover=0)
