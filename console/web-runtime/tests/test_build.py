@@ -1,0 +1,65 @@
+"""Fast, offline checks for runtime packaging and publication."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build
+import release
+
+
+class RuntimeBuild(unittest.TestCase):
+    def test_tampered_cached_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "input.zip"
+            path.write_bytes(b"broken")
+            with self.assertRaisesRegex(SystemExit, "SHA-256 mismatch"):
+                build.fetch("https://example.org/input.zip", "1" * 64, path.parent)
+
+    def test_pack_is_deterministic_and_matches_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "stage/resources/app"
+            app.mkdir(parents=True)
+            (app / "pads").write_bytes(b"helper")
+            (app / "pads").chmod(0o775)
+            (root / "stage/version").write_text(build.VERSION)
+            pin = build.package("amd64", root / "stage", root / "dist")
+            (app / "pads").chmod(0o755)
+            (root / "stage/version").touch()
+            self.assertEqual(pin, build.package("amd64", root / "stage", root / "dist"))
+            asset = root / "dist" / pin["asset"]
+            self.assertEqual(release.inspect(asset), (build.VERSION, pin))
+            self.assertEqual(pin["unpacked_size"], 6 + len(build.VERSION))
+            with subprocess.Popen(["zstd", "-dc", asset], stdout=subprocess.PIPE) as proc:
+                with tarfile.open(mode="r|", fileobj=proc.stdout) as archive:
+                    self.assertEqual([(m.name, m.mode, m.uid, m.mtime) for m in archive],
+                                     [("resources/app/pads", 0o755, 0, 0), ("version", 0o644, 0, 0)])
+            (app / "link").symlink_to("pads")
+            with self.assertRaisesRegex(ValueError, "link"):
+                build.package("amd64", root / "stage", root / "dist")
+
+    def test_only_successful_main_dispatch_can_be_published(self):
+        with patch.object(release, "_gh", return_value=json.dumps({
+            "path": ".github/workflows/web-runtime.yml", "conclusion": "success",
+            "event": "pull_request", "head_branch": "main",
+            "head_repository": {"full_name": release.pins.REPO},
+        })) as gh:
+            with self.assertRaisesRegex(ValueError, "successful web runtime build"):
+                release.collect(42, Path("."))
+            gh.assert_called_once()
+
+    def test_mismatch_stops_before_any_release_change(self):
+        with patch.object(release, "_release") as lookup:
+            with self.assertRaisesRegex(ValueError, "differs from"):
+                release.publish("sha", {}, release.pins.ELECTRON_VERSION, {"amd64": {}})
+            lookup.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

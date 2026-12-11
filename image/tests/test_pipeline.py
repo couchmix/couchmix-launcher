@@ -53,7 +53,7 @@ class Layout(unittest.TestCase):
         sys.path.insert(0, os.path.join(REPO, "image", "check"))
         import check_rootfs
 
-        for path in ("", "README.md", "dev/tool.py", "console/"):
+        for path in ("", "README.md", "dev/tool.py", "console/", "console/web-runtime/main.cjs"):
             with self.subTest(path=path):
                 self.assertFalse(check_rootfs.packaged(path))
 
@@ -64,6 +64,7 @@ class Layout(unittest.TestCase):
         import check_rootfs
 
         cases = ("runtime.py", "bt/test_bt.py", "bt/Dockerfile.test", "bt/run-tests.sh",
+                 "web-runtime/main.cjs", "web-runtime/probe/index.html", "runner/web_runtime_pins.py",
                  "input/test_input.py", "bench/soak.py", "carts/probe/couchmix.json", "runner/tests/test.py",
                  "runner/couchmix-shim.so", "runner/couchmix-wlproxy", "runner/couchmix-audio-fader",
                  "runner/libVkLayer_couchmix_vram.so", "runner/VkLayer_couchmix_vram.json", "nested/__pycache__/compiled.pyc",

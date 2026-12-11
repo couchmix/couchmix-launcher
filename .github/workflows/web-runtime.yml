@@ -1,0 +1,85 @@
+name: Couchmix web runtime
+
+on:
+  pull_request:
+    paths:
+      - 'console/web-runtime/**'
+      - 'console/runner/web_runtime_pins.py'
+      - '.github/workflows/web-runtime.yml'
+  workflow_dispatch:
+    inputs:
+      publish_run:
+        description: Successful main build run ID to publish after pinning (empty builds a candidate)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: inputs.publish_run == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check game origin, paths and media
+        run: node --test console/web-runtime/tests/server.test.cjs
+      - name: Build and verify against the console userspace
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # The test dependencies live only in the builder. The console
+          # userspace is produced separately by the normal OS recipe.
+          {
+            cat image/builder/Dockerfile
+            echo 'RUN apt-get update && apt-get install -y --no-install-recommends curl unzip pkg-config libsdl2-dev xvfb xauth'
+          } | docker build -t web-runtime-builder -
+          mkdir "$RUNNER_TEMP/dist"
+          docker run --rm --privileged -e ARCH -v "$PWD:/repo:ro" -w /repo \
+            -v "$RUNNER_TEMP/dist:/dist" web-runtime-builder bash -euc '
+              mkdir /base
+              archive=$(image/base.sh --arch "$ARCH")
+              tar --zstd -xf "$archive" -C /base ./usr/lib
+              python3 -B console/web-runtime/build.py "$ARCH" /runtime --rootfs /base --dist /dist
+              lib=/base/usr/lib/$(gcc -dumpmachine)
+              LD_LIBRARY_PATH="$lib:$lib/pulseaudio" xvfb-run -a \
+                console/web-runtime/tests/pads.sh /runtime/electron
+              python3 -B -m unittest discover -s console/web-runtime/tests -p test_build.py
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-runtime-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'couchmix/couchmix-launcher' && github.ref == 'refs/heads/main' && inputs.publish_run != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: publish-web-runtime
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish the exact pinned artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.publish_run }}
+        run: python3 console/web-runtime/release.py --run "$BUILD_RUN" --publish
