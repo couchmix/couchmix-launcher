@@ -229,6 +229,7 @@ class Headless(Driver, unittest.TestCase):
         self.start_fake(play_seconds=30)
         la = self.launcher()
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.look("dark")  # Switching to light below must change the scene even at midday.
         self.draw()
 
         dialog_box = self.item("dialogBox")
