@@ -837,14 +837,24 @@ code {
   border-radius: var(--radius);
 }
 
+.directory-cover__copy {
+  margin: clamp(14px, 3vw, 22px) 0 clamp(14px, 3vw, 22px) clamp(20px, 4vw, 48px);
+}
+
 .directory-cover h1 {
   max-width: 13ch;
-  margin: clamp(14px, 3vw, 22px) 0 clamp(14px, 3vw, 22px) clamp(20px, 4vw, 48px);
   font-size: clamp(2.4rem, 4.3vw, 3.5rem);
   text-wrap: balance;
   font-weight: 800;
   letter-spacing: -0.055em;
   line-height: 0.98;
+}
+
+.directory-cover__copy p {
+  margin-top: .6rem;
+  font-size: clamp(.95rem, 1.35vw, 1.125rem);
+  line-height: 1.4;
+  text-wrap: pretty;
 }
 
 .directory-cover.card--emerald {
@@ -937,6 +947,10 @@ code {
 }
 
 @media (max-width: 680px) {
+  .directory-cover {
+    grid-template-columns: minmax(0, 1fr) 34%;
+  }
+
   .directory-cover h1 {
     font-size: clamp(1.9rem, 7vw, 2.75rem);
   }
