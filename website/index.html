@@ -12,8 +12,8 @@
   <link rel="preload" href="assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="assets/figtree-bold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="style.css?v=9922e74c">
-  <link rel="stylesheet" id="night-signal" href="night-signal.css?v=bf3f6e6b" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="style.css?v=703f20d2">
+  <link rel="stylesheet" id="night-signal" href="night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
 </head>
 <body>
   <a class="skip" href="#features">Skip to features</a>
@@ -54,6 +54,8 @@
 
     <section class="container hero" aria-labelledby="hero-title">
       <h1 class="hero__title" id="hero-title">A modern, open console for players and builders.</h1>
+      <p class="hero__description">Use a device you already own, or buy one wherever you like.</p>
+      <a class="btn btn--dark hero__cta" href="hardware/">Find your device <span class="arrow" aria-hidden="true">&rarr;</span></a>
     </section>
   </div>
 
@@ -343,7 +345,7 @@
 
         <details class="specs-disclosure">
           <summary class="specs-disclosure__summary">Compare all specs side by side</summary>
-          <div class="table-wrap">
+          <div class="table-wrap" role="region" aria-label="Hardware specifications" tabindex="0">
             <table class="hw-table" id="hw-specs">
               <thead>
                 <tr>
@@ -722,6 +724,19 @@
         if (specs) specs.open = true;
       }
     })();
+  </script>
+  <script>
+    for (const scroller of document.querySelectorAll(".table-wrap")) {
+      const updateFade = () => {
+        const remaining = scroller.scrollWidth - scroller.clientWidth - Math.max(0, scroller.scrollLeft);
+        scroller.classList.toggle("can-scroll-right", remaining > 1);
+      };
+      const resize = new ResizeObserver(updateFade);
+      resize.observe(scroller);
+      resize.observe(scroller.querySelector("table"));
+      scroller.addEventListener("scroll", updateFade, { passive: true });
+      updateFade();
+    }
   </script>
 </body>
 </html>

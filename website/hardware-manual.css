@@ -10,7 +10,7 @@
   align-items: center;
   gap: clamp(2rem, 5vw, 4.5rem);
   padding-block: clamp(1.5rem, 4vw, 3rem);
-  border-block: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 .manual-intro h1 {

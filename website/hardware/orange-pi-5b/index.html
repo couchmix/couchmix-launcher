@@ -12,10 +12,11 @@
   <link rel="preload" href="../../assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../../assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../../assets/figtree-bold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="../../style.css?v=9922e74c">
+  <link rel="stylesheet" href="../../style.css?v=703f20d2">
   <link rel="stylesheet" href="../guide.css">
-  <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=bf3f6e6b" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="../guide-dark.css" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="../../hardware-manual.css?v=22efb739">
 </head>
 <body>
   <a class="skip" href="#guide">Skip to setup guide</a>
@@ -44,267 +45,75 @@
     </div>
   </header>
 
-  <main class="container hw-main" id="guide" tabindex="-1">
-    <!-- Hero -->
-    <section class="hw-hero" aria-labelledby="device-title">
-      <div class="hw-hero__badges">
-        <span class="pill pill--verified">Verified hardware</span>
-        <span class="pill pill--arch">ARM64</span>
-        <span class="pill pill--tier">2D &amp; Light 3D</span>
-        <span class="pill pill--board">board: opi5b</span>
+  <main class="container hw-main manual" id="guide" tabindex="-1">
+    <header class="manual-intro">
+      <div>
+        <h1 id="device-title">Set up your<br>Orange Pi 5B</h1>
+        <p>Install Couchmix on the board’s built-in storage over USB-C. You can also try it from a microSD card before writing to eMMC.</p>
+        <dl class="manual-facts">
+          <div><dt>Setup time</dt><dd>15–20 minutes</dd></div>
+        </dl>
       </div>
+      <img src="../../assets/orange-pi-5b.webp?v=31b08957" width="900" height="600" alt="Orange Pi 5B with its USB and Ethernet ports at one end and two wireless antennas attached.">
+    </header>
 
-      <h1 class="hw-hero__title" id="device-title">Orange Pi 5B</h1>
-      <p class="hw-hero__lead">
-        An all-in-one Rockchip RK3588S console board with soldered eMMC storage (32–256 GB), built-in Wi-Fi 6 + Bluetooth 5.0 (AP6275P), full-size HDMI 2.1, Mali-G610 MC4 Panthor Vulkan 1.4 graphics, and a physical MaskROM button for one-command USB-C flashing — no microSD card required.
-      </p>
+    <div class="manual-layout">
+      <nav class="manual-contents" aria-label="On this page">
+        <div class="manual-contents__sidebar">
+          <h2>On this page</h2>
+          <ul>
+  <li><a href="#accessories">What you need</a></li>
+  <li><a href="#setup">Install Couchmix</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#buy">Where to buy</a></li>
+  <li><a href="#tested">Tested hardware</a></li>
+</ul>
 
-      <div class="facts-grid">
-        <div class="fact">
-          <span class="fact__label">Estimated time</span>
-          <span class="fact__value">15–20 minutes</span>
-          <span class="fact__sub">2 min prep, 8–10 min USB eMMC flash, 5 min TV setup</span>
         </div>
-        <div class="fact">
-          <span class="fact__label">Typical total cost</span>
-          <span class="fact__value">~$110–$170</span>
-          <span class="fact__sub">8 GB / 64 GB eMMC board (~$100–$130) + 5V/4A PSU &amp; case</span>
-        </div>
-        <div class="fact">
-          <span class="fact__label">Flashing method</span>
-          <span class="fact__value">USB-C MaskROM</span>
-          <span class="fact__sub">Flashes onboard eMMC directly (microSD also works)</span>
-        </div>
-        <div class="fact">
-          <span class="fact__label">Keyboard needed?</span>
-          <span class="fact__value">No</span>
-          <span class="fact__sub">Full controller setup with on-screen keyboard</span>
-        </div>
-      </div>
+        <details class="manual-contents__menu">
+          <summary>On this page</summary>
+          <ul>
+  <li><a href="#accessories">What you need</a></li>
+  <li><a href="#setup">Install Couchmix</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#buy">Where to buy</a></li>
+  <li><a href="#tested">Tested hardware</a></li>
+</ul>
 
-      <nav class="jump-nav" aria-label="On this page">
-        <a href="#buy">Where to buy</a>
-        <a href="#accessories">What you need</a>
-        <a href="#setup">Step-by-step setup</a>
-        <a href="#tested">Tested hardware</a>
-        <a href="#troubleshooting">Troubleshooting &amp; repair</a>
+        </details>
       </nav>
-    </section>
 
-    <!-- Where to buy -->
-    <section class="hw-section" id="buy" aria-labelledby="buy-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="buy-title">Where to buy</h2>
-      </div>
-      <p class="hw-section__desc">
-        Orange Pi 5B ships in combinations from 4 GB / 32 GB eMMC up to 16 GB / 256 GB eMMC. The <strong>8 GB RAM + 64 GB eMMC</strong> configuration is our verified sweet spot — plenty of RAM for Couchmix’s <code>high</code> tier and ~50 GiB of fast internal storage left for games after OS slots.
-      </p>
+      <div class="manual-body">
+        <section id="accessories" aria-labelledby="accessories-title">
+          <h2 id="accessories-title">What you need</h2>
+<dl class="manual-parts manual-kit">
+  <div><dt>Board</dt><dd>
+    <span class="part-name"><a href="https://orangepi.net/product/orange-pi-5b-rk3588s-8-core-64-bit-single-board-computer">Orange Pi 5B</a></span>
+    The 5B has onboard eMMC and Wi-Fi. Check the B in the model name when ordering. The Orange Pi 5 uses a different device tree. <a href="#buy">Local retailers</a>
+  </dd></div>
+  <div><dt>Power</dt><dd>
+    <span class="part-name"><a href="https://www.amazon.com/s?k=Orange+Pi+5+5V+4A+USB-C+power+supply">Fixed 5 V, 4 A USB-C power supply</a></span>
+    The board takes fixed 5 V through its outer USB-C port and does not negotiate higher USB-PD voltages. Check the supply’s current rating at 5 V.
+  </dd></div>
+  <div><dt>Storage</dt><dd><span class="part-name">Built-in eMMC</span>You can install directly on the board. To leave the eMMC untouched, use a 32 GB or larger microSD card and a card reader instead.</dd></div>
+  <div><dt>Computer</dt><dd><span class="part-name">USB-C data cable</span>Connect the board’s middle USB-C port to a macOS, Linux or Windows computer. For eMMC flashing, allow about 9 GiB of temporary space for the unpacked image.</dd></div>
+  <div><dt>TV</dt><dd><span class="part-name">Full-size HDMI cable</span>Use a standard Type A cable from the board to your TV.</dd></div>
+  <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work. Setup supports the on-screen keyboard.</dd></div>
+</dl>
+<p>Fit a heatsink or an aluminium cooling case for sustained play. If an IPEX antenna came in the box, connect it before closing the case for better Wi-Fi and Bluetooth range. Ethernet is optional.</p>
+        </section>
 
-      <div class="callout callout--warn">
-        <span class="callout__title">Warning &middot; Buy Orange Pi 5B (not Orange Pi 5)</span>
-        <p>Make sure the board is specifically the <strong>Orange Pi 5B</strong> (with the “B”). The non-B <em>Orange Pi 5</em> drops both onboard eMMC and built-in Wi-Fi 6/Bluetooth and uses a different device tree.</p>
-      </div>
+        <section id="setup" aria-labelledby="setup-title">
+          <h2 id="setup-title">Install Couchmix</h2>
+<h3 id="assemble">1. Prepare the board</h3>
+<p>Disconnect power before fitting the heatsink and antenna. Locate the small button marked <strong>MaskROM</strong> and keep it accessible until flashing is complete. The separate power button opens the power menu once Couchmix is running.</p>
 
-      <div class="vendor-grid">
-        <a class="vendor-card" href="https://orangepi.net/product/orange-pi-5b-rk3588s-8-core-64-bit-single-board-computer" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">OrangePi.net</span>
-            <span class="vendor-card__region">Official global</span>
-          </div>
-          <p class="vendor-card__note">Official Orange Pi distributor stocking 4 GB, 8 GB, and 16 GB Orange Pi 5B models with eMMC plus cases and power supplies.</p>
-          <span class="vendor-card__cta">View Orange Pi 5B <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://www.amazon.com/s?k=Orange+Pi+5B" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">Amazon</span>
-            <span class="vendor-card__region">US / Regional</span>
-          </div>
-          <p class="vendor-card__note">Fast shipping on standalone Orange Pi 5B boards and bundles with 5V/4A power supply, aluminum case, and heatsinks.</p>
-          <span class="vendor-card__cta">Search Amazon <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://www.aliexpress.com/store/1553371" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">Orange Pi Official (AliExpress)</span>
-            <span class="vendor-card__region">Worldwide</span>
-          </div>
-          <p class="vendor-card__note">Shenzhen Xunlong’s official factory storefront with the lowest base prices and optional accessory bundles.</p>
-          <span class="vendor-card__cta">Visit official store <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://www.aliexpress.com/w/wholesale-orange-pi-5b.html" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">AliExpress Listings</span>
-            <span class="vendor-card__region">Worldwide</span>
-          </div>
-          <p class="vendor-card__note">Compare RAM/eMMC tiers (8 GB/64 GB, 16 GB/128 GB, 16 GB/256 GB) and matched aluminum heatsink cases.</p>
-          <span class="vendor-card__cta">Browse listings <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://armbian.com/boards/orangepi5b" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">Armbian Board Reference</span>
-            <span class="vendor-card__region">Hardware docs</span>
-          </div>
-          <p class="vendor-card__note">Community hardware reference and port diagram for the Orange Pi 5B RK3588S platform.</p>
-          <span class="vendor-card__cta">View hardware specs <span aria-hidden="true">&#8599;</span></span>
-        </a>
-      </div>
-    </section>
-
-    <!-- What you need -->
-    <section class="hw-section" id="accessories" aria-labelledby="accessories-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="accessories-title">What you need</h2>
-      </div>
-      <p class="hw-section__desc">
-        Because the Orange Pi 5B includes soldered eMMC storage and Wi-Fi 6 / Bluetooth 5.0 right on the board, you don’t need a microSD card or card reader at all — just a fixed 5V/4A power supply, a USB-C data cable for flashing, a standard HDMI cable, and a controller.
-      </p>
-
-      <div class="gear-groups">
-        <div class="gear-group">
-          <h3 class="gear-group__label"><span class="gear-dot gear-dot--req" aria-hidden="true"></span>Required</h3>
-          <ul class="gear-list">
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Fixed 5V / 4A USB-C Power Supply</span>
-                <span class="gear-item__spec">5V / 4A (non-PD)</span>
-              </div>
-              <p class="gear-item__desc">The Orange Pi 5B’s power port takes a dedicated <strong>fixed 5V / 4A</strong> USB-C supply (it does <strong>not</strong> negotiate USB-PD voltages — a Raspberry Pi 27W PD supply only delivers 3 A to non-Pi boards, which under-delivers for the 5B).</p>
-              <div class="gear-item__links">
-                <a class="inline-link" href="https://www.amazon.com/s?k=Orange+Pi+5+5V+4A+USB-C+power+supply" target="_blank" rel="noopener">5V/4A USB-C PSU (Amazon) &#8599;</a>
-                <a class="inline-link" href="https://www.aliexpress.com/store/1553371" target="_blank" rel="noopener">Official Orange Pi Store &#8599;</a>
-              </div>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">USB-C Data Cable</span>
-                <span class="gear-item__spec">USB-C to PC</span>
-              </div>
-              <p class="gear-item__desc">Connects the board’s <strong>middle USB-C OTG data port</strong> to your macOS, Linux, or Windows computer to flash the onboard eMMC directly. Must support data (not a charge-only cable).</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Full-Size HDMI Cable</span>
-                <span class="gear-item__spec">HDMI Type A &rarr; Type A</span>
-              </div>
-              <p class="gear-item__desc">Standard full-size HDMI 2.0/2.1 cable — connects straight to the Orange Pi 5B’s full-size HDMI port.</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Game Controller</span>
-                <span class="gear-item__spec">Bluetooth or USB</span>
-              </div>
-              <p class="gear-item__desc">Nintendo Switch Pro Controller, Xbox Wireless Controller (Bluetooth), or PlayStation DualSense / DualShock 4.</p>
-            </li>
-          </ul>
-        </div>
-
-        <div class="gear-group">
-          <h3 class="gear-group__label"><span class="gear-dot gear-dot--rec" aria-hidden="true"></span>Recommended</h3>
-          <ul class="gear-list">
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Heatsink or Aluminum Case</span>
-                <span class="gear-item__spec">Passive or fan</span>
-              </div>
-              <p class="gear-item__desc">A simple stick-on heatsink kit or passive aluminum armor case keeps our tested Orange Pi 5B around <strong>32 °C</strong> during gameplay with zero fan noise and zero throttling.</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Snap-on Wi-Fi Antenna (if not pre-attached)</span>
-                <span class="gear-item__spec">2.4/5 GHz IPEX</span>
-              </div>
-              <p class="gear-item__desc">Many Orange Pi 5B retail boxes include a small stick-on antenna in the bag. Snap it onto the AP6275P module’s antenna jack before closing a metal case for full 5 GHz Wi-Fi and Bluetooth range.</p>
-            </li>
-          </ul>
-        </div>
-
-        <div class="gear-group">
-          <h3 class="gear-group__label"><span class="gear-dot gear-dot--opt" aria-hidden="true"></span>Optional</h3>
-          <ul class="gear-list">
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">microSD Card</span>
-                <span class="gear-item__spec">32–128 GB (optional)</span>
-              </div>
-              <p class="gear-item__desc">Not needed if you flash the built-in eMMC, though Couchmix also boots from a microSD card if you want to test without touching eMMC.</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Ethernet Cable</span>
-                <span class="gear-item__spec">Gigabit RJ45</span>
-              </div>
-              <p class="gear-item__desc">Plug in for instant wired networking and fast downloads; otherwise built-in AP6275P Wi-Fi 6 works out of the box.</p>
-            </li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="callout callout--warn">
-        <span class="callout__title">Warning &middot; Two USB-C ports, two different jobs</span>
-        <p>The Orange Pi 5B has <strong>two</strong> USB-C ports: the <strong>outer/right USB-C port</strong> is strictly for <strong>5V/4A power input</strong>, and the <strong>middle USB-C port</strong> is the <strong>OTG data port</strong>. When flashing onboard eMMC in MaskROM mode, you need <strong>both cables connected</strong> (the data cable does not power the board enough to enter MaskROM on its own).</p>
-      </div>
-    </section>
-
-    <!-- Step-by-step setup -->
-    <section class="hw-section" id="setup" aria-labelledby="setup-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="setup-title">Step-by-step setup</h2>
-      </div>
-      <p class="hw-section__desc">
-        Flashing directly to the Orange Pi 5B’s built-in eMMC takes one terminal command and gives you faster boots and game loads than a microSD card.
-      </p>
-
-      <ol class="steps-list">
-        <!-- Step 1 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">01</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Prep cooling, antenna, and locate the MaskROM button</h3>
-              <span class="step-card__time">~2 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li>With power <strong>unplugged</strong>, attach any heatsink or case (leave access to the tactile <strong>MaskROM</strong> button if your case covers it until after Step 3).</li>
-              <li>If your kit included an external Wi-Fi antenna, snap it onto the board’s antenna connector.</li>
-              <li>Confirm <strong>no microSD card</strong> is inserted in the underside slot if you are flashing the onboard eMMC.</li>
-            </ol>
-
-            <div class="callout callout--tip">
-              <span class="callout__title">Tip &middot; Check button labels before closing a case</span>
-              <p>The Orange Pi 5B has a dedicated tiny tactile <strong>MaskROM</strong> button right on the board (unlike the ROCK 5C, no tweezers or jumper pins are needed) plus a separate <strong>Power</strong> button that opens Couchmix’s Power menu once installed.</p>
-            </div>
-          </div>
-        </li>
-
-        <!-- Step 2 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">02</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Install the Couchmix CLI</h3>
-              <span class="step-card__time">~2 min</span>
-            </div>
-            <p>
-              The <code>couchmix</code> CLI downloads the verified <code>opi5b</code> release image and Rockchip’s pinned <code>rkdeveloptool</code> + RK3588 SPL loader automatically (all SHA-256 verified).
-            </p>
-
-            <div class="choice-tabs" data-tabs>
-              <div class="choice-tabs__bar" role="tablist" aria-label="Choose computer OS">
-                <button class="choice-tab is-active" type="button" role="tab" aria-selected="true" data-tab="unix">macOS / Linux</button>
-                <button class="choice-tab" type="button" role="tab" aria-selected="false" data-tab="windows">Windows PowerShell</button>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="unix">
-                <div class="code-block">
-  <div class="code-block__head"><span>macOS &amp; Linux terminal</span><button class="copy-btn" type="button" aria-label="Copy macOS &amp; Linux terminal" title="Copy macOS &amp; Linux terminal">
+<h3 id="write-storage">2. Write Couchmix to storage</h3>
+<p>Install the Couchmix CLI on your computer. It downloads and verifies the image and the Rockchip flashing tools.</p>
+<details>
+  <summary>Install on macOS or Linux</summary>
+  <div class="code-block">
+  <div class="code-block__head"><span>Terminal installer</span><button class="copy-btn" type="button" aria-label="Copy Terminal installer" title="Copy Terminal installer">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -315,11 +124,12 @@
 sh install.sh"><code class="language-bash"><span class="nf">curl</span><span class="w"> </span><span class="na">-fsSL</span><span class="w"> </span>https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh<span class="w"> </span><span class="na">-o</span><span class="w"> </span>install.sh
 <span class="nf">sh</span><span class="w"> </span>install.sh</code></pre>
 </div>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="windows" hidden>
-                <div class="code-block">
-  <div class="code-block__head"><span>Windows PowerShell</span><button class="copy-btn" type="button" aria-label="Copy Windows PowerShell" title="Copy Windows PowerShell">
+  <p>Open a new terminal or run the <code>PATH</code> line printed by the installer.</p>
+</details>
+<details>
+  <summary>Install on Windows</summary>
+  <div class="code-block">
+  <div class="code-block__head"><span>PowerShell installer</span><button class="copy-btn" type="button" aria-label="Copy PowerShell installer" title="Copy PowerShell installer">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -330,24 +140,17 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 . ./install.ps1"><code class="language-powershell"><span class="nb">Invoke-WebRequest</span> <span class="n">-Uri</span> <span class="n">https</span><span class="p">://</span><span class="n">github</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">couchmix</span><span class="p">/</span><span class="n">couchmix-launcher</span><span class="p">/</span><span class="n">releases</span><span class="p">/</span><span class="n">latest</span><span class="p">/</span><span class="n">download</span><span class="p">/</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-OutFile</span> <span class="n">install</span><span class="p">.</span><span class="n">ps1</span>
 <span class="p">.</span> <span class="p">./</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span></code></pre>
 </div>
-              </div>
-            </div>
-          </div>
-        </li>
-
-        <!-- Step 3 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">03</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Flash Couchmix directly to onboard eMMC</h3>
-              <span class="step-card__time">~8–10 min</span>
-            </div>
-
-            <p>Both onboard eMMC (USB-C MaskROM) and microSD card flashing start with the same command:</p>
-
-            <div class="code-block">
-  <div class="code-block__head"><span>Flash stock Couchmix image for Orange Pi 5B</span><button class="copy-btn" type="button" aria-label="Copy Flash stock Couchmix image for Orange Pi 5B" title="Copy Flash stock Couchmix image for Orange Pi 5B">
+  <p>The installer verifies the download and installs Python if needed.</p>
+</details>
+<div data-tabs>
+  <div class="manual-tabs" role="tablist" aria-label="Storage to write">
+    <button type="button" role="tab" data-tab="emmc" id="emmc-tab" aria-controls="emmc-panel" aria-selected="true">Built-in eMMC</button>
+    <button type="button" role="tab" data-tab="sd" id="sd-tab" aria-controls="sd-panel" aria-selected="false" tabindex="-1">microSD card</button>
+  </div>
+  <div role="tabpanel" data-panel="emmc" id="emmc-panel" aria-labelledby="emmc-tab" tabindex="0">
+    <p><strong>Writing to eMMC replaces the factory Android installation.</strong> Back up anything you want to keep. Use <code>--board opi5b</code> because the ROCK 5C reports the same Rockchip USB ID.</p>
+    <div class="code-block">
+  <div class="code-block__head"><span>Write the onboard eMMC</span><button class="copy-btn" type="button" aria-label="Copy Write the onboard eMMC" title="Copy Write the onboard eMMC">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -356,38 +159,32 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --board opi5b --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>opi5b<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
 </div>
-
-            <div class="choice-tabs" data-tabs>
-              <div class="choice-tabs__bar" role="tablist" aria-label="Choose storage target">
-                <button class="choice-tab is-active" type="button" role="tab" aria-selected="true" data-tab="emmc">Option A: Onboard eMMC via USB-C MaskROM (Recommended)</button>
-                <button class="choice-tab" type="button" role="tab" aria-selected="false" data-tab="sd">Option B: microSD card reader</button>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="emmc">
-                <ol class="step-sublist">
-                  <li>Make sure <strong>no microSD card</strong> is inserted and 5V power is <strong>unplugged</strong>.</li>
-                  <li>Run the command above and press <strong>Enter</strong> when asked to wait for a board over USB.</li>
-                  <li>Connect a <strong>USB-C data cable</strong> from your computer to the Orange Pi 5B’s <strong>middle USB-C OTG data port</strong>.</li>
-                  <li><strong>Press and hold the physical MaskROM button</strong> on the board, plug your <strong>5V/4A power supply</strong> into the <strong>right-side USB-C power port</strong>, and hold MaskROM for 2 seconds until <code>couchmix</code> detects the board (USB ID <code>2207:350b</code>).</li>
-                  <li>Release the MaskROM button, confirm the erase prompt (this replaces the factory Android OS on eMMC with Couchmix), and wait ~4–6 minutes for flashing to complete.</li>
-                </ol>
-
-                <div class="callout callout--warn">
-                  <span class="callout__title">Warning &middot; Always pass <code>--board opi5b</code> &amp; keep ~9 GiB free</span>
-                  <p>Both Orange Pi 5B and Radxa ROCK 5C use Rockchip MaskROM USB ID <code>2207:350b</code>, so always pass <code>--board opi5b</code> explicitly. Direct RK3588 USB flashing also needs ~9 GiB of temporary free space on your computer while decompressing the image.</p>
-                </div>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="sd" hidden>
-                <p>Insert a 32 GB+ microSD card into your computer’s reader, run the command above, select your reader from the numbered list, confirm the erase prompt, eject the card, and insert it into the Orange Pi 5B.</p>
-              </div>
-            </div>
-
-            <div class="callout callout--optional">
-              <span class="callout__title">Optional &middot; Pre-configure Wi-Fi &amp; developer pairing</span>
-              <p>Omit <code>--no-prepare</code> and add <code>--wifi "Your Wi-Fi Name"</code> to pre-save Wi-Fi credentials and pair your computer for <code>couchmix dev</code> before first boot (double-check your password carefully since terminal input isn’t echoed):</p>
-              <div class="code-block">
-  <div class="code-block__head"><span>Flash + pre-save Wi-Fi and pair this computer</span><button class="copy-btn" type="button" aria-label="Copy Flash + pre-save Wi-Fi and pair this computer" title="Copy Flash + pre-save Wi-Fi and pair this computer">
+    <ol>
+      <li>With power disconnected and the microSD slot empty, run the command. Press <strong>Enter</strong> to wait for a board over USB.</li>
+      <li>Connect your computer to the <strong>middle USB-C data port</strong>. Hold down <strong>MaskROM</strong> and plug the 5 V supply into the <strong>outer USB-C power port</strong>. Both cables are needed.</li>
+      <li>Keep holding the button for about two seconds, until the CLI detects the board as <code>2207:350b</code>. Release it, check the destination and confirm the erase prompt. Allow 4–6 minutes for the write.</li>
+    </ol>
+  </div>
+  <div role="tabpanel" data-panel="sd" id="sd-panel" aria-labelledby="sd-tab" tabindex="0" hidden>
+    <p>Put a spare microSD card in the reader on your computer. <strong>The card will be erased.</strong> The built-in eMMC keeps its existing installation.</p>
+    <div class="code-block">
+  <div class="code-block__head"><span>Write the microSD card</span><button class="copy-btn" type="button" aria-label="Copy Write the microSD card" title="Copy Write the microSD card">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
+    <path class="copied-icon" d="m4 12 5 5L20 6"/>
+  </svg>
+</button>
+<span class="copy-status sr-only" role="status"></span></div>
+  <pre data-copy="couchmix flash --board opi5b --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>opi5b<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
+</div>
+    <p>Select the reader from the numbered list. Verify the card’s capacity before confirming. Once the write completes, eject the card and insert it into the slot underneath the board.</p>
+  </div>
+</div>
+<details>
+  <summary>Set up Wi-Fi and developer pairing while flashing</summary>
+  <p>To pair this computer with the console and have the console join your network on first boot, use this command with your network name.</p>
+  <div class="code-block">
+  <div class="code-block__head"><span>Flash with Wi-Fi</span><button class="copy-btn" type="button" aria-label="Copy Flash with Wi-Fi" title="Copy Flash with Wi-Fi">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -396,168 +193,54 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --board opi5b --wifi &#34;Your Wi-Fi Name&#34;"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>opi5b<span class="w"> </span><span class="na">--wifi</span><span class="w"> </span><span class="s2">"Your Wi-Fi Name"</span></code></pre>
 </div>
-            </div>
-          </div>
-        </li>
+</details>
 
-        <!-- Step 4 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">04</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Connect to your TV and power on</h3>
-              <span class="step-card__time">~2 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li>Unplug both USB-C cables from the Orange Pi 5B (disconnecting the OTG data cable from your computer).</li>
-              <li>Plug a standard <strong>full-size HDMI cable</strong> between the Orange Pi 5B and your TV.</li>
-              <li><em>Optional:</em> Plug in an Ethernet cable or wired USB game controller.</li>
-              <li>Switch your TV to that HDMI input, then plug your <strong>5V/4A power supply</strong> into the right-side USB-C power port.</li>
-            </ol>
+<h3 id="connect-tv">3. Connect the TV and power on</h3>
+<p>Disconnect the flashing cables. Connect HDMI and select that input on your TV. Connect any Ethernet cable or wired controller, then plug the 5 V supply into the outer USB-C port.</p>
+<p>Leave the board powered for 60–90 seconds while Couchmix expands its data partition, creates its keys and restarts once. On the tested 64 GB eMMC, the data partition occupied about 50 GiB.</p>
 
-            <div class="callout callout--warn">
-              <span class="callout__title">Warning &middot; First boot expands eMMC storage and reboots once</span>
-              <p>On first start, Couchmix grows the <code>DATA</code> partition to claim the rest of your onboard eMMC (e.g., ~50 GiB on a 64 GB board), generates console keys, and <strong>reboots once automatically</strong> into RoomGlass. Give it 60–90 seconds without unplugging power.</p>
-            </div>
-          </div>
-        </li>
+<h3 id="first-game">4. Pair a controller and play</h3>
+<ol>
+  <li>Plug in a USB controller, or use the buttons shown below to pair over Bluetooth. Press <strong>A</strong> once connected.
+<div class="pairing-controllers">
+  <figure>
+    <img src="../../assets/pairing-switch-pro.webp?v=4dcd0261" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The small round Sync button is circled just to the right of the USB-C port.">
+    <figcaption><strong>Nintendo Switch Pro Controller</strong>Press and hold the sync button beside the USB-c port on the top of the controller until the player lights flash.</figcaption>
+  </figure>
+  <figure>
+    <img src="../../assets/pairing-xbox-wireless.webp?v=25bca009" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The round Pair button beside the wireless symbol is circled above and to the right of the USB port.">
+    <figcaption><strong>Xbox Wireless Controller</strong>With controller on, hold Pair on the top edge until the Xbox button flashes.</figcaption>
+  </figure>
+  <figure>
+    <img src="../../assets/pairing-dualsense.webp?v=75dc6004" width="900" height="600" loading="lazy" decoding="async" alt="Front view. Create is circled just left of the touchpad. The PS button is circled between the thumbsticks.">
+    <figcaption><strong>PlayStation DualSense</strong>With the controller off, hold Create and PS together until the light bar blinks.</figcaption>
+  </figure>
+</div></li>
+  <li>Confirm the display mode. Couchmix defaults to 1080p at 60 Hz with HDMI stereo audio. If you haven’t connected Ethernet or set up Wi-Fi already, pick your network and enter its password.</li>
+  <li>Create a profile on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or search for a GitHub <code>owner/repo</code> to install a <code>linux-arm64</code> game.</li>
+</ol>
+<p>Press <strong>Home</strong> during play to return to the launcher. Press the board’s power button to sleep, restart or shut down.</p>
+<details>
+  <summary>Playtest your own game</summary>
+  <p>Enable <strong>Settings → Developer mode</strong> on the TV. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest on the TV. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
+</details>
+        </section>
 
-        <!-- Step 5 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">05</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Complete first-time setup on your TV</h3>
-              <span class="step-card__time">~3 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li><strong>Pair your controller:</strong> Put your Switch Pro, Xbox, or PlayStation DualSense controller in Bluetooth pairing mode (or plug it in via USB) and press <strong>A</strong> to continue.</li>
-              <li><strong>Check TV display:</strong> Couchmix automatically selects <strong>1080p at 60 Hz</strong> on HDMI 2.1 TVs and routes audio to HDMI0 stereo automatically.</li>
-              <li><strong>Connect to Wi-Fi:</strong> Skipped automatically if Ethernet is connected or pre-configured Wi-Fi succeeds. Choose your network and type your password with the on-screen controller keyboard.</li>
-              <li><strong>Create your profile:</strong> Enter your player name on the <em>“Who’s playing”</em> screen to land on RoomGlass home.</li>
-            </ol>
-
-            <div class="callout callout--tip">
-              <span class="callout__title">Tip &middot; Physical power button works out of the box</span>
-              <p>Tap the Orange Pi 5B’s physical <strong>Power button</strong> (<code>rk805 pwrkey</code>) anytime to open the RoomGlass Power menu (sleep, restart, or shut down), or press <strong>Home</strong> on your controller to pause any running game.</p>
-            </div>
-          </div>
-        </li>
-
-        <!-- Step 6 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">06</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Install and play your first game</h3>
-              <span class="step-card__time">~1 min</span>
-            </div>
-            <p>
-              Open <strong>Discover</strong> to browse public <code>couchmix-game</code> repositories on GitHub or <strong>Search</strong> by <code>owner/repo</code>. Couchmix installs native <code>linux-arm64</code> releases to your onboard eMMC and runs them on the Mali-G610 MC4 GPU with Vulkan 1.4 / OpenGL ES 3.1 support.
-            </p>
-
-            <div class="callout callout--optional">
-              <span class="callout__title">Optional &middot; Building games on Orange Pi 5B</span>
-              <p>Enable <strong>Settings &rarr; Developer mode</strong>, pair with <code>couchmix pair</code>, and run <code>couchmix dev</code> from your game folder to live-playtest ARM64 builds over Wi-Fi 6 or Gigabit Ethernet. <a class="inline-link" href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md" target="_blank" rel="noopener">Read the builder guide &#8599;</a></p>
-            </div>
-          </div>
-        </li>
-      </ol>
-    </section>
-
-    <!-- Tested hardware -->
-    <section class="hw-section" id="tested" aria-labelledby="tested-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="tested-title">Tested hardware configuration</h2>
-        <span class="pill pill--verified">Physically verified</span>
-      </div>
-      <p class="hw-section__desc">
-        Exact Orange Pi 5B configuration, silicon, drivers, onboard eMMC layout, and peripherals verified end-to-end.
-      </p>
-
-      <table class="tested-table">
-        <tbody>
-          <tr>
-            <th scope="row">Board model</th>
-            <td>Orange Pi 5B (8 GB RAM + 64 GB onboard eMMC variant)</td>
-          </tr>
-          <tr>
-            <th scope="row">Memory tested</th>
-            <td>8 GB LPDDR4/4X (<code>7928 MB</code> total, <code>7416 MB</code> max game memory; Couchmix tier: <code>high</code>)</td>
-          </tr>
-          <tr>
-            <th scope="row">SoC &amp; CPU</th>
-            <td>Rockchip RK3588S &mdash; Octa-core (4&times; Cortex-A76 + 4&times; Cortex-A55, <code>aarch64</code>, 4 KiB pages)</td>
-          </tr>
-          <tr>
-            <th scope="row">GPU &amp; Graphics stack</th>
-            <td>Arm Mali-G610 MC4 via <code>panthor</code> + <code>rockchip-drm</code>, Mesa <code>26.1.6-1~bpo13+1</code> (OpenGL ES 3.1, OpenGL 3.1, Vulkan 1.4, <code>16384</code> max texture size, live <code>drm-fdinfo</code> VRAM accounting)</td>
-          </tr>
-          <tr>
-            <th scope="row">Wi-Fi &amp; Bluetooth</th>
-            <td>Onboard Broadcom/AMPAK AP6275P: <code>BCM43752A2</code> PCIe Wi-Fi 6 (<code>bcmdhd</code>) + <code>BCM4362A2</code> Bluetooth 5.0 on <code>/dev/ttyS9</code> (<code>couchmix-ap6275p-bluetooth.service</code>, unmodified Rockchip firmware)</td>
-          </tr>
-          <tr>
-            <th scope="row">Ethernet</th>
-            <td>Onboard Gigabit Ethernet (<code>rk_gmac-dwmac</code>, <code>end0</code>)</td>
-          </tr>
-          <tr>
-            <th scope="row">Storage tested</th>
-            <td>Onboard 64 GB eMMC (<code>mmcblk0</code>, 58.2 GiB usable; flashed via USB-C MaskROM; A/B slots <code>ROOT_A/B</code> + 50.2 GiB persistent <code>DATA</code>)</td>
-          </tr>
-          <tr>
-            <th scope="row">Display &amp; Audio tested</th>
-            <td>Samsung 4K TV over full-size <code>HDMI-A-1</code> at <code>1920&times;1080 @ 60 Hz</code> (109 physical KMS scanout samples across 4K30 / 1080p60 / 720p60 + wake/resume + recovery; PipeWire sink <code>alsa_output.platform-hdmi0-sound.stereo-fallback</code>, 8.00&times; cubic volume &amp; mute verified)</td>
-          </tr>
-          <tr>
-            <th scope="row">Controller &amp; Power button</th>
-            <td>Nintendo Switch Pro Controller (wireless Bluetooth + IMU); onboard physical Power button (<code>rk805 pwrkey</code>) opens RoomGlass Power menu</td>
-          </tr>
-          <tr>
-            <th scope="row">OS, Kernel &amp; Bootloader</th>
-            <td>Debian 13 (trixie), Linux <code>6.1.172-vendor-rk35xx</code>, Armbian U-Boot 2017.09 A/B selector, Synopsys DesignWare HW watchdog (<code>dw_wdt</code>, 15 s systemd), <code>/dev/cec0</code></td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div class="tested-checks" aria-label="Verified checks">
-        <span class="check-chip">Direct USB-C MaskROM eMMC flash</span>
-        <span class="check-chip">Panthor Vulkan 1.4 &amp; VRAM tracking</span>
-        <span class="check-chip">AP6275P Wi-Fi 6 + BT coexistence</span>
-        <span class="check-chip">HDMI audio volume &amp; mute</span>
-        <span class="check-chip">109-sample KMS scanout &amp; recovery</span>
-        <span class="check-chip">Physical power button menu</span>
-        <span class="check-chip">56/56 soak actions, 0 FD leaks (32 °C)</span>
-      </div>
-    </section>
-
-    <!-- Troubleshooting & Repair -->
-    <section class="hw-section" id="troubleshooting" aria-labelledby="troubleshooting-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="troubleshooting-title">Troubleshooting &amp; recovery</h2>
-      </div>
-
-      <div class="faq-list">
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">My computer sees “orangepi5b” (0x0006) instead of MaskROM mode (0x350b)</summary>
-          <div class="faq-item__body">
-            <p>USB product ID <code>2207:0006</code> means the board booted into its factory Android OS rather than MaskROM mode. Unplug 5V power, make sure no microSD card is inserted, connect the <strong>middle USB-C data port</strong> to your computer, <strong>hold the MaskROM button down first</strong>, and then plug <strong>5V/4A power into the right-side USB-C port</strong> while still holding MaskROM for ~2 seconds.</p>
-          </div>
-        </details>
-
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">Pre-configured Wi-Fi timed out on first boot</summary>
-          <div class="faq-item__body">
-            <p>On Broadcom <code>bcmdhd</code> with WPA2/WPA3 routers, a mistyped Wi-Fi password during <code>couchmix flash --wifi</code> can show up as a timeout rather than an immediate wrong-password message. Retry once and RoomGlass will prompt <em>“Check the password”</em> with an <strong>Enter password</strong> button — typing the correct password connects in ~2 seconds and automatically replaces the old profile.</p>
-          </div>
-        </details>
-
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">Repair Couchmix on eMMC without losing games or saves</summary>
-          <div class="faq-item__body">
-            <p>Put the Orange Pi 5B back into MaskROM mode (data cable + hold MaskROM + plug in 5V power) and run:</p>
-            <div class="code-block">
-  <div class="code-block__head"><span>Restore OS slots while keeping DATA intact</span><button class="copy-btn" type="button" aria-label="Copy Restore OS slots while keeping DATA intact" title="Copy Restore OS slots while keeping DATA intact">
+        <section id="troubleshooting" aria-labelledby="troubleshooting-title">
+          <h2 id="troubleshooting-title">Troubleshooting</h2>
+<details>
+  <summary>The computer sees Android instead of MaskROM</summary>
+  <p>A USB ID of <code>2207:0006</code> means the board started its factory OS. Disconnect power and remove any microSD card. Keep the middle USB-C data cable connected, hold MaskROM, then reconnect the outer USB-C power cable. Release the button when the computer sees <code>2207:350b</code>.</p>
+</details>
+<details>
+  <summary>Wi-Fi times out on first boot</summary>
+  <p>A mistyped password on a WPA2/WPA3 network can appear as a timeout. Retry once, choose <strong>Enter password</strong> when prompted and enter the password again to replace the saved connection.</p>
+</details>
+<details>
+  <summary>Repair the eMMC installation and keep your saves</summary>
+  <p>Connect the middle USB-C data cable, hold MaskROM and apply 5 V power as in the installation steps. Run the repair command to restore both system slots while preserving games, profiles, settings and saves.</p>
+  <div class="code-block">
+  <div class="code-block__head"><span>Repair the Orange Pi 5B</span><button class="copy-btn" type="button" aria-label="Copy Repair the Orange Pi 5B" title="Copy Repair the Orange Pi 5B">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -566,11 +249,74 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --repair --board opi5b"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--repair</span><span class="w"> </span><span class="na">--board</span><span class="w"> </span>opi5b</code></pre>
 </div>
-            <p>Repair rewrites both A/B system partitions from a signed release while preserving your <code>DATA</code> partition (installed games, saves, profiles, and settings).</p>
-          </div>
-        </details>
+</details>
+        </section>
+
+        <section id="buy" aria-labelledby="buy-title">
+          <h2 id="buy-title">Where to buy</h2>
+<p>Check both RAM and eMMC capacity when comparing listings. We used the 8 GB RAM model with 64 GB eMMC. Other configurations range from 4 GB RAM with 32 GB eMMC to 16 GB RAM with 256 GB eMMC.</p>
+<dl class="manual-parts">
+  <div><dt>Worldwide</dt><dd><a href="https://orangepi.net/product/orange-pi-5b-rk3588s-8-core-64-bit-single-board-computer">OrangePi.net</a> lists boards and accessories. The <a href="https://www.aliexpress.com/store/1553371">Orange Pi store on AliExpress</a> also sells kits with cases and power supplies.</dd></div>
+  <div><dt>Regional sellers</dt><dd>Compare <a href="https://www.amazon.com/s?k=Orange+Pi+5B">Amazon</a> and <a href="https://www.aliexpress.com/w/wholesale-orange-pi-5b.html">AliExpress listings</a>.</dd></div>
+</dl>
+        </section>
+
+        <section id="tested" aria-labelledby="tested-title">
+          <details>
+            <summary>
+              <h2 id="tested-title">Tested hardware</h2>
+            </summary>
+<p>We tested the 8 GB board with Couchmix installed on its 64 GB eMMC, connected to a Samsung 4K TV and a wireless Switch Pro Controller.</p>
+<table class="tested-table" aria-label="Orange Pi 5B test configuration">
+  <tbody>
+    <tr>
+      <th scope="row">Board model</th>
+      <td>Orange Pi 5B (8 GB RAM + 64 GB onboard eMMC variant)</td>
+    </tr>
+    <tr>
+      <th scope="row">Memory tested</th>
+      <td>8 GB LPDDR4/4X (<code>7928 MB</code> total, <code>7416 MB</code> max game memory; Couchmix tier: <code>high</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">SoC &amp; CPU</th>
+      <td>Rockchip RK3588S &mdash; Octa-core (4&times; Cortex-A76 + 4&times; Cortex-A55, <code>aarch64</code>, 4 KiB pages)</td>
+    </tr>
+    <tr>
+      <th scope="row">GPU &amp; Graphics stack</th>
+      <td>Arm Mali-G610 MC4 via <code>panthor</code> + <code>rockchip-drm</code>, Mesa <code>26.1.6-1~bpo13+1</code> (OpenGL ES 3.1, OpenGL 3.1, Vulkan 1.4, <code>16384</code> max texture size, live <code>drm-fdinfo</code> VRAM accounting)</td>
+    </tr>
+    <tr>
+      <th scope="row">Wi-Fi &amp; Bluetooth</th>
+      <td>Onboard Broadcom/AMPAK AP6275P: <code>BCM43752A2</code> PCIe Wi-Fi 6 (<code>bcmdhd</code>) + <code>BCM4362A2</code> Bluetooth 5.0 on <code>/dev/ttyS9</code> (<code>couchmix-ap6275p-bluetooth.service</code>, unmodified Rockchip firmware)</td>
+    </tr>
+    <tr>
+      <th scope="row">Ethernet</th>
+      <td>Onboard Gigabit Ethernet (<code>rk_gmac-dwmac</code>, <code>end0</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">Storage tested</th>
+      <td>Onboard 64 GB eMMC (<code>mmcblk0</code>, 58.2 GiB usable; flashed via USB-C MaskROM; A/B slots <code>ROOT_A/B</code> + 50.2 GiB persistent <code>DATA</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">Display &amp; Audio tested</th>
+      <td>Samsung 4K TV over full-size <code>HDMI-A-1</code> at <code>1920&times;1080 @ 60 Hz</code> (109 physical KMS scanout samples across 4K30 / 1080p60 / 720p60 + wake/resume + recovery; PipeWire sink <code>alsa_output.platform-hdmi0-sound.stereo-fallback</code>, 8.00&times; cubic volume &amp; mute verified)</td>
+    </tr>
+    <tr>
+      <th scope="row">Controller &amp; Power button</th>
+      <td>Nintendo Switch Pro Controller (wireless Bluetooth + IMU); onboard physical Power button (<code>rk805 pwrkey</code>) opens RoomGlass Power menu</td>
+    </tr>
+    <tr>
+      <th scope="row">OS, Kernel &amp; Bootloader</th>
+      <td>Debian 13 (trixie), Linux <code>6.1.172-vendor-rk35xx</code>, Armbian U-Boot 2017.09 A/B selector, Synopsys DesignWare HW watchdog (<code>dw_wdt</code>, 15 s systemd), <code>/dev/cec0</code></td>
+    </tr>
+  </tbody>
+</table>
+<p>We verified USB-C eMMC flashing, Vulkan and GPU memory tracking, simultaneous Wi-Fi and Bluetooth, HDMI volume and mute, display recovery and the physical power menu. All 56 soak-test actions passed at 32 °C with no file descriptor leaks.</p>
+<p class="manual-credit">Product image from <a href="https://static.maritex.eu/file/display/NrLfJ6uDALH1WqKHfwXkzjaDRhkgdVuF/ORANGE-PI-5B-R8G.pdf">the Orange Pi 5B user manual</a>.</p>
+          </details>
+        </section>
       </div>
-    </section>
+    </div>
   </main>
 
   <footer class="container site-footer" id="footer">
@@ -612,5 +358,18 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </footer>
 
   <script src="../guide.js"></script>
+  <script>
+    for (const scroller of document.querySelectorAll(".table-wrap")) {
+      const updateFade = () => {
+        const remaining = scroller.scrollWidth - scroller.clientWidth - Math.max(0, scroller.scrollLeft);
+        scroller.classList.toggle("can-scroll-right", remaining > 1);
+      };
+      const resize = new ResizeObserver(updateFade);
+      resize.observe(scroller);
+      resize.observe(scroller.querySelector("table"));
+      scroller.addEventListener("scroll", updateFade, { passive: true });
+      updateFade();
+    }
+  </script>
 </body>
 </html>

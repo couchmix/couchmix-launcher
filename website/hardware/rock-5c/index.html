@@ -12,10 +12,11 @@
   <link rel="preload" href="../../assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../../assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../../assets/figtree-bold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="../../style.css?v=9922e74c">
+  <link rel="stylesheet" href="../../style.css?v=703f20d2">
   <link rel="stylesheet" href="../guide.css">
-  <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=bf3f6e6b" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="../guide-dark.css" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="../../hardware-manual.css?v=22efb739">
 </head>
 <body>
   <a class="skip" href="#guide">Skip to setup guide</a>
@@ -44,274 +45,84 @@
     </div>
   </header>
 
-  <main class="container hw-main" id="guide" tabindex="-1">
-    <!-- Hero -->
-    <section class="hw-hero" aria-labelledby="device-title">
-      <div class="hw-hero__badges">
-        <span class="pill pill--verified">Verified hardware</span>
-        <span class="pill pill--arch">ARM64</span>
-        <span class="pill pill--tier">2D &amp; Light 3D</span>
-        <span class="pill pill--board">board: rock5c</span>
+  <main class="container hw-main manual" id="guide" tabindex="-1">
+    <header class="manual-intro">
+      <div>
+        <h1 id="device-title">Set up your<br>Radxa ROCK 5C</h1>
+        <p>Write Couchmix to a microSD card or a removable eMMC module. Then connect the ROCK 5C to your TV with a full-size HDMI cable.</p>
+        <dl class="manual-facts">
+          <div><dt>Setup time</dt><dd>15–25 minutes</dd></div>
+        </dl>
       </div>
+      <img src="../../assets/rock-5c.webp?v=60c7095a" width="900" height="600" alt="Radxa ROCK 5C viewed from above, with the Ethernet and USB sockets along the right edge.">
+    </header>
 
-      <h1 class="hw-hero__title" id="device-title">Radxa ROCK 5C</h1>
-      <p class="hw-hero__lead">
-        A compact Rockchip RK3588S2 single-board computer with a Mali-G610 MC4 GPU running open-source Panthor Vulkan 1.4 drivers, full-size HDMI 2.1 output, Wi-Fi 6 + Bluetooth 5.4, and your choice of microSD or snap-on eMMC storage.
-      </p>
+    <div class="manual-layout">
+      <nav class="manual-contents" aria-label="On this page">
+        <div class="manual-contents__sidebar">
+          <h2>On this page</h2>
+          <ul>
+  <li><a href="#accessories">What you need</a></li>
+  <li><a href="#setup">Install Couchmix</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#buy">Where to buy</a></li>
+  <li><a href="#tested">Tested hardware</a></li>
+</ul>
 
-      <div class="facts-grid">
-        <div class="fact">
-          <span class="fact__label">Estimated time</span>
-          <span class="fact__value">15–25 minutes</span>
-          <span class="fact__sub">5 min assembly, 5–10 min flash, 5 min TV setup</span>
         </div>
-        <div class="fact">
-          <span class="fact__label">Typical total cost</span>
-          <span class="fact__value">~$85–$145</span>
-          <span class="fact__sub">4–8 GB board (~$55–$90) + PSU, cooler, antenna &amp; card</span>
-        </div>
-        <div class="fact">
-          <span class="fact__label">Flashing method</span>
-          <span class="fact__value">microSD or eMMC</span>
-          <span class="fact__sub">Card reader (easiest) or USB MaskROM for eMMC</span>
-        </div>
-        <div class="fact">
-          <span class="fact__label">Keyboard needed?</span>
-          <span class="fact__value">No</span>
-          <span class="fact__sub">Full controller setup with on-screen keyboard</span>
-        </div>
-      </div>
+        <details class="manual-contents__menu">
+          <summary>On this page</summary>
+          <ul>
+  <li><a href="#accessories">What you need</a></li>
+  <li><a href="#setup">Install Couchmix</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#buy">Where to buy</a></li>
+  <li><a href="#tested">Tested hardware</a></li>
+</ul>
 
-      <nav class="jump-nav" aria-label="On this page">
-        <a href="#buy">Where to buy</a>
-        <a href="#accessories">What you need</a>
-        <a href="#setup">Step-by-step setup</a>
-        <a href="#tested">Tested hardware</a>
-        <a href="#troubleshooting">Troubleshooting &amp; repair</a>
+        </details>
       </nav>
-    </section>
 
-    <!-- Where to buy -->
-    <section class="hw-section" id="buy" aria-labelledby="buy-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="buy-title">Where to buy</h2>
-      </div>
-      <p class="hw-section__desc">
-        Radxa sells through approved global and regional distributors. We recommend the <strong>4 GB or 8 GB</strong> variant of the standard <strong>ROCK 5C</strong> (RK3588S2) for comfortable headroom in 2D and light 3D games, though Couchmix runs even on the 2 GB model.
-      </p>
+      <div class="manual-body">
+        <section id="accessories" aria-labelledby="accessories-title">
+          <h2 id="accessories-title">What you need</h2>
+<dl class="manual-parts manual-kit">
+  <div><dt>Board</dt><dd>
+    <span class="part-name"><a href="https://radxa.com/products/rock5/5c/">Radxa ROCK 5C</a></span>
+    Look for the RK3588S2. The ROCK 5C Lite uses an RK3582 without a GPU. We tested the 2 GB board. The 4 GB and 8 GB models give games more room. <a href="#buy">Local retailers</a>
+  </dd></div>
+  <div><dt>Power</dt><dd>
+    <span class="part-name"><a href="https://radxa.com/products/accessories/power-pd-30w/">USB-C power supply</a></span>
+    Use a supply that delivers at least 3 A at 5 V. A <a href="https://www.amazon.com/s?k=5V+4A+USB-C+power+supply+fixed">fixed 5 V, 4 A supply</a> gives USB accessories more headroom.
+  </dd></div>
+  <div><dt>Storage</dt><dd>
+    <span class="part-name">microSD card or <a href="https://radxa.com/products/accessories/emmc-module/">Radxa eMMC module</a></span>
+    A 32 GB or larger A2 microSD card is the easiest to write. For onboard flashing, use a removable eMMC module of at least 32 GB.
+  </dd></div>
+  <div><dt>Computer</dt><dd>
+    <span class="part-name">macOS, Linux or Windows computer</span>
+    For microSD, use a built-in or USB card reader. For eMMC, you’ll need a data cable that fits the board’s USB-A port, a jumper or tweezers, and about 9 GiB free on your computer.
+  </dd></div>
+  <div><dt>TV</dt><dd><span class="part-name">Full-size HDMI cable</span>Both ends take standard Type A plugs.</dd></div>
+  <div><dt>Wireless</dt><dd><span class="part-name">2.4/5 GHz IPEX4 (MHF4) antenna</span>The onboard radio uses an external antenna for Wi-Fi and Bluetooth. You can also use Ethernet with a wired controller.</dd></div>
+  <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work. You can enter a Wi-Fi password with the on-screen keyboard.</dd></div>
+</dl>
+<p>For sustained play, fit a <a href="https://radxa.com/products/accessories/heatsink-6540b/">Radxa Heatsink 6540B</a> and fan.</p>
+        </section>
 
-      <div class="callout callout--warn">
-        <span class="callout__title">Warning &middot; Do NOT buy the ROCK 5C Lite</span>
-        <p>Make sure the listing specifies <strong>Radxa ROCK 5C (RK3588S2)</strong> and <strong>not</strong> the cheaper <em>ROCK 5C Lite (RK3582)</em>. The ROCK 5C Lite has <strong>no GPU</strong> and cannot run hardware-accelerated Couchmix games.</p>
-      </div>
+        <section id="setup" aria-labelledby="setup-title">
+          <h2 id="setup-title">Install Couchmix</h2>
+<h3 id="assemble">1. Fit the cooler and antenna</h3>
+<p>Leave the power disconnected. Fit the heatsink to the main chip and connect the fan if you have one. Line the antenna plug up flat over the small gold connector and press straight down until it clicks. An angled plug can bend the connector.</p>
+<p>If you’re using eMMC, seat the module in its socket underneath the board and remove any microSD card.</p>
 
-      <div class="vendor-grid">
-        <a class="vendor-card" href="https://arace.tech/products/radxa-rock-5c" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">Arace Tech</span>
-            <span class="vendor-card__region">Worldwide</span>
-          </div>
-          <p class="vendor-card__note">Official Radxa global distributor carrying ROCK 5C boards (2–32 GB), heatsinks, power supplies, and eMMC modules.</p>
-          <span class="vendor-card__cta">Shop Arace Tech <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://ameridroid.com/search?q=rock+5c" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">ameriDroid</span>
-            <span class="vendor-card__region">US / NA</span>
-          </div>
-          <p class="vendor-card__note">Approved North American SBC distributor stocking Radxa ROCK 5 boards, eMMC modules, and compatible cooling accessories.</p>
-          <span class="vendor-card__cta">Search ameriDroid <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://shop.allnetchina.cn/search?q=rock+5c" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">ALLNET China</span>
-            <span class="vendor-card__region">Global / EU</span>
-          </div>
-          <p class="vendor-card__note">Official Radxa partner offering ROCK 5C boards, aluminum cases, fans, antennas, and official accessories.</p>
-          <span class="vendor-card__cta">Search ALLNET <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://radxa.com/products/rock5/5c/" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">Radxa Official</span>
-            <span class="vendor-card__region">Specs &amp; Buy</span>
-          </div>
-          <p class="vendor-card__note">Official ROCK 5C product overview with direct regional buy links and board revision details.</p>
-          <span class="vendor-card__cta">View product page <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://radxa.com/distributors/" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">Radxa Distributors</span>
-            <span class="vendor-card__region">Regional list</span>
-          </div>
-          <p class="vendor-card__note">Directory of authorized Radxa resellers across Europe, North America, Asia, India, and South America.</p>
-          <span class="vendor-card__cta">Find local partners <span aria-hidden="true">&#8599;</span></span>
-        </a>
-      </div>
-    </section>
-
-    <!-- What you need -->
-    <section class="hw-section" id="accessories" aria-labelledby="accessories-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="accessories-title">What you need</h2>
-      </div>
-      <p class="hw-section__desc">
-        Unlike the Raspberry Pi 5, the ROCK 5C uses a standard full-size HDMI cable and requires an external snap-on IPEX antenna if you plan to use Wi-Fi or Bluetooth.
-      </p>
-
-      <div class="gear-groups">
-        <div class="gear-group">
-          <h3 class="gear-group__label"><span class="gear-dot gear-dot--req" aria-hidden="true"></span>Required</h3>
-          <ul class="gear-list">
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Fixed 5V USB-C Power Supply</span>
-                <span class="gear-item__spec">5V / 3A–5A</span>
-              </div>
-              <p class="gear-item__desc">ROCK 5C expects a stable fixed-5V USB-C supply rated at least 5V/3A (15 W); a dedicated 5V/4A–5A supply (20–25 W) is ideal if you attach wired controllers or USB accessories. Avoid relying on Raspberry Pi’s 27W PD brick for 5 A — it only delivers 3 A to non-Pi boards.</p>
-              <div class="gear-item__links">
-                <a class="inline-link" href="https://radxa.com/products/accessories/power-pd-30w/" target="_blank" rel="noopener">Radxa Power PD 30W &#8599;</a>
-                <a class="inline-link" href="https://www.amazon.com/s?k=5V+4A+USB-C+power+supply+fixed" target="_blank" rel="noopener">Fixed 5V/4A USB-C PSU (Amazon) &#8599;</a>
-              </div>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">microSD Card + Card Reader</span>
-                <span class="gear-item__spec">32–128 GB, A2</span>
-              </div>
-              <p class="gear-item__desc">Easiest boot medium (no MaskROM pin shorting needed). Couchmix reserves two 4 GiB A/B root slots and expands the rest into <code>DATA</code>. Tested on a 128 GB card (~111 GiB usable for games).</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Full-Size HDMI Cable</span>
-                <span class="gear-item__spec">HDMI Type A &rarr; Type A</span>
-              </div>
-              <p class="gear-item__desc">Standard full-size HDMI cable (HDMI 2.0/2.1) — no micro-HDMI adapter needed.</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">External IPEX Wi-Fi/BT Antenna</span>
-                <span class="gear-item__spec">2.4/5 GHz IPEX4 / MHF4</span>
-              </div>
-              <p class="gear-item__desc">Required for reliable Wi-Fi 6 and Bluetooth controller range on the ROCK 5C’s onboard AIC8800 radio (unless you use Ethernet and wired controllers only).</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Game Controller</span>
-                <span class="gear-item__spec">Bluetooth or USB</span>
-              </div>
-              <p class="gear-item__desc">Nintendo Switch Pro Controller, Xbox Wireless Controller (Bluetooth), or PlayStation DualSense / DualShock 4.</p>
-            </li>
-          </ul>
-        </div>
-
-        <div class="gear-group">
-          <h3 class="gear-group__label"><span class="gear-dot gear-dot--rec" aria-hidden="true"></span>Recommended</h3>
-          <ul class="gear-list">
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Heatsink + PWM Fan</span>
-                <span class="gear-item__spec">Radxa Heatsink 6540B</span>
-              </div>
-              <p class="gear-item__desc">Keeps the 8-core RK3588S2 cool under 3D Vulkan workloads so clocks stay steady during longer sessions.</p>
-              <div class="gear-item__links">
-                <a class="inline-link" href="https://radxa.com/products/accessories/heatsink-6540b/" target="_blank" rel="noopener">Radxa Heatsink 6540B &#8599;</a>
-              </div>
-            </li>
-          </ul>
-        </div>
-
-        <div class="gear-group">
-          <h3 class="gear-group__label"><span class="gear-dot gear-dot--opt" aria-hidden="true"></span>Optional</h3>
-          <ul class="gear-list">
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Radxa eMMC Module + USB-A OTG Cable</span>
-                <span class="gear-item__spec">32–128 GB eMMC</span>
-              </div>
-              <p class="gear-item__desc">Faster, more durable alternative to microSD. Flashing eMMC directly on the board requires a USB-A to USB-A (or USB-A to USB-C) data cable plus a jumper/tweezers for MaskROM pins.</p>
-              <div class="gear-item__links">
-                <a class="inline-link" href="https://radxa.com/products/accessories/emmc-module/" target="_blank" rel="noopener">Radxa eMMC Module &#8599;</a>
-              </div>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Ethernet Cable</span>
-                <span class="gear-item__spec">Gigabit RJ45</span>
-              </div>
-              <p class="gear-item__desc">Plug in for instant wired networking and fast game downloads, skipping on-TV Wi-Fi setup altogether.</p>
-            </li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="callout callout--warn">
-        <span class="callout__title">Warning &middot; Attach the IPEX antenna before testing wireless</span>
-        <p>Without an external antenna snapped onto the board’s IPEX connector, the ROCK 5C’s AIC8800 Wi-Fi/Bluetooth chip has very weak range and controllers may fail to pair or drop packets from the couch.</p>
-      </div>
-    </section>
-
-    <!-- Step-by-step setup -->
-    <section class="hw-section" id="setup" aria-labelledby="setup-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="setup-title">Step-by-step setup</h2>
-      </div>
-      <p class="hw-section__desc">
-        Flashing to a <strong>microSD card</strong> is the fastest way to get started. If you bought a snap-on eMMC module, use Option B in Step 3 for direct USB MaskROM flashing.
-      </p>
-
-      <ol class="steps-list">
-        <!-- Step 1 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">01</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Attach cooling and the wireless antenna</h3>
-              <span class="step-card__time">~5 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li>With power <strong>disconnected</strong>, install your heatsink or fan (e.g., Radxa Heatsink 6540B) onto the RK3588S2 chip and plug the fan header in.</li>
-              <li>Carefully align and press the <strong>external IPEX antenna</strong> plug straight down onto the tiny gold wireless connector near the edge of the board until you feel a light click.</li>
-              <li>If you are using an optional <strong>eMMC module</strong> instead of microSD, align its bottom connector with the board’s eMMC socket and press firmly until seated (and remove any microSD card).</li>
-            </ol>
-
-            <div class="callout callout--tip">
-              <span class="callout__title">Tip &middot; Gentle with the IPEX connector</span>
-              <p>Keep the tiny antenna plug flat and parallel to the board before pressing down — don’t force it at an angle, as IPEX/MHF4 pins bend easily.</p>
-            </div>
-          </div>
-        </li>
-
-        <!-- Step 2 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">02</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Install the Couchmix CLI (or download the image)</h3>
-              <span class="step-card__time">~2 min</span>
-            </div>
-            <p>
-              The <code>couchmix</code> CLI downloads and verifies the latest signed <code>rock5c</code> release automatically, works with both microSD card readers and direct USB MaskROM eMMC flashing, and lets you optionally pre-save Wi-Fi.
-            </p>
-
-            <div class="choice-tabs" data-tabs>
-              <div class="choice-tabs__bar" role="tablist" aria-label="Choose installation method">
-                <button class="choice-tab is-active" type="button" role="tab" aria-selected="true" data-tab="unix">macOS / Linux (CLI)</button>
-                <button class="choice-tab" type="button" role="tab" aria-selected="false" data-tab="windows">Windows PowerShell (CLI)</button>
-                <button class="choice-tab" type="button" role="tab" aria-selected="false" data-tab="gui">balenaEtcher / Imager (GUI)</button>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="unix">
-                <div class="code-block">
-  <div class="code-block__head"><span>macOS &amp; Linux terminal</span><button class="copy-btn" type="button" aria-label="Copy macOS &amp; Linux terminal" title="Copy macOS &amp; Linux terminal">
+<h3 id="write-storage">2. Write Couchmix to storage</h3>
+<p>Choose the medium you’ll boot from. <strong>Writing the image erases the selected card or module.</strong> Check the target before you confirm.</p>
+<p>Install the Couchmix CLI on your computer. For a microSD card, you can also use balenaEtcher or Raspberry Pi Imager.</p>
+<details>
+  <summary>Install on macOS or Linux</summary>
+  <div class="code-block">
+  <div class="code-block__head"><span>Terminal installer</span><button class="copy-btn" type="button" aria-label="Copy Terminal installer" title="Copy Terminal installer">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -322,11 +133,12 @@
 sh install.sh"><code class="language-bash"><span class="nf">curl</span><span class="w"> </span><span class="na">-fsSL</span><span class="w"> </span>https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh<span class="w"> </span><span class="na">-o</span><span class="w"> </span>install.sh
 <span class="nf">sh</span><span class="w"> </span>install.sh</code></pre>
 </div>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="windows" hidden>
-                <div class="code-block">
-  <div class="code-block__head"><span>Windows PowerShell</span><button class="copy-btn" type="button" aria-label="Copy Windows PowerShell" title="Copy Windows PowerShell">
+  <p>Open a new terminal or run the <code>PATH</code> line printed by the installer.</p>
+</details>
+<details>
+  <summary>Install on Windows</summary>
+  <div class="code-block">
+  <div class="code-block__head"><span>PowerShell installer</span><button class="copy-btn" type="button" aria-label="Copy PowerShell installer" title="Copy PowerShell installer">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -337,32 +149,17 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 . ./install.ps1"><code class="language-powershell"><span class="nb">Invoke-WebRequest</span> <span class="n">-Uri</span> <span class="n">https</span><span class="p">://</span><span class="n">github</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">couchmix</span><span class="p">/</span><span class="n">couchmix-launcher</span><span class="p">/</span><span class="n">releases</span><span class="p">/</span><span class="n">latest</span><span class="p">/</span><span class="n">download</span><span class="p">/</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-OutFile</span> <span class="n">install</span><span class="p">.</span><span class="n">ps1</span>
 <span class="p">.</span> <span class="p">./</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span></code></pre>
 </div>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="gui" hidden>
-                <p>For microSD cards, you can also flash visually:</p>
-                <ol class="step-sublist">
-                  <li>Download the latest <code>couchmix-launcher-rock5c-*.img.xz</code> from <a class="inline-link" href="https://github.com/couchmix/couchmix-launcher/releases/latest" target="_blank" rel="noopener">Couchmix GitHub Releases &#8599;</a>.</li>
-                  <li>Open <strong>balenaEtcher</strong> or <strong>Raspberry Pi Imager</strong> (choose <em>Use custom</em>), select the <code>.img.xz</code> file, choose your microSD card, and write it (skip any OS customisation prompts).</li>
-                </ol>
-              </div>
-            </div>
-          </div>
-        </li>
-
-        <!-- Step 3 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">03</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Flash Couchmix to microSD or eMMC</h3>
-              <span class="step-card__time">~5–8 min</span>
-            </div>
-
-            <p>Both microSD card readers and direct USB MaskROM eMMC flashing start with the same command:</p>
-
-            <div class="code-block">
-  <div class="code-block__head"><span>Flash stock Couchmix image for Radxa ROCK 5C</span><button class="copy-btn" type="button" aria-label="Copy Flash stock Couchmix image for Radxa ROCK 5C" title="Copy Flash stock Couchmix image for Radxa ROCK 5C">
+  <p>The installer verifies the download and installs Python if needed.</p>
+</details>
+<div data-tabs>
+  <div class="manual-tabs" role="tablist" aria-label="Storage to write">
+    <button type="button" role="tab" data-tab="sd" id="sd-tab" aria-selected="true" aria-controls="sd-panel">microSD card</button>
+    <button type="button" role="tab" data-tab="emmc" id="emmc-tab" aria-selected="false" aria-controls="emmc-panel" tabindex="-1">eMMC module</button>
+  </div>
+  <div role="tabpanel" data-panel="sd" id="sd-panel" aria-labelledby="sd-tab" tabindex="0">
+    <p>Insert the card in your computer’s reader.</p>
+    <div class="code-block">
+  <div class="code-block__head"><span>Write the microSD card</span><button class="copy-btn" type="button" aria-label="Copy Write the microSD card" title="Copy Write the microSD card">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -371,41 +168,36 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --board rock5c --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>rock5c<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
 </div>
-
-            <div class="choice-tabs" data-tabs>
-              <div class="choice-tabs__bar" role="tablist" aria-label="Choose storage target">
-                <button class="choice-tab is-active" type="button" role="tab" aria-selected="true" data-tab="sd">Option A: microSD card reader (Recommended)</button>
-                <button class="choice-tab" type="button" role="tab" aria-selected="false" data-tab="emmc">Option B: Onboard eMMC via USB MaskROM</button>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="sd">
-                <ol class="step-sublist">
-                  <li>Insert your microSD card into your computer’s built-in slot or USB card reader.</li>
-                  <li>Run the command above and pick your card reader from the numbered list (or pass <code>--device /dev/sdX</code> directly).</li>
-                  <li>Confirm the drive model and size, wait ~2–4 minutes for write + verification, safely eject the card, and insert it into the ROCK 5C’s underside microSD slot.</li>
-                </ol>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="emmc" hidden>
-                <ol class="step-sublist">
-                  <li>Remove power and <strong>remove any microSD card</strong>; verify your eMMC module is snapped onto the board.</li>
-                  <li>Run the command above and press <strong>Enter</strong> to wait for the board over USB.</li>
-                  <li>Short the ROCK 5C’s <strong>MaskROM pins</strong> (see <a class="inline-link" href="https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux" target="_blank" rel="noopener">Radxa’s MaskROM pinout photos &#8599;</a>), connect a data cable from your computer to the <strong>upper blue USB-A 3.0 OTG port</strong>, and plug in USB-C power.</li>
-                  <li>Release the MaskROM short as soon as <code>couchmix</code> detects the board, confirm the erase prompt, and wait for <code>rkdeveloptool</code> to write the image (~9 GiB of temporary free disk space is needed on your computer while decompressing).</li>
-                </ol>
-
-                <div class="callout callout--warn">
-                  <span class="callout__title">Warning &middot; Always specify <code>--board rock5c</code></span>
-                  <p>Both the Radxa ROCK 5C and Orange Pi 5B report the same Rockchip MaskROM USB ID (<code>2207:350b</code>). Passing <code>--board rock5c</code> explicitly ensures Couchmix writes the exact U-Boot and AIC8800 drivers for your board.</p>
-                </div>
-              </div>
-            </div>
-
-            <div class="callout callout--optional">
-              <span class="callout__title">Optional &middot; Pre-configure Wi-Fi &amp; developer pairing</span>
-              <p>Omit <code>--no-prepare</code> and add <code>--wifi "Your Wi-Fi Name"</code> to join Wi-Fi automatically on first boot and pair your laptop for <code>couchmix dev</code>:</p>
-              <div class="code-block">
-  <div class="code-block__head"><span>Flash + pre-save Wi-Fi and pair this computer</span><button class="copy-btn" type="button" aria-label="Copy Flash + pre-save Wi-Fi and pair this computer" title="Copy Flash + pre-save Wi-Fi and pair this computer">
+    <p>Select the reader from the numbered list and check the card’s size. Allow 2–4 minutes for writing and verification, then eject the card and insert it into the underside of the ROCK 5C.</p>
+    <details>
+      <summary>Use balenaEtcher or Raspberry Pi Imager</summary>
+      <p>Download <code>couchmix-launcher-rock5c-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest">latest Couchmix release</a>. In Etcher, select the file. In Imager, choose <strong>Use custom</strong> and skip OS customisation. Write and verify the card, then eject it.</p>
+    </details>
+  </div>
+  <div role="tabpanel" data-panel="emmc" id="emmc-panel" aria-labelledby="emmc-tab" tabindex="0" hidden>
+    <p>Use the CLI to write the installed module through the board’s USB-A port. Start with the power disconnected and the microSD slot empty.</p>
+    <div class="code-block">
+  <div class="code-block__head"><span>Write the eMMC module</span><button class="copy-btn" type="button" aria-label="Copy Write the eMMC module" title="Copy Write the eMMC module">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
+    <path class="copied-icon" d="m4 12 5 5L20 6"/>
+  </svg>
+</button>
+<span class="copy-status sr-only" role="status"></span></div>
+  <pre data-copy="couchmix flash --board rock5c --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>rock5c<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
+</div>
+    <ol>
+      <li>Press <strong>Enter</strong> at the prompt to wait for the board over USB. Use <code>--board rock5c</code> even if the CLI sees a Rockchip device. The Orange Pi 5B reports the same USB ID.</li>
+      <li>Locate the two pins in <a href="https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux">Radxa’s MaskROM photos</a>. Bridge those pins, connect the data cable from your computer to the <strong>upper blue USB-A 3.0 port</strong>, then connect USB-C power.</li>
+      <li>Release the pins when the CLI detects the board. Check the destination, confirm the erase prompt, and wait for the write to finish before disconnecting the cables.</li>
+    </ol>
+  </div>
+</div>
+<details>
+  <summary>Set up Wi-Fi and developer pairing while flashing</summary>
+  <p>To pair this computer with the console and have the console join your network on first boot, use this command with your network name.</p>
+  <div class="code-block">
+  <div class="code-block__head"><span>Flash with Wi-Fi</span><button class="copy-btn" type="button" aria-label="Copy Flash with Wi-Fi" title="Copy Flash with Wi-Fi">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -414,180 +206,58 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --board rock5c --wifi &#34;Your Wi-Fi Name&#34;"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>rock5c<span class="w"> </span><span class="na">--wifi</span><span class="w"> </span><span class="s2">"Your Wi-Fi Name"</span></code></pre>
 </div>
-            </div>
-          </div>
-        </li>
+</details>
 
-        <!-- Step 4 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">04</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Connect to your TV and power on</h3>
-              <span class="step-card__time">~2 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li>Make sure your microSD card (or flashed eMMC module) is installed and any USB OTG flashing cable is disconnected.</li>
-              <li>Plug a standard <strong>full-size HDMI cable</strong> between the ROCK 5C and your TV.</li>
-              <li><em>Optional:</em> Plug in an Ethernet cable or wired USB game controller.</li>
-              <li>Switch your TV to that HDMI input and plug in your <strong>fixed 5V USB-C power supply</strong>.</li>
-            </ol>
+<h3 id="connect-tv">3. Connect the TV and power on</h3>
+<p>With the flashed storage installed and the USB data cable disconnected, connect the HDMI cable and select that input on your TV. Connect Ethernet or a wired controller if you’re using one, then plug in USB-C power.</p>
+<p>Leave the board powered for 60–90 seconds. Couchmix expands its data partition, creates its keys and restarts once. Disconnect any USB drive that is an exact clone of the boot disk before starting, since the two disks have identical partition IDs.</p>
 
-            <div class="callout callout--warn">
-              <span class="callout__title">Warning &middot; First boot expands storage and reboots once</span>
-              <p>On first boot, Couchmix expands the <code>DATA</code> partition to fill your card/eMMC, generates host keys, and <strong>reboots once automatically</strong> into RoomGlass. Allow 60–90 seconds without cutting power.</p>
-            </div>
+<h3 id="first-game">4. Pair a controller and play</h3>
+<ol>
+  <li>Plug in a USB controller, or use the buttons shown below to pair over Bluetooth. Press <strong>A</strong> once connected.
+<div class="pairing-controllers">
+  <figure>
+    <img src="../../assets/pairing-switch-pro.webp?v=4dcd0261" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The small round Sync button is circled just to the right of the USB-C port.">
+    <figcaption><strong>Nintendo Switch Pro Controller</strong>Press and hold the sync button beside the USB-c port on the top of the controller until the player lights flash.</figcaption>
+  </figure>
+  <figure>
+    <img src="../../assets/pairing-xbox-wireless.webp?v=25bca009" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The round Pair button beside the wireless symbol is circled above and to the right of the USB port.">
+    <figcaption><strong>Xbox Wireless Controller</strong>With controller on, hold Pair on the top edge until the Xbox button flashes.</figcaption>
+  </figure>
+  <figure>
+    <img src="../../assets/pairing-dualsense.webp?v=75dc6004" width="900" height="600" loading="lazy" decoding="async" alt="Front view. Create is circled just left of the touchpad. The PS button is circled between the thumbsticks.">
+    <figcaption><strong>PlayStation DualSense</strong>With the controller off, hold Create and PS together until the light bar blinks.</figcaption>
+  </figure>
+</div></li>
+  <li>Confirm the display mode (normally 1080p at 60 Hz). If prompted, select your country and Wi-Fi network and enter the password. Ethernet or preconfigured Wi-Fi skips this step.</li>
+  <li>Create a player on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or enter a GitHub <code>owner/repo</code> in <strong>Search</strong> to install a <code>linux-arm64</code> game.</li>
+</ol>
+<p>Press <strong>Home</strong> on your controller to leave a game. The board’s power button opens the power menu.</p>
+<details>
+  <summary>Playtest your own game</summary>
+  <p>Enable <strong>Settings → Developer mode</strong> on the TV. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest on the TV. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
+</details>
+        </section>
 
-            <div class="callout callout--note">
-              <span class="callout__title">Note &middot; Avoid booting with a cloned drive attached</span>
-              <p>RK3588 U-Boot selects the active root partition by GPT partition UUID. Don’t leave a byte-for-byte duplicate Couchmix drive plugged in over USB when booting.</p>
-            </div>
-          </div>
-        </li>
-
-        <!-- Step 5 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">05</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Complete first-time setup on your TV</h3>
-              <span class="step-card__time">~3 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li><strong>Pair your controller:</strong> Put your Switch Pro, Xbox, or PlayStation DualSense controller in Bluetooth pairing mode (or plug it in via USB) and press <strong>A</strong> to continue.</li>
-              <li><strong>Check TV display:</strong> Couchmix automatically selects <strong>1080p at 60 Hz</strong> on HDMI 2.1 TVs for steady 60 fps UI and games.</li>
-              <li><strong>Connect to Wi-Fi:</strong> Skipped automatically if Ethernet is plugged in or you used <code>--wifi</code>. Choose your Wi-Fi country if prompted, select your network, and enter your password with the controller keyboard.</li>
-              <li><strong>Create your profile:</strong> Enter your name on the <em>“Who’s playing”</em> screen to land on the RoomGlass home screen.</li>
-            </ol>
-
-            <div class="callout callout--tip">
-              <span class="callout__title">Tip &middot; Power button &amp; controller Home</span>
-              <p>Tap the onboard <strong>Power button</strong> on the ROCK 5C (<code>rk805 pwrkey</code>) anytime to open the RoomGlass Power menu, or press <strong>Home</strong> on your controller in any game to pause and switch titles.</p>
-            </div>
-          </div>
-        </li>
-
-        <!-- Step 6 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">06</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Install and play your first game</h3>
-              <span class="step-card__time">~1 min</span>
-            </div>
-            <p>
-              Open <strong>Discover</strong> to browse <code>couchmix-game</code> titles on GitHub or <strong>Search</strong> by <code>owner/repo</code>. Couchmix installs the native <code>linux-arm64</code> release, runs it on the Mali-G610 MC4 with full Vulkan 1.4 / OpenGL ES 3.1 support, and tracks per-game GPU memory cleanly via Panthor <code>drm-fdinfo</code>.
-            </p>
-
-            <div class="callout callout--optional">
-              <span class="callout__title">Optional &middot; Building games for ROCK 5C</span>
-              <p>Turn on <strong>Settings &rarr; Developer mode</strong>, run <code>couchmix pair</code> on your laptop, and use <code>couchmix dev</code> to push and playtest native ARM64 builds over Wi-Fi or Ethernet. <a class="inline-link" href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md" target="_blank" rel="noopener">Read the builder guide &#8599;</a></p>
-            </div>
-          </div>
-        </li>
-      </ol>
-    </section>
-
-    <!-- Tested hardware -->
-    <section class="hw-section" id="tested" aria-labelledby="tested-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="tested-title">Tested hardware configuration</h2>
-        <span class="pill pill--verified">Physically verified</span>
-      </div>
-      <p class="hw-section__desc">
-        Exact board, silicon, GPU/radio drivers, storage, and peripherals verified during physical qualification.
-      </p>
-
-      <table class="tested-table">
-        <tbody>
-          <tr>
-            <th scope="row">Board model</th>
-            <td>Radxa ROCK 5C (standard RK3588S2 edition; <em>not</em> ROCK 5C Lite)</td>
-          </tr>
-          <tr>
-            <th scope="row">Memory tested</th>
-            <td>2 GB LPDDR4X (<code>1966 MB</code> total; 2–32 GB ROCK 5C variants share the <code>rock5c</code> image; 4–8 GB recommended)</td>
-          </tr>
-          <tr>
-            <th scope="row">SoC &amp; CPU</th>
-            <td>Rockchip RK3588S2 &mdash; Octa-core (4&times; Cortex-A76 + 4&times; Cortex-A55, <code>aarch64</code>, 4 KiB pages)</td>
-          </tr>
-          <tr>
-            <th scope="row">GPU &amp; Graphics stack</th>
-            <td>Arm Mali-G610 MC4 via <code>panthor</code> + <code>rockchip-drm</code>, Mesa <code>26.1.6-1~bpo13+1</code> (OpenGL ES 3.1, OpenGL 3.1, Vulkan 1.4, <code>16384</code> max texture size, live <code>drm-fdinfo</code> VRAM accounting)</td>
-          </tr>
-          <tr>
-            <th scope="row">Wi-Fi &amp; Bluetooth</th>
-            <td>Onboard AIC8800 USB Wi-Fi 6 + Bluetooth 5.4 (<code>a69c:8d81</code>, external IPEX antenna attached, USB autosuspend disabled)</td>
-          </tr>
-          <tr>
-            <th scope="row">Ethernet</th>
-            <td>Onboard Gigabit Ethernet (<code>rk_gmac-dwmac</code>, <code>end1</code>)</td>
-          </tr>
-          <tr>
-            <th scope="row">Storage tested</th>
-            <td>128 GB microSD card (<code>mmcblk1</code>, 119.2 GiB usable; A/B slots <code>ROOT_A/B</code> + 111.1 GiB persistent <code>DATA</code>)</td>
-          </tr>
-          <tr>
-            <th scope="row">Display &amp; Audio tested</th>
-            <td>Samsung 4K TV over full-size <code>HDMI-A-1</code> at <code>1920&times;1080 @ 60 Hz</code> (KMS scanout verified across 4K30 / 1080p60 / 720p60 + wake/resume + recovery; PipeWire sink <code>alsa_output.platform-hdmi0-sound.stereo-fallback</code>)</td>
-          </tr>
-          <tr>
-            <th scope="row">Controller tested</th>
-            <td>Nintendo Switch Pro Controller (wireless Bluetooth)</td>
-          </tr>
-          <tr>
-            <th scope="row">OS, Kernel &amp; Bootloader</th>
-            <td>Debian 13 (trixie), Linux <code>6.1.172-vendor-rk35xx</code>, Armbian U-Boot 2017.09 A/B selector, Synopsys DesignWare HW watchdog (<code>dw_wdt</code>, 22 s HW / 15 s systemd), <code>/dev/cec0</code></td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div class="tested-checks" aria-label="Verified checks">
-        <span class="check-chip">Panthor Vulkan 1.4 &amp; GLES 3.1</span>
-        <span class="check-chip">Dual-arch ARM64 launch &amp; AMD64 reject</span>
-        <span class="check-chip">Panthor VRAM accounting</span>
-        <span class="check-chip">AIC8800 Wi-Fi 6 + BT coexistence</span>
-        <span class="check-chip">HDMI audio volume &amp; mute</span>
-        <span class="check-chip">Linux 6.1 KMS scanout &amp; recovery</span>
-        <span class="check-chip">Hardware watchdog active</span>
-      </div>
-    </section>
-
-    <!-- Troubleshooting & Repair -->
-    <section class="hw-section" id="troubleshooting" aria-labelledby="troubleshooting-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="troubleshooting-title">Troubleshooting &amp; recovery</h2>
-      </div>
-
-      <div class="faq-list">
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">Wi-Fi is weak or my Bluetooth controller won’t pair</summary>
-          <div class="faq-item__body">
-            <p>Double-check that an external <strong>IPEX antenna</strong> is firmly snapped onto the board’s wireless connector. The ROCK 5C has no internal PCB trace antenna, so signal drops dramatically without one attached.</p>
-          </div>
-        </details>
-
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">Board won’t enter MaskROM mode when flashing eMMC</summary>
-          <div class="faq-item__body">
-            <p>Make sure (1) any microSD card is removed, (2) you plugged the data cable into the <strong>upper blue USB-A 3.0 OTG port</strong> (not the lower USB ports or the USB-C power port), and (3) you held the MaskROM short <em>before</em> applying USB-C power. See <a class="inline-link" href="https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux" target="_blank" rel="noopener">Radxa’s official MaskROM guide &#8599;</a> for exact pin locations.</p>
-          </div>
-        </details>
-
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">Board reboots randomly under load or with USB devices plugged in</summary>
-          <div class="faq-item__body">
-            <p>This usually indicates a weak or voltage-sagging power supply. Switch to a rated <strong>fixed 5V / 3A–5A USB-C</strong> power supply and a short, thick USB-C power cable.</p>
-          </div>
-        </details>
-
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">Repair Couchmix without losing games or saves</summary>
-          <div class="faq-item__body">
-            <p>Insert your ROCK 5C microSD card into a card reader (or connect eMMC in MaskROM mode) and run:</p>
-            <div class="code-block">
-  <div class="code-block__head"><span>Restore OS slots while keeping DATA intact</span><button class="copy-btn" type="button" aria-label="Copy Restore OS slots while keeping DATA intact" title="Copy Restore OS slots while keeping DATA intact">
+        <section id="troubleshooting" aria-labelledby="troubleshooting-title">
+          <h2 id="troubleshooting-title">Troubleshooting</h2>
+<details>
+  <summary>Wi-Fi is weak or a Bluetooth controller drops out</summary>
+  <p>Check that the external antenna is seated squarely on the board’s wireless connector. The onboard radio relies on that antenna for range.</p>
+</details>
+<details>
+  <summary>The eMMC module doesn’t appear over USB</summary>
+  <p>Remove the microSD card and disconnect power. Check the <a href="https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux">MaskROM pin locations</a>. Bridge the pins before applying power, and plug the data cable into the upper blue USB-A port. The USB-C socket supplies power.</p>
+</details>
+<details>
+  <summary>The board restarts under load</summary>
+  <p>Check the 5 V supply and cable, especially if attaching a USB device triggers a restart. Use a short cable and a supply rated for at least 3 A at 5 V.</p>
+</details>
+<details>
+  <summary>Repair an installation and keep your saves</summary>
+  <p>Put the microSD card in a reader or connect the eMMC module in MaskROM mode. Repair restores both system slots and preserves games, saves, profiles and settings on the data partition.</p>
+  <div class="code-block">
+  <div class="code-block__head"><span>Repair the ROCK 5C</span><button class="copy-btn" type="button" aria-label="Copy Repair the ROCK 5C" title="Copy Repair the ROCK 5C">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -596,11 +266,74 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --repair --board rock5c"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--repair</span><span class="w"> </span><span class="na">--board</span><span class="w"> </span>rock5c</code></pre>
 </div>
-            <p>Repair rewrites both A/B OS partitions from a signed release while preserving your <code>DATA</code> partition (installed games, saves, profiles, and settings).</p>
-          </div>
-        </details>
+</details>
+        </section>
+
+        <section id="buy" aria-labelledby="buy-title">
+          <h2 id="buy-title">Where to buy</h2>
+<dl class="manual-parts">
+  <div><dt>Worldwide</dt><dd><a href="https://radxa.com/products/rock5/5c/">Radxa’s product page</a> and <a href="https://radxa.com/distributors/">distributor directory</a> list regional sellers. <a href="https://arace.tech/products/radxa-rock-5c">Arace Tech</a> carries boards and accessories.</dd></div>
+  <div><dt>North America</dt><dd><a href="https://ameridroid.com/search?q=rock+5c">ameriDroid</a> carries Radxa boards, cooling accessories and eMMC modules.</dd></div>
+  <div><dt>Europe and Asia</dt><dd><a href="https://shop.allnetchina.cn/search?q=rock+5c">ALLNET China</a> lists boards, cases, fans and antennas. Check the listing for the standard ROCK 5C with RK3588S2.</dd></div>
+</dl>
+        </section>
+
+        <section id="tested" aria-labelledby="tested-title">
+          <details>
+            <summary>
+              <h2 id="tested-title">Tested hardware</h2>
+            </summary>
+<p>We tested the 2 GB ROCK 5C with a 128 GB microSD card, a Samsung 4K TV and a wireless Switch Pro Controller.</p>
+<table class="tested-table" aria-label="Radxa ROCK 5C test configuration">
+  <tbody>
+    <tr>
+      <th scope="row">Board model</th>
+      <td>Radxa ROCK 5C (standard RK3588S2 edition; <em>not</em> ROCK 5C Lite)</td>
+    </tr>
+    <tr>
+      <th scope="row">Memory tested</th>
+      <td>2 GB LPDDR4X (<code>1966 MB</code> total; 2–32 GB ROCK 5C variants share the <code>rock5c</code> image; 4–8 GB recommended)</td>
+    </tr>
+    <tr>
+      <th scope="row">SoC &amp; CPU</th>
+      <td>Rockchip RK3588S2 &mdash; Octa-core (4&times; Cortex-A76 + 4&times; Cortex-A55, <code>aarch64</code>, 4 KiB pages)</td>
+    </tr>
+    <tr>
+      <th scope="row">GPU &amp; Graphics stack</th>
+      <td>Arm Mali-G610 MC4 via <code>panthor</code> + <code>rockchip-drm</code>, Mesa <code>26.1.6-1~bpo13+1</code> (OpenGL ES 3.1, OpenGL 3.1, Vulkan 1.4, <code>16384</code> max texture size, live <code>drm-fdinfo</code> VRAM accounting)</td>
+    </tr>
+    <tr>
+      <th scope="row">Wi-Fi &amp; Bluetooth</th>
+      <td>Onboard AIC8800 USB Wi-Fi 6 + Bluetooth 5.4 (<code>a69c:8d81</code>, external IPEX antenna attached, USB autosuspend disabled)</td>
+    </tr>
+    <tr>
+      <th scope="row">Ethernet</th>
+      <td>Onboard Gigabit Ethernet (<code>rk_gmac-dwmac</code>, <code>end1</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">Storage tested</th>
+      <td>128 GB microSD card (<code>mmcblk1</code>, 119.2 GiB usable; A/B slots <code>ROOT_A/B</code> + 111.1 GiB persistent <code>DATA</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">Display &amp; Audio tested</th>
+      <td>Samsung 4K TV over full-size <code>HDMI-A-1</code> at <code>1920&times;1080 @ 60 Hz</code> (KMS scanout verified across 4K30 / 1080p60 / 720p60 + wake/resume + recovery; PipeWire sink <code>alsa_output.platform-hdmi0-sound.stereo-fallback</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">Controller tested</th>
+      <td>Nintendo Switch Pro Controller (wireless Bluetooth)</td>
+    </tr>
+    <tr>
+      <th scope="row">OS, Kernel &amp; Bootloader</th>
+      <td>Debian 13 (trixie), Linux <code>6.1.172-vendor-rk35xx</code>, Armbian U-Boot 2017.09 A/B selector, Synopsys DesignWare HW watchdog (<code>dw_wdt</code>, 22 s HW / 15 s systemd), <code>/dev/cec0</code></td>
+    </tr>
+  </tbody>
+</table>
+<p>Tests covered ARM64 game launch and AMD64 rejection, Vulkan and OpenGL ES, per-game GPU memory tracking, concurrent Wi-Fi and Bluetooth, HDMI volume and mute, display recovery and the hardware watchdog.</p>
+<p class="manual-credit">Product image from <a href="https://radxa.com/products/rock5/5c/">Radxa</a>.</p>
+          </details>
+        </section>
       </div>
-    </section>
+    </div>
   </main>
 
   <footer class="container site-footer" id="footer">
@@ -642,5 +375,18 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </footer>
 
   <script src="../guide.js"></script>
+  <script>
+    for (const scroller of document.querySelectorAll(".table-wrap")) {
+      const updateFade = () => {
+        const remaining = scroller.scrollWidth - scroller.clientWidth - Math.max(0, scroller.scrollLeft);
+        scroller.classList.toggle("can-scroll-right", remaining > 1);
+      };
+      const resize = new ResizeObserver(updateFade);
+      resize.observe(scroller);
+      resize.observe(scroller.querySelector("table"));
+      scroller.addEventListener("scroll", updateFade, { passive: true });
+      updateFade();
+    }
+  </script>
 </body>
 </html>

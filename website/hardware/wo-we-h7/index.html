@@ -12,10 +12,11 @@
   <link rel="preload" href="../../assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../../assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../../assets/figtree-bold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="../../style.css?v=9922e74c">
+  <link rel="stylesheet" href="../../style.css?v=703f20d2">
   <link rel="stylesheet" href="../guide.css">
-  <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=bf3f6e6b" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" id="night-signal" href="../../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="../guide-dark.css" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="../../hardware-manual.css?v=22efb739">
 </head>
 <body>
   <a class="skip" href="#guide">Skip to setup guide</a>
@@ -44,210 +45,73 @@
     </div>
   </header>
 
-  <main class="container hw-main" id="guide" tabindex="-1">
-    <!-- Hero -->
-    <section class="hw-hero" aria-labelledby="device-title">
-      <div class="hw-hero__badges">
-        <span class="pill pill--verified">Verified hardware</span>
-        <span class="pill pill--arch">x86_64</span>
-        <span class="pill pill--tier">2D &amp; Light 3D</span>
-        <span class="pill pill--board">board: x86_64</span>
+  <main class="container hw-main manual" id="guide" tabindex="-1">
+    <header class="manual-intro">
+      <div>
+        <h1 id="device-title">Set up your<br>wo-we H7 Mini PC</h1>
+        <p>Boot the H7 from a USB stick to try Couchmix on your TV. When you’re ready, use your controller to install it on the internal SSD.</p>
+        <dl class="manual-facts">
+          <div><dt>Setup time</dt><dd>15–20 minutes</dd></div>
+        </dl>
       </div>
+      <img src="../../assets/wo-we-h7.webp?v=d3dce80f" width="900" height="600" alt="Silver wo-we H7 mini PC viewed from the front, with the power button and USB ports visible.">
+    </header>
 
-      <h1 class="hw-hero__title" id="device-title">wo-we H7 Mini PC</h1>
-      <p class="hw-hero__lead">
-        A ready-to-run, fully assembled AMD Ryzen 3 3200G / Radeon Vega 8 mini PC with a 256 GB NVMe SSD, Wi-Fi 6E + Bluetooth 5.2, and dual 2.5GbE LAN right in the box. Boot Couchmix from a live USB stick to try it risk-free, then install straight onto the internal NVMe SSD from your controller.
-      </p>
+    <div class="manual-layout">
+      <nav class="manual-contents" aria-label="On this page">
+        <div class="manual-contents__sidebar">
+          <h2>On this page</h2>
+          <ul>
+  <li><a href="#accessories">What you need</a></li>
+  <li><a href="#setup">Install Couchmix</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#buy">Where to buy</a></li>
+  <li><a href="#tested">Tested hardware</a></li>
+</ul>
 
-      <div class="facts-grid">
-        <div class="fact">
-          <span class="fact__label">Estimated time</span>
-          <span class="fact__value">15–20 minutes</span>
-          <span class="fact__sub">Zero board assembly — flash USB, boot, install to NVMe</span>
         </div>
-        <div class="fact">
-          <span class="fact__label">Typical total cost</span>
-          <span class="fact__value">~$200–$235</span>
-          <span class="fact__sub">Mini PC includes PSU, case, SSD, RAM &amp; HDMI; add a USB stick</span>
-        </div>
-        <div class="fact">
-          <span class="fact__label">Install method</span>
-          <span class="fact__value">Live USB &rarr; NVMe</span>
-          <span class="fact__sub">Try from USB first, then install or repair on-TV</span>
-        </div>
-        <div class="fact">
-          <span class="fact__label">Keyboard needed?</span>
-          <span class="fact__value">One-time only</span>
-          <span class="fact__sub">Just 10 seconds to open the UEFI boot menu once</span>
-        </div>
-      </div>
+        <details class="manual-contents__menu">
+          <summary>On this page</summary>
+          <ul>
+  <li><a href="#accessories">What you need</a></li>
+  <li><a href="#setup">Install Couchmix</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#buy">Where to buy</a></li>
+  <li><a href="#tested">Tested hardware</a></li>
+</ul>
 
-      <nav class="jump-nav" aria-label="On this page">
-        <a href="#buy">Where to buy</a>
-        <a href="#accessories">What you need</a>
-        <a href="#setup">Step-by-step setup</a>
-        <a href="#tested">Tested hardware</a>
-        <a href="#troubleshooting">Troubleshooting &amp; repair</a>
+        </details>
       </nav>
-    </section>
 
-    <!-- Where to buy -->
-    <section class="hw-section" id="buy" aria-labelledby="buy-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="buy-title">Where to buy</h2>
-      </div>
-      <p class="hw-section__desc">
-        Unlike bare SBC boards, the wo-we H7 arrives completely assembled with its power brick, cooling fan, 8 GB DDR4 RAM, 256 GB NVMe SSD, and HDMI cable in the box — making it one of the simplest ways to build a Couchmix console that plays native Linux <code>amd64</code> games.
-      </p>
+      <div class="manual-body">
+        <section id="accessories" aria-labelledby="accessories-title">
+          <h2 id="accessories-title">What you need</h2>
+<dl class="manual-parts manual-kit">
+  <div><dt>Mini PC</dt><dd><span class="part-name"><a href="https://www.amazon.com/dp/B0HKHFWRQ8">wo-we H7 with Ryzen 3 3200G</a></span>The H7 comes assembled with a cooler, power adapter, HDMI cable and internal SSD. <a href="#buy">Where to buy</a></dd></div>
+  <div><dt>USB stick</dt><dd><span class="part-name">USB 3.0 drive, 16 GB or larger</span>A <a href="https://www.amazon.com/s?k=SanDisk+Ultra+Fit+USB+32GB">32 GB SanDisk drive</a> is one option. The download is about 1.3 GB and expands to about 9 GB. Keep the stick after installation for offline recovery.</dd></div>
+  <div><dt>Computer</dt><dd><span class="part-name">macOS, Linux or Windows computer</span>You can write the stick from the H7’s preinstalled Windows before restarting it.</dd></div>
+  <div><dt>Keyboard</dt><dd><span class="part-name">Wired USB keyboard</span>You’ll use it to select the USB stick in the boot menu. A basic keyboard is ready in time for the H7’s short startup prompt.</dd></div>
+  <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work with the on-TV installer.</dd></div>
+  <div><dt>TV</dt><dd><span class="part-name">HDMI display</span>Use the included cable for video and stereo sound. For networking, choose built-in Wi-Fi 6E or either 2.5 Gb Ethernet port.</dd></div>
+</dl>
+<p>The tested model has one 8 GB DDR4-3200 SO-DIMM. A <a href="https://www.amazon.com/s?k=8GB+DDR4+3200+SODIMM+laptop+RAM">matching second module</a> gives you 16 GB and dual-channel memory for the integrated Radeon graphics.</p>
+        </section>
 
-      <div class="vendor-grid">
-        <a class="vendor-card" href="https://www.amazon.com/dp/B0HKHFWRQ8" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">Amazon (Direct Listing)</span>
-            <span class="vendor-card__region">US</span>
-          </div>
-          <p class="vendor-card__note">wo-we H7 Mini PC (AMD Ryzen 3 3200G 65W, Radeon Vega 8, 8 GB DDR4, 256 GB NVMe SSD, Wi-Fi 6E / BT 5.2).</p>
-          <span class="vendor-card__cta">View on Amazon <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://www.wo-we.com/products/wo-we-am4-upgradeable-cpu-h7-mini-pc-amd-ryzen-3-3200g-8gb-256gb-2-2-5g-lan-triple-display-4k-60hz-full-65w-power-4c-4t-3200mhz-ddr4-nvme-ssd-wifi-6e-bt-5-2-hdmi-dp-usb-c-compact-mini-computer" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">wo-we Official Store</span>
-            <span class="vendor-card__region">Direct</span>
-          </div>
-          <p class="vendor-card__note">Manufacturer’s direct listing with full specifications, AM4 socket upgrade info, and warranty support.</p>
-          <span class="vendor-card__cta">Shop wo-we.com <span aria-hidden="true">&#8599;</span></span>
-        </a>
-
-        <a class="vendor-card" href="https://www.amazon.com/s?k=wo-we+H7+mini+pc" target="_blank" rel="noopener">
-          <div class="vendor-card__top">
-            <span class="vendor-card__name">Amazon Search</span>
-            <span class="vendor-card__region">Compare stock</span>
-          </div>
-          <p class="vendor-card__note">Check alternate wo-we H7 RAM/SSD bundles or regional availability if the main SKU is out of stock.</p>
-          <span class="vendor-card__cta">Compare listings <span aria-hidden="true">&#8599;</span></span>
-        </a>
-      </div>
-
-      <div class="callout callout--tip">
-        <span class="callout__title">Tip &middot; Easy dual-channel GPU boost</span>
-        <p>The wo-we H7 ships with a single 8 GB DDR4-3200 SO-DIMM (~25 GB/s memory bandwidth). Adding a matching second 8 GB DDR4-3200 SO-DIMM (~$20) enables dual-channel memory (~47 GB/s) and significantly boosts Radeon Vega 8 frame rates in 3D games.</p>
-      </div>
-    </section>
-
-    <!-- What you need -->
-    <section class="hw-section" id="accessories" aria-labelledby="accessories-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="accessories-title">What you need</h2>
-      </div>
-      <p class="hw-section__desc">
-        The wo-we H7 includes its power adapter, case, fan, internal 256 GB NVMe SSD, and HDMI cable in the box. All you need to supply is a spare USB flash drive to write the Couchmix live installer, a controller, and a plain wired USB keyboard for 10 seconds to open the UEFI boot menu.
-      </p>
-
-      <div class="gear-groups">
-        <div class="gear-group">
-          <h3 class="gear-group__label"><span class="gear-dot gear-dot--req" aria-hidden="true"></span>Required</h3>
-          <ul class="gear-list">
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">USB Flash Drive</span>
-                <span class="gear-item__spec">16 GB+ USB 3.0</span>
-              </div>
-              <p class="gear-item__desc">Holds the Couchmix live USB installer (~1.3 GB download, ~9 GB uncompressed). Keep it handy after installing as an offline recovery/repair drive.</p>
-              <div class="gear-item__links">
-                <a class="inline-link" href="https://www.amazon.com/s?k=SanDisk+Ultra+Fit+USB+32GB" target="_blank" rel="noopener">SanDisk 32 GB USB 3.0 (Amazon) &#8599;</a>
-              </div>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Game Controller</span>
-                <span class="gear-item__spec">Bluetooth or USB</span>
-              </div>
-              <p class="gear-item__desc">Nintendo Switch Pro Controller, Xbox Wireless Controller (Bluetooth), or PlayStation DualSense / DualShock 4. Drives the entire on-TV installer and RoomGlass UI.</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Basic Wired USB Keyboard</span>
-                <span class="gear-item__spec">One-time BIOS menu</span>
-              </div>
-              <p class="gear-item__desc">Only needed for ~10 seconds during Step 3 to press the UEFI boot menu key (<code>F7</code> or <code>Delete</code>) and select your USB drive. Unplug it as soon as Couchmix boots.</p>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">A Computer (for flashing USB)</span>
-                <span class="gear-item__spec">macOS, Linux, or Windows</span>
-              </div>
-              <p class="gear-item__desc">Any computer to write the Couchmix live USB stick once (you can even write the USB from the wo-we H7’s preinstalled Windows before rebooting into it).</p>
-            </li>
-          </ul>
-        </div>
-
-        <div class="gear-group">
-          <h3 class="gear-group__label"><span class="gear-dot gear-dot--opt" aria-hidden="true"></span>Optional upgrades</h3>
-          <ul class="gear-list">
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Second 8 GB DDR4-3200 SO-DIMM</span>
-                <span class="gear-item__spec">Dual-channel boost</span>
-              </div>
-              <p class="gear-item__desc">Doubles memory bandwidth from ~25 GB/s to ~47 GB/s for Radeon Vega 8 and brings total RAM to 16 GB.</p>
-              <div class="gear-item__links">
-                <a class="inline-link" href="https://www.amazon.com/s?k=8GB+DDR4+3200+SODIMM+laptop+RAM" target="_blank" rel="noopener">8 GB DDR4-3200 SO-DIMM (Amazon) &#8599;</a>
-              </div>
-            </li>
-
-            <li class="gear-item">
-              <div class="gear-item__head">
-                <span class="gear-item__name">Ethernet Cable</span>
-                <span class="gear-item__spec">Dual 2.5GbE RJ45</span>
-              </div>
-              <p class="gear-item__desc">Two onboard Realtek 2.5GbE ports work out of the box, or use the built-in MT7902 Wi-Fi 6E radio (natively supported on Couchmix’s Linux 7.3 kernel).</p>
-            </li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="callout callout--tip">
-        <span class="callout__title">Tip &middot; Use a plain wired keyboard for the BIOS window</span>
-        <p>The wo-we H7’s UEFI splash screen passes quickly (~1 second). Fancy RGB gaming keyboards often run a 2–3 second LED startup animation on power-on and miss the keypress window — a cheap basic wired USB keyboard catches <code>F7</code> / <code>Delete</code> reliably on the first try.</p>
-      </div>
-    </section>
-
-    <!-- Step-by-step setup -->
-    <section class="hw-section" id="setup" aria-labelledby="setup-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="setup-title">Step-by-step setup</h2>
-      </div>
-      <p class="hw-section__desc">
-        Create the Couchmix live USB stick, boot into it to verify your TV and controller, and install Couchmix permanently onto the H7’s internal 256 GB NVMe SSD.
-      </p>
-
-      <ol class="steps-list">
-        <!-- Step 1 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">01</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Install the Couchmix CLI (or download the x86_64 image)</h3>
-              <span class="step-card__time">~2 min</span>
-            </div>
-            <p>
-              The <code>couchmix</code> CLI downloads and SHA-256-verifies the latest <code>x86_64</code> live USB image automatically and writes it cleanly to your flash drive.
-            </p>
-
-            <div class="choice-tabs" data-tabs>
-              <div class="choice-tabs__bar" role="tablist" aria-label="Choose installation method">
-                <button class="choice-tab is-active" type="button" role="tab" aria-selected="true" data-tab="unix">macOS / Linux (CLI)</button>
-                <button class="choice-tab" type="button" role="tab" aria-selected="false" data-tab="windows">Windows PowerShell (CLI)</button>
-                <button class="choice-tab" type="button" role="tab" aria-selected="false" data-tab="gui">balenaEtcher / Rufus (GUI)</button>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="unix">
-                <div class="code-block">
-  <div class="code-block__head"><span>macOS &amp; Linux terminal</span><button class="copy-btn" type="button" aria-label="Copy macOS &amp; Linux terminal" title="Copy macOS &amp; Linux terminal">
+        <section id="setup" aria-labelledby="setup-title">
+          <h2 id="setup-title">Install Couchmix</h2>
+<h3 id="write-usb">1. Make a Couchmix USB stick</h3>
+<p><strong>Writing the installer erases the USB stick.</strong> Check the drive model and capacity before you confirm. The H7’s internal SSD is a separate installation step.</p>
+<div data-tabs>
+  <div class="manual-tabs" role="tablist" aria-label="USB writing tool">
+    <button type="button" role="tab" data-tab="cli" id="cli-tab" aria-controls="cli-panel" aria-selected="true">Couchmix CLI</button>
+    <button type="button" role="tab" data-tab="gui" id="gui-tab" aria-controls="gui-panel" aria-selected="false" tabindex="-1">Etcher or Rufus</button>
+  </div>
+  <div role="tabpanel" data-panel="cli" id="cli-panel" aria-labelledby="cli-tab" tabindex="0">
+    <p>Plug the USB stick into your computer and install the CLI.</p>
+    <details>
+  <summary>Install on macOS or Linux</summary>
+  <div class="code-block">
+  <div class="code-block__head"><span>Terminal installer</span><button class="copy-btn" type="button" aria-label="Copy Terminal installer" title="Copy Terminal installer">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -258,11 +122,12 @@
 sh install.sh"><code class="language-bash"><span class="nf">curl</span><span class="w"> </span><span class="na">-fsSL</span><span class="w"> </span>https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh<span class="w"> </span><span class="na">-o</span><span class="w"> </span>install.sh
 <span class="nf">sh</span><span class="w"> </span>install.sh</code></pre>
 </div>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="windows" hidden>
-                <div class="code-block">
-  <div class="code-block__head"><span>Windows PowerShell</span><button class="copy-btn" type="button" aria-label="Copy Windows PowerShell" title="Copy Windows PowerShell">
+  <p>Open a new terminal or run the <code>PATH</code> line printed by the installer.</p>
+</details>
+<details>
+  <summary>Install on Windows</summary>
+  <div class="code-block">
+  <div class="code-block__head"><span>PowerShell installer</span><button class="copy-btn" type="button" aria-label="Copy PowerShell installer" title="Copy PowerShell installer">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -273,28 +138,10 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 . ./install.ps1"><code class="language-powershell"><span class="nb">Invoke-WebRequest</span> <span class="n">-Uri</span> <span class="n">https</span><span class="p">://</span><span class="n">github</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">couchmix</span><span class="p">/</span><span class="n">couchmix-launcher</span><span class="p">/</span><span class="n">releases</span><span class="p">/</span><span class="n">latest</span><span class="p">/</span><span class="n">download</span><span class="p">/</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-OutFile</span> <span class="n">install</span><span class="p">.</span><span class="n">ps1</span>
 <span class="p">.</span> <span class="p">./</span><span class="n">install</span><span class="p">.</span><span class="n">ps1</span></code></pre>
 </div>
-              </div>
-
-              <div class="choice-panel" role="tabpanel" data-panel="gui" hidden>
-                <ol class="step-sublist">
-                  <li>Download the latest <code>couchmix-launcher-x86_64-*.img.xz</code> from <a class="inline-link" href="https://github.com/couchmix/couchmix-launcher/releases/latest" target="_blank" rel="noopener">Couchmix GitHub Releases &#8599;</a>.</li>
-                  <li>Write it directly to your 16 GB+ USB flash drive using <strong>balenaEtcher</strong> or <strong>Rufus</strong> (choose <strong>DD Image mode</strong> if Rufus asks).</li>
-                </ol>
-              </div>
-            </div>
-          </div>
-        </li>
-
-        <!-- Step 2 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">02</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Write the Couchmix live USB drive</h3>
-              <span class="step-card__time">~5 min</span>
-            </div>
-            <div class="code-block">
-  <div class="code-block__head"><span>Flash live USB stick for x86_64 PCs</span><button class="copy-btn" type="button" aria-label="Copy Flash live USB stick for x86_64 PCs" title="Copy Flash live USB stick for x86_64 PCs">
+  <p>The installer verifies the download and installs Python if needed.</p>
+</details>
+    <div class="code-block">
+  <div class="code-block__head"><span>Write the live USB stick</span><button class="copy-btn" type="button" aria-label="Copy Write the live USB stick" title="Copy Write the live USB stick">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -303,17 +150,12 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --board x86_64 --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>x86_64<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
 </div>
-            <ol class="step-sublist">
-              <li>Plug your 16 GB+ USB flash drive into your computer.</li>
-              <li>Run the command above and choose your USB flash drive from the numbered list (or pass <code>--device /dev/sdX</code> directly).</li>
-              <li>Verify the drive model and capacity, confirm the erase prompt, wait ~3–5 minutes for write + verification, and safely eject the stick.</li>
-            </ol>
-
-            <div class="callout callout--optional">
-              <span class="callout__title">Optional &middot; Pre-configure Wi-Fi &amp; developer pairing</span>
-              <p>Omit <code>--no-prepare</code> and add <code>--wifi "Your Wi-Fi Name"</code> so the live USB (and the installed NVMe system!) automatically joins your Wi-Fi and pairs your computer for <code>couchmix dev</code>:</p>
-              <div class="code-block">
-  <div class="code-block__head"><span>Flash live USB + pre-save Wi-Fi and pair this computer</span><button class="copy-btn" type="button" aria-label="Copy Flash live USB + pre-save Wi-Fi and pair this computer" title="Copy Flash live USB + pre-save Wi-Fi and pair this computer">
+    <p>Select the USB stick from the numbered list and confirm the erase prompt. The CLI downloads and verifies the x86_64 image. Give it 3–5 minutes to write and verify the stick, then eject it.</p>
+    <details>
+  <summary>Set up Wi-Fi and developer pairing while flashing</summary>
+  <p>To pair this computer with the console and have the console join your network on first boot, use this command with your network name.</p>
+  <div class="code-block">
+  <div class="code-block__head"><span>Flash with Wi-Fi</span><button class="copy-btn" type="button" aria-label="Copy Flash with Wi-Fi" title="Copy Flash with Wi-Fi">
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <g class="copy-icon"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
     <path class="copied-icon" d="m4 12 5 5L20 6"/>
@@ -322,181 +164,132 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --board x86_64 --wifi &#34;Your Wi-Fi Name&#34;"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>x86_64<span class="w"> </span><span class="na">--wifi</span><span class="w"> </span><span class="s2">"Your Wi-Fi Name"</span></code></pre>
 </div>
-            </div>
-          </div>
-        </li>
+</details>
+  </div>
+  <div role="tabpanel" data-panel="gui" id="gui-panel" aria-labelledby="gui-tab" tabindex="0" hidden>
+    <p>Download <code>couchmix-launcher-x86_64-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest">latest Couchmix release</a>. Open balenaEtcher or Rufus, select the image and your USB stick, and write it. Choose <strong>DD Image mode</strong> if Rufus asks. Eject the stick when it finishes.</p>
+  </div>
+</div>
 
-        <!-- Step 3 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">03</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Boot the wo-we H7 from the live USB</h3>
-              <span class="step-card__time">~2 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li>Connect the wo-we H7’s <strong>HDMI</strong> cable to your TV and plug in its power adapter.</li>
-              <li>Plug in your <strong>Couchmix USB flash drive</strong> and a <strong>basic wired USB keyboard</strong>.</li>
-              <li>Press the H7’s power button and immediately tap <strong><code>F7</code></strong> (boot menu) repeatedly — or <strong><code>Delete</code></strong> to open full UEFI BIOS settings — until the boot selector appears.</li>
-              <li>Select your <strong>UEFI USB flash drive</strong> and press <strong>Enter</strong>. Once Couchmix boots, you can unplug the keyboard.</li>
-            </ol>
+<h3 id="boot-usb">2. Start the H7 from USB</h3>
+<ol>
+  <li>Connect HDMI to the TV, select that input on your TV and connect the power adapter. Plug in your Couchmix stick and wired USB keyboard.</li>
+  <li>Press the power button and immediately tap <strong>F7</strong> for the boot menu. You can also use <strong>Delete</strong> to enter UEFI setup.</li>
+  <li>Select the <strong>UEFI</strong> entry for the USB stick and press <strong>Enter</strong>. Once Couchmix starts, you can unplug the keyboard.</li>
+</ol>
+<details>
+  <summary>UEFI blocks the boot entry</summary>
+  <p>Couchmix uses Debian’s signed shim, GRUB and kernel. For Secure Boot, enable the Microsoft third-party UEFI CA in firmware. Couchmix can also boot with Secure Boot disabled.</p>
+</details>
 
-            <div class="callout callout--note">
-              <span class="callout__title">Note &middot; UEFI Secure Boot</span>
-              <p>Couchmix ships Debian’s signed UEFI shim, GRUB, and kernel. Secure Boot works when the Microsoft third-party UEFI CA is enabled in BIOS (or with Secure Boot disabled). If your BIOS blocks unsigned boot entries, toggle Secure Boot or enable third-party CAs under Security.</p>
-            </div>
-          </div>
-        </li>
+<h3 id="install-ssd">3. Try Couchmix or install it on the SSD</h3>
+<div>Plug in a USB controller, or use the buttons shown below to pair over Bluetooth. Press <strong>A</strong> once connected.
+<div class="pairing-controllers">
+  <figure>
+    <img src="../../assets/pairing-switch-pro.webp?v=4dcd0261" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The small round Sync button is circled just to the right of the USB-C port.">
+    <figcaption><strong>Nintendo Switch Pro Controller</strong>Press and hold the sync button beside the USB-c port on the top of the controller until the player lights flash.</figcaption>
+  </figure>
+  <figure>
+    <img src="../../assets/pairing-xbox-wireless.webp?v=25bca009" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The round Pair button beside the wireless symbol is circled above and to the right of the USB port.">
+    <figcaption><strong>Xbox Wireless Controller</strong>With controller on, hold Pair on the top edge until the Xbox button flashes.</figcaption>
+  </figure>
+  <figure>
+    <img src="../../assets/pairing-dualsense.webp?v=75dc6004" width="900" height="600" loading="lazy" decoding="async" alt="Front view. Create is circled just left of the touchpad. The PS button is circled between the thumbsticks.">
+    <figcaption><strong>PlayStation DualSense</strong>With the controller off, hold Create and PS together until the light bar blinks.</figcaption>
+  </figure>
+</div></div>
+<p>On the <strong>Install Couchmix</strong> screen, choose what you want to do.</p>
+<ul>
+  <li><strong>Try from USB</strong> runs Couchmix from the stick and leaves Windows on the SSD. Use this to check your TV, sound, network and controller. You can install later from Settings. Controller pairings, Wi-Fi and country settings carry over.</li>
+  <li><strong>Install Couchmix to this PC</strong> writes Couchmix to an internal drive. <strong>Erase and install removes everything on the selected drive, including Windows.</strong> Back up anything you want to keep and check the SSD’s model and capacity. On the tested H7 it was a 256 GB NVMe drive. Installation took about two minutes.</li>
+</ul>
+<p>After installing to the SSD, wait for the restart prompt, remove the USB stick and select <strong>Restart</strong>.</p>
 
-        <!-- Step 4 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">04</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Try from USB or install to the internal 256 GB NVMe SSD</h3>
-              <span class="step-card__time">~5 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li><strong>Pair your controller:</strong> Put your Switch Pro, Xbox, or PlayStation DualSense controller into Bluetooth pairing mode (or plug it in via USB) and press <strong>A</strong>.</li>
-              <li>On the <strong>Install Couchmix</strong> screen, pick one of two options:
-                <ul class="step-sublist">
-                  <li><strong>Try from USB:</strong> Launches the full Couchmix console straight from the USB stick without touching Windows on your SSD — great for confirming your TV, HDMI audio, Wi-Fi 6E, and controller first.</li>
-                  <li><strong>Install Couchmix to this PC:</strong> Select your internal <strong>256 GB NVMe SSD</strong> (<code>/dev/nvme0n1</code>), confirm <strong>Erase and install</strong>, and wait ~2 minutes while Couchmix writes its A/B slots and 230 GiB <code>DATA</code> partition.</li>
-                </ul>
-              </li>
-              <li>When the installer finishes and asks you to restart, <strong>unplug the USB flash drive</strong> and select <strong>Restart</strong> so the H7 boots directly off its internal NVMe SSD.</li>
-            </ol>
+<h3 id="first-game">4. Set up your player and play</h3>
+<p>Confirm the display mode (normally 1080p at 60 Hz), connect to Wi-Fi or Ethernet and create your profile on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or enter a GitHub <code>owner/repo</code> in <strong>Search</strong>. Couchmix selects the <code>linux-amd64</code> release for the Ryzen processor.</p>
+<p>To return to firmware settings later, select <strong>Settings → Power → Restart to BIOS / UEFI</strong> with your controller.</p>
+<details>
+  <summary>Playtest your own game</summary>
+  <p>Enable <strong>Settings → Developer mode</strong> on the TV. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest on the TV. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
+</details>
+        </section>
 
-            <div class="callout callout--warn">
-              <span class="callout__title">Warning &middot; Installing erases Windows on the internal SSD</span>
-              <p>Choosing <strong>Erase and install</strong> wipes the selected internal NVMe drive (including the factory Windows installation). Back up anything important first, or use <strong>Try from USB</strong> to test non-destructively.</p>
-            </div>
+        <section id="troubleshooting" aria-labelledby="troubleshooting-title">
+          <h2 id="troubleshooting-title">Troubleshooting</h2>
+<details>
+  <summary>The H7 starts Windows instead of the USB installer</summary>
+  <p>Plug in a basic wired keyboard before powering on and immediately tap F7. Some keyboards finish starting up after the boot prompt has passed. From Windows you can also select <strong>Settings → System → Recovery → Advanced startup → Restart now</strong>, then <strong>Use a device</strong> and choose the USB stick.</p>
+</details>
+<details>
+  <summary>No Wi-Fi networks appear</summary>
+  <p>The MediaTek MT7902 uses the <code>mt7921e</code> driver from Linux 7.1 or later. If you’re using an older Couchmix stick, write the current <code>x86_64</code> release and try again. The tested kernel and firmware are listed under <a href="#tested">Tested hardware</a>.</p>
+</details>
+<details>
+  <summary>Repair Couchmix on the SSD and keep your saves</summary>
+  <p>Boot the Couchmix USB stick again and select <strong>Repair Couchmix</strong> for the existing installation. This restores system slot A and preserves the data partition with your games, profiles and saves. Remove the stick at the restart prompt.</p>
+</details>
+        </section>
 
-            <div class="callout callout--tip">
-              <span class="callout__title">Tip &middot; Settings carry over from Try from USB</span>
-              <p>If you pair your Bluetooth controller and connect to Wi-Fi during <strong>Try from USB</strong> (or from the live installer) and then run <strong>Install Couchmix to this PC</strong> from Settings, Couchmix hands off your Bluetooth pairings, Wi-Fi connection, and country to the internal NVMe automatically.</p>
-            </div>
-          </div>
-        </li>
+        <section id="buy" aria-labelledby="buy-title">
+          <h2 id="buy-title">Where to buy</h2>
+<dl class="manual-parts">
+  <div><dt>Manufacturer</dt><dd><a href="https://www.wo-we.com/products/wo-we-am4-upgradeable-cpu-h7-mini-pc-amd-ryzen-3-3200g-8gb-256gb-2-2-5g-lan-triple-display-4k-60hz-full-65w-power-4c-4t-3200mhz-ddr4-nvme-ssd-wifi-6e-bt-5-2-hdmi-dp-usb-c-compact-mini-computer">wo-we’s H7 listing</a> covers the AM4 socket, power adapter, ports and warranty support.</dd></div>
+  <div><dt>United States</dt><dd>The <a href="https://www.amazon.com/dp/B0HKHFWRQ8">Ryzen 3 3200G model on Amazon</a> has 8 GB RAM and a 256 GB NVMe drive. Check the RAM and SSD size when comparing <a href="https://www.amazon.com/s?k=wo-we+H7+mini+pc">other H7 listings</a>.</dd></div>
+</dl>
+        </section>
 
-        <!-- Step 5 -->
-        <li class="step-card">
-          <div class="step-card__num" aria-hidden="true">05</div>
-          <div class="step-card__body">
-            <div class="step-card__head">
-              <h3 class="step-card__title">Finish setup and install native AMD64 games</h3>
-              <span class="step-card__time">~3 min</span>
-            </div>
-            <ol class="step-sublist">
-              <li>Confirm your display (1080p at 60 Hz automatic), Wi-Fi 6E (or 2.5GbE Ethernet), and create your local player profile on <em>“Who’s playing”</em>.</li>
-              <li>Open <strong>Discover</strong> or <strong>Search</strong> from RoomGlass home to install games straight from GitHub — Couchmix automatically downloads native <code>linux-amd64</code> builds for your Ryzen 3 3200G + Radeon Vega 8 GPU.</li>
-            </ol>
-
-            <div class="callout callout--tip">
-              <span class="callout__title">Tip &middot; Reboot to BIOS anytime without racing a keyboard</span>
-              <p>On x86_64 UEFI PCs, Couchmix adds a <strong>Restart to BIOS / UEFI</strong> option in <strong>Settings &rarr; Power</strong> — so if you ever want to tweak fan curves, Secure Boot, or boot order later, you can jump straight into BIOS from your controller without racing a 1-second POST screen.</p>
-            </div>
-
-            <div class="callout callout--optional">
-              <span class="callout__title">Optional &middot; Building games on wo-we H7</span>
-              <p>Enable <strong>Settings &rarr; Developer mode</strong>, pair your laptop with <code>couchmix pair</code>, and run <code>couchmix dev</code> to rebuild and live-playtest native <code>amd64</code> Linux builds with real-time <code>amdgpu</code> GPU VRAM stats. <a class="inline-link" href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md" target="_blank" rel="noopener">Read the builder guide &#8599;</a></p>
-            </div>
-          </div>
-        </li>
-      </ol>
-    </section>
-
-    <!-- Tested hardware -->
-    <section class="hw-section" id="tested" aria-labelledby="tested-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="tested-title">Tested hardware configuration</h2>
-        <span class="pill pill--verified">Physically verified</span>
+        <section id="tested" aria-labelledby="tested-title">
+          <details>
+            <summary>
+              <h2 id="tested-title">Tested hardware</h2>
+            </summary>
+<p>We tested the Ryzen 3 3200G model with 8 GB RAM and the 256 GB internal NVMe SSD, using a Samsung 4K TV and a wireless Switch Pro Controller.</p>
+<table class="tested-table" aria-label="wo-we H7 Mini PC test configuration">
+  <tbody>
+    <tr>
+      <th scope="row">System model</th>
+      <td>wo-we H7-3200 Mini PC (socketed AM4 platform)</td>
+    </tr>
+    <tr>
+      <th scope="row">CPU &amp; Memory tested</th>
+      <td>AMD Ryzen 3 3200G (4c/4t Zen+ up to 4.0 GHz, <code>x86_64</code>); 8 GB DDR4-3200 single-channel tested (<code>7362 MB</code> OS-visible RAM after GPU reservation; 2nd SO-DIMM slot free up to 32 GB)</td>
+    </tr>
+    <tr>
+      <th scope="row">GPU &amp; Graphics stack</th>
+      <td>AMD Radeon Vega 8 Graphics (PCI <code>0000:05:00.0</code>, <code>1002:15d8</code>) via <code>amdgpu</code> + Mesa <code>radeonsi</code> / <code>RADV RAVEN</code> (OpenGL ES 3.2, OpenGL 4.6, Vulkan 1.4, <code>16384</code> max texture size, Couchmix tier: <code>high</code>, live <code>drm-fdinfo</code> VRAM + GTT accounting)</td>
+    </tr>
+    <tr>
+      <th scope="row">Wi-Fi &amp; Bluetooth</th>
+      <td>MediaTek MT7902 M.2 Wi-Fi 6E (PCI <code>0000:03:00.0</code>, <code>14c3:7902</code>, driver <code>mt7921e</code>, <code>wlp3s0</code>) + Bluetooth 5.2 (USB <code>0489:e156</code>, driver <code>btusb</code>) &mdash; works out of the box via Debian <code>trixie-backports</code> kernel &amp; firmware</td>
+    </tr>
+    <tr>
+      <th scope="row">Ethernet</th>
+      <td>Dual Realtek 2.5GbE (PCI <code>10ec:8125</code>, driver <code>r8169</code>, <code>enp1s0</code> &amp; <code>enp4s0</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">Internal storage tested</th>
+      <td>256 GB NVMe SSD (<code>/dev/nvme0n1</code>, PCI <code>1e4b:1202</code>, <code>SSD256SU1202TASHK</code>; A/B slots <code>ROOT_A/B</code> + 230 GiB persistent <code>DATA</code>)</td>
+    </tr>
+    <tr>
+      <th scope="row">Display &amp; Audio tested</th>
+      <td>Samsung 4K TV over <code>HDMI-A-2</code> at <code>1920&times;1080 @ 60 Hz</code> (KMS scanout verified across 4K30 / 1080p60 / 720p60 + wake/resume + recovery; PipeWire HDMI stereo audio verified)</td>
+    </tr>
+    <tr>
+      <th scope="row">Controller &amp; Power button</th>
+      <td>Nintendo Switch Pro Controller (wireless Bluetooth); front chassis Power button (<code>Power Button</code>) opens RoomGlass Power menu</td>
+    </tr>
+    <tr>
+      <th scope="row">OS, Kernel &amp; Bootloader</th>
+      <td>Debian 13 (trixie) + <code>trixie-backports</code> Linux <code>7.3.4+deb13-amd64</code>, signed UEFI shim + GRUB A/B slots, read-only root</td>
+    </tr>
+  </tbody>
+</table>
+<p>We verified live USB boot and installation to NVMe, Wi-Fi and Bluetooth, Vulkan and OpenGL, GPU memory accounting and the out-of-memory guard, HDMI volume and mute, display mode changes and the chassis power menu.</p>
+<p class="manual-credit">Product image from <a href="https://www.starryhope.com/minipcs/models/wo-we-h7/">Starry Hope’s wo-we H7 hardware profile</a>.</p>
+          </details>
+        </section>
       </div>
-      <p class="hw-section__desc">
-        Exact wo-we H7 mini PC configuration, PCI/USB silicon, graphics drivers, NVMe layout, and peripherals verified on physical hardware.
-      </p>
-
-      <table class="tested-table">
-        <tbody>
-          <tr>
-            <th scope="row">System model</th>
-            <td>wo-we H7-3200 Mini PC (socketed AM4 platform)</td>
-          </tr>
-          <tr>
-            <th scope="row">CPU &amp; Memory tested</th>
-            <td>AMD Ryzen 3 3200G (4c/4t Zen+ up to 4.0 GHz, <code>x86_64</code>); 8 GB DDR4-3200 single-channel tested (<code>7362 MB</code> OS-visible RAM after GPU reservation; 2nd SO-DIMM slot free up to 32 GB)</td>
-          </tr>
-          <tr>
-            <th scope="row">GPU &amp; Graphics stack</th>
-            <td>AMD Radeon Vega 8 Graphics (PCI <code>0000:05:00.0</code>, <code>1002:15d8</code>) via <code>amdgpu</code> + Mesa <code>radeonsi</code> / <code>RADV RAVEN</code> (OpenGL ES 3.2, OpenGL 4.6, Vulkan 1.4, <code>16384</code> max texture size, Couchmix tier: <code>high</code>, live <code>drm-fdinfo</code> VRAM + GTT accounting)</td>
-          </tr>
-          <tr>
-            <th scope="row">Wi-Fi &amp; Bluetooth</th>
-            <td>MediaTek MT7902 M.2 Wi-Fi 6E (PCI <code>0000:03:00.0</code>, <code>14c3:7902</code>, driver <code>mt7921e</code>, <code>wlp3s0</code>) + Bluetooth 5.2 (USB <code>0489:e156</code>, driver <code>btusb</code>) &mdash; works out of the box via Debian <code>trixie-backports</code> kernel &amp; firmware</td>
-          </tr>
-          <tr>
-            <th scope="row">Ethernet</th>
-            <td>Dual Realtek 2.5GbE (PCI <code>10ec:8125</code>, driver <code>r8169</code>, <code>enp1s0</code> &amp; <code>enp4s0</code>)</td>
-          </tr>
-          <tr>
-            <th scope="row">Internal storage tested</th>
-            <td>256 GB NVMe SSD (<code>/dev/nvme0n1</code>, PCI <code>1e4b:1202</code>, <code>SSD256SU1202TASHK</code>; A/B slots <code>ROOT_A/B</code> + 230 GiB persistent <code>DATA</code>)</td>
-          </tr>
-          <tr>
-            <th scope="row">Display &amp; Audio tested</th>
-            <td>Samsung 4K TV over <code>HDMI-A-2</code> at <code>1920&times;1080 @ 60 Hz</code> (KMS scanout verified across 4K30 / 1080p60 / 720p60 + wake/resume + recovery; PipeWire HDMI stereo audio verified)</td>
-          </tr>
-          <tr>
-            <th scope="row">Controller &amp; Power button</th>
-            <td>Nintendo Switch Pro Controller (wireless Bluetooth); front chassis Power button (<code>Power Button</code>) opens RoomGlass Power menu</td>
-          </tr>
-          <tr>
-            <th scope="row">OS, Kernel &amp; Bootloader</th>
-            <td>Debian 13 (trixie) + <code>trixie-backports</code> Linux <code>7.3.4+deb13-amd64</code>, signed UEFI shim + GRUB A/B slots, read-only root</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div class="tested-checks" aria-label="Verified checks">
-        <span class="check-chip">Live USB &amp; internal NVMe A/B install</span>
-        <span class="check-chip">MT7902 Wi-Fi 6E &amp; BT 5.2 out of the box</span>
-        <span class="check-chip">Radeon Vega 8 Vulkan 1.4 &amp; OpenGL 4.6</span>
-        <span class="check-chip">amdgpu VRAM accounting &amp; OOM guard</span>
-        <span class="check-chip">HDMI audio volume &amp; mute</span>
-        <span class="check-chip">KMS scanout &amp; mode switching</span>
-        <span class="check-chip">Chassis power button menu</span>
-      </div>
-    </section>
-
-    <!-- Troubleshooting & Repair -->
-    <section class="hw-section" id="troubleshooting" aria-labelledby="troubleshooting-title">
-      <div class="hw-section__head">
-        <h2 class="hw-section__title" id="troubleshooting-title">Troubleshooting &amp; recovery</h2>
-      </div>
-
-      <div class="faq-list">
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">The H7 boots straight into Windows instead of my Couchmix USB</summary>
-          <div class="faq-item__body">
-            <p>The H7’s BIOS prompt is very brief (~1 second). Plug in a <strong>plain wired USB keyboard</strong> (gaming keyboards with power-on light animations often wake up too late), press power, and immediately tap <strong><code>F7</code></strong> (or <strong><code>Delete</code></strong>) rapidly. Alternatively, in Windows open <strong>Settings &rarr; System &rarr; Recovery &rarr; Advanced startup &rarr; Restart now</strong>, then choose <strong>Use a device</strong> to boot your USB drive cleanly.</p>
-          </div>
-        </details>
-
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">No Wi-Fi networks show up on an older Couchmix x86_64 image</summary>
-          <div class="faq-item__body">
-            <p>The wo-we H7’s MediaTek MT7902 Wi-Fi 6E card requires Linux 7.1+ (<code>mt7921e</code>). Make sure you flash a current Couchmix <code>x86_64</code> release (which bundles Debian <code>trixie-backports</code> Linux <code>7.3.4+deb13-amd64</code> and updated MediaTek firmware).</p>
-          </div>
-        </details>
-
-        <details class="faq-item">
-          <summary class="specs-disclosure__summary">Repair Couchmix on the internal NVMe without losing games or saves</summary>
-          <div class="faq-item__body">
-            <p>Boot your Couchmix live USB stick again (using <code>F7</code> or <strong>Settings &rarr; Power &rarr; Restart to BIOS / UEFI</strong>) and select <strong>Repair Couchmix</strong> on the existing installation. Repair restores OS slot A cleanly while keeping your entire 230 GiB <code>DATA</code> partition (games, saves, profiles, and settings) intact — remove the USB stick at the restart prompt.</p>
-          </div>
-        </details>
-      </div>
-    </section>
+    </div>
   </main>
 
   <footer class="container site-footer" id="footer">
@@ -538,5 +331,18 @@ sh install.sh"><code class="language-bash"><span class="nf">curl</span><span cla
   </footer>
 
   <script src="../guide.js"></script>
+  <script>
+    for (const scroller of document.querySelectorAll(".table-wrap")) {
+      const updateFade = () => {
+        const remaining = scroller.scrollWidth - scroller.clientWidth - Math.max(0, scroller.scrollLeft);
+        scroller.classList.toggle("can-scroll-right", remaining > 1);
+      };
+      const resize = new ResizeObserver(updateFade);
+      resize.observe(scroller);
+      resize.observe(scroller.querySelector("table"));
+      scroller.addEventListener("scroll", updateFade, { passive: true });
+      updateFade();
+    }
+  </script>
 </body>
 </html>

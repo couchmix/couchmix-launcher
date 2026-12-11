@@ -55,6 +55,19 @@
   filter: hue-rotate(-40deg) saturate(.9) drop-shadow(0 0 6px #8abaff38);
 }
 
+.hero {
+  --ink: var(--headline);
+  --muted: var(--secondary-on-navy);
+}
+
+.hero__cta {
+  color: var(--bg);
+}
+
+.hero__cta:hover {
+  background: var(--secondary-on-navy);
+}
+
 .card {
   box-shadow: inset 0 0 0 1px #8c9ddd70;
 }
@@ -210,6 +223,7 @@
 }
 
 .topbar a:focus-visible,
+.hero__cta:focus-visible,
 .oss-card a:focus-visible,
 .footer-card a:focus-visible {
   outline-color: var(--sofa);

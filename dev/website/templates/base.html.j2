@@ -92,5 +92,18 @@
   </footer>
 
 {% block scripts %}{% endblock %}
+  <script>
+    for (const scroller of document.querySelectorAll(".table-wrap")) {
+      const updateFade = () => {
+        const remaining = scroller.scrollWidth - scroller.clientWidth - Math.max(0, scroller.scrollLeft);
+        scroller.classList.toggle("can-scroll-right", remaining > 1);
+      };
+      const resize = new ResizeObserver(updateFade);
+      resize.observe(scroller);
+      resize.observe(scroller.querySelector("table"));
+      scroller.addEventListener("scroll", updateFade, { passive: true });
+      updateFade();
+    }
+  </script>
 </body>
 </html>

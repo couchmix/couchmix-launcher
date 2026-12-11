@@ -268,7 +268,9 @@ a:focus-visible {
   position: relative;
   z-index: 2;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
   min-height: clamp(270px, 38vw, 440px);
   padding-block: clamp(24px, 4vw, 48px);
 }
@@ -281,6 +283,22 @@ a:focus-visible {
   letter-spacing: -0.042em;
   color: var(--ink);
   text-wrap: balance;
+}
+
+.hero__description {
+  max-width: min(32ch, 36vw);
+  margin-top: 1rem;
+  color: var(--muted);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.hero__cta {
+  min-height: 44px;
+  margin-top: 1rem;
+  gap: .65rem;
+  border-radius: 8px;
+  font-weight: 700;
 }
 
 /* Bento grid */
@@ -876,6 +894,11 @@ details[open] > summary::before {
   -webkit-overflow-scrolling: touch;
 }
 
+.table-wrap.can-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+}
+
 .hw-table {
   width: 100%;
   border-collapse: collapse;
@@ -1183,20 +1206,32 @@ details[open] > summary::before {
   }
 
   .hero-stage {
+    --hero-art-height: clamp(140px, 43vw, 260px);
     margin-top: 14px;
     margin-bottom: 18px;
   }
 
+  .hero-stage__img {
+    height: var(--hero-art-height);
+  }
+
   .hero {
-    align-items: center;
-    min-height: clamp(168px, 43vw, 260px);
-    padding-block: clamp(10px, 3vw, 22px);
+    min-height: auto;
+    padding-block: 0 12px;
   }
 
   .hero__title {
+    display: grid;
+    align-content: center;
+    min-height: var(--hero-art-height);
     max-width: 11ch;
     font-size: clamp(1.2rem, 6vw, 2.15rem);
     line-height: 1.04;
+  }
+
+  .hero__description {
+    max-width: 32ch;
+    margin-top: 0;
   }
 
   .bento__row {

@@ -11,9 +11,9 @@
   <title>Hardware setup guides — Couchmix</title>
   <link rel="preload" href="../assets/figtree-extrabold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="../assets/figtree-semibold.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="../style.css?v=9922e74c">
+  <link rel="stylesheet" href="../style.css?v=703f20d2">
   <link rel="stylesheet" href="guide.css">
-  <link rel="stylesheet" id="night-signal" href="../night-signal.css?v=bf3f6e6b" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" id="night-signal" href="../night-signal.css?v=8c89b55f" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="guide-dark.css" media="(prefers-color-scheme: dark)">
 </head>
 <body>
@@ -209,6 +209,19 @@
     });
     document.addEventListener("scroll", hideType, true);
     window.addEventListener("resize", hideType);
+  </script>
+  <script>
+    for (const scroller of document.querySelectorAll(".table-wrap")) {
+      const updateFade = () => {
+        const remaining = scroller.scrollWidth - scroller.clientWidth - Math.max(0, scroller.scrollLeft);
+        scroller.classList.toggle("can-scroll-right", remaining > 1);
+      };
+      const resize = new ResizeObserver(updateFade);
+      resize.observe(scroller);
+      resize.observe(scroller.querySelector("table"));
+      scroller.addEventListener("scroll", updateFade, { passive: true });
+      updateFade();
+    }
   </script>
 </body>
 </html>

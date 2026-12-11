@@ -31,10 +31,11 @@ terminal and the last successful render stays available.
   the homepage and directory. A `comparison` entry adds the device to the chart
   and specs table. Either entry can exist independently. Comparison price is the
   device price; guide setup cost includes the accessories in the guide.
-- For a new guide, add its catalog entry and a matching
-  `templates/guides/<slug>.html.j2`. Extend `guide.html.j2` and supply the
-  `introduction` and `instructions` blocks. The guide layout supplies the
-  title, badges, section links and shared JavaScript.
+- For a new guide, add its intro, setup time and product photo to the catalog
+  entry and create `templates/guides/<slug>.html.j2`. Extend `guide.html.j2`
+  and fill its `accessories`, `setup`, `troubleshooting`, `buy` and `tested`
+  blocks. The layout supplies the headings, page navigation and tested-hardware
+  disclosure. The CLI installers and controller pairing figures are shared.
 
 Run `python dev/website/build.py` for a one-time build. Commit the edited
 sources and regenerated HTML together so a checkout can be hosted directly.

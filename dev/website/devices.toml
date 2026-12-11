@@ -5,6 +5,9 @@ arch = "ARM64"
 tier = "2D & Emulators"
 
 [raspberry-pi-5.guide]
+setup_time = "15–20 minutes"
+intro = "Turn your Pi into a TV console for 2D games and retro emulators. You’ll write Couchmix to a microSD card, then finish setup with your controller."
+photo = { file = "raspberry-pi-5.jpg", width = 1920, height = 1280, alt = "Raspberry Pi 5 with the USB-C power port and two micro-HDMI sockets along the near edge." }
 board = "pi5"
 setup_cost = "$95–$130"
 description = "Complete Couchmix setup guide for Raspberry Pi 5: where to buy, required accessories, estimated time, step-by-step flashing instructions, and tested hardware details."
@@ -25,6 +28,9 @@ arch = "ARM64"
 tier = "2D & Light 3D"
 
 [rock-5c.guide]
+setup_time = "15–25 minutes"
+intro = "Write Couchmix to a microSD card or a removable eMMC module. Then connect the ROCK 5C to your TV with a full-size HDMI cable."
+photo = { file = "rock-5c.webp", width = 900, height = 600, alt = "Radxa ROCK 5C viewed from above, with the Ethernet and USB sockets along the right edge." }
 board = "rock5c"
 setup_cost = "$85–$145"
 description = "Complete Couchmix setup guide for Radxa ROCK 5C: where to buy, required accessories, estimated time, step-by-step microSD and eMMC flashing instructions, and tested hardware details."
@@ -36,6 +42,9 @@ arch = "ARM64"
 tier = "2D & Light 3D"
 
 [orange-pi-5b.guide]
+setup_time = "15–20 minutes"
+intro = "Install Couchmix on the board’s built-in storage over USB-C. You can also try it from a microSD card before writing to eMMC."
+photo = { file = "orange-pi-5b.webp", width = 900, height = 600, alt = "Orange Pi 5B with its USB and Ethernet ports at one end and two wireless antennas attached." }
 board = "opi5b"
 setup_cost = "$110–$170"
 description = "Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, direct USB-C MaskROM eMMC flashing instructions, and tested hardware details."
@@ -48,6 +57,9 @@ tier = "2D & Light 3D"
 full_name = "wo-we H7 Mini PC"
 
 [wo-we-h7.guide]
+setup_time = "15–20 minutes"
+intro = "Boot the H7 from a USB stick to try Couchmix on your TV. When you’re ready, use your controller to install it on the internal SSD."
+photo = { file = "wo-we-h7.webp", width = 900, height = 600, alt = "Silver wo-we H7 mini PC viewed from the front, with the power button and USB ports visible." }
 board = "x86_64"
 setup_cost = "$200–$235"
 description = "Complete Couchmix setup guide for the wo-we H7 Mini PC: where to buy, required accessories, estimated time, step-by-step live USB tryout and internal NVMe installation, and tested hardware details."

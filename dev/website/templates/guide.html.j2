@@ -16,30 +16,122 @@
   <pre data-copy="{{ text }}"><code class="language-{{ language }}">{{ text | highlight_command(language) }}</code></pre>
 </div>
 {%- endmacro %}
+{% block page_styles %}
+  <link rel="stylesheet" href="{{ root }}{{ asset('hardware-manual.css') }}">
+{% endblock %}
+
+{% macro contents_links() %}
+<ul>
+  <li><a href="#accessories">What you need</a></li>
+  <li><a href="#setup">Install Couchmix</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#buy">Where to buy</a></li>
+  <li><a href="#tested">Tested hardware</a></li>
+</ul>
+{% endmacro %}
+
+{% macro cli_installers() -%}
+<details>
+  <summary>Install on macOS or Linux</summary>
+  {{ command('Terminal installer', 'curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh\nsh install.sh') }}
+  <p>Open a new terminal or run the <code>PATH</code> line printed by the installer.</p>
+</details>
+<details>
+  <summary>Install on Windows</summary>
+  {{ command('PowerShell installer', 'Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1\n. ./install.ps1', 'powershell') }}
+  <p>The installer verifies the download and installs Python if needed.</p>
+</details>
+{%- endmacro %}
+
+{% macro pair_controller() -%}
+Plug in a USB controller, or use the buttons shown below to pair over Bluetooth. Press <strong>A</strong> once connected.
+<div class="pairing-controllers">
+  <figure>
+    <img src="{{ root }}{{ asset('assets/pairing-switch-pro.webp') }}" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The small round Sync button is circled just to the right of the USB-C port.">
+    <figcaption><strong>Nintendo Switch Pro Controller</strong>Press and hold the sync button beside the USB-c port on the top of the controller until the player lights flash.</figcaption>
+  </figure>
+  <figure>
+    <img src="{{ root }}{{ asset('assets/pairing-xbox-wireless.webp') }}" width="900" height="600" loading="lazy" decoding="async" alt="Rear view. The round Pair button beside the wireless symbol is circled above and to the right of the USB port.">
+    <figcaption><strong>Xbox Wireless Controller</strong>With controller on, hold Pair on the top edge until the Xbox button flashes.</figcaption>
+  </figure>
+  <figure>
+    <img src="{{ root }}{{ asset('assets/pairing-dualsense.webp') }}" width="900" height="600" loading="lazy" decoding="async" alt="Front view. Create is circled just left of the touchpad. The PS button is circled between the thumbsticks.">
+    <figcaption><strong>PlayStation DualSense</strong>With the controller off, hold Create and PS together until the light bar blinks.</figcaption>
+  </figure>
+</div>
+{%- endmacro %}
+
+{% macro playtest() -%}
+<details>
+  <summary>Playtest your own game</summary>
+  <p>Enable <strong>Settings → Developer mode</strong> on the TV. Run <code>couchmix find</code> and <code>couchmix pair</code> on your computer, match the six-digit code and choose <strong>Allow</strong>. From your game folder, run <code>couchmix dev</code> to playtest on the TV. <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Read the builder guide</a>.</p>
+</details>
+{%- endmacro %}
+
+{% macro wifi_setup() -%}
+<details>
+  <summary>Set up Wi-Fi and developer pairing while flashing</summary>
+  <p>To pair this computer with the console and have the console join your network on first boot, use this command with your network name.</p>
+  {{ command('Flash with Wi-Fi', 'couchmix flash --board ' ~ device.guide.board ~ ' --wifi "Your Wi-Fi Name"') }}
+</details>
+{%- endmacro %}
+
 {% block content %}
-  <main class="container hw-main" id="guide" tabindex="-1">
-    <!-- Hero -->
-    <section class="hw-hero" aria-labelledby="device-title">
-      <div class="hw-hero__badges">
-        <span class="pill pill--verified">Verified hardware</span>
-        <span class="pill pill--arch">{{ device.arch }}</span>
-        <span class="pill pill--tier">{{ device.tier }}</span>
-        <span class="pill pill--board">board: {{ device.guide.board }}</span>
+  <main class="container hw-main manual" id="guide" tabindex="-1">
+    <header class="manual-intro">
+      <div>
+        <h1 id="device-title">Set up your<br>{{ device.full_name }}</h1>
+        <p>{{ device.guide.intro }}</p>
+        <dl class="manual-facts">
+          <div><dt>Setup time</dt><dd>{{ device.guide.setup_time }}</dd></div>
+        </dl>
       </div>
+      <img src="{{ root }}{{ asset('assets/' ~ device.guide.photo.file) }}" width="{{ device.guide.photo.width }}" height="{{ device.guide.photo.height }}" alt="{{ device.guide.photo.alt }}">
+    </header>
 
-      <h1 class="hw-hero__title" id="device-title">{{ device.full_name }}</h1>
-{% block introduction %}{% endblock %}
-
-      <nav class="jump-nav" aria-label="On this page">
-        <a href="#buy">Where to buy</a>
-        <a href="#accessories">What you need</a>
-        <a href="#setup">Step-by-step setup</a>
-        <a href="#tested">Tested hardware</a>
-        <a href="#troubleshooting">Troubleshooting &amp; repair</a>
+    <div class="manual-layout">
+      <nav class="manual-contents" aria-label="On this page">
+        <div class="manual-contents__sidebar">
+          <h2>On this page</h2>
+          {{ contents_links() }}
+        </div>
+        <details class="manual-contents__menu">
+          <summary>On this page</summary>
+          {{ contents_links() }}
+        </details>
       </nav>
-    </section>
 
-{% block instructions %}{% endblock %}
+      <div class="manual-body">
+        <section id="accessories" aria-labelledby="accessories-title">
+          <h2 id="accessories-title">What you need</h2>
+{% block accessories %}{% endblock %}
+        </section>
+
+        <section id="setup" aria-labelledby="setup-title">
+          <h2 id="setup-title">Install Couchmix</h2>
+{% block setup %}{% endblock %}
+        </section>
+
+        <section id="troubleshooting" aria-labelledby="troubleshooting-title">
+          <h2 id="troubleshooting-title">Troubleshooting</h2>
+{% block troubleshooting %}{% endblock %}
+        </section>
+
+        <section id="buy" aria-labelledby="buy-title">
+          <h2 id="buy-title">Where to buy</h2>
+{% block buy %}{% endblock %}
+        </section>
+
+        <section id="tested" aria-labelledby="tested-title">
+          <details>
+            <summary>
+              <h2 id="tested-title">Tested hardware</h2>
+            </summary>
+{% block tested %}{% endblock %}
+          </details>
+        </section>
+      </div>
+    </div>
   </main>
 {% endblock %}
 {% block scripts %}
