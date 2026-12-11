@@ -1,0 +1,104 @@
+{% extends "base.html.j2" %}
+{% set title = "Hardware setup guides — Couchmix" %}
+{% set description = "Compare tested devices and find a Couchmix hardware setup guide." %}
+{% block content %}
+  <main class="container hw-main" id="guides" tabindex="-1">
+    <section class="hardware-directory" aria-labelledby="hub-title">
+      <header class="directory-cover card--pink">
+        <h1 id="hub-title">Hardware setup guides</h1>
+        <img src="../assets/hardware-clay.webp" alt="" width="1000" height="667">
+      </header>
+
+      <div class="table-wrap directory-table-wrap" role="region" aria-label="Device comparison" tabindex="0">
+        <table class="hw-table directory-table" aria-label="Device specifications and setup guides">
+          <thead>
+            <tr>
+              <th scope="col">Device</th>
+              <th scope="col">Type</th>
+              <th scope="col" class="num">Estimated Cost</th>
+              <th scope="col">Architecture</th>
+              <th scope="col">Best for</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for device in guides %}
+            <tr>
+              <th scope="row"><a class="hw-table__link" href="{{ device.slug }}/">{{ device.full_name }}</a></th>
+              <td class="device-type">
+                <button type="button" class="device-type-button" aria-controls="device-type-label" aria-expanded="false">
+                  <img class="hardware-icon" src="../assets/{{ type_icons[device.type] }}" width="24" height="16" alt="{{ device.type }}">
+                </button>
+              </td>
+              <td class="num">{{ device.guide.setup_cost }}</td>
+              <td class="arch">{{ device.arch }}</td>
+              <td>{{ device.tier }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <span id="device-type-label" class="device-type-label" hidden></span>
+    </section>
+  </main>
+{% endblock %}
+{% block scripts %}
+  <script>
+    const typeLabel = document.getElementById("device-type-label");
+    let activeType;
+
+    function hideType() {
+      if (!activeType) return;
+      activeType.setAttribute("aria-expanded", "false");
+      activeType = null;
+      typeLabel.hidden = true;
+    }
+
+    function showType(button) {
+      hideType();
+      activeType = button;
+      button.setAttribute("aria-expanded", "true");
+      typeLabel.textContent = button.querySelector("img").alt;
+      typeLabel.hidden = false;
+
+      const rect = button.getBoundingClientRect();
+      const { width, height } = typeLabel.getBoundingClientRect();
+      const maxLeft = document.documentElement.clientWidth - width - 4;
+      let left = rect.right;
+      let top = rect.top + (rect.height - height) / 2;
+      if (left > maxLeft) {
+        left = rect.left - width;
+        if (left < 4) {
+          left = rect.left + (rect.width - width) / 2;
+          top = rect.top - height >= 4 ? rect.top - height : rect.bottom;
+        }
+      }
+      typeLabel.style.left = Math.max(4, Math.min(left, maxLeft)) + "px";
+      typeLabel.style.top = Math.max(4, Math.min(top, window.innerHeight - height - 4)) + "px";
+    }
+
+    for (const button of document.querySelectorAll(".device-type-button")) {
+      button.addEventListener("pointerenter", event => {
+        if (event.pointerType !== "touch") showType(button);
+      });
+      button.addEventListener("pointerleave", event => {
+        if (event.pointerType !== "touch" && event.relatedTarget !== typeLabel &&
+            button === activeType && !button.matches(":focus-visible")) hideType();
+      });
+      button.addEventListener("focus", () => showType(button));
+      button.addEventListener("blur", hideType);
+      button.addEventListener("click", () => showType(button));
+    }
+
+    typeLabel.addEventListener("pointerleave", event => {
+      if (!activeType?.contains(event.relatedTarget) && !activeType?.matches(":focus-visible")) hideType();
+    });
+    document.addEventListener("pointerdown", event => {
+      if (event.target !== typeLabel && !event.target.closest(".device-type-button")) hideType();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") hideType();
+    });
+    document.addEventListener("scroll", hideType, true);
+    window.addEventListener("resize", hideType);
+  </script>
+{% endblock %}

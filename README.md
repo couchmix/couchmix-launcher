@@ -26,6 +26,7 @@ Use `couchmix push` to keep a build in the library. [Development kit](dev/README
 | [Console services](console/README.md) | Supervisor, sandboxed runner, library, input, Bluetooth, device setup, and diagnostics. |
 | [Launcher](launcher/README.md) | The Qt Quick interface and Python backend. |
 | [System services](system/README.md) | Display, sound, networking, developer pairing, and power. |
+| [Website](dev/website/README.md) | Edit the Jinja templates and device catalog, build the static pages, or start a preview. |
 
 Claim the shared development console before deployment or hardware tests.
 [Shared Pi instructions](CLAUDE.md#claim-the-pi-before-you-use-it)

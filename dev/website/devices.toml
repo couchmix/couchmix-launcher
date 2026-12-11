@@ -1,0 +1,212 @@
+[raspberry-pi-5]
+name = "Raspberry Pi 5"
+type = "Single-board computer"
+arch = "ARM64"
+tier = "2D & Emulators"
+
+[raspberry-pi-5.guide]
+board = "pi5"
+setup_cost = "$95–$130"
+description = "Complete Couchmix setup guide for Raspberry Pi 5: where to buy, required accessories, estimated time, step-by-step flashing instructions, and tested hardware details."
+
+[raspberry-pi-5.comparison]
+group = "couchmix"
+processor = "4c Cortex-A76 @ 2.4 GHz"
+gpu = { value = 0.12, label = "0.12 TF" }
+cpu = { value = 2100, label = "2.1k GB6" }
+ram = { value = 16, label = "2–16 GB", base = 2 }
+bw = { value = 17, label = "17 GB/s" }
+price = { value = 80, label = "~$80" }
+
+[rock-5c]
+name = "Radxa ROCK 5C"
+type = "Single-board computer"
+arch = "ARM64"
+tier = "2D & Light 3D"
+
+[rock-5c.guide]
+board = "rock5c"
+setup_cost = "$85–$145"
+description = "Complete Couchmix setup guide for Radxa ROCK 5C: where to buy, required accessories, estimated time, step-by-step microSD and eMMC flashing instructions, and tested hardware details."
+
+[orange-pi-5b]
+name = "Orange Pi 5B"
+type = "Single-board computer"
+arch = "ARM64"
+tier = "2D & Light 3D"
+
+[orange-pi-5b.guide]
+board = "opi5b"
+setup_cost = "$110–$170"
+description = "Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, direct USB-C MaskROM eMMC flashing instructions, and tested hardware details."
+
+[wo-we-h7]
+name = "wo-we H7"
+type = "Mini PC"
+arch = "x86_64"
+tier = "2D & Light 3D"
+full_name = "wo-we H7 Mini PC"
+
+[wo-we-h7.guide]
+board = "x86_64"
+setup_cost = "$200–$235"
+description = "Complete Couchmix setup guide for the wo-we H7 Mini PC: where to buy, required accessories, estimated time, step-by-step live USB tryout and internal NVMe installation, and tested hardware details."
+
+[wo-we-h7.comparison]
+group = "couchmix"
+processor = "4c Zen+ @ 4.0 GHz"
+gpu = { value = 1.28, label = "1.28 TF" }
+cpu = { value = 3300, label = "3.3k GB6" }
+ram = { value = 32, label = "8–32 GB", base = 8 }
+bw = { value = 47, label = "25–47 GB/s*", base = 25 }
+price = { value = 220, label = "~$220" }
+
+[playstation-5-pro]
+name = "PlayStation 5 Pro"
+type = "Console"
+arch = "x86"
+tier = "Heavy 3D"
+
+[playstation-5-pro.comparison]
+group = "console"
+processor = "8c/16t Zen 2 @ 3.85 GHz"
+gpu = { value = 16.7, label = "16.7 TF" }
+cpu = { value = 8000, label = "~8.0k GB6" }
+ram = { value = 18, label = "18 GB" }
+bw = { value = 576, label = "576 GB/s" }
+price = { value = 900, label = "$900" }
+
+[xbox-series-x]
+name = "Xbox Series X"
+type = "Console"
+arch = "x86"
+tier = "Heavy 3D"
+
+[xbox-series-x.comparison]
+group = "console"
+processor = "8c/16t Zen 2 @ 3.8 GHz"
+gpu = { value = 12.15, label = "12.2 TF" }
+cpu = { value = 7900, label = "~7.9k GB6" }
+ram = { value = 16, label = "16 GB" }
+bw = { value = 560, label = "560 GB/s" }
+price = { value = 750, label = "$750" }
+
+[playstation-5]
+name = "PlayStation 5"
+type = "Console"
+arch = "x86"
+tier = "Heavy 3D"
+
+[playstation-5.comparison]
+group = "console"
+processor = "8c/16t Zen 2 @ 3.5 GHz"
+gpu = { value = 10.28, label = "10.3 TF" }
+cpu = { value = 7300, label = "~7.3k GB6" }
+ram = { value = 16, label = "16 GB" }
+bw = { value = 448, label = "448 GB/s" }
+price = { value = 600, label = "$600" }
+
+[minisforum-um780l-slim]
+name = "MINISFORUM UM780L Slim"
+type = "Mini PC"
+arch = "x86"
+tier = "Modern 3D"
+
+[minisforum-um780l-slim.comparison]
+group = "couchmix"
+processor = "8c/16t Zen 4 @ 5.1 GHz"
+gpu = { value = 4.2, label = "4.2 TF" }
+cpu = { value = 12100, label = "12.1k GB6" }
+ram = { value = 32, label = "16–32 GB", base = 16 }
+bw = { value = 120, label = "120 GB/s" }
+price = { value = 530, label = "~$530" }
+
+[xbox-series-s]
+name = "Xbox Series S"
+type = "Console"
+arch = "x86"
+tier = "Modern 3D"
+
+[xbox-series-s.comparison]
+group = "console"
+processor = "8c/16t Zen 2 @ 3.6 GHz"
+gpu = { value = 4.0, label = "4.0 TF" }
+cpu = { value = 7500, label = "~7.5k GB6" }
+ram = { value = 10, label = "10 GB" }
+bw = { value = 224, label = "224 GB/s" }
+price = { value = 500, label = "$500" }
+
+[ayn-odin-3]
+name = "AYN Odin 3"
+type = "Handheld"
+arch = "ARM64"
+tier = "Modern 3D"
+
+[ayn-odin-3.comparison]
+group = "couchmix"
+processor = "8c Oryon @ 4.32 GHz"
+gpu = { value = 3.38, label = "3.38 TF" }
+cpu = { value = 9800, label = "9.8k GB6" }
+ram = { value = 24, label = "8–24 GB", base = 8 }
+bw = { value = 85, label = "85 GB/s" }
+price = { value = 370, label = "~$370" }
+
+[nintendo-switch-2]
+name = "Nintendo Switch 2"
+type = "Handheld"
+arch = "ARM64"
+tier = "Modern 3D"
+
+[nintendo-switch-2.comparison]
+group = "console"
+processor = "8c A78C @ 1.0–1.1 GHz"
+gpu = { value = 3.07, label = "1.71–3.07 TF", base = 1.71 }
+cpu = { value = 2750, label = "~2.5–2.8k", base = 2500 }
+ram = { value = 12, label = "12 GB" }
+bw = { value = 102.4, label = "68–102 GB/s", base = 68 }
+price = { value = 500, label = "$500" }
+
+[ayn-odin-2]
+name = "AYN Odin 2"
+type = "Handheld"
+arch = "ARM64"
+tier = "Modern 3D"
+
+[ayn-odin-2.comparison]
+group = "couchmix"
+processor = "8c X3/A715/A510 @ 3.2 GHz"
+gpu = { value = 2.09, label = "2.09 TF" }
+cpu = { value = 5400, label = "5.4k GB6" }
+ram = { value = 16, label = "8–16 GB", base = 8 }
+bw = { value = 67, label = "67 GB/s" }
+price = { value = 300, label = "~$300" }
+
+[orange-pi-6]
+name = "Orange Pi 6"
+type = "Single-board computer"
+arch = "ARM64"
+tier = "Modern 3D"
+
+[orange-pi-6.comparison]
+group = "couchmix"
+processor = "12c A720/A520 @ 2.6 GHz"
+gpu = { value = 1.8, label = "~1.8 TF" }
+cpu = { value = 6500, label = "6.5k GB6" }
+ram = { value = 24, label = "8–24 GB", base = 8 }
+bw = { value = 102, label = "102 GB/s" }
+price = { value = 240, label = "~$240" }
+
+[nintendo-switch]
+name = "Nintendo Switch"
+type = "Handheld"
+arch = "ARM64"
+tier = "2D & Light 3D"
+
+[nintendo-switch.comparison]
+group = "console"
+processor = "4c Cortex-A57 @ 1.0 GHz"
+gpu = { value = 0.39, label = "0.16–0.39 TF", base = 0.16 }
+cpu = { value = 800, label = "0.8k GB6" }
+ram = { value = 4, label = "4 GB" }
+bw = { value = 25.6, label = "21–26 GB/s", base = 21.3 }
+price = { value = 300, label = "$300" }

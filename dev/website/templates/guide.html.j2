@@ -1,0 +1,32 @@
+{% extends "base.html.j2" %}
+{% set title = device.full_name ~ " Setup Guide — Couchmix" %}
+{% set description = device.guide.description %}
+{% block content %}
+  <main class="container hw-main" id="guide" tabindex="-1">
+    <!-- Hero -->
+    <section class="hw-hero" aria-labelledby="device-title">
+      <div class="hw-hero__badges">
+        <span class="pill pill--verified">Verified hardware</span>
+        <span class="pill pill--arch">{{ device.arch }}</span>
+        <span class="pill pill--tier">{{ device.tier }}</span>
+        <span class="pill pill--board">board: {{ device.guide.board }}</span>
+      </div>
+
+      <h1 class="hw-hero__title" id="device-title">{{ device.full_name }}</h1>
+{% block introduction %}{% endblock %}
+
+      <nav class="jump-nav" aria-label="On this page">
+        <a href="#buy">Where to buy</a>
+        <a href="#accessories">What you need</a>
+        <a href="#setup">Step-by-step setup</a>
+        <a href="#tested">Tested hardware</a>
+        <a href="#troubleshooting">Troubleshooting &amp; repair</a>
+      </nav>
+    </section>
+
+{% block instructions %}{% endblock %}
+  </main>
+{% endblock %}
+{% block scripts %}
+  <script src="../guide.js"></script>
+{% endblock %}

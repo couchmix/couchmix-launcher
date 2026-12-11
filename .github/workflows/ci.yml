@@ -14,6 +14,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  website:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check generated website
+        run: |
+          python3 -m venv "$RUNNER_TEMP/website-venv"
+          "$RUNNER_TEMP/website-venv/bin/pip" install -r dev/website/requirements.txt
+          "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --check
+
   unit-and-shim:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
