@@ -96,6 +96,12 @@ RULES
 cat >/etc/udev/rules.d/65-couchmix-odin2portal-leds.rules <<'RULES'
 ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="rgb:[lr][1-4]", RUN+="/bin/chgrp -- input '/sys%p/brightness' '/sys%p/multi_intensity'", RUN+="/bin/chmod -- 0664 '/sys%p/brightness' '/sys%p/multi_intensity'"
 RULES
+
+# Allow couchmix-system (in group video) to arm /sys/class/rtc/rtc0/wakealarm
+# for periodic silent battery checks during suspend.
+cat >/etc/udev/rules.d/65-couchmix-odin2portal-rtc.rules <<'RULES'
+ACTION=="add|change", SUBSYSTEM=="rtc", KERNEL=="rtc0", RUN+="/bin/chgrp video /sys%p/wakealarm", RUN+="/bin/chmod 0664 /sys%p/wakealarm"
+RULES
 cat >/etc/systemd/system/couchmix-odin2portal-backlight.service <<'UNIT'
 [Unit]
 Description=Clamp Odin 2 Portal ICNA3512 OLED backlight below 12-bit ceiling

@@ -583,6 +583,275 @@ class HandheldServiceTests(unittest.TestCase):
                 svc.request_stop()
                 th.join(5.0)
 
+    def test_rtc_battery_check_resuspends_silently_then_powers_off_when_low(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "60\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+
+            rtc_dir = os.path.join(tmp, "rtc0")
+            epoch = [1700000000]
+            _write(os.path.join(rtc_dir, "since_epoch"), f"{epoch[0]}\n")
+            _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+
+            args = argparse.Namespace(
+                listen=os.path.join(tmp, "system.sock"),
+                socket=os.path.join(tmp, "sup.sock"),
+                results=os.path.join(tmp, "results"),
+                settings=os.path.join(tmp, "settings.json"),
+                wlr_randr="wlr-randr",
+                wlopm="wlopm",
+                drm=os.path.join(tmp, "no-drm"),
+                kernel_cmdline=os.path.join(tmp, "no-cmdline"),
+                power_supply=ps_dir,
+                rtc_dir=rtc_dir,
+                backlight=os.path.join(tmp, "no-bl"),
+                input_dir=os.path.join(tmp, "no-input"),
+                sys_input=os.path.join(tmp, "no-sys-input"),
+                power_dry_run=False,
+                launcher_dir=tmp,
+                console_dir=tmp,
+                runner_stamp=os.path.join(tmp, "no-stamp"),
+                nmcli="no-nmcli",
+                way_back=os.path.join(tmp, "way-back.json"),
+                setup_marker=os.path.join(tmp, "first-setup"),
+                iw="no-iw",
+                boot_cmdline=os.path.join(tmp, "no-boot-cmdline"),
+                iso3166=os.path.join(tmp, "no-iso"),
+                regdb=os.path.join(tmp, "no-regdb"),
+                time_zone_marker=os.path.join(tmp, "no-tz-marker"),
+                time_zone_how=os.path.join(tmp, "tz.json"),
+                timedatectl="no-timedatectl",
+                time_zone_url="",
+                localtime=os.path.join(tmp, "no-localtime"),
+                zoneinfo=os.path.join(tmp, "no-zoneinfo"),
+                machine_id=os.path.join(tmp, "no-machine-id"),
+                devmode_root=tmp,
+                devmode_port=0,
+                devmode_keys=os.path.join(tmp, "auth_keys"),
+                devmode_host_key=os.path.join(tmp, "host_key"),
+                devmode_helper=os.path.join(tmp, "no-helper"),
+                devmode_groups=(),
+                mdns_publish=None,
+            )
+
+            cmds = []
+            offset = [0.0]
+            suspend_count = [0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    if len(cmd) == 1:
+                        return subprocess.CompletedProcess(cmd, 0, "HDMI-A-1 on\n", "")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    suspend_count[0] += 1
+                    armed = int(_read(os.path.join(rtc_dir, "wakealarm")))
+                    # Advance RTC to the alarm and clear wakealarm (simulating kernel RTC wake).
+                    epoch[0] = armed
+                    _write(os.path.join(rtc_dir, "since_epoch"), f"{epoch[0]}\n")
+                    _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+                    offset[0] += 3600.0
+                    # On the second silent wake, battery has drained to 6%.
+                    if suspend_count[0] == 2:
+                        _write(os.path.join(ps_dir, "battery", "capacity"), "6\n")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0],
+                                      sleep_check_s=lambda st: 3600,
+                                      sleep_settle_s=0.05)
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.02)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                svc.sup_state = "paused"
+                sup_sent = []
+
+                def fake_to_sup(**m):
+                    sup_sent.append(m)
+                    if m.get("cmd") == "quit":
+                        svc.sup_state = "idle"
+                        svc.after(0, lambda: svc.power_go(svc.power["n"], "game_quit"))
+                    return True
+
+                svc.to_sup = fake_to_sup
+                self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
+
+                # First RTC wake (60%) silently re-suspends; second RTC wake (6%) cleanly quits paused
+                # game and triggers poweroff — never turning the display on or incrementing resume_seq.
+                ev = cli.wait(lambda m: m.get("event") == "system"
+                              and (m.get("power") or {}).get("action") == "poweroff"
+                              and (m.get("power") or {}).get("state") == "going")
+                self.assertIsNotNone(ev)
+                self.assertEqual(suspend_count[0], 2)
+                self.assertEqual(sup_sent, [{"cmd": "quit"}], "paused game saved & closed before poweroff")
+                self.assertIn(["systemctl", "--no-ask-password", "poweroff"], cmds)
+                self.assertNotIn(["wlopm", "--on", "HDMI-A-1"], cmds, "screen stayed off during silent wakes")
+                self.assertNotIn("resume_seq", ev["idle_power"])
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+    def test_user_wake_before_rtc_alarm_clears_alarm_and_wakes_screen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_dir = os.path.join(tmp, "power_supply")
+            _write(os.path.join(ps_dir, "battery", "type"), "Battery\n")
+            _write(os.path.join(ps_dir, "battery", "present"), "1\n")
+            _write(os.path.join(ps_dir, "battery", "capacity"), "80\n")
+            _write(os.path.join(ps_dir, "battery", "status"), "Discharging\n")
+
+            rtc_dir = os.path.join(tmp, "rtc0")
+            _write(os.path.join(rtc_dir, "since_epoch"), "1700000000\n")
+            _write(os.path.join(rtc_dir, "wakealarm"), "\n")
+
+            args = argparse.Namespace(
+                listen=os.path.join(tmp, "system.sock"),
+                socket=os.path.join(tmp, "sup.sock"),
+                results=os.path.join(tmp, "results"),
+                settings=os.path.join(tmp, "settings.json"),
+                wlr_randr="wlr-randr",
+                wlopm="wlopm",
+                drm=os.path.join(tmp, "no-drm"),
+                kernel_cmdline=os.path.join(tmp, "no-cmdline"),
+                power_supply=ps_dir,
+                rtc_dir=rtc_dir,
+                backlight=os.path.join(tmp, "no-bl"),
+                input_dir=os.path.join(tmp, "no-input"),
+                sys_input=os.path.join(tmp, "no-sys-input"),
+                power_dry_run=False,
+                launcher_dir=tmp,
+                console_dir=tmp,
+                runner_stamp=os.path.join(tmp, "no-stamp"),
+                nmcli="no-nmcli",
+                way_back=os.path.join(tmp, "way-back.json"),
+                setup_marker=os.path.join(tmp, "first-setup"),
+                iw="no-iw",
+                boot_cmdline=os.path.join(tmp, "no-boot-cmdline"),
+                iso3166=os.path.join(tmp, "no-iso"),
+                regdb=os.path.join(tmp, "no-regdb"),
+                time_zone_marker=os.path.join(tmp, "no-tz-marker"),
+                time_zone_how=os.path.join(tmp, "tz.json"),
+                timedatectl="no-timedatectl",
+                time_zone_url="",
+                localtime=os.path.join(tmp, "no-localtime"),
+                zoneinfo=os.path.join(tmp, "no-zoneinfo"),
+                machine_id=os.path.join(tmp, "no-machine-id"),
+                devmode_root=tmp,
+                devmode_port=0,
+                devmode_keys=os.path.join(tmp, "auth_keys"),
+                devmode_host_key=os.path.join(tmp, "host_key"),
+                devmode_helper=os.path.join(tmp, "no-helper"),
+                devmode_groups=(),
+                mdns_publish=None,
+            )
+
+            cmds = []
+            offset = [0.0]
+
+            def fake_run(cmd, **kw):
+                cmds.append(list(cmd))
+                if cmd and cmd[0] == "wlopm":
+                    if len(cmd) == 1:
+                        return subprocess.CompletedProcess(cmd, 0, "HDMI-A-1 on\n", "")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd and cmd[0] == "systemctl" and "suspend" in cmd:
+                    # User wakes the device after 120 s (well before the 14400 s RTC alarm).
+                    _write(os.path.join(rtc_dir, "since_epoch"), "1700000120\n")
+                    offset[0] += 120.0
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            profile = device.profile_for("odin2portal")
+            audio = FakeAudio([Sink(55, "alsa_output.speaker", "Speaker", "Audio")], default="alsa_output.speaker")
+            with patch.object(service, "load_profile", return_value=profile):
+                svc = service.Service(args, randr=FakeRandr("samsung-4k30"), audio=audio,
+                                      run=fake_run, announcer=FakeAnnouncer(),
+                                      boot_offset=lambda: offset[0])
+            ready = threading.Event()
+
+            def run_svc():
+                try:
+                    svc.start()
+                    ready.set()
+                    while svc.running:
+                        svc.step(0.02)
+                finally:
+                    ready.set()
+                    svc.close()
+
+            th = threading.Thread(target=run_svc, daemon=True)
+            th.start()
+            self.assertTrue(ready.wait(5.0))
+            try:
+                cli = Lines(args.listen)
+                cli.wait(lambda m: m.get("event") == "system")
+                self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
+                resumed = cli.wait(lambda m: m.get("event") == "system"
+                                   and m.get("idle_power", {}).get("resume_seq") == 1
+                                   and m.get("power") is None)
+                self.assertIsNotNone(resumed)
+                self.assertEqual(_read(os.path.join(rtc_dir, "wakealarm")), "0")
+                self.assertIn(["wlopm", "--on", "HDMI-A-1"], cmds)
+                cli.close()
+            finally:
+                svc.request_stop()
+                th.join(5.0)
+
+
+class WakeAlarmTests(unittest.TestCase):
+    def test_intervals_and_arm_clear_fired(self):
+        self.assertEqual(handheld.sleep_check_interval({"percent": 80, "charging": False}),
+                         handheld.SLEEP_CHECK_HIGH_S)
+        self.assertEqual(handheld.sleep_check_interval({"percent": 10, "charging": True}),
+                         handheld.SLEEP_CHECK_HIGH_S)
+        self.assertEqual(handheld.sleep_check_interval({"percent": 25, "charging": False}),
+                         handheld.SLEEP_CHECK_MED_S)
+        self.assertEqual(handheld.sleep_check_interval({"percent": 15, "charging": False}),
+                         handheld.SLEEP_CHECK_LOW_S)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(os.path.join(tmp, "since_epoch"), "1000\n")
+            _write(os.path.join(tmp, "wakealarm"), "\n")
+            wa = handheld.WakeAlarm(enabled=True, rtc_dir=tmp)
+            target = wa.arm(600)
+            self.assertEqual(target, 1600)
+            self.assertEqual(wa.read(), 1600)
+            self.assertFalse(wa.fired(target), "not reached yet")
+            _write(os.path.join(tmp, "since_epoch"), "1601\n")
+            self.assertFalse(wa.fired(target), "alarm still set means it did not fire")
+            _write(os.path.join(tmp, "wakealarm"), "\n")
+            self.assertTrue(wa.fired(target))
+            self.assertTrue(wa.clear())
+            self.assertEqual(wa.read(), 0)
+
+        # Disabled or missing rtc_dir degrades cleanly to no-op.
+        self.assertIsNone(handheld.WakeAlarm(enabled=False).arm(60))
+        self.assertIsNone(handheld.WakeAlarm(enabled=True, rtc_dir="/no/such/rtc").arm(60))
+
 
 if __name__ == "__main__":
     unittest.main()

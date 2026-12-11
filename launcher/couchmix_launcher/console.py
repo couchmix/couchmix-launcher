@@ -3562,6 +3562,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def can_suspend(self):
         return bool((self.sys.get("device") or {}).get("can_suspend"))
 
+    def is_docked(self):
+        """A handheld with an internal panel currently driving an external display."""
+        dev = self.sys.get("device") or {}
+        if not dev.get("internal_panel"):
+            return False
+        outs = (self.sys.get("display") or {}).get("outputs") or []
+        return any(not o["name"].startswith(("DSI-", "eDP-", "LVDS-")) for o in outs)
+
     def auto_sleep_setting(self):
         idle = self.sys.get("idle_power") or {}
         return idle.get("sleep_s", AUTO_SLEEP_DEFAULT)
@@ -3571,11 +3579,12 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         return idle.get("poweroff_s", AUTO_POWEROFF_DEFAULT)
 
     def idle_power_setting(self):
-        """(action, seconds) for idle sleep (handhelds with suspend) or idle
-        poweroff (wired consoles), or (None, None) when disabled/unavailable."""
+        """(action, seconds) for idle sleep (handhelds with suspend, unless
+        docked to an external display) or idle poweroff (wired consoles and
+        docked handhelds), or (None, None) when disabled/unavailable."""
         if not self.system.up:
             return None, None
-        if self.can_suspend():
+        if self.can_suspend() and not self.is_docked():
             s = self.auto_sleep_setting()
             return ("suspend", s) if s else (None, None)
         s = self.auto_poweroff_setting()
@@ -4165,6 +4174,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def power_done(self, state, detail, n=None):
         if not self.powering or n is not None and n != self.power_n:
+            return
+        if (state is None and n is not None and self.powering == "suspend"
+                and self.power_seen and self.system.up
+                and (self.sys.get("power") or {}).get("action") == "suspend"
+                and (self.sys.get("power") or {}).get("state") == "going"):
+            # couchmix-system is still managing suspend (e.g. across multi-hour
+            # RTC battery checks); re-arm instead of falsely timing out.
+            self.timer(POWER_GIVE_UP_S, lambda: self.power_done(None, "", n))
             return
         was = self.powering
         verb = POWER_WORDS[was][0].lower()
@@ -4904,12 +4921,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if self.sys.get("device", {}).get("can_firmware_setup"):
             actions.append("firmware_setup")
         out = [G(rows=[R("action", POWER_WORDS[a][0], act=("power", a)) for a in actions])]
-        if self.can_suspend():
+        if self.can_suspend() and not self.is_docked():
             label = self.idle_duration_label(self.auto_sleep_setting(), AUTO_SLEEP_CHOICES)
             out.append(G("Auto sleep", [R("picker", label, "", ("auto_sleep",))]))
         else:
             label = self.idle_duration_label(self.auto_poweroff_setting(), AUTO_POWEROFF_CHOICES)
-            out.append(G("Auto shut down", [R("picker", label, "", ("auto_poweroff",))]))
+            note = ("Auto sleep is paused while docked so wireless controllers can wake the TV."
+                    if self.is_docked() else "")
+            out.append(G("Auto shut down", [R("picker", label, "", ("auto_poweroff",))], note=note))
         return out
 
     def settings_view(self):

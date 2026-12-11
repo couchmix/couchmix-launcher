@@ -20,6 +20,10 @@ BATTERY_EVERY_S = 15.0
 BATTERY_LOW_PCT = 15
 BATTERY_CRITICAL_PCT = 5
 BATTERY_CRITICAL_POLLS = 2
+BATTERY_SLEEP_POWEROFF_PCT = 8
+SLEEP_CHECK_HIGH_S = 14400  # >30% or charging: wake every 4 hours to check battery
+SLEEP_CHECK_MED_S = 3600    # 16-30% discharging: wake every 1 hour
+SLEEP_CHECK_LOW_S = 1800    # <=15% discharging: wake every 30 minutes
 BRIGHTNESS_STEP = 5
 BRIGHTNESS_MIN_PCT = 5
 BRIGHTNESS_MAX_PCT = 100
@@ -113,6 +117,79 @@ class Battery:
 
     def wire(self):
         return dict(self.state) if self.state else None
+
+
+def sleep_check_interval(battery_state):
+    """Seconds until the next silent RTC battery check while suspended."""
+    if not battery_state or battery_state.get("charging"):
+        return SLEEP_CHECK_HIGH_S
+    pct = battery_state.get("percent")
+    if pct is None or pct > 30:
+        return SLEEP_CHECK_HIGH_S
+    if pct > BATTERY_LOW_PCT:
+        return SLEEP_CHECK_MED_S
+    return SLEEP_CHECK_LOW_S
+
+
+class WakeAlarm:
+    """Arm, clear, and detect RTC wake alarms via /sys/class/rtc/rtc0."""
+
+    def __init__(self, *, enabled=False, rtc_dir="/sys/class/rtc/rtc0"):
+        self.enabled = bool(enabled)
+        self.rtc_dir = rtc_dir
+
+    def _path(self, name):
+        return os.path.join(self.rtc_dir, name)
+
+    def now_epoch(self):
+        return _read_int(self._path("since_epoch"))
+
+    def read(self):
+        raw = _read_text(self._path("wakealarm"))
+        if raw is None:
+            return None
+        if raw == "":
+            return 0
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+
+    def _write(self, text):
+        try:
+            with open(self._path("wakealarm"), "w", encoding="utf-8") as f:
+                f.write(text)
+            return True
+        except OSError:
+            return False
+
+    def clear(self):
+        if not self.enabled:
+            return False
+        return self._write("0\n")
+
+    def arm(self, seconds):
+        if not self.enabled or not seconds or seconds <= 0:
+            return None
+        now = self.now_epoch()
+        if now is None:
+            return None
+        target = now + int(seconds)
+        if not self._write("0\n"):
+            return None
+        if not self._write(f"{target}\n"):
+            return None
+        return target
+
+    def fired(self, target_epoch, tolerance_s=10):
+        """True if our armed RTC alarm reached target_epoch and fired."""
+        if not self.enabled or target_epoch is None:
+            return False
+        now = self.now_epoch()
+        if now is None or now < target_epoch - tolerance_s:
+            return False
+        rem = self.read()
+        return rem in (0, None)
 
 
 class Backlight:

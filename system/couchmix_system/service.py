@@ -233,6 +233,7 @@ QUIT_MARGIN_S = 2.0
 QUIT_WAIT_MAX_S = 60.0
 SUSPEND_WATCH_S = 20.0
 SUSPEND_POLL_S = 0.25
+SLEEP_BATTERY_SETTLE_S = 1.0
 SUP_RETRY_S = 1.0
 DRM_EVERY_S = 1.0
 HOTPLUG_CHECKS_S = (0.5, 2.0, 5.0)  # labwc takes a moment to bring an output up
@@ -402,12 +403,16 @@ class JsonLog:
 
 
 class Service:
-    def __init__(self, args, randr=None, audio=None, run=subprocess.run, announcer=None, boot_offset=None):
+    def __init__(self, args, randr=None, audio=None, run=subprocess.run, announcer=None,
+                 boot_offset=None, sleep_check_s=None, sleep_settle_s=SLEEP_BATTERY_SETTLE_S):
         self.args = args
         self.run = run
         self.boot_offset = boot_offset or boottime_offset
+        self.sleep_check_s = sleep_check_s or handheld.sleep_check_interval
+        self.sleep_settle_s = sleep_settle_s
         self.last_boot_offset = self.boot_offset()
         self.resume_seq = 0
+        self.suspend_alarm = None
         os.makedirs(args.results, exist_ok=True)
         # Before anything logs: the settings' load does, for a file it can't
         # read.
@@ -426,6 +431,10 @@ class Service:
         self.battery = handheld.Battery(
             enabled=self.profile["power"]["has_battery"],
             sys_root=getattr(args, "power_supply", None) or "/sys/class/power_supply",
+        )
+        self.wake_alarm = handheld.WakeAlarm(
+            enabled=self.profile["power"]["has_battery"] and self.profile["power"].get("can_suspend", False),
+            rtc_dir=getattr(args, "rtc_dir", None) or "/sys/class/rtc/rtc0",
         )
         self.backlight = handheld.Backlight(
             self.settings, self.log,
@@ -918,16 +927,24 @@ class Service:
         if not p or p["n"] != n or p["state"] != "quitting":
             return
         p["state"] = "going"
+        p["checking"] = False
         self.log("power_go", action=p["action"], why=why)
         self.publish()
         self.settings.flush()
         pre_offset = self.boot_offset()
-        blanked_for_suspend = False
         if p["action"] == "suspend" and not self.args.power_dry_run:
+            if self.battery.enabled:
+                self.battery.refresh()
             self.stick_lights.suspend()
             if self.screen_power != "off":
                 self.set_screen_power(False, "suspend")
-                blanked_for_suspend = True
+            self.suspend_alarm = None
+            if self.wake_alarm.enabled:
+                interval = self.sleep_check_s(self.battery.state)
+                target = self.wake_alarm.arm(interval)
+                self.suspend_alarm = target
+                self.log("sleep_alarm_armed", seconds=interval, epoch=target,
+                         battery=self.battery.wire())
         ok, detail = self.logind(p["action"])
         p["state"] = "dry_run" if self.args.power_dry_run else "going" if ok else "failed"
         p["detail"] = detail
@@ -935,7 +952,10 @@ class Service:
         self.publish()
         if p["state"] != "going":
             if p["action"] == "suspend" and not self.args.power_dry_run:
-                if blanked_for_suspend:
+                if self.suspend_alarm is not None:
+                    self.wake_alarm.clear()
+                    self.suspend_alarm = None
+                if self.screen_power != "on":
                     self.set_screen_power(True, "suspend_failed")
                 else:
                     self.stick_lights.resume()
@@ -946,18 +966,57 @@ class Service:
 
     def _watch_resume(self, n, pre_offset, deadline):
         p = self.power
-        if not p or p["n"] != n or p["action"] != "suspend":
+        if not p or p["n"] != n or p["action"] != "suspend" or p.get("checking"):
             return
         slept = self.boot_offset() - pre_offset
         if slept >= 0.25:
+            alarm = self.suspend_alarm
+            self.suspend_alarm = None
+            if alarm is not None and self.wake_alarm.fired(alarm):
+                self.last_boot_offset = self.boot_offset()
+                p["checking"] = True
+                p["slept_s"] = slept
+                self.log("sleep_battery_wake", slept_s=round(slept, 2), epoch=alarm)
+                self.after(self.sleep_settle_s, lambda: self._finish_sleep_battery_check(n, slept))
+                return
+            if alarm is not None:
+                self.wake_alarm.clear()
             self._finish_resume(slept, why="resumed")
             return
         if time.monotonic() >= deadline:
+            if self.suspend_alarm is not None:
+                self.wake_alarm.clear()
+                self.suspend_alarm = None
             self._finish_resume(0.0, why="timeout")
             return
         self.after(SUSPEND_POLL_S, lambda: self._watch_resume(n, pre_offset, deadline))
 
+    def _finish_sleep_battery_check(self, n, slept_s):
+        p = self.power
+        if not p or p["n"] != n or p["action"] != "suspend" or not p.get("checking"):
+            return
+        if self.battery.enabled:
+            self.battery.refresh()
+        st = self.battery.state
+        if st and not st["charging"] and st["percent"] <= handheld.BATTERY_SLEEP_POWEROFF_PCT:
+            self.log("sleep_battery_poweroff", slept_s=round(slept_s, 2), **st)
+            self.last_boot_offset = self.boot_offset()
+            self.power = None
+            r = self.power_start("poweroff")
+            if r.get("ok"):
+                self.publish()
+            else:
+                self._finish_resume(slept_s, why="battery_poweroff_refused")
+            return
+        self.log("sleep_battery_ok", slept_s=round(slept_s, 2), **(st or {}))
+        p["checking"] = False
+        p["state"] = "quitting"
+        self.power_go(n, "battery_check_resuspend")
+
     def _finish_resume(self, slept_s, why):
+        if self.suspend_alarm is not None:
+            self.wake_alarm.clear()
+            self.suspend_alarm = None
         self.last_boot_offset = self.boot_offset()
         self.resume_seq += 1
         if self.power and self.power["action"] == "suspend":
@@ -1182,6 +1241,9 @@ class Service:
             if not isinstance(on, bool):
                 return {"ok": False, "error": "on is true or false"}
             if on and self.power and self.power["action"] == "suspend" and self.power["state"] in ("quitting", "going"):
+                if self.power.get("checking"):
+                    self._finish_resume(self.power.get("slept_s", 0.0), why="user_during_check")
+                    return {"ok": True, "power": self.screen_power}
                 return {"ok": False, "error": "suspending", "power": self.screen_power}
             if not on and self.sup_state in FRONT_STATES:
                 return {"ok": False, "error": "a game is in front", "power": self.screen_power}
@@ -1490,6 +1552,7 @@ def main(argv=None):
     p.add_argument("--wlopm", default="wlopm", help="the wlopm command, to turn the outputs off and on")
     p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
     p.add_argument("--power-supply", default="/sys/class/power_supply", help="where battery sysfs entries live")
+    p.add_argument("--rtc-dir", default="/sys/class/rtc/rtc0", help="where RTC wakealarm sysfs entries live")
     p.add_argument("--backlight", default="/sys/class/backlight", help="where internal panel backlight sysfs entries live")
     p.add_argument("--leds", default="/sys/class/leds", help="where LED class sysfs entries live (for stick lights)")
     p.add_argument("--input-dir", default="/dev/input", help="where evdev nodes live (for handheld volume keys)")

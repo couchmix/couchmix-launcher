@@ -81,11 +81,13 @@ patching labwc itself.
   10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`, or
   `reboot --firmware-setup` for `firmware_setup`). On suspend-capable
   handhelds (`can_suspend`), `suspend` leaves paused games in RAM, blanks
-  the display and stick lights, calls `systemctl --no-ask-password suspend`,
-  and restores them on resume (detected via `CLOCK_BOOTTIME - CLOCK_MONOTONIC`).
+  the display and stick lights, arms `/sys/class/rtc/rtc0/wakealarm` for
+  periodic silent battery checks (cleanly saving and shutting down if the
+  battery drains to <= 8% while asleep), calls `systemctl --no-ask-password suspend`,
+  and restores them on user resume (detected via `CLOCK_BOOTTIME - CLOCK_MONOTONIC`).
   Idle power defaults are auto-sleep after 15 minutes (`power.sleep_s`: 900)
-  on suspend-capable handhelds and auto-shut down after 4 hours
-  (`power.poweroff_s`: 14400) on wired consoles.
+  on undocked suspend-capable handhelds and auto-shut down after 4 hours
+  (`power.poweroff_s`: 14400) on wired consoles and docked handhelds.
   `--power-dry-run` asks logind `CanReboot`/`CanPowerOff`/`CanSuspend`/`CanRebootToFirmwareSetup` instead.
 - **Wi-Fi:** NetworkManager does it, through `nmcli`, as the console's user
   (the factory image supplies the polkit rule). A new

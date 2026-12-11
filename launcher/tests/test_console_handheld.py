@@ -356,6 +356,53 @@ class HandheldSleepAndPower(SystemBase):
         self.idle(3600, step=60)
         self.assertIsNone(self.system.last("power"))
 
+    def test_docked_handheld_pauses_auto_sleep_and_uses_auto_poweroff(self):
+        c = self.connect()
+        docked = {**system_state(), "device": ODIN_DEVICE,
+                  "idle_power": {"sleep_s": 900, "poweroff_s": 14400}}
+        c.on_system(docked)
+        self.assertTrue(c.is_docked())
+
+        # Settings > Power keeps Sleep action, switches idle picker to Auto shut down with docked note.
+        self.press(*TO_GEAR, "confirm")
+        self.to("power")
+        groups = c.settings_view()["groups"]
+        self.assertEqual([r["label"] for r in groups[0]["rows"]], ["Sleep", "Restart", "Shut down"])
+        self.assertEqual(groups[1]["label"], "Auto shut down")
+        self.assertEqual([r["label"] for r in groups[1]["rows"]], ["4 hours"])
+        self.assertIn("docked", groups[1]["note"])
+
+        # Idle 30 minutes while docked: TV output goes off at 5m, but does NOT suspend at 15m.
+        self.idle(1800, step=30)
+        self.assertEqual(c.sleep, "off")
+        self.assertIsNone(self.system.last("power"))
+
+        # After 4 hours total idle while docked: shuts down cleanly.
+        self.idle(12610, step=60)
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "poweroff"})
+
+        # Undocking back to DSI-1 restores Auto sleep (15m).
+        c.powering = None
+        c.idle_power_sent = False
+        self.system.sent.clear()
+        c.on_system(self.odin_state())
+        self.assertFalse(c.is_docked())
+        self.assertEqual(c.settings_view()["groups"][1]["label"], "Auto sleep")
+
+    def test_long_suspend_across_rtc_checks_does_not_false_timeout(self):
+        c = self.connect()
+        c.on_system(self.odin_state())
+        c.do_suspend()
+        c.on_system(self.odin_state(power={"action": "suspend", "state": "going", "detail": None}))
+        # Cumulative monotonic time past POWER_GIVE_UP_S while system still holds suspend/going.
+        self.advance(65)
+        self.assertEqual(c.powering, "suspend")
+        self.assertEqual(c.toasts_said, [])
+        c.on_system(self.odin_state(power=None, idle_power={"sleep_s": 900, "poweroff_s": 14400, "resume_seq": 1}))
+        self.assertIsNone(c.powering)
+        self.assertEqual(c.sleep, "awake")
+        self.assertEqual(c.toasts_said, [])
+
 
 if __name__ == "__main__":
     unittest.main()
