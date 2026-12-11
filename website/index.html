@@ -8,8 +8,8 @@
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="description" content="A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV.">
   <title>Couchmix — Open Console</title>
-  <link rel="stylesheet" href="style.css?v=60a6c45f">
-  <link rel="stylesheet" id="night-signal" href="night-signal.css?v=03bd8bd4" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="style.css?v=4009b694">
+  <link rel="stylesheet" id="night-signal" href="night-signal.css?v=f8972c3f" media="(prefers-color-scheme: dark)">
 </head>
 <body>
   <a class="skip" href="#features">Skip to features</a>
@@ -20,7 +20,7 @@
         <img src="assets/couchmix-horizontal.webp?v=0a3bae7a" alt="Couchmix" width="926" height="117">
       </a>
       <nav class="topnav" aria-label="Primary">
-        <a href="https://github.com/couchmix/couchmix-launcher/tree/main/image">Players</a>
+        <a href="hardware/">Players</a>
         <a href="https://github.com/couchmix/couchmix-launcher/blob/main/docs/DEVELOPING.md">Builders</a>
         <div class="topnav__icons">
           <a class="icon-link" href="https://discord.gg/couchmix" aria-label="Couchmix on Discord">
@@ -296,7 +296,7 @@
 
           <div class="bar-row bar-row--couchmix" data-device="wo-we-h7" data-gpu="1.28" data-gpu-label="1.28 TF" data-cpu="3300" data-cpu-label="3.3k GB6" data-ram="32" data-ram-base="8" data-ram-label="8–32 GB" data-bw="47" data-bw-base="25" data-bw-label="25–47 GB/s*" data-price="220" data-price-label="~$220">
             <div class="bar-row__meta">
-              <span class="bar-row__name">wo-we H7</span>
+              <span class="bar-row__name"><a class="bar-row__link" href="hardware/wo-we-h7/">wo-we H7</a></span>
               <span class="tier-tag">2D &amp; Light 3D</span>
             </div>
             <div class="bar-row__track">
@@ -320,7 +320,7 @@
 
           <div class="bar-row bar-row--couchmix" data-device="raspberry-pi-5" data-gpu="0.12" data-gpu-label="0.12 TF" data-cpu="2100" data-cpu-label="2.1k GB6" data-ram="16" data-ram-base="2" data-ram-label="2–16 GB" data-bw="17" data-bw-label="17 GB/s" data-price="80" data-price-label="~$80">
             <div class="bar-row__meta">
-              <span class="bar-row__name">Raspberry Pi 5</span>
+              <span class="bar-row__name"><a class="bar-row__link" href="hardware/raspberry-pi-5/">Raspberry Pi 5</a></span>
               <span class="tier-tag">2D &amp; Emulators</span>
             </div>
             <div class="bar-row__track">
@@ -349,7 +349,7 @@
               </thead>
               <tbody>
                 <tr class="is-couchmix" data-device="raspberry-pi-5">
-                  <th scope="row"><span class="row-dot"></span>Raspberry Pi 5</th>
+                  <th scope="row"><span class="row-dot"></span><a class="hw-table__link" href="hardware/raspberry-pi-5/">Raspberry Pi 5</a></th>
                   <td>2D &amp; Emulators</td>
                   <td class="num">0.12 TF</td>
                   <td>4c Cortex-A76 @ 2.4 GHz</td>
@@ -359,7 +359,7 @@
                   <td class="num">~$80</td>
                 </tr>
                 <tr class="is-couchmix" data-device="wo-we-h7">
-                  <th scope="row"><span class="row-dot"></span>wo-we H7</th>
+                  <th scope="row"><span class="row-dot"></span><a class="hw-table__link" href="hardware/wo-we-h7/">wo-we H7</a></th>
                   <td>2D &amp; Light 3D</td>
                   <td class="num">1.28 TF</td>
                   <td>4c Zen+ @ 4.0 GHz</td>
@@ -473,6 +473,17 @@
           </div>
         </details>
 
+        <div class="byoh-guides-bar" aria-label="Verified hardware setup guides">
+          <span class="byoh-guides-bar__label">Verified setup guides:</span>
+          <div class="byoh-guides-bar__links">
+            <a class="guide-chip" href="hardware/raspberry-pi-5/">Raspberry Pi 5</a>
+            <a class="guide-chip" href="hardware/rock-5c/">Radxa ROCK 5C</a>
+            <a class="guide-chip" href="hardware/orange-pi-5b/">Orange Pi 5B</a>
+            <a class="guide-chip" href="hardware/wo-we-h7/">wo-we H7</a>
+            <a class="guide-chip guide-chip--all" href="hardware/">All guides &rarr;</a>
+          </div>
+        </div>
+
         <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). *The wo-we H7 ships with single-channel memory (~25 GB/s). A second DDR4 stick brings bandwidth to ~47 GB/s. Prices reflect typical 2026 US retail / MSRP.</p>
       </article>
 
@@ -584,7 +595,7 @@
         <div class="footer-col">
           <h3 class="footer-col__title"><span class="footer-dot footer-dot--tangerine" aria-hidden="true"></span>Players</h3>
           <ul class="footer-col__list">
-            <li><a href="https://github.com/couchmix/couchmix-launcher/tree/main/image">Setup guide</a></li>
+            <li><a href="hardware/">Setup guides</a></li>
             <li><a href="#hardware">Hardware</a></li>
             <li><a href="https://github.com/topics/couchmix-game">Browse games</a></li>
           </ul>

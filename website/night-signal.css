@@ -151,6 +151,40 @@
   filter: brightness(0) invert(.88);
 }
 
+.byoh-guides-bar {
+  background: var(--surface);
+  color: var(--headline);
+}
+
+.guide-chip {
+  background: #171f35;
+  border-color: var(--line);
+  color: var(--headline);
+}
+
+.guide-chip:hover {
+  background: var(--headline);
+  border-color: var(--headline);
+  color: var(--bg);
+}
+
+.guide-chip--all {
+  background: var(--sofa);
+  border-color: var(--sofa);
+  color: var(--bg);
+}
+
+.guide-chip--all:hover {
+  background: var(--headline);
+  border-color: var(--headline);
+  color: var(--bg);
+}
+
+.bar-row__link,
+.hw-table__link {
+  text-decoration-color: rgba(137, 155, 255, 0.55);
+}
+
 .oss-card {
   --ink: var(--headline);
   --muted: var(--secondary-on-navy);

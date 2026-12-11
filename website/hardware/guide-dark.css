@@ -1,0 +1,186 @@
+/* Dark mode overrides for Couchmix hardware guides (Night Signal theme).
+ * Loaded after ../night-signal.css (or ../../night-signal.css). */
+
+.hw-main {
+  --ink: var(--headline);
+  --muted: #b9c5df;
+  --surface: #242f49;
+  --line: #3c4965;
+  --cobalt: #8fb4ff;
+  --tangerine: #899bff;
+  --emerald: #6ee7b7;
+  color: var(--ink);
+}
+
+.crumb a:hover,
+.crumb [aria-current="page"] {
+  color: var(--headline);
+}
+
+.hw-hero,
+.hw-section,
+.device-hub-card {
+  background: #171f35;
+  border-color: var(--line);
+}
+
+.device-hub-card--soon {
+  background: #131a2d;
+}
+
+.fact,
+.gear-item {
+  background: #202a44;
+}
+
+.step-card,
+.vendor-card,
+.faq-item {
+  background: #1d263e;
+  border-color: var(--line);
+}
+
+.vendor-card:hover,
+a.device-hub-card:hover {
+  background: #232e4a;
+  border-color: var(--sofa);
+}
+
+.vendor-card__region {
+  background: #2a3757;
+  color: var(--muted);
+}
+
+.pill--verified,
+.check-chip {
+  background: #14362c;
+  color: #86efac;
+}
+
+.pill--arch {
+  background: #1d2d57;
+  color: #a9c4ff;
+}
+
+.pill--tier {
+  background: #293657;
+  color: #c9d3ff;
+}
+
+.pill--board {
+  background: #242f49;
+  color: var(--muted);
+}
+
+.pill--warn {
+  background: #3d2c14;
+  color: #fcd34d;
+}
+
+.jump-nav a,
+.choice-tab {
+  background: #202a44;
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+.jump-nav a:hover,
+.choice-tab:hover {
+  border-color: var(--sofa);
+  color: var(--headline);
+  background: #283454;
+}
+
+.choice-tab.is-active {
+  background: var(--headline);
+  border-color: var(--headline);
+  color: var(--bg);
+}
+
+.gear-item__desc,
+.step-card__body p,
+.step-sublist,
+.faq-item__body {
+  color: #d1dbee;
+}
+
+:not(pre) > code {
+  background: #293654;
+  color: var(--headline);
+}
+
+.inline-link {
+  color: #93b8ff;
+  text-decoration-color: rgba(147, 184, 255, 0.45);
+}
+
+.callout--tip {
+  background: #172544;
+  border-color: #2b4478;
+  border-left-color: #7aa5ff;
+  color: #dce7ff;
+}
+
+.callout--tip .callout__title {
+  color: #93b8ff;
+}
+
+.callout--warn {
+  background: #33201b;
+  border-color: #663b2d;
+  border-left-color: #ff8457;
+  color: #ffe2d6;
+}
+
+.callout--warn .callout__title {
+  color: #ffa280;
+}
+
+.callout--optional {
+  background: #142f28;
+  border-color: #245c4c;
+  border-left-color: #5eead4;
+  color: #d6faf0;
+}
+
+.callout--optional .callout__title {
+  color: #6ee7b7;
+}
+
+.callout--note {
+  background: #1e2840;
+  border-color: var(--line);
+  border-left-color: #8b9bc0;
+  color: #d1dbee;
+}
+
+.callout--note .callout__title {
+  color: #b9c5df;
+}
+
+.code-block {
+  background: #0d1221;
+  border-color: #33405d;
+}
+
+.code-block__head {
+  background: #141c31;
+  border-bottom-color: #293654;
+}
+
+.tested-table th,
+.tested-table td {
+  border-color: var(--line);
+}
+
+.tested-table td {
+  color: var(--headline);
+}
+
+.device-hub-card__cta {
+  color: var(--sofa);
+}
+
+.hw-main a:focus-visible {
+  outline-color: var(--sofa);
+}
