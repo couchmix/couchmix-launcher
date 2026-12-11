@@ -1,9 +1,9 @@
 {% extends "base.html.j2" %}
 {% set title = "Couchmix — Open Console" %}
-{% set description = "A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV." %}
+{% set description = "A modern, open console for players and builders. Install games straight from GitHub, build with your favorite engine, and play on your TV or handheld." %}
 {% macro device_name(device, link_class) -%}
   {%- if device.guide is defined -%}
-    <a class="{{ link_class }}" href="hardware/{{ device.slug }}/">{{ device.name }}</a>
+    <a class="{{ link_class }}" href="{{ devices_url }}{{ device.slug }}/">{{ device.name }}</a>
   {%- else -%}
     {{ device.name }}
   {%- endif -%}
@@ -24,8 +24,8 @@
 
     <section class="container hero" aria-labelledby="hero-title">
       <h1 class="hero__title" id="hero-title">A modern, open console for players and builders.</h1>
-      <p class="hero__description">Use a device you already own, or buy one wherever you like.</p>
-      <a class="btn btn--dark hero__cta" href="hardware/">Find your device <span class="arrow" aria-hidden="true">&rarr;</span></a>
+      <p class="hero__description">Bring your own device or find one that fits your budget.</p>
+      <a class="btn btn--dark hero__cta" href="{{ devices_url }}">Find your device <span class="arrow" aria-hidden="true">&rarr;</span></a>
     </section>
   </div>
 
@@ -34,7 +34,7 @@
     <section class="bento" aria-label="Couchmix features">
       <!-- Row 1: Set up + Install -->
       <div class="bento__row">
-        <a class="card card--pink" href="hardware/" aria-labelledby="setup-title">
+        <a class="card card--pink" href="{{ guides_url }}" aria-labelledby="setup-title">
           <div class="card__visual card__visual--hardware">
             <img
               class="hardware-img"
@@ -59,7 +59,7 @@
 
       <!-- Row 2: Play + Build -->
       <div class="bento__row">
-        <article class="card card--cobalt">
+        <a class="card card--cobalt" href="{{ root }}first-time-setup/" aria-labelledby="controllers-title">
           <div class="card__visual card__visual--controllers">
             <img
               class="controllers-img"
@@ -67,10 +67,12 @@
               alt="Matte white Switch Pro, Xbox, and PlayStation DualSense controllers"
               width="1040"
               height="314"
+              loading="lazy"
+              decoding="async"
             >
           </div>
-          <h2 class="card__title">Play with Switch Pro, Xbox, and PlayStation controllers.</h2>
-        </article>
+          <h2 class="card__title" id="controllers-title">Play with Switch Pro, Xbox, and PlayStation controllers.</h2>
+        </a>
 
         <article class="card engine-card" id="game-engines" aria-labelledby="engines-title">
           <h2 class="card__title" id="engines-title">Build games with the engines you love.</h2>
@@ -153,18 +155,8 @@
       <article class="byoh-card" id="hardware" aria-labelledby="byoh-title">
         <div class="byoh-card__intro">
           <h2 class="byoh-card__title" id="byoh-title">Bring your own hardware.</h2>
-          <p class="byoh-card__desc">From budget retro boards to powerful mini PCs.</p>
+          <p class="byoh-card__desc">Compare boards, mini PCs and handhelds.</p>
         </div>
-
-        <nav class="byoh-guides-bar" aria-label="Verified hardware setup guides">
-          <span class="byoh-guides-bar__label">Verified setup guides:</span>
-          <div class="byoh-guides-bar__links">
-            {% for device in guides %}
-            <a class="guide-chip" href="hardware/{{ device.slug }}/">{{ device.name }}</a>
-            {% endfor %}
-            <a class="guide-chip guide-chip--all" href="hardware/">All guides &rarr;</a>
-          </div>
-        </nav>
 
         <div class="byoh-legend" role="group" aria-label="Filter hardware by category">
           <button type="button" class="legend-item" data-filter="couchmix" aria-pressed="false" aria-controls="hw-chart hw-specs"><span class="legend-swatch legend-swatch--couchmix"></span>Couchmix (BYOH)</button>
@@ -184,7 +176,8 @@
         <div class="bar-chart" id="hw-chart" role="tabpanel" aria-live="polite">
           {% for device in chart_devices %}
           {% set c = device.comparison %}
-          <div class="bar-row bar-row--{{ c.group }}{% if c.gpu.base is defined %} is-split{% endif %}" data-device="{{ device.slug }}" {{ c.attributes|xmlattr(false) }}>
+          {% set s = device.specs %}
+          <div class="bar-row bar-row--{{ c.group }}{% if s.gpu.base is defined %} is-split{% endif %}" data-device="{{ device.slug }}" {{ c.attributes|xmlattr(false) }}>
             <div class="bar-row__meta">
               <span class="bar-row__name">{{ device_name(device, "bar-row__link") }}</span>
               <span class="tier-tag{% if c.group == 'console' %} tier-tag--muted{% endif %}">{{ device.tier }}</span>
@@ -195,7 +188,7 @@
               <span class="bar-row__base" style="width: {{ c.base_width }}%"></span>
               {% endif %}
             </div>
-            <span class="bar-row__val">{{ c.gpu.label }}</span>
+            <span class="bar-row__val">{{ s.gpu.label }}</span>
           </div>
           {% endfor %}
         </div>
@@ -219,14 +212,15 @@
               <tbody>
                 {% for device in spec_devices %}
                 {% set c = device.comparison %}
+                {% set s = device.specs %}
                 <tr{% if c.group == 'couchmix' %} class="is-couchmix"{% endif %} data-device="{{ device.slug }}">
                   <th scope="row">{% if c.group == 'couchmix' %}<span class="row-dot"></span>{% endif %}{{ device_name(device, "hw-table__link") }}</th>
                   <td>{{ device.tier }}</td>
-                  <td class="num">{{ c.gpu.label }}</td>
-                  <td>{{ c.processor }}</td>
+                  <td class="num">{{ s.gpu.label }}</td>
+                  <td>{{ s.processor }}</td>
                   <td class="arch">{{ "x86" if device.arch == "x86_64" else device.arch }}</td>
-                  <td class="num">{{ c.ram.label }}</td>
-                  <td class="num">{{ c.bw.label }}</td>
+                  <td class="num">{{ s.ram.label }}</td>
+                  <td class="num">{{ s.bw.label }}</td>
                   <td class="num">{{ c.price.label }}</td>
                 </tr>
                 {% endfor %}
@@ -235,7 +229,17 @@
           </div>
         </details>
 
-        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). *The wo-we H7 ships with single-channel memory (~25 GB/s). A second DDR4 stick brings bandwidth to ~47 GB/s. Prices reflect typical 2026 US retail / MSRP.</p>
+        <nav class="byoh-guides-bar" aria-label="Setup guides">
+          <span class="byoh-guides-bar__label">Setup guides:</span>
+          <div class="byoh-guides-bar__links">
+            {% for device in guides %}
+            <a class="guide-chip" href="{{ devices_url }}{{ device.slug }}/">{{ device.name }}</a>
+            {% endfor %}
+            <a class="guide-chip guide-chip--all" href="{{ guides_url }}">All guides &rarr;</a>
+          </div>
+        </nav>
+
+        <p class="byoh-note">Standard single-issue FP32 GPU TFLOPS. CPU bars show Geekbench 6 multi-core (console CPUs estimated from core architecture &amp; clock). {% for device in spec_devices if device.specs.bw is defined and device.specs.bw.note is defined %}*{{ device.specs.bw.note }} {% endfor %}Prices reflect typical 2026 US retail / MSRP.</p>
       </article>
 
       <!-- Row 5: Free & Open Source -->
@@ -244,7 +248,7 @@
           <h2 class="oss-card__title" id="oss-title">Free and open source.</h2>
           <p class="oss-card__desc">Built on Debian for x86 and ARM64. MIT-licensed and yours to modify.</p>
           <div class="oss-card__actions">
-            <a class="btn btn--dark oss-card__cta" href="https://github.com/couchmix/couchmix-launcher">
+            <a class="btn btn--dark oss-card__cta" href="https://github.com/couchmix/couchmix-launcher" target="_blank" rel="noopener">
               <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
                 <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
               </svg>

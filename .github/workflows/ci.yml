@@ -24,6 +24,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/website-venv"
           "$RUNNER_TEMP/website-venv/bin/pip" install -r dev/website/requirements.txt
+          "$RUNNER_TEMP/website-venv/bin/python" -m unittest discover -s dev/website -p 'test_*.py'
           "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --check
 
   unit-and-shim:

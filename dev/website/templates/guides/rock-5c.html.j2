@@ -3,15 +3,15 @@
 {% block accessories %}
 <dl class="manual-parts manual-kit">
   <div><dt>Board</dt><dd>
-    <span class="part-name"><a href="https://radxa.com/products/rock5/5c/">Radxa ROCK 5C</a></span>
-    Look for the RK3588S2. The ROCK 5C Lite uses an RK3582 without a GPU. We tested the 2 GB board. The 4 GB and 8 GB models give games more room. <a href="#buy">Local retailers</a>
+    <span class="part-name"><a href="https://radxa.com/products/rock5/5c/" target="_blank" rel="noopener">Radxa ROCK 5C</a></span>
+    Look for the RK3588S2. The ROCK 5C Lite uses an RK3582 without a GPU. We tested the 2 GB board. The 4 GB and 8 GB models give games more room.
   </dd></div>
   <div><dt>Power</dt><dd>
-    <span class="part-name"><a href="https://radxa.com/products/accessories/power-pd-30w/">USB-C power supply</a></span>
-    Use a supply that delivers at least 3 A at 5 V. A <a href="https://www.amazon.com/s?k=5V+4A+USB-C+power+supply+fixed">fixed 5 V, 4 A supply</a> gives USB accessories more headroom.
+    <span class="part-name"><a href="https://radxa.com/products/accessories/power-pd-30w/" target="_blank" rel="noopener">USB-C power supply</a></span>
+    Use a supply that delivers at least 3 A at 5 V. A <a href="https://www.amazon.com/s?k=5V+4A+USB-C+power+supply+fixed" target="_blank" rel="noopener">fixed 5 V, 4 A supply</a> gives USB accessories more headroom.
   </dd></div>
   <div><dt>Storage</dt><dd>
-    <span class="part-name">microSD card or <a href="https://radxa.com/products/accessories/emmc-module/">Radxa eMMC module</a></span>
+    <span class="part-name">microSD card or <a href="https://radxa.com/products/accessories/emmc-module/" target="_blank" rel="noopener">Radxa eMMC module</a></span>
     A 32 GB or larger A2 microSD card is the easiest to write. For onboard flashing, use a removable eMMC module of at least 32 GB.
   </dd></div>
   <div><dt>Computer</dt><dd>
@@ -22,7 +22,10 @@
   <div><dt>Wireless</dt><dd><span class="part-name">2.4/5 GHz IPEX4 (MHF4) antenna</span>The onboard radio uses an external antenna for Wi-Fi and Bluetooth. You can also use Ethernet with a wired controller.</dd></div>
   <div><dt>Controller</dt><dd><span class="part-name">USB or Bluetooth gamepad</span>Switch Pro, Xbox Wireless, DualSense and DualShock 4 controllers work. You can enter a Wi-Fi password with the on-screen keyboard.</dd></div>
 </dl>
-<p>For sustained play, fit a <a href="https://radxa.com/products/accessories/heatsink-6540b/">Radxa Heatsink 6540B</a> and fan.</p>
+{% endblock %}
+
+{% block accessory_notes %}
+<p>For sustained play, fit a <a href="https://radxa.com/products/accessories/heatsink-6540b/" target="_blank" rel="noopener">Radxa Heatsink 6540B</a> and fan.</p>
 {% endblock %}
 
 {% block setup %}
@@ -45,7 +48,7 @@
     <p>Select the reader from the numbered list and check the card’s size. Allow 2–4 minutes for writing and verification, then eject the card and insert it into the underside of the ROCK 5C.</p>
     <details>
       <summary>Use balenaEtcher or Raspberry Pi Imager</summary>
-      <p>Download <code>couchmix-launcher-rock5c-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest">latest Couchmix release</a>. In Etcher, select the file. In Imager, choose <strong>Use custom</strong> and skip OS customisation. Write and verify the card, then eject it.</p>
+      <p>Download <code>couchmix-launcher-rock5c-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest" target="_blank" rel="noopener">latest Couchmix release</a>. In Etcher, select the file. In Imager, choose <strong>Use custom</strong> and skip OS customisation. Write and verify the card, then eject it.</p>
     </details>
   </div>
   <div role="tabpanel" data-panel="emmc" id="emmc-panel" aria-labelledby="emmc-tab" tabindex="0" hidden>
@@ -53,7 +56,7 @@
     {{ command('Write the eMMC module', 'couchmix flash --board ' ~ device.guide.board ~ ' --no-prepare') }}
     <ol>
       <li>Press <strong>Enter</strong> at the prompt to wait for the board over USB. Use <code>--board rock5c</code> even if the CLI sees a Rockchip device. The Orange Pi 5B reports the same USB ID.</li>
-      <li>Locate the two pins in <a href="https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux">Radxa’s MaskROM photos</a>. Bridge those pins, connect the data cable from your computer to the <strong>upper blue USB-A 3.0 port</strong>, then connect USB-C power.</li>
+      <li>Locate the two pins in <a href="https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux" target="_blank" rel="noopener">Radxa’s MaskROM photos</a>. Bridge those pins, connect the data cable from your computer to the <strong>upper blue USB-A 3.0 port</strong>, then connect USB-C power.</li>
       <li>Release the pins when the CLI detects the board. Check the destination, confirm the erase prompt, and wait for the write to finish before disconnecting the cables.</li>
     </ol>
   </div>
@@ -61,17 +64,9 @@
 {{ wifi_setup() }}
 
 <h3 id="connect-tv">3. Connect the TV and power on</h3>
-<p>With the flashed storage installed and the USB data cable disconnected, connect the HDMI cable and select that input on your TV. Connect Ethernet or a wired controller if you’re using one, then plug in USB-C power.</p>
-<p>Leave the board powered for 60–90 seconds. Couchmix expands its data partition, creates its keys and restarts once. Disconnect any USB drive that is an exact clone of the boot disk before starting, since the two disks have identical partition IDs.</p>
-
-<h3 id="first-game">4. Pair a controller and play</h3>
-<ol>
-  <li>{{ pair_controller() }}</li>
-  <li>Confirm the display mode (normally 1080p at 60 Hz). If prompted, select your country and Wi-Fi network and enter the password. Ethernet or preconfigured Wi-Fi skips this step.</li>
-  <li>Create a player on the <strong>Who’s playing</strong> screen. Open <strong>Discover</strong> or enter a GitHub <code>owner/repo</code> in <strong>Search</strong> to install a <code>linux-arm64</code> game.</li>
-</ol>
-<p>Press <strong>Home</strong> on your controller to leave a game. The board’s power button opens the power menu.</p>
-{{ playtest() }}
+<p>With the flashed storage installed and the USB data cable disconnected, connect the HDMI cable and select that input on your TV. Disconnect any USB drive that is an exact clone of the boot disk, since the two disks have identical partition IDs. Connect Ethernet or a wired controller if you’re using one, then plug in USB-C power.</p>
+<p>Leave the board powered for 60–90 seconds. Couchmix expands its data partition, creates its keys and restarts once.</p>
+<p>When the welcome screen appears on your TV, the ROCK 5C is ready for setup.</p>
 {% endblock %}
 
 {% block troubleshooting %}
@@ -81,7 +76,7 @@
 </details>
 <details>
   <summary>The eMMC module doesn’t appear over USB</summary>
-  <p>Remove the microSD card and disconnect power. Check the <a href="https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux">MaskROM pin locations</a>. Bridge the pins before applying power, and plug the data cable into the upper blue USB-A port. The USB-C socket supplies power.</p>
+  <p>Remove the microSD card and disconnect power. Check the <a href="https://docs.radxa.com/en/rock5/rock5c/low-level-dev/maskrom/linux" target="_blank" rel="noopener">MaskROM pin locations</a>. Bridge the pins before applying power, and plug the data cable into the upper blue USB-A port. The USB-C socket supplies power.</p>
 </details>
 <details>
   <summary>The board restarts under load</summary>
@@ -92,14 +87,6 @@
   <p>Put the microSD card in a reader or connect the eMMC module in MaskROM mode. Repair restores both system slots and preserves games, saves, profiles and settings on the data partition.</p>
   {{ command('Repair the ROCK 5C', 'couchmix flash --repair --board ' ~ device.guide.board) }}
 </details>
-{% endblock %}
-
-{% block buy %}
-<dl class="manual-parts">
-  <div><dt>Worldwide</dt><dd><a href="https://radxa.com/products/rock5/5c/">Radxa’s product page</a> and <a href="https://radxa.com/distributors/">distributor directory</a> list regional sellers. <a href="https://arace.tech/products/radxa-rock-5c">Arace Tech</a> carries boards and accessories.</dd></div>
-  <div><dt>North America</dt><dd><a href="https://ameridroid.com/search?q=rock+5c">ameriDroid</a> carries Radxa boards, cooling accessories and eMMC modules.</dd></div>
-  <div><dt>Europe and Asia</dt><dd><a href="https://shop.allnetchina.cn/search?q=rock+5c">ALLNET China</a> lists boards, cases, fans and antennas. Check the listing for the standard ROCK 5C with RK3588S2.</dd></div>
-</dl>
 {% endblock %}
 
 {% block tested %}
@@ -149,5 +136,5 @@
   </tbody>
 </table>
 <p>Tests covered ARM64 game launch and AMD64 rejection, Vulkan and OpenGL ES, per-game GPU memory tracking, concurrent Wi-Fi and Bluetooth, HDMI volume and mute, display recovery and the hardware watchdog.</p>
-<p class="manual-credit">Product image from <a href="https://radxa.com/products/rock5/5c/">Radxa</a>.</p>
+<p class="manual-credit">Product image from <a href="https://radxa.com/products/rock5/5c/" target="_blank" rel="noopener">Radxa</a>.</p>
 {% endblock %}

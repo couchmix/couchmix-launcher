@@ -1,9 +1,10 @@
 # Couchmix Launcher
 
-Couchmix provides a controller-driven game console for Raspberry Pi 5,
-Radxa ROCK 5C, Orange Pi 5B, and x86_64 UEFI mini PCs. Flash the board's
-image or boot the PC installer from USB. Pair a controller, connect Wi-Fi,
-fit the display, and create a local profile. RoomGlass opens with an empty
+Couchmix runs on Raspberry Pi 5, Radxa ROCK 5C, Orange Pi 5B, x86_64 UEFI
+mini PCs, and the AYN Odin 2 Portal handheld. Flash the board image, boot
+the PC installer from USB, or follow the [Portal setup guide](https://couchmix.github.io/couchmix-launcher/devices/ayn-odin-2-portal/)
+to install over USB-C. Pair a controller or use the Portal’s built-in controls,
+connect to your network, and create a local profile. RoomGlass opens with an empty
 library. Home on the controller pauses a game and brings the launcher back.
 
 ## Play a game

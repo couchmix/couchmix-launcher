@@ -1,0 +1,231 @@
+{% extends "base.html.j2" %}
+{% set title = "Shop devices and accessories — Couchmix" %}
+{% set description = "Compare device retailers and find compatible accessories on Google Shopping." %}
+{% block page_styles %}
+  <link rel="stylesheet" href="{{ root }}{{ asset('shop.css') }}">
+{% endblock %}
+
+{% macro estimate(usd, class_name=none) -%}
+<span{% if class_name %} class="{{ class_name }}"{% endif %} data-estimate-usd="{{ usd }}" title="Estimated price in USD">~${{ usd }}</span>
+{%- endmacro %}
+
+{% macro retailer_links(offers, id=none) %}
+  <ul class="shop-stores"{% if id %} id="{{ id }}"{% endif %}>
+    {% for item in offers %}
+    <li data-countries="{{ stores[item.retailer] | join(' ') }}" data-availability="{{ item.offer.availability if item.offer else 'unknown' }}">
+      <a href="{{ item.url }}" target="_blank" rel="noopener">
+        <span class="shop-store-name">
+          <span>{{ item.retailer }} <span aria-hidden="true">↗</span></span>
+          {% if item.variant and item.variant != "Standard" %}
+          <span class="shop-store-variant">{{ item.variant }}</span>
+          {% endif %}
+        </span>
+        <span class="shop-store-meta">
+          {% if item.offer %}
+          <span class="shop-store-offer"{% if item.offer.checked_label %} title="Checked {{ item.offer.checked_label }}"{% endif %}>
+            <span class="shop-store-price" data-currency="{{ item.offer.currency }}" data-listed-price="{{ item.offer.price_label }}"{% if item.offer.price_usd is not none %} data-offer-usd="{{ item.offer.price_usd }}"{% endif %}>{{ item.offer.price_label }}</span>
+            {% if item.offer.availability_label %}
+            <span class="shop-store-stock shop-store-stock--{{ item.offer.availability }}">{{ item.offer.availability_label }}</span>
+            {% endif %}
+          </span>
+          {% endif %}
+          <span class="shop-flags">
+            {% for code in stores[item.retailer] %}
+            <span role="img" aria-label="{{ countries[code].name }}" title="{{ countries[code].name }}">{{ countries[code].flag }}</span>
+            {% endfor %}
+          </span>
+        </span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+{% endmacro %}
+
+{% macro filter_option(name, value, text, icon=none, data={}) %}
+  <label class="shop-option">
+    <input type="radio" name="{{ name }}" value="{{ value }}"{% if not value %} checked{% endif %}{{ data | xmlattr }}>
+    <span class="shop-option-label">{% if icon %}<img src="{{ root }}{{ asset('assets/' ~ icon) }}" width="21" height="14" alt="">{% endif %}{{ text }}</span>
+  </label>
+{% endmacro %}
+
+{% macro filter_menu(name, label, default, data={}) %}
+  <details class="shop-menu shop-{{ name }}-filter" name="shop-panel"{% if name == 'model' %} hidden{% endif %}>
+    <summary><span class="sr-only">{{ label }}, </span><span class="shop-option-label">{{ default }}</span></summary>
+    <fieldset class="shop-panel shop-options">
+      <legend class="sr-only">{{ label }}</legend>
+      {{ filter_option(name, '', default, data=data) }}
+      {{ caller() }}
+    </fieldset>
+  </details>
+{% endmacro %}
+
+{% macro disclosure(label, context, panel_id, class_name) %}
+  <button class="{{ class_name }}" type="button" aria-controls="{{ panel_id }}" aria-expanded="true" hidden>{{ label }}<span class="sr-only"> {{ context }}</span></button>
+  <noscript><a class="{{ class_name }}" href="#{{ panel_id }}">{{ label }}<span class="sr-only"> {{ context }}</span></a></noscript>
+{% endmacro %}
+
+{% macro device_info(device, slug) %}
+  {% set specs = device.specs %}
+  <div class="shop-specs" id="info-{{ slug }}">
+    <table>
+      <caption class="sr-only">{{ device.name }} specifications</caption>
+      <tbody>
+        <tr><th scope="row">Best for</th><td>{{ device.tier }}</td></tr>
+        {% if device.shop.install_note is defined %}
+        <tr><th scope="row">Installation</th><td>{{ device.shop.install_note }}</td></tr>
+        {% endif %}
+        <tr><th scope="row">GPU</th><td>{{ specs.gpu.label if specs.gpu is defined else "Not listed" }}</td></tr>
+        <tr><th scope="row">CPU</th><td>{{ specs.processor | default("Not listed") }}</td></tr>
+        <tr><th scope="row">Architecture</th><td>{{ "x86" if device.arch == "x86_64" else device.arch }}</td></tr>
+        <tr><th scope="row">Memory</th><td>{{ specs.ram.label if specs.ram is defined else "Not listed" }}</td></tr>
+        <tr><th scope="row">Bandwidth</th><td>{{ specs.bw.label if specs.bw is defined else "Not listed" }}</td></tr>
+        {% if device.comparison is defined %}
+        <tr><th scope="row">Comparison price</th><td>{{ estimate(device.comparison.price.value) }}</td></tr>
+        {% endif %}
+        <tr><th scope="row">Shop estimate</th><td>{{ estimate(device.shop.effective_price_usd) }}{% if device.shop.configuration is defined %} ({{ device.shop.configuration }}){% endif %}</td></tr>
+      </tbody>
+    </table>
+    {% if specs.bw is defined and specs.bw.note is defined %}<p>*{{ specs.bw.note }}</p>{% endif %}
+  </div>
+{% endmacro %}
+
+{% block content %}
+  <main class="container hw-main" id="shop" tabindex="-1">
+    <header class="directory-cover card--emerald">
+      <div class="directory-cover__copy">
+        <h1>Shop</h1>
+        <p>Compare prices for devices and accessories.</p>
+      </div>
+      <img src="{{ root }}{{ asset('assets/shop-device-box.webp') }}" alt="" width="960" height="640" fetchpriority="high">
+    </header>
+
+    <div id="catalog">
+      <form id="shop-filters" class="shop-filters" aria-label="Filter the shop" hidden>
+        <div class="shop-bar">
+          <fieldset class="manual-tabs shop-switch">
+            <legend class="sr-only">Browse products</legend>
+            <label><input class="sr-only" type="radio" name="items" value="devices" checked><span>Devices</span></label>
+            <label><input class="sr-only" type="radio" name="items" value="accessories"><span>Accessories</span></label>
+          </fieldset>
+          <button class="shop-filter-toggle" type="button" aria-label="Filters" aria-expanded="false" aria-controls="shop-controls">
+            <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+              <path d="M2 5h3.5m5 0H22 M2 12h12.5m5 0H22 M2 19h6.5m5 0H22"/>
+              <circle cx="8" cy="5" r="2.5"/>
+              <circle cx="17" cy="12" r="2.5"/>
+              <circle cx="11" cy="19" r="2.5"/>
+            </svg>
+          </button>
+        </div>
+
+        <div id="shop-controls" class="shop-controls">
+          {% call filter_menu('country', 'Shopping country', 'All countries', {'data-currency': 'USD', 'data-rate': 1}) %}
+            {% for code, country in countries.items() %}
+            {{ filter_option('country', code, country.flag ~ ' ' ~ country.name, data={'aria-label': country.name, 'data-currency': country.currency, 'data-rate': rates[country.currency]}) }}
+            {% endfor %}
+          {% endcall %}
+          {% call filter_menu('type', 'Device type', 'All device types') %}
+            {% for type in listings.values() | map(attribute='type') | unique | sort %}
+            {{ filter_option('type', type, type, icon=type_icons[type]) }}
+            {% endfor %}
+          {% endcall %}
+          {% call filter_menu('tier', 'Game category', 'All game categories') %}
+            {% for tier in listings.values() | map(attribute='tier') | unique | sort %}
+            {{ filter_option('tier', tier, tier) }}
+            {% endfor %}
+          {% endcall %}
+          {% call filter_menu('model', 'Device model', 'All models') %}
+            {% for slug, device in listings.items() %}
+            {{ filter_option('model', slug, device.name, data={'data-type': device.type, 'data-tier': device.tier}) }}
+            {% endfor %}
+          {% endcall %}
+          <label class="shop-stock-filter">
+            <input type="checkbox" name="stock" value="1"> In stock
+          </label>
+          <details class="shop-menu shop-price" name="shop-panel">
+            <summary><span class="sr-only">Price filter, </span><span id="shop-price-label">Any price</span></summary>
+            <fieldset class="shop-panel shop-price-panel">
+              <legend class="sr-only">Estimated price range</legend>
+              <div class="shop-price-readout">
+                <span id="shop-price-values"></span>
+                <button type="button" id="shop-price-reset" aria-label="Reset price range">Reset</button>
+              </div>
+              <span class="shop-price-track">
+                <input type="range" name="min" aria-label="Minimum price">
+                <input type="range" name="max" aria-label="Maximum price">
+              </span>
+            </fieldset>
+          </details>
+        </div>
+      </form>
+
+      <p id="shop-status" class="sr-only" role="status"></p>
+      <section id="devices" class="shop-grid" aria-label="Tested devices">
+        {% for slug, device in listings.items() %}
+        <article class="shop-product" data-models="{{ slug }}" data-price="{{ device.shop.effective_price_usd }}">
+          <div class="shop-photo">
+            <img src="{{ root }}{{ asset('assets/' ~ device.guide.photo.file) }}" width="{{ device.guide.photo.width }}" height="{{ device.guide.photo.height }}" alt="">
+          </div>
+          <div class="shop-product-heading">
+            <h2>{{ device.shop.title | default(device.full_name) }}</h2>
+            {{ estimate(device.shop.effective_price_usd, 'shop-price-tag') }}
+          </div>
+          <div class="shop-actions">
+            {{ disclosure('Where to buy', 'the ' ~ device.name, 'retailers-' ~ slug, 'shop-buy') }}
+            {{ disclosure('Info', 'about ' ~ device.name, 'info-' ~ slug, 'shop-info') }}
+            <div class="shop-action-links">
+              <a class="shop-parts-link" href="?device={{ slug }}&amp;items=accessories#catalog">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5m8-5v5M5 8h14m-13 0v4a6 6 0 0 0 12 0V8m-6 10v4"/></svg>
+                Accessories<span class="sr-only"> for {{ device.name }}</span>
+              </a>
+              <a href="{{ devices_url }}{{ slug }}/">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 6 3.5 2 4v15c4-.5 7 0 10 2 3-2 6-2.5 10-2V4c-4-.5-7 0-10 2Zm0 0v15"/></svg>
+                Setup<span class="sr-only"> for {{ device.name }}</span>
+              </a>
+            </div>
+          </div>
+          {{ retailer_links(device.shop.resolved_retailers, 'retailers-' ~ slug) }}
+          {{ device_info(device, slug) }}
+        </article>
+        {% endfor %}
+      </section>
+
+      <section id="accessories" aria-label="Compatible accessories">
+        <h2 class="shop-accessories-title">Accessories</h2>
+        {% for part in accessories %}
+        <article id="{{ part.slug }}" class="shop-part" data-models="{{ part.devices | join(' ') }}" data-price="{{ part.price_usd }}">
+          <div class="shop-part-heading">
+            <h3><a href="https://www.google.com/search?{{ {'udm': 28, 'q': part.search | default(part.name)} | urlencode }}" target="_blank" rel="noopener">{{ part.name }}<span class="sr-only"> on Google Shopping</span> <span aria-hidden="true">↗</span></a></h3>
+            {{ estimate(part.price_usd, 'shop-price-tag') }}
+          </div>
+          {% if part.note is defined %}<p>{{ part.note }}</p>{% endif %}
+          <ul class="shop-compatibility" aria-label="Compatible devices">
+            {% for slug in part.devices %}
+            {% set device = listings[slug] %}
+            <li>
+              <a class="shop-parts-link" href="?device={{ slug }}&amp;items=accessories#catalog">
+                <img src="{{ root }}{{ asset('assets/' ~ device.guide.photo.file) }}" alt="" width="42" height="28" loading="lazy" decoding="async">
+                <span><span class="sr-only">Filter accessories for </span>{{ device.name }}</span>
+              </a>
+            </li>
+            {% endfor %}
+          </ul>
+        </article>
+        {% endfor %}
+      </section>
+
+      <div id="shop-empty" hidden>
+        <h2>No matches</h2>
+        <p>Try a different filter.</p>
+        <button type="button">Clear filters</button>
+      </div>
+    </div>
+    {% if offers_updated_label %}
+    <aside id="price-note" class="shop-footnote" aria-label="Pricing information">
+      <p>Device prices and stock last checked {{ offers_updated_label }}. Converted prices are estimates.</p>
+    </aside>
+    {% endif %}
+  </main>
+{% endblock %}
+{% block scripts %}
+  <script src="{{ root }}{{ asset('shop.js') }}" defer></script>
+{% endblock %}

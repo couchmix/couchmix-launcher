@@ -1,0 +1,153 @@
+# Markets represented by each storefront. These do not describe shipping coverage.
+[countries]
+CA = { name = "Canada", flag = "🇨🇦", currency = "CAD" }
+CN = { name = "China", flag = "🇨🇳", currency = "CNY" }
+DE = { name = "Germany", flag = "🇩🇪", currency = "EUR" }
+HK = { name = "Hong Kong", flag = "🇭🇰", currency = "HKD" }
+GB = { name = "United Kingdom", flag = "🇬🇧", currency = "GBP" }
+US = { name = "United States", flag = "🇺🇸", currency = "USD" }
+VN = { name = "Vietnam", flag = "🇻🇳", currency = "VND" }
+
+[stores]
+AYN = ["CN"]
+Adafruit = ["US"]
+"Amazon US" = ["US"]
+ameriDroid = ["US"]
+"Arace Tech" = ["HK"]
+"ALLNET China" = ["CN"]
+BerryBase = ["DE"]
+CanaKit = ["CA", "US"]
+"OrangePi.net" = ["VN"]
+"PiShop.us" = ["US"]
+Pimoroni = ["GB"]
+"The Pi Hut" = ["GB"]
+Vilros = ["US"]
+wo-we = ["US"]
+
+[[accessories]]
+slug = "switch-pro-controller"
+name = "Nintendo Switch Pro Controller"
+price_usd = 80
+devices = ["raspberry-pi-5", "rock-5c", "orange-pi-5b", "wo-we-h7"]
+note = "Connect over USB or Bluetooth."
+
+[[accessories]]
+slug = "pi5-27w-psu"
+name = "27 W USB-C power supply"
+search = "Official Raspberry Pi 5 27W USB-C power supply 5.1V 5A"
+price_usd = 14
+devices = ["raspberry-pi-5"]
+note = "Delivers 5 A at 5.1 V."
+
+[[accessories]]
+slug = "a2-microsd"
+name = "A2 microSD card"
+search = "64GB A2 UHS-I microSDXC card"
+price_usd = 32
+devices = ["raspberry-pi-5", "rock-5c", "orange-pi-5b"]
+note = "Choose a card with at least 32 GB."
+
+[[accessories]]
+slug = "micro-hdmi-cable"
+name = "Micro-HDMI to HDMI cable"
+price_usd = 12
+devices = ["raspberry-pi-5"]
+
+[[accessories]]
+slug = "pi5-active-cooler"
+name = "Raspberry Pi Active Cooler"
+search = "Official Raspberry Pi 5 Active Cooler"
+price_usd = 14
+devices = ["raspberry-pi-5"]
+note = "Clips onto the board."
+
+[[accessories]]
+slug = "pi5-case-fan"
+name = "Raspberry Pi 5 case with fan"
+price_usd = 12
+devices = ["raspberry-pi-5"]
+
+[[accessories]]
+slug = "radxa-emmc"
+name = "Radxa eMMC module"
+search = "Radxa ROCK 5C compatible 64GB eMMC module"
+price_usd = 55
+devices = ["rock-5c"]
+note = "Choose 32 GB or more for the ROCK 5C’s eMMC socket."
+
+[[accessories]]
+slug = "radxa-30w-psu"
+name = "Radxa 30 W power adapter"
+search = "Radxa Power PD 30W USB-C power adapter ROCK 5C"
+price_usd = 11
+devices = ["rock-5c"]
+note = "Choose the plug that fits your outlet."
+
+[[accessories]]
+slug = "rock-5c-heatsink"
+name = "ROCK 5C heatsink and fan"
+price_usd = 7
+devices = ["rock-5c"]
+
+[[accessories]]
+slug = "opi5b-5v-4a-psu"
+name = "5 V, 4 A USB-C power supply"
+search = "Orange Pi 5B fixed 5V 4A USB-C power supply"
+price_usd = 20
+devices = ["orange-pi-5b"]
+note = "Plug a fixed 5 V supply into the 5B’s outer USB-C port."
+
+[[accessories]]
+slug = "usb-c-data-cable"
+name = "USB-C data cable"
+search = "USB-C to USB-C data transfer cable"
+price_usd = 10
+devices = ["orange-pi-5b", "raspberry-pi-5", "ayn-odin-2-portal"]
+note = "Connect your device to a USB-C computer to install Couchmix."
+
+[[accessories]]
+slug = "sandisk-ultra-fit-usb"
+name = "SanDisk Ultra Fit USB drive"
+search = "SanDisk Ultra Fit 32GB USB 3.1 flash drive"
+price_usd = 17
+devices = ["wo-we-h7"]
+note = "Write the H7 installer to a 32 GB stick and keep it for recovery."
+
+[[accessories]]
+slug = "ddr4-3200-8gb-sodimm"
+name = "8 GB DDR4-3200 SO-DIMM"
+price_usd = 47
+devices = ["wo-we-h7"]
+note = "An optional second memory module for a 16 GB dual-channel setup."
+
+[[accessories]]
+slug = "wired-usb-keyboard"
+name = "Wired USB keyboard"
+price_usd = 15
+devices = ["wo-we-h7"]
+note = "Use the keyboard to select the installer in the H7 boot menu."
+
+[[accessories]]
+slug = "ayn-usb-c-charger"
+name = "AYN 65 W USB-C charger"
+price_usd = 20
+devices = ["ayn-odin-2-portal"]
+
+[[accessories]]
+slug = "odin-2-super-dock"
+name = "AYN Odin 2 Super Dock"
+price_usd = 48
+devices = ["ayn-odin-2-portal"]
+note = "AYN lists this dock for the Portal. TV output with Couchmix still needs testing on a physical dock."
+
+[[accessories]]
+slug = "odin-2-portal-case"
+name = "AYN Odin 2 Portal carrying case"
+price_usd = 12
+devices = ["ayn-odin-2-portal"]
+
+[[accessories]]
+slug = "odin-2-portal-grip"
+name = "AYN Odin 2 Portal grip"
+price_usd = 15
+devices = ["ayn-odin-2-portal"]

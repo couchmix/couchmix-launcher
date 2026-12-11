@@ -4,16 +4,7 @@ type = "Single-board computer"
 arch = "ARM64"
 tier = "2D & Emulators"
 
-[raspberry-pi-5.guide]
-setup_time = "15–20 minutes"
-intro = "Turn your Pi into a TV console for 2D games and retro emulators. You’ll write Couchmix to a microSD card, then finish setup with your controller."
-photo = { file = "raspberry-pi-5.jpg", width = 1920, height = 1280, alt = "Raspberry Pi 5 with the USB-C power port and two micro-HDMI sockets along the near edge." }
-board = "pi5"
-setup_cost = "$95–$130"
-description = "Complete Couchmix setup guide for Raspberry Pi 5: where to buy, required accessories, estimated time, step-by-step flashing instructions, and tested hardware details."
-
-[raspberry-pi-5.comparison]
-group = "couchmix"
+[raspberry-pi-5.specs]
 processor = "4c Cortex-A76 @ 2.4 GHz"
 gpu = { value = 0.12, label = "0.12 TF" }
 cpu = { value = 2100, label = "2.1k GB6" }
@@ -21,11 +12,56 @@ ram = { value = 16, label = "2–16 GB", base = 2 }
 bw = { value = 17, label = "17 GB/s" }
 price = { value = 80, label = "~$80" }
 
+[raspberry-pi-5.comparison]
+group = "couchmix"
+reference_offer = { retailer = "Adafruit", variant = "4 GB" }
+
+[raspberry-pi-5.shop]
+price_usd = 130 # Fallback estimate for 4 GB
+configuration = "4 GB RAM"
+primary_variant = "4 GB"
+
+[raspberry-pi-5.shop.retailers]
+"Adafruit" = { url = "https://www.adafruit.com/product/5812", variant = "4 GB" }
+CanaKit = { url = "https://www.canakit.com/raspberry-pi-5-4gb.html", variant = "4 GB" }
+"The Pi Hut" = { url = "https://thepihut.com/products/raspberry-pi-5?variant=42531604922563", variant = "4 GB", variant_id = "42531604922563" }
+Pimoroni = { url = "https://shop.pimoroni.com/products/raspberry-pi-5?variant=41044580204627", variant = "4 GB", variant_id = "41044580204627" }
+BerryBase = { url = "https://www.berrybase.de/raspberry-pi-5-4gb-ram", variant = "4 GB" }
+"PiShop.us" = "https://www.pishop.us/product-category/raspberry-pi/raspberry-pi-5/"
+Vilros = "https://vilros.com/collections/raspberry-pi-5"
+
+[raspberry-pi-5.guide]
+setup_time = "15–20 minutes"
+intro = "Turn your Pi into a TV console for 2D games and retro emulators. You’ll write Couchmix to a microSD card, then finish setup with your controller."
+photo = { file = "raspberry-pi-5.webp", width = 900, height = 600, alt = "Raspberry Pi 5 with the USB-C power port and two micro-HDMI sockets along the near edge." }
+board = "pi5"
+setup_cost = "$95–$130"
+description = "Complete Couchmix setup guide for Raspberry Pi 5: where to buy, required accessories, estimated time, step-by-step flashing instructions, and tested hardware details."
+
 [rock-5c]
 name = "Radxa ROCK 5C"
 type = "Single-board computer"
 arch = "ARM64"
 tier = "2D & Light 3D"
+
+[rock-5c.specs]
+processor = "RK3588S2 · 4× Cortex-A76 + 4× Cortex-A55"
+gpu = { label = "Arm Mali-G610 MC4" }
+ram = { label = "2–32 GB (2 GB tested)" }
+
+[rock-5c.shop]
+price_usd = 100 # Fallback estimate for 2 GB
+configuration = "RK3588S2 · 2 GB RAM"
+primary_variant = "2 GB"
+
+[rock-5c.shop.retailers]
+"ameriDroid" = [
+  { url = "https://ameridroid.com/products/radxa-rock-5c-8gb?variant=68617619702039", variant = "2 GB", variant_id = "68617619702039" },
+  { url = "https://ameridroid.com/products/radxa-rock-5c-8gb?variant=68536980734231", variant = "4 GB", variant_id = "68536980734231" },
+  { url = "https://ameridroid.com/products/radxa-rock-5c-8gb?variant=55142790103319", variant = "8 GB", variant_id = "55142790103319" },
+]
+"ALLNET China" = { url = "https://shop.allnetchina.cn/products/rock-5c?variant=49143039426876", variant = "2 GB", variant_id = "49143039426876" }
+"Arace Tech" = { url = "https://arace.tech/products/radxa-rock-5c?variant=42798016921780", variant = "2 GB", variant_id = "42798016921780" }
 
 [rock-5c.guide]
 setup_time = "15–25 minutes"
@@ -41,13 +77,26 @@ type = "Single-board computer"
 arch = "ARM64"
 tier = "2D & Light 3D"
 
+[orange-pi-5b.specs]
+processor = "RK3588S · 4× Cortex-A76 + 4× Cortex-A55"
+gpu = { label = "Arm Mali-G610 MC4" }
+ram = { label = "8 GB tested" }
+
+[orange-pi-5b.shop]
+price_usd = 299 # Fallback estimate for 8 GB / 64 GB
+configuration = "8 GB RAM · 64 GB onboard storage"
+
+[orange-pi-5b.shop.retailers]
+"OrangePi.net" = "https://www.orangepi.net/product.html?slug=orange-pi-5b-8gb-ram-64gb-emmc"
+"Amazon US" = "https://www.amazon.com/s?k=Orange+Pi+5B+8GB+64GB"
+
 [orange-pi-5b.guide]
 setup_time = "15–20 minutes"
-intro = "Install Couchmix on the board’s built-in storage over USB-C. You can also try it from a microSD card before writing to eMMC."
+intro = "Install Couchmix on the onboard storage over USB-C, or try it from a microSD card first."
 photo = { file = "orange-pi-5b.webp", width = 900, height = 600, alt = "Orange Pi 5B with its USB and Ethernet ports at one end and two wireless antennas attached." }
 board = "opi5b"
 setup_cost = "$110–$170"
-description = "Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, direct USB-C MaskROM eMMC flashing instructions, and tested hardware details."
+description = "Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, instructions for writing to onboard storage over USB-C, and tested hardware details."
 
 [wo-we-h7]
 name = "wo-we H7"
@@ -56,7 +105,30 @@ arch = "x86_64"
 tier = "2D & Light 3D"
 full_name = "wo-we H7 Mini PC"
 
+[wo-we-h7.specs]
+processor = "4c Zen+ @ 4.0 GHz"
+gpu = { value = 1.28, label = "1.28 TF" }
+cpu = { value = 3300, label = "3.3k GB6" }
+ram = { value = 32, label = "8–32 GB", base = 8 }
+bw = { value = 47, label = "25–47 GB/s*", base = 25, note = "The wo-we H7 ships with single-channel memory (~25 GB/s). A second DDR4 stick brings bandwidth to ~47 GB/s." }
+price = { value = 220, label = "~$220" }
+
+[wo-we-h7.comparison]
+group = "couchmix"
+reference_offer = { retailer = "wo-we", variant = "8 GB / 256 GB" }
+
+[wo-we-h7.shop]
+price_usd = 240 # Fallback estimate for 8 GB / 256 GB
+title = "wo-we H7 Mini PC (Ryzen 3 3200G)"
+configuration = "Ryzen 3 3200G · 8 GB RAM · 256 GB SSD"
+primary_variant = "8 GB / 256 GB"
+
+[wo-we-h7.shop.retailers]
+"wo-we" = { url = "https://www.wo-we.com/products/wo-we-am4-upgradeable-cpu-h7-mini-pc-amd-ryzen-3-3200g-8gb-256gb-2-2-5g-lan-triple-display-4k-60hz-full-65w-power-4c-4t-3200mhz-ddr4-nvme-ssd-wifi-6e-bt-5-2-hdmi-dp-usb-c-compact-mini-computer", variant = "8 GB / 256 GB", variant_id = "57940577747127" }
+"Amazon US" = "https://www.amazon.com/dp/B0HKHFWRQ8"
+
 [wo-we-h7.guide]
+show_in_picker = false
 setup_time = "15–20 minutes"
 intro = "Boot the H7 from a USB stick to try Couchmix on your TV. When you’re ready, use your controller to install it on the internal SSD."
 photo = { file = "wo-we-h7.webp", width = 900, height = 600, alt = "Silver wo-we H7 mini PC viewed from the front, with the power button and USB ports visible." }
@@ -64,24 +136,42 @@ board = "x86_64"
 setup_cost = "$200–$235"
 description = "Complete Couchmix setup guide for the wo-we H7 Mini PC: where to buy, required accessories, estimated time, step-by-step live USB tryout and internal NVMe installation, and tested hardware details."
 
-[wo-we-h7.comparison]
-group = "couchmix"
-processor = "4c Zen+ @ 4.0 GHz"
-gpu = { value = 1.28, label = "1.28 TF" }
-cpu = { value = 3300, label = "3.3k GB6" }
-ram = { value = 32, label = "8–32 GB", base = 8 }
-bw = { value = 47, label = "25–47 GB/s*", base = 25 }
-price = { value = 220, label = "~$220" }
-
 [ayn-odin-2-portal]
 name = "AYN Odin 2 Portal"
 type = "Handheld"
 arch = "ARM64"
 tier = "Modern 3D"
 
+[ayn-odin-2-portal.specs]
+processor = "Snapdragon 8 Gen 2 · 8 cores up to 3.2 GHz"
+# Chip-level estimates for the Snapdragon 8 Gen 2, as in the Odin 2 comparison.
+gpu = { value = 2.09, label = "~2.09 TF" }
+bw = { value = 67, label = "~67 GB/s" }
+# Portal Geekbench 6 multi-core result: https://browser.geekbench.com/v6/cpu/16440561
+cpu = { value = 5806, label = "5.8k GB6" }
+ram = { value = 16, label = "8–16 GB", base = 8 }
+price = { value = 259, label = "~$259" }
+
+[ayn-odin-2-portal.comparison]
+group = "couchmix"
+reference_offer = { retailer = "AYN", variant = "Base · 8 GB / 128 GB" }
+
+[ayn-odin-2-portal.shop]
+price_usd = 259
+configuration = "Base · 8 GB RAM · 128 GB onboard storage"
+primary_variant = "Base · 8 GB / 128 GB"
+
+[ayn-odin-2-portal.shop.retailers]
+AYN = [
+  { url = "https://www.ayntec.com/products/odin2-portal?variant=46016396132544", variant = "Base · 8 GB / 128 GB", variant_id = "46016396132544" },
+  { url = "https://www.ayntec.com/products/odin2-portal?variant=46016396165312", variant = "Pro · 12 GB / 512 GB", variant_id = "46016396165312" },
+  { url = "https://www.ayntec.com/products/odin2-portal?variant=46016396198080", variant = "Max · 16 GB / 1 TB", variant_id = "46016396198080" },
+]
+"Amazon US" = "https://www.amazon.com/s?k=AYN+Odin+2+Portal"
+
 [ayn-odin-2-portal.guide]
 setup_time = "15–25 minutes"
-intro = "Turn the Odin 2 Portal into a Couchmix handheld with a 7-inch 1080p OLED screen, built-in controls and sleep/resume. You’ll install Couchmix to internal storage over USB-C, with optional Android dual-boot."
+intro = "Install Couchmix on the 7-inch OLED Odin 2 Portal over USB-C. You can keep Android as a second operating system. The 6-inch Odin 2 uses different hardware."
 photo = { file = "ayn-odin-2-portal.webp", width = 900, height = 600, alt = "Black AYN Odin 2 Portal handheld viewed from the front, showing the 7-inch screen, thumbsticks with illuminated rings, D-pad and ABXY buttons." }
 board = "odin2portal"
 setup_cost = "$260–$345"
@@ -93,8 +183,7 @@ type = "Console"
 arch = "x86"
 tier = "Heavy 3D"
 
-[playstation-5-pro.comparison]
-group = "console"
+[playstation-5-pro.specs]
 processor = "8c/16t Zen 2 @ 3.85 GHz"
 gpu = { value = 16.7, label = "16.7 TF" }
 cpu = { value = 8000, label = "~8.0k GB6" }
@@ -102,14 +191,16 @@ ram = { value = 18, label = "18 GB" }
 bw = { value = 576, label = "576 GB/s" }
 price = { value = 900, label = "$900" }
 
+[playstation-5-pro.comparison]
+group = "console"
+
 [xbox-series-x]
 name = "Xbox Series X"
 type = "Console"
 arch = "x86"
 tier = "Heavy 3D"
 
-[xbox-series-x.comparison]
-group = "console"
+[xbox-series-x.specs]
 processor = "8c/16t Zen 2 @ 3.8 GHz"
 gpu = { value = 12.15, label = "12.2 TF" }
 cpu = { value = 7900, label = "~7.9k GB6" }
@@ -117,14 +208,16 @@ ram = { value = 16, label = "16 GB" }
 bw = { value = 560, label = "560 GB/s" }
 price = { value = 750, label = "$750" }
 
+[xbox-series-x.comparison]
+group = "console"
+
 [playstation-5]
 name = "PlayStation 5"
 type = "Console"
 arch = "x86"
 tier = "Heavy 3D"
 
-[playstation-5.comparison]
-group = "console"
+[playstation-5.specs]
 processor = "8c/16t Zen 2 @ 3.5 GHz"
 gpu = { value = 10.28, label = "10.3 TF" }
 cpu = { value = 7300, label = "~7.3k GB6" }
@@ -132,14 +225,16 @@ ram = { value = 16, label = "16 GB" }
 bw = { value = 448, label = "448 GB/s" }
 price = { value = 600, label = "$600" }
 
+[playstation-5.comparison]
+group = "console"
+
 [minisforum-um780l-slim]
 name = "MINISFORUM UM780L Slim"
 type = "Mini PC"
 arch = "x86"
 tier = "Modern 3D"
 
-[minisforum-um780l-slim.comparison]
-group = "couchmix"
+[minisforum-um780l-slim.specs]
 processor = "8c/16t Zen 4 @ 5.1 GHz"
 gpu = { value = 4.2, label = "4.2 TF" }
 cpu = { value = 12100, label = "12.1k GB6" }
@@ -147,14 +242,16 @@ ram = { value = 32, label = "16–32 GB", base = 16 }
 bw = { value = 120, label = "120 GB/s" }
 price = { value = 530, label = "~$530" }
 
+[minisforum-um780l-slim.comparison]
+group = "couchmix"
+
 [xbox-series-s]
 name = "Xbox Series S"
 type = "Console"
 arch = "x86"
 tier = "Modern 3D"
 
-[xbox-series-s.comparison]
-group = "console"
+[xbox-series-s.specs]
 processor = "8c/16t Zen 2 @ 3.6 GHz"
 gpu = { value = 4.0, label = "4.0 TF" }
 cpu = { value = 7500, label = "~7.5k GB6" }
@@ -162,14 +259,16 @@ ram = { value = 10, label = "10 GB" }
 bw = { value = 224, label = "224 GB/s" }
 price = { value = 500, label = "$500" }
 
+[xbox-series-s.comparison]
+group = "console"
+
 [ayn-odin-3]
 name = "AYN Odin 3"
 type = "Handheld"
 arch = "ARM64"
 tier = "Modern 3D"
 
-[ayn-odin-3.comparison]
-group = "couchmix"
+[ayn-odin-3.specs]
 processor = "8c Oryon @ 4.32 GHz"
 gpu = { value = 3.38, label = "3.38 TF" }
 cpu = { value = 9800, label = "9.8k GB6" }
@@ -177,14 +276,16 @@ ram = { value = 24, label = "8–24 GB", base = 8 }
 bw = { value = 85, label = "85 GB/s" }
 price = { value = 370, label = "~$370" }
 
+[ayn-odin-3.comparison]
+group = "couchmix"
+
 [nintendo-switch-2]
 name = "Nintendo Switch 2"
 type = "Handheld"
 arch = "ARM64"
 tier = "Modern 3D"
 
-[nintendo-switch-2.comparison]
-group = "console"
+[nintendo-switch-2.specs]
 processor = "8c A78C @ 1.0–1.1 GHz"
 gpu = { value = 3.07, label = "1.71–3.07 TF", base = 1.71 }
 cpu = { value = 2750, label = "~2.5–2.8k", base = 2500 }
@@ -192,14 +293,16 @@ ram = { value = 12, label = "12 GB" }
 bw = { value = 102.4, label = "68–102 GB/s", base = 68 }
 price = { value = 500, label = "$500" }
 
+[nintendo-switch-2.comparison]
+group = "console"
+
 [ayn-odin-2]
 name = "AYN Odin 2"
 type = "Handheld"
 arch = "ARM64"
 tier = "Modern 3D"
 
-[ayn-odin-2.comparison]
-group = "couchmix"
+[ayn-odin-2.specs]
 processor = "8c X3/A715/A510 @ 3.2 GHz"
 gpu = { value = 2.09, label = "2.09 TF" }
 cpu = { value = 5400, label = "5.4k GB6" }
@@ -207,14 +310,16 @@ ram = { value = 16, label = "8–16 GB", base = 8 }
 bw = { value = 67, label = "67 GB/s" }
 price = { value = 300, label = "~$300" }
 
+[ayn-odin-2.comparison]
+group = "couchmix"
+
 [orange-pi-6]
 name = "Orange Pi 6"
 type = "Single-board computer"
 arch = "ARM64"
 tier = "Modern 3D"
 
-[orange-pi-6.comparison]
-group = "couchmix"
+[orange-pi-6.specs]
 processor = "12c A720/A520 @ 2.6 GHz"
 gpu = { value = 1.8, label = "~1.8 TF" }
 cpu = { value = 6500, label = "6.5k GB6" }
@@ -222,17 +327,22 @@ ram = { value = 24, label = "8–24 GB", base = 8 }
 bw = { value = 102, label = "102 GB/s" }
 price = { value = 240, label = "~$240" }
 
+[orange-pi-6.comparison]
+group = "couchmix"
+
 [nintendo-switch]
 name = "Nintendo Switch"
 type = "Handheld"
 arch = "ARM64"
 tier = "2D & Light 3D"
 
-[nintendo-switch.comparison]
-group = "console"
+[nintendo-switch.specs]
 processor = "4c Cortex-A57 @ 1.0 GHz"
 gpu = { value = 0.39, label = "0.16–0.39 TF", base = 0.16 }
 cpu = { value = 800, label = "0.8k GB6" }
 ram = { value = 4, label = "4 GB" }
 bw = { value = 25.6, label = "21–26 GB/s", base = 21.3 }
 price = { value = 300, label = "$300" }
+
+[nintendo-switch.comparison]
+group = "console"

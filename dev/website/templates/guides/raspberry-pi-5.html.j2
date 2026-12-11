@@ -5,35 +5,35 @@
   <div>
     <dt>Board</dt>
     <dd>
-      <span class="part-name"><a href="https://www.raspberrypi.com/products/raspberry-pi-5/">Raspberry Pi 5</a></span>
-      The 2, 4, 8 and 16 GB models use the same image. <a href="#buy">Local retailers</a>
+      <span class="part-name"><a href="https://www.raspberrypi.com/products/raspberry-pi-5/" target="_blank" rel="noopener">Raspberry Pi 5</a></span>
+      The 2, 4, 8 and 16 GB models use the same image.
     </dd>
   </div>
   <div>
     <dt>Power</dt>
     <dd>
-      <span class="part-name"><a href="https://www.raspberrypi.com/products/27w-power-supply/">27 W USB-C power supply</a></span>
+      <span class="part-name"><a href="https://www.raspberrypi.com/products/27w-power-supply/" target="_blank" rel="noopener">27 W USB-C power supply</a></span>
       The official supply delivers 5.1 V at 5 A. A 15 W phone charger limits USB power and can cause shutdowns during play.
     </dd>
   </div>
   <div>
     <dt>Storage</dt>
     <dd>
-      <span class="part-name"><a href="https://www.raspberrypi.com/products/sd-cards/">microSD card</a></span>
+      <span class="part-name"><a href="https://www.raspberrypi.com/products/sd-cards/" target="_blank" rel="noopener">microSD card</a></span>
       Choose a UHS-I A2 card with at least 32 GB.
     </dd>
   </div>
   <div>
     <dt>TV</dt>
     <dd>
-      <span class="part-name"><a href="https://www.raspberrypi.com/products/micro-hdmi-to-standard-hdmi-a-cable/">Micro-HDMI to HDMI cable</a> or <a href="https://thepihut.com/products/235mm-micro-hdmi-to-hdmi-adapter-cable">micro-HDMI adapter</a></span>
+      <span class="part-name"><a href="https://www.raspberrypi.com/products/micro-hdmi-to-standard-hdmi-a-cable/" target="_blank" rel="noopener">Micro-HDMI to HDMI cable</a> or <a href="https://thepihut.com/products/235mm-micro-hdmi-to-hdmi-adapter-cable" target="_blank" rel="noopener">micro-HDMI adapter</a></span>
       The adapter lets you reuse your existing HDMI cable.
     </dd>
   </div>
   <div>
     <dt>Computer</dt>
     <dd>
-      <span class="part-name"><a href="https://www.adafruit.com/product/4199">USB-C to USB-C data cable</a> or <a href="https://www.kingston.com/en/memory-card-readers/mobilelite-plus-microsd-reader">USB-A microSD reader</a></span>
+      <span class="part-name"><a href="https://www.adafruit.com/product/4199" target="_blank" rel="noopener">USB-C to USB-C data cable</a> or <a href="https://www.kingston.com/en/memory-card-readers/mobilelite-plus-microsd-reader" target="_blank" rel="noopener">USB-A microSD reader</a></span>
       Use either with macOS, Linux or Windows. You can also use your computer’s built-in card reader. For a full-size SD slot, like the one on some MacBook Pro models, use a microSD-to-SD adapter.
     </dd>
   </div>
@@ -41,11 +41,14 @@
     <dt>Controller</dt>
     <dd>
       <span class="part-name">USB or Bluetooth gamepad</span>
-      Compatible models include the <a href="https://www.nintendo.com/us/store/products/pro-controller/">Nintendo Switch Pro Controller</a>, Xbox Wireless Controller, DualSense and DualShock 4.
+      Compatible models include the <a href="https://www.nintendo.com/us/store/products/pro-controller/" target="_blank" rel="noopener">Nintendo Switch Pro Controller</a>, Xbox Wireless Controller, DualSense and DualShock 4.
     </dd>
   </div>
 </dl>
-<p>For longer play sessions, fit the <a href="https://www.raspberrypi.com/products/active-cooler/">Active Cooler</a> or the <a href="https://www.raspberrypi.com/products/raspberry-pi-5-case/">Pi 5 case with a fan</a> to prevent throttling. Ethernet is optional. The Pi has built-in Wi-Fi 5.</p>
+{% endblock %}
+
+{% block accessory_notes %}
+<p>For longer play sessions, fit the <a href="https://www.raspberrypi.com/products/active-cooler/" target="_blank" rel="noopener">Active Cooler</a> or the <a href="https://www.raspberrypi.com/products/raspberry-pi-5-case/" target="_blank" rel="noopener">Pi 5 case with a fan</a> to prevent throttling. Ethernet is optional. The Pi has built-in Wi-Fi 5.</p>
 {% endblock %}
 
 {% block setup %}
@@ -53,7 +56,7 @@
 <p><strong>Leave the Pi unplugged while you assemble it.</strong> The first three steps are for the Raspberry Pi Active Cooler. If your case has its own cooling system, follow its instructions and skip to <a href="#fit-case">fitting the case</a>.</p>
 <div class="manual-tip" role="note">
   <strong>Tip</strong>
-  <p><a href="https://www.youtube.com/watch?v=uRvfN6HL6Tw">Watch the cooler and case installation on YouTube</a>.</p>
+  <p><a href="https://www.youtube.com/watch?v=uRvfN6HL6Tw" target="_blank" rel="noopener">Watch the cooler and case installation on YouTube</a>.</p>
 </div>
 <ol>
   <li><strong>Peel the thermal pad liners.</strong> Turn the cooler over. Lift the protective film off each thermal pad, leaving the pads attached to the metal base.</li>
@@ -84,7 +87,7 @@
     <h4>Using the Pi’s USB-C port</h4>
     <ol>
       <li>Leave the Pi’s power supply unplugged. With the card in the Pi, press <strong>Enter</strong> at the CLI prompt to wait for a board.</li>
-      <li>Hold the Pi’s power button and connect the USB-C data cable from your computer. Release the button when the CLI detects the board. <a href="https://github.com/raspberrypi/usbboot#raspberry-pi-5-pi-500-and-pi-500">See the USB boot photos</a>.</li>
+      <li>Hold the Pi’s power button and connect the USB-C data cable from your computer. Release the button when the CLI detects the board. <a href="https://github.com/raspberrypi/usbboot#raspberry-pi-5-pi-500-and-pi-500" target="_blank" rel="noopener">See the USB boot photos</a>.</li>
       <li>Check the card shown, confirm the erase prompt and allow 2–4 minutes for writing and verification. Disconnect the data cable when it finishes.</li>
     </ol>
     <p>The first USB flash downloads and verifies Raspberry Pi’s <code>rpiboot</code> tool. Allow the administrator prompt to write the disk. Windows may also ask to install Raspberry Pi’s signed WinUSB driver.</p>
@@ -93,7 +96,7 @@
   </div>
   <div role="tabpanel" data-panel="imager" id="imager-panel" aria-labelledby="imager-tab" tabindex="0" hidden>
     <ol>
-      <li>Download <code>couchmix-launcher-pi5-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest">latest Couchmix release</a> and insert the card into your reader.</li>
+      <li>Download <code>couchmix-launcher-pi5-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest" target="_blank" rel="noopener">latest Couchmix release</a> and insert the card into your reader.</li>
       <li>Open Raspberry Pi Imager. Select <strong>Raspberry Pi 5</strong> as the device and <strong>Use custom</strong> as the operating system. Choose the downloaded image.</li>
       <li>Select the microSD card and check its capacity. If Imager asks to apply OS customisation, choose <strong>No</strong>. Couchmix handles Wi-Fi and region settings on the TV.</li>
       <li>Write and verify the image, eject the card and insert it into the Pi.</li>
@@ -104,17 +107,6 @@
 <h3 id="connect-tv">3. Connect the TV and power on</h3>
 <p>Use <strong>HDMI 0</strong>, the micro-HDMI port nearest the USB-C power connector. Connect it to the TV and select that HDMI input on your TV. Plug in Ethernet or a wired controller if you’re using one.</p>
 <p>Plug in the 27 W power supply. On first boot, Couchmix expands the data partition, creates console keys and restarts once. <strong>Leave it powered for 60–90 seconds</strong> until the welcome screen appears.</p>
-
-<h3 id="first-game">4. Pair a controller and play</h3>
-<ol>
-  <li>{{ pair_controller() }}
-  </li>
-  <li>Confirm the display mode. Couchmix defaults to 1080p at 60 Hz. If prompted, select your region and Wi-Fi network, then enter the password with the on-screen keyboard. Ethernet and preconfigured Wi-Fi skip this step.</li>
-  <li>Name your player on the <strong>Who’s playing</strong> screen. Each profile keeps its own saves.</li>
-  <li>Open <strong>Discover</strong> to install a game, or enter its GitHub <code>owner/repo</code> in <strong>Search</strong>. Couchmix picks the <code>linux-arm64</code> release for the Pi.</li>
-</ol>
-<p>Press <strong>Home</strong> to leave a game for the launcher. The Pi’s physical power button opens the sleep, restart and shutdown menu.</p>
-{{ playtest() }}
 {% endblock %}
 
 {% block troubleshooting %}
@@ -135,16 +127,6 @@
   <p>Connect the Pi in USB recovery mode or put its card in a reader. Repair rewrites both system slots and preserves the <code>DATA</code> partition, including games, saves, profiles and settings.</p>
   {{ command('Repair the Pi 5', 'couchmix flash --repair --board ' ~ device.guide.board) }}
 </details>
-{% endblock %}
-
-{% block buy %}
-<p>If you buy a starter kit, check whether it includes the power supply, cooler, microSD card and HDMI cable.</p>
-<dl class="manual-parts">
-  <div><dt>Worldwide</dt><dd><a href="https://www.raspberrypi.com/products/raspberry-pi-5/">Find an authorised reseller</a> through Raspberry Pi and check availability on the retailer’s site.</dd></div>
-  <div><dt>US and Canada</dt><dd><a href="https://www.canakit.com/raspberry-pi-5.html">CanaKit</a> sells kits and standalone boards in <a href="https://www.canakit.com/raspberry-pi-5-4gb.html">4 GB</a> and <a href="https://www.canakit.com/raspberry-pi-5-8gb.html">8 GB</a>. In the US, try Adafruit (<a href="https://www.adafruit.com/product/5812">4 GB</a> or <a href="https://www.adafruit.com/product/5813">8 GB</a>), <a href="https://www.pishop.us/product-category/raspberry-pi/raspberry-pi-5/">PiShop.us</a> or <a href="https://vilros.com/collections/raspberry-pi-5">Vilros</a>.</dd></div>
-  <div><dt>UK and EU</dt><dd><a href="https://thepihut.com/products/raspberry-pi-5">The Pi Hut</a> and <a href="https://shop.pimoroni.com/products/raspberry-pi-5">Pimoroni</a> carry boards and accessories.</dd></div>
-  <div><dt>Accessories</dt><dd>Get the 27 W supply from <a href="https://www.adafruit.com/product/5814">Adafruit</a> or <a href="https://www.pishop.us/product/raspberry-pi-27w-usb-c-power-supply-black-us/">PiShop.us</a>. Adafruit also sells the <a href="https://www.adafruit.com/product/4302">1 m micro-HDMI cable</a>, <a href="https://www.adafruit.com/product/5815">Active Cooler</a> and <a href="https://www.adafruit.com/product/5816">case with fan</a>. <a href="https://thepihut.com/products/active-cooler-for-raspberry-pi-5">The Pi Hut carries the cooler</a> in the UK.</dd></div>
-</dl>
 {% endblock %}
 
 {% block tested %}
@@ -194,5 +176,5 @@
   </tbody>
 </table>
 <p>On this board we tested native ARM64 games with 16 KiB pages, saves across relaunches, simultaneous Bluetooth and Wi-Fi, HDMI volume and mute, display mode changes and the power menu. An extended controller test completed without leaks.</p>
-<p class="manual-credit">Board photograph by <a href="https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/sbcs/images/rpi5.jpg">Raspberry Pi</a>, used under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+<p class="manual-credit">Board photograph by <a href="https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/sbcs/images/rpi5.jpg" target="_blank" rel="noopener">Raspberry Pi</a>, used under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>.</p>
 {% endblock %}

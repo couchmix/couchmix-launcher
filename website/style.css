@@ -1,6 +1,6 @@
 @font-face {
   font-family: "Figtree";
-  src: url("assets/figtree-semibold.woff") format("woff");
+  src: url("assets/figtree-semibold.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
   font-display: optional;
@@ -8,7 +8,7 @@
 
 @font-face {
   font-family: "Figtree";
-  src: url("assets/figtree-bold.woff") format("woff");
+  src: url("assets/figtree-bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
   font-display: optional;
@@ -16,7 +16,7 @@
 
 @font-face {
   font-family: "Figtree";
-  src: url("assets/figtree-extrabold.woff") format("woff");
+  src: url("assets/figtree-extrabold.woff2") format("woff2");
   font-weight: 800;
   font-style: normal;
   font-display: optional;
@@ -48,6 +48,7 @@
 
 html {
   background: var(--bg);
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -363,6 +364,11 @@ a:focus-visible {
 
 .card--yellow {
   background: var(--yellow);
+  color: var(--ink);
+}
+
+.card--tangerine {
+  background: var(--tangerine);
   color: var(--ink);
 }
 

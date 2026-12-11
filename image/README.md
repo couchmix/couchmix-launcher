@@ -5,6 +5,7 @@
 | `pi5` (default) | Raspberry Pi 5, Pi 500 and CM5 | Flash the factory image to removable media. The EEPROM uses a shared selector and separate FAT firmware slots. |
 | `rock5c` | Radxa ROCK 5C with Mali-G610 | Flash SD or eMMC. The image includes the board's U-Boot and AIC8800 USB radio drivers. |
 | `opi5b` | Orange Pi 5B | Flash SD or eMMC. The image includes the board's U-Boot and AP6275P radio firmware. |
+| `odin2portal` | AYN Odin 2 Portal (7-inch OLED, Base / Pro / Max) | Flash internal storage over USB-C Fastboot. The first install replaces the bootloader and resets Android data, including in dual-boot mode. |
 | `x86_64` | 64-bit UEFI PCs, including the wo-we H7 and MINISFORUM UM780L Slim | Boot the live USB to try, install or repair Couchmix. Debian supplies signed shim, GRUB and kernel. |
 
 ## Build and verify
@@ -19,6 +20,18 @@ image/test-firstboot.sh image/out/<name>.img.xz
 ```
 
 The image and SHA-256 sidecar are ready to flash. Keep the matching `.records/` and `.slots/` directories for verification and OTA packaging. The static check mounts the image read-only. The first-boot check starts real systemd services in a container, switches slots against a shared DATA volume, checks system access and exercises the developer override. The PC installer also has a QEMU/OVMF Secure Boot test in `image/test-install.sh`. It places its disposable disks in the user cache by default. Set `TMPDIR` to use another filesystem with room for the live image and virtual NVMe.
+
+### AYN Odin 2 Portal
+
+Build the system image and first-install bootstrapper from the same checkout. Run these commands on Linux from the repository root. The flash-tools build needs an empty working directory.
+
+```sh
+image/build.sh --board odin2portal
+project_dir=$(pwd)
+(cd "$(mktemp -d)" && "$project_dir/dev/flash-tools/build.sh" common "$project_dir/image/out")
+```
+
+The system image (`.img.xz`), its checksum, and `odin2portal-bootstrap.img` are in `image/out/`. Follow the [Portal setup guide](https://couchmix.github.io/couchmix-launcher/devices/ayn-odin-2-portal/) to choose a storage layout and flash over USB-C.
 
 ### Build stages
 

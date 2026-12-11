@@ -105,6 +105,20 @@
   margin-top: clamp(2.5rem, 5vw, 4rem);
 }
 
+.manual-panel {
+  padding: clamp(1rem, 3vw, 2rem);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--cobalt) 8%, var(--bg));
+}
+
+.manual-panel#troubleshooting {
+  background: color-mix(in srgb, #ffd12e 15%, var(--bg));
+}
+
+.manual-body .manual-panel + .manual-panel {
+  margin-top: var(--gap);
+}
+
 .manual-body h2 {
   font-size: clamp(1.75rem, 3vw, 2.35rem);
   font-weight: 800;
@@ -158,6 +172,42 @@
   text-decoration-thickness: 2px;
 }
 
+.manual-body .manual-next {
+  display: inline-block;
+  margin-top: 1.25rem;
+  padding: .8rem 1rem;
+  border-radius: .5rem;
+  background: var(--ink);
+  color: var(--bg);
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.manual-body .manual-next:hover {
+  text-decoration: underline;
+}
+
+.first-setup {
+  max-width: 48rem;
+  gap: 2rem;
+}
+
+.setup-installer {
+  margin-top: 1rem;
+  padding: .75rem 1rem;
+  border-radius: .5rem;
+  background: var(--surface);
+}
+
+.setup-installer summary {
+  cursor: pointer;
+  font-weight: 800;
+}
+
+.setup-installer[open] summary {
+  margin-bottom: .75rem;
+}
+
 .manual-tip {
   display: flex;
   align-items: baseline;
@@ -166,6 +216,12 @@
   padding: .75rem 1rem;
   border-radius: .375rem;
   background: var(--surface);
+}
+
+.manual-tip--shop {
+  flex-wrap: wrap;
+  row-gap: .25rem;
+  background: color-mix(in srgb, var(--emerald) 12%, var(--bg));
 }
 
 .manual-body ol {
@@ -233,31 +289,6 @@
   color: var(--ink);
 }
 
-.manual-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .5rem 1.5rem;
-  border-bottom: 1px solid var(--line);
-  margin: 1rem 0;
-}
-
-.manual-tabs button {
-  appearance: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  padding: .65rem 0;
-  background: transparent;
-  font: inherit;
-  font-weight: 700;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.manual-tabs [aria-selected="true"] {
-  color: var(--ink);
-  border-bottom-color: currentColor;
-}
-
 .manual p + details,
 .manual .code-block + details {
   margin-top: .75rem;
@@ -284,6 +315,10 @@
 
 .manual-body summary {
   margin-inline-start: calc(-1 * var(--marker-gutter));
+}
+
+.manual-panel summary {
+  margin-inline-start: 0;
 }
 
 #tested-title {

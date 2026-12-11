@@ -1,12 +1,15 @@
 {% extends "base.html.j2" %}
-{% set title = "Hardware setup guides — Couchmix" %}
-{% set description = "Compare tested devices and find a Couchmix hardware setup guide." %}
+{% set title = "Device setup guides — Couchmix" %}
+{% set description = "Compare tested devices and find the setup guide for your model." %}
 {% block content %}
   <main class="container hw-main" id="guides" tabindex="-1">
     <section class="hardware-directory" aria-labelledby="hub-title">
       <header class="directory-cover card--pink">
-        <h1 id="hub-title">Hardware setup guides</h1>
-        <img src="../assets/hardware-clay.webp" alt="" width="1000" height="667">
+        <div class="directory-cover__copy">
+          <h1 id="hub-title">Device setup guides</h1>
+          <p>Pick your model to install Couchmix.</p>
+        </div>
+        <img class="directory-cover__hardware" src="{{ root }}{{ asset('assets/hardware-clay.webp') }}" alt="" width="1000" height="667" fetchpriority="high">
       </header>
 
       <div class="table-wrap directory-table-wrap" role="region" aria-label="Device comparison" tabindex="0">
@@ -23,10 +26,10 @@
           <tbody>
             {% for device in guides %}
             <tr>
-              <th scope="row"><a class="hw-table__link" href="{{ device.slug }}/">{{ device.full_name }}</a></th>
+              <th scope="row"><a class="hw-table__link" href="{{ devices_url }}{{ device.slug }}/">{{ device.full_name }}</a></th>
               <td class="device-type">
                 <button type="button" class="device-type-button" aria-controls="device-type-label" aria-expanded="false">
-                  <img class="hardware-icon" src="../assets/{{ type_icons[device.type] }}" width="24" height="16" alt="{{ device.type }}">
+                  <img class="hardware-icon" src="{{ root }}assets/{{ type_icons[device.type] }}" width="24" height="16" alt="{{ device.type }}">
                 </button>
               </td>
               <td class="num">{{ device.guide.setup_cost }}</td>
