@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-from library import web_runtime
+from library import catalog, web_runtime
 from library.github import CHANNELS, ReleaseError
 from library.registry import github_target, parts
 from library.store import MissingGame, Store
@@ -72,16 +72,45 @@ class LibraryService:
         self.poll_thread = threading.Thread(target=self._poll_loop, args=(poll_startup_delay,),
                                             name="update-poller", daemon=True)
         self.poll_thread.start()
+        directory = self.store.client.directory
+        directory.changed = self.catalog_changed
+        # Production consoles refresh at boot. Simulated consoles can install
+        # an offline transport before the first discovery request.
+        self.catalog_active = getattr(getattr(supervisor, "args", None), "scope", False)
+        self.catalog_thread = threading.Thread(target=self._catalog_loop, name="catalog", daemon=True)
+        self.catalog_thread.start()
 
     def close(self):
         self.poll_stop.set()
         self.poll_thread.join()
+        self.catalog_thread.join()
         self.cover_pool.shutdown(wait=True, cancel_futures=True)
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.store.close()
 
     def changed(self):
         self.sup.broadcast({"event": "library_changed"})
+
+    def catalog_changed(self, generation):
+        self.sup.broadcast({"event": "catalog_changed", "catalog_generation": generation})
+
+    def _catalog_loop(self):
+        directory = self.store.client.directory
+        generation, fresh = directory.freshness()
+        while not self.poll_stop.is_set():
+            if self.catalog_active:
+                try:
+                    current, eligible = directory.freshness()
+                    # Publication notifies on new generations. Also reevaluate
+                    # unchanged snapshots on clock changes and expiry.
+                    if current == generation and eligible != fresh:
+                        directory.notify()
+                    generation, fresh = current, eligible
+                    directory.refresh()
+                except Exception as exc:
+                    if not self.poll_stop.is_set():
+                        self.sup.events.write("catalog_refresh_error", error=str(exc))
+            self.poll_stop.wait(5)
 
     def _poll_loop(self, delay):
         while not self.poll_stop.wait(delay):
@@ -196,6 +225,11 @@ class LibraryService:
 
     def command(self, cmd, msg, conn):
         gid = msg.get("id")
+        if "catalog_identity" in msg:
+            expected = msg["catalog_identity"]
+            if (not isinstance(expected, dict) or expected.keys() != {"repo_id", "owner_id"}
+                    or not all(catalog.numeric_id(i) for i in expected.values())):
+                return bad_request("Invalid catalog identity.", gid)
         if cmd not in UNSCOPED:
             try:
                 gid = ":".join(parts(gid))
@@ -291,7 +325,8 @@ class LibraryService:
         pool, slots = (self.cover_pool, self.cover_slots) if cmd == "github_cover" else (self.pool, self.slots)
         if not slots.acquire(blocking=False):
             return {"ok": False, "error": "busy", "detail": "Library is busy. Try again shortly.",
-                    "id": msg.get("id"), "query": msg.get("query"), "ref": msg.get("ref")}
+                    "id": msg.get("id"), "query": msg.get("query"), "ref": msg.get("ref"),
+                    "request_id": msg.get("request_id")}
         install = cmd in ("download", "update")
         if install:
             status = {"event": "download", "id": msg["id"], "state": "downloading",
@@ -333,7 +368,7 @@ class LibraryService:
         finally:
             self.store.close()
 
-    def install(self, cmd, gid, tag=None):
+    def install(self, cmd, gid, tag=None, expected=None):
         started = time.monotonic()
         last = 0
 
@@ -349,16 +384,20 @@ class LibraryService:
                 self.installing[gid] = event
                 self.sup.broadcast(event, droppable=state in ("downloading", "web_runtime") and 0 < got < total)
 
-        return self.store.install(gid, progress=progress, tag=tag)
+        return self.store.install(gid, progress=progress, tag=tag, expected=expected)
 
     def worker(self, cmd, msg, conn, slots):
         gid = msg.get("id")
         install = cmd in ("download", "update")
         updating = cmd == "update"
+        expected = msg.get("catalog_identity")
         try:
             if cmd == "github_search":
                 query = msg.get("query", "")
-                payload = {"games": self.store.search(query), "query": query}
+                if isinstance(query, str) and "/" not in query:
+                    self.catalog_active = True
+                generation, games = self.store.search_page(query)
+                payload = {"games": games, "query": query, "catalog_generation": generation}
             elif cmd == "github_cover":
                 ref = msg.get("ref", "HEAD")
                 payload = {"cover_file": self.store.tile_cover(gid, ref), "ref": ref}
@@ -369,12 +408,12 @@ class LibraryService:
                 self.store.ensure_web_runtime(archive=archive)
                 payload = {"installed": True}
             elif install:
-                payload = {"game": self.install(cmd, gid, release_tag(msg.get("tag")))}
+                payload = {"game": self.install(cmd, gid, release_tag(msg.get("tag")), expected)}
             else:
                 try:
-                    rec = self.store.preview(gid, refresh=(cmd == "check_update"))
+                    rec = self.store.preview(gid, refresh=(cmd == "check_update"), expected=expected)
                 except ERRORS as exc:
-                    if cmd == "check_update":
+                    if cmd == "check_update" or getattr(exc, "kind", None) == "catalog_mismatch":
                         raise
                     # Installed games stay playable offline.
                     try:
@@ -387,7 +426,11 @@ class LibraryService:
                                          "version": rec.get("latest_tag"),
                                          "prerelease": bool(rec.get("latest_prerelease")),
                                          "downgrade": bool(rec.get("downgrade"))}
+                observed = rec.pop("_observed", None)
                 payload = {"game": rec}
+                if cmd == "game":
+                    generation, support = self.store.support(gid, observed)
+                    payload.update(catalog_generation=generation, support=support)
             result = {"ok": True, **payload}
         except MissingGame as exc:
             result = {"ok": False, "error": "no_such_game", "detail": str(exc)}
@@ -412,7 +455,7 @@ class LibraryService:
                 event = {"event": "download", "id": gid, "updating": updating,
                          "state": "installed" if result["ok"] else "failed",
                          "error": None if result["ok"] else {"kind": result["error"], "detail": result["detail"]}}
-                if not result["ok"]:
+                if not result["ok"] and result["error"] != "catalog_mismatch":
                     if "available_arches" in result:
                         event["error"]["available_arches"] = result["available_arches"]
                     self.failed_downloads[gid] = event
@@ -427,5 +470,7 @@ class LibraryService:
                         result["game"]["download"] = transfer
                 if cmd == "check_update" and result["ok"] and "update" in result["game"]:
                     self.sup.broadcast({"event": "update_check", "id": gid, "update": result["game"]["update"]})
+                if cmd == "game" and type(msg.get("request_id")) is int:
+                    result["request_id"] = msg["request_id"]
                 self.sup.reply(conn, {"reply_to": cmd, "id": gid, "query": msg.get("query"),
                                       "ref": msg.get("ref"), **result})

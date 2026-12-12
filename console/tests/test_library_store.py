@@ -15,10 +15,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from library import github, registry
+from library import catalog, github, registry
 from runner.architecture import host_arch
 from library.store import MissingGame, Store, fsync_dir, remove_tree
-from test_github import CATALOG, ENTRY, GID, MANIFEST, META, RELEASES, REPO, Network, asset, tar_files, tar_game
+from test_github import CATALOG, ENTRY, GID, MANIFEST, META, RELEASES, REPO, Network, asset, snapshot, tar_files, tar_game
 
 
 class DirectoryGames(unittest.TestCase):
@@ -75,8 +75,74 @@ class DirectoryGames(unittest.TestCase):
             db.execute("DELETE FROM responses")
         return artifacts
 
+    def test_installed_support_requires_both_recorded_ids_and_never_backfills(self):
+        self.release("v1")
+        self.store.install(GID)
+        self.network.routes[catalog.URL] = snapshot()
+        expected = self.store.search()[0]["catalog_identity"]
+        directory = self.store.client.directory
+        directory.clock.marker = self.home / "synced"
+        directory.clock.marker.touch()
+        self.assertEqual(expected, {"repo_id": 123, "owner_id": 45})
+        self.assertEqual(self.store.support(GID, None)[1]["host"], "alice.example")
+        for pair in ((123, 67), (999, 45), (None, 45), (123, None), (None, None)):
+            with self.store.db:
+                self.store.db.execute("UPDATE games SET repo_id=?, owner_id=?", pair)
+            self.assertIsNone(self.store.support(GID, expected)[1])
+            self.assertIsNone(self.store.support("github:Sample/Game/GAME", expected)[1])
+        self.store.preview(GID, refresh=True)
+        directory.refresh(force=True)
+        self.assertIsNone(self.store.support(GID, expected)[1])
+        self.assertIsNone(self.store.game(GID)["repo_id"])
+
+        self.store.close()
+        # Recreate the pre-catalog schema, with an exact matching tag and fingerprint.
+        with closing(sqlite3.connect(self.home / "meta/library.sqlite3")) as db, db:
+            db.execute("ALTER TABLE games DROP COLUMN repo_id")
+            db.execute("ALTER TABLE games DROP COLUMN owner_id")
+        reopened = Store(self.home)
+        self.addCleanup(reopened.close)
+        reopened.client.open = self.network.open
+        reopened.client.directory.clock.marker = directory.clock.marker
+        self.assertEqual(reopened.game(GID)["tag"], "v1")
+        self.assertIsNone(reopened.support(GID, expected)[1])
+        reopened.install(GID, expected=expected)  # Reinstall, same asset.
+        self.assertIsNotNone(reopened.support(GID, None)[1])
+        with reopened.db:
+            reopened.db.execute("UPDATE games SET repo_id=NULL, owner_id=NULL")
+        self.release("v2")
+        reopened.install(GID)
+        self.assertEqual(reopened.game(GID)["tag"], "v2")
+        self.assertIsNotNone(reopened.support(GID, None)[1])
+        self.assertNotIn("support", reopened.games()[0])
+
+    def test_transfer_retires_stale_listing_without_changing_installed_game(self):
+        self.release("v1")
+        self.network.routes[catalog.URL] = snapshot()
+        expected = self.store.search()[0]["catalog_identity"]
+        self.store.install(GID, expected=expected)
+        self.assertEqual(self.store.search()[0]["catalog_identity"], expected)
+        self.release("v2")
+        self.network.routes[github.API + "/repos/" + REPO]["owner"] = {"id": 67}
+        with self.assertRaises(github.ReleaseError) as error:
+            self.store.install(GID, expected=expected)
+        self.assertEqual(error.exception.kind, "catalog_mismatch")
+        self.assertEqual(self.store.game(GID)["owner_id"], 45)
+        self.assertEqual(self.store.game(GID)["tag"], "v1")
+        self.assertEqual(self.store.search(), [])
+        self.assertEqual(self.store.search(REPO)[0]["id"], GID)
+        reopened = Store(self.home)
+        self.addCleanup(reopened.close)
+        reopened.client.directory.clock.marker = self.home / "synced"
+        reopened.client.directory.clock.marker.touch()
+        self.assertEqual(reopened.search(), [])
+        self.assertIsNone(reopened.support(GID, None)[1])
+        self.assertEqual(reopened.game(GID)["tag"], "v1")
+
     def test_install_update_and_remove_preserve_save_and_internet_settings(self):
         self.release("v1")
+        self.network.routes[catalog.URL] = snapshot()
+        self.assertTrue(self.store.search())
         game = self.store.install(GID)
         self.assertEqual((game["repo"], game["tag"], game["state"]), (REPO, "v1", "installed"))
         self.assertEqual(game["title"], "game")
@@ -88,6 +154,11 @@ class DirectoryGames(unittest.TestCase):
         (data / "map").touch()
         self.store.set_internet(GID, True)
         self.store.played(GID, started=True)
+        directory = self.store.client.directory
+        self.network.routes[catalog.URL] = {**snapshot(stamp=directory.state.generation + 1), "repos": []}
+        directory.refresh(force=True)
+        self.assertEqual(self.store.search(), [])
+        self.assertEqual(self.store.search(REPO)[0]["state"], "installed")
         self.release("v2", tar_game(b"#!/bin/sh\nexit 1\n"))
         self.assertTrue(self.store.preview(GID)["update_needed"])
 

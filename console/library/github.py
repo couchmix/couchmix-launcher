@@ -7,12 +7,11 @@ import sqlite3
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from updater.artifacts import semver_key
@@ -20,6 +19,8 @@ from runner import manifest
 from runner.architecture import host_arch, normalize_arch
 from runner.saves import available_space
 
+from . import catalog
+from .directory import Directory, identity
 from .registry import github_id, github_target, repository
 from .release_assets import RELEASE_PAGE, _game_tag, _tag, assets_by_arch
 
@@ -194,6 +195,7 @@ class GitHub:
                 DELETE FROM responses WHERE url LIKE 'https://raw.githubusercontent.com/%'
                     AND url NOT LIKE '%/couchmix.json';
             """)
+        self.directory = Directory(self)
 
     @contextmanager
     def request(self, url, *, metadata=False, timeout=12, defer_redirects=False, range_start=0):
@@ -235,18 +237,20 @@ class GitHub:
         body, _ = self._fetch_with_time(url, **kwargs)
         return body
 
-    def _fetch_with_time(self, url, *, limit=2 << 20, refresh=False, optional=False, transform=None,
+    def _fetch_with_time(self, url, *, limit=2 << 20, refresh=False, uncached=False, optional=False, transform=None,
                          defer_redirects=False, claim_request=None):
         """Return the body and the wall time it was fetched, including for offline cache hits."""
         # Only API JSON and the small raw manifest enter SQLite. Artwork has its own disk cache.
         resource = "raw"
         if url.startswith(API + "/"):
-            resource = "search" if "/search/repositories?" in url else "core"
+            resource = "core"
         # API calls share a rate budget. Independent raw manifests load concurrently.
         lock = self.network_lock if resource != "raw" else nullcontext()
         with lock, closing(sqlite3.connect(self.database, timeout=12)) as db:
             now = time.time()
             old = db.execute("SELECT expires,body FROM responses WHERE url=?", (url,)).fetchone()
+            if uncached:
+                old = None
             if old:
                 fetched_at = old[0] - CACHE_TTL
                 if fetched_at > now:
@@ -313,10 +317,10 @@ class GitHub:
                 # Interactive requests can use the client while the poller waits.
                 before_next_request()
 
-    def _catalog(self, repo, ref, *, refresh=False):
+    def _catalog(self, repo, ref, *, refresh=False, uncached=False):
         try:
             raw = self.fetch(raw_base(repo, ref) + "/couchmix.json", limit=manifest.MANIFEST_MAX,
-                             optional=True, refresh=refresh)
+                             optional=True, refresh=refresh, uncached=uncached)
             return manifest.games(raw) if raw is not None else {}
         except ReleaseError:
             raise
@@ -325,62 +329,90 @@ class GitHub:
         except manifest.Refused as exc:
             raise ReleaseError("not_found", f"Invalid couchmix.json in {repo}: {exc.detail}") from exc
 
-    def _tiles(self, metadata, tokens=(), *, exact=None):
-        if not isinstance(metadata, dict) or metadata.get("private"):
-            return []
-        repo = repository(metadata.get("full_name"))
-        ref = metadata.get("default_branch") or "HEAD"
-        games = self._catalog(repo, ref)
-        if not games:
-            raise ReleaseError("not_found", f"Could not find couchmix.json at the root of {repo}.")
-        if exact is not None:
-            return [tile(repo, ref, exact, games[exact])] if exact in games else []
-        if tokens and len(games) > 1:
-            matches = {}
-            for slug, entry in games.items():
-                text = " ".join((slug, entry.get("title", ""), entry.get("description", ""))).casefold()
-                if all(token in text for token in tokens):
-                    matches[slug] = entry
-            if matches:
-                games = matches
-        return [tile(repo, ref, slug, entry) for slug, entry in games.items()]
-
     def search(self, query):
+        return self.search_page(query)[1]
+
+    def search_page(self, query):
         if not isinstance(query, str) or len(query) > 269:
             raise ValueError("Invalid search query.")
         query = query.strip()
         if "/" in query:
             if query.count("/") == 1:
-                repo, slug = repository(query), None
+                repo, exact = repository(query), None
             else:
-                repo, slug = github_target("github:" + query)
-            return self._tiles(self.api("/repos/" + repo, optional=True), exact=slug)
-        criteria = " ".join(filter(None, (query, "topic:couchmix-game", "archived:false")))
-        result = self.api("/search/repositories?" + urlencode({"q": criteria, "per_page": 24}))
-        tokens = query.casefold().split()
+                repo, exact = github_target("github:" + query)
+            metadata, _ = self._repository(repo)
+            if not metadata:
+                return 0, []
+            repo = repository(metadata.get("full_name"))
+            ref = metadata.get("default_branch") or "HEAD"
+            games = self._default_games(repo, ref)
+            if not games:
+                raise ReleaseError("not_found", f"Could not find couchmix.json at the root of {repo}.")
+            return 0, [tile(repo, ref, slug, entry) for slug, entry in games.items()
+                       if exact is None or slug == exact]
 
-        def discover(metadata):
-            # One unavailable catalog should only affect its own repository.
+        if not self.directory.state.generation:
             try:
-                return self._tiles(metadata, tokens)
-            except (ValueError, OSError, sqlite3.OperationalError):
-                return []
+                self.directory.refresh()
+            except (OSError, ValueError, sqlite3.Error):
+                pass
+        state = self.directory.state
+        if not state.generation and not self.directory.pending:
+            raise ReleaseError("catalog_unavailable", "Catalog unavailable. Try again or enter owner/repo.")
+        tokens = query.casefold().split()
+        results = []
+        for repo, row in state.repos.items():
+            for slug, entry in row["games"].items():
+                text = " ".join((repo, slug, entry["title"], entry["description"])).casefold()
+                if all(token in text for token in tokens):
+                    game = tile(repo, row["ref"], slug, entry)
+                    if game["id"] not in state.retired:
+                        results.append({**game, "catalog_identity": identity(row)})
+        return state.generation, sorted(results, key=lambda g: (g["title"].casefold(), g["id"]))
 
-        with ThreadPoolExecutor(max_workers=8, thread_name_prefix="catalog") as pool:
-            batches = pool.map(discover, result["items"][:24])
-            return [game for batch in batches for game in batch]
+    def _repository(self, repo, **kwargs):
+        metadata = self.api("/repos/" + repo, optional=True, **kwargs)
+        observed = {}
+        if not isinstance(metadata, dict) or metadata.get("private"):
+            metadata = None
+        else:
+            owner = metadata.get("owner")
+            if (str(metadata.get("full_name")).lower() == repo and catalog.numeric_id(metadata.get("id"))
+                    and isinstance(owner, dict) and catalog.numeric_id(owner.get("id"))):
+                observed = {"repo_id": metadata["id"], "owner_id": owner["id"]}
+        listed = self.directory.state.repos.get(repo)
+        if listed and (not metadata or observed != identity(listed) or metadata.get("archived")):
+            self.directory.retire_missing(repo)
+        return metadata, observed
 
-    def default_game(self, gid, *, refresh=False):
-        """Require membership in the public repository, including for direct downloads."""
+    def _default_games(self, repo, ref, **kwargs):
+        try:
+            games = self._catalog(repo, ref, **kwargs)
+        except ReleaseError as exc:
+            if exc.kind == "not_found":
+                self.directory.retire_missing(repo)
+            raise
+        self.directory.retire_missing(repo, games)
+        return games
+
+    def default_game(self, gid, *, refresh=False, expected=None, installing=False):
+        """Check the live repository independently of the name stored in a tile."""
         repo, slug = github_target(gid)
-        metadata = self.api("/repos/" + repo, optional=True, refresh=refresh)
-        if not metadata or metadata.get("private"):
+        fetch = {"refresh": refresh or expected is not None, "uncached": installing}
+        metadata, observed = self._repository(repo, **fetch)
+        listed = self.directory.state.entry(gid)
+        if expected is not None and (not listed or expected != identity(listed) or expected != observed):
+            raise ReleaseError("catalog_mismatch", "This listing changed. Look up the repository directly.")
+        if not metadata:
             raise ReleaseError("not_found", "Public GitHub repository not found.")
         ref = metadata.get("default_branch") or "HEAD"
-        entry = self._catalog(repo, ref, refresh=refresh).get(slug)
+        entry = self._default_games(repo, ref, **fetch).get(slug)
         if entry is None:
+            if expected is not None:
+                raise ReleaseError("catalog_mismatch", "This game is no longer listed in the repository.")
             raise ReleaseError("not_found", f"Could not find {slug} in {repo}'s root couchmix.json.")
-        return ref, entry
+        return ref, entry, observed
 
     def release_page(self, repo, *, stable, tag=None, refresh=False, before_next_request=None, claim_request=None):
         """Fetch one repository page shared by all its games and channels.
@@ -471,9 +503,9 @@ class GitHub:
     def fingerprint(asset):
         return "|".join(str(asset.get(k, "")) for k in ("id", "updated_at", "size", "digest"))
 
-    def preview(self, gid, *, channel="stable", refresh=False):
+    def preview(self, gid, *, channel="stable", refresh=False, expected=None):
         repo, slug = github_target(gid)
-        ref, entry = self.default_game(gid, refresh=refresh)
+        ref, entry, observed = self.default_game(gid, refresh=refresh, expected=expected)
         found = self.releases(gid, channel=channel, refresh=refresh)
         chosen = found["selected"]
         asset = chosen["asset"] if chosen else None
@@ -488,6 +520,7 @@ class GitHub:
                 ref, entry = tag, tagged[slug]
         game = tile(repo, ref, slug, entry)
         game.update(
+            _observed=observed,
             channel=channel,
             release_checked_at=found["checked_at"],
             latest_tag=chosen["tag"] if chosen else None,
@@ -511,6 +544,9 @@ class GitHub:
 
     def tile_cover(self, gid, ref):
         repo, slug = github_target(gid)
+        listed = self.directory.state.entry(gid)
+        if listed and listed["ref"] == ref:
+            return self._game_cover(repo, ref, listed["games"][slug])
         entry = self._catalog(repo, ref).get(slug)
         return self._game_cover(repo, ref, entry) if entry is not None else None
 

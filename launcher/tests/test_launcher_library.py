@@ -66,7 +66,8 @@ class NativeLibrary(Base, unittest.TestCase):
         import json
         import threading
         from pathlib import Path
-        from urllib.parse import parse_qs, urlsplit
+        import time
+        from library import catalog
         from supervisor import couchmix_supervisor
         from game_fixture import Client, release_archive
         from runner.architecture import host_arch
@@ -82,8 +83,16 @@ class NativeLibrary(Base, unittest.TestCase):
         foreign_name = f"orbit-linux-{other}.tar.gz"
         base = f"https://github.com/{repo}/releases/download/v1/"
         payload = release_archive("hop", games["hop"])
+        snapshot = {
+            "version": 1, "generated_at": int(time.time()) - 60,
+            "repos": [{"repo": repo, "repo_id": 123, "owner_id": 45, "ref": "a" * 40,
+                       "games": {"hop": {"title": "Hop", "description": "Jump", "players": 2,
+                                         "path": "games/hop"}}}],
+        }
         responses = {
-            api_repo: {"full_name": repo, "name": "arcade", "default_branch": "main"},
+            catalog.URL: snapshot,
+            api_repo: {"full_name": repo, "id": 123, "owner": {"id": 45},
+                       "name": "arcade", "default_branch": "main"},
             raw + "/main/couchmix.json": {"games": games},
             raw + "/v1/couchmix.json": {"games": games},
             api_repo + "/releases?per_page=100": [{
@@ -96,16 +105,15 @@ class NativeLibrary(Base, unittest.TestCase):
             base + asset_name: payload,
         }
 
+        requested = []
+
         def fake_open(request, timeout):
             url = request.full_url
-            if url.startswith("https://api.github.com/search/repositories?"):
-                term = parse_qs(urlsplit(url).query)["q"][0]
-                data = {"items": [responses[api_repo]] if "couchmix-game" in term else []}
-            else:
-                if url not in responses:
-                    from urllib.error import HTTPError
-                    raise HTTPError(url, 404, "Not Found", {}, io.BytesIO())
-                data = responses[url]
+            requested.append(url)
+            if url not in responses:
+                from urllib.error import HTTPError
+                raise HTTPError(url, 404, "Not Found", {}, io.BytesIO())
+            data = responses[url]
             stream = io.BytesIO(data if isinstance(data, bytes) else json.dumps(data).encode())
             stream.headers = {}
             return stream
@@ -145,6 +153,15 @@ class NativeLibrary(Base, unittest.TestCase):
 
         c = self.launcher()
         self.assertTrue(self.pump(lambda: c.has_library))
+        self.assertTrue(self.pump(lambda: c.discover), requested)
+        self.assertEqual([row["id"] for row in c.discover], [gid])
+        self.assertNotIn(api_repo, requested)
+        self.assertFalse(any("/search/repositories" in url for url in requested))
+        self.tap("down")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: c.page == gid and c.page_rec.get("latest_tag") == "v1"))
+        self.assertEqual(c.page_identity, {"repo_id": 123, "owner_id": 45})
+        self.tap("b")
         c.start_search(repo=True)
         self.backend.wrap(c.type_text)(repo, True)
         self.tap("start")

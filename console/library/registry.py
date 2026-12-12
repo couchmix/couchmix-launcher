@@ -82,6 +82,8 @@ class Record:
     tag: str | None
     asset_id: str | None
     prerelease: bool = False
+    repo_id: int | None = None
+    owner_id: int | None = None
 
 
 def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, prerelease=False, target=None):

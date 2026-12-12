@@ -305,7 +305,7 @@ class GitHubSearch(Base):
                 c.on_sup({"reply_to": "github_search", "query": query, "ok": True,
                           "games": [game(gid, slug.title(), "not_installed")]})
                 self.press("confirm")
-                self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": gid})
+                self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": gid, "request_id": c.page_request})
                 self.assertEqual(c.page_view()["subtitle"], subtitle)
                 self.assertEqual(c.page_view()["qr"], qr.encode("https://github.com/studio/arcade"))
                 self.press("back")
@@ -338,6 +338,66 @@ class GitHubSearch(Base):
         c.on_sup({"reply_to": "github_search", "query": "puzzle", "ok": True, "games": []})
         self.assertTrue(c.search_field)
         self.assertFalse(c.editing_search)
+
+    def test_catalog_selection_keeps_identity_after_library_overlay_and_retires_stale_tile(self):
+        gid = "github:studio/arcade/hop"
+        identity = {"repo_id": 22, "owner_id": 44}
+        c = self.connect(games=[game(gid, "Hop", tag="v1")])
+        c.on_sup({"reply_to": "github_search", "query": "", "ok": True, "catalog_generation": 20,
+                  "games": [game(gid, "Hop", "not_installed", catalog_identity=identity)]})
+        self.press("down", "confirm")
+        self.assertEqual((c.page, c.page_rec["state"]), (gid, "installed"))
+        for cmd in ("game", "check_update", "download", "update"):
+            c.send_game_cmd(cmd, gid)
+            self.assertEqual(self.sup.last(cmd)["catalog_identity"], identity)
+        c.on_sup({"reply_to": "game", "ok": False, "id": gid, "request_id": c.page_request,
+                  "error": "catalog_mismatch"})
+        self.assertEqual((c.screen, c.discover), ("shelves", []))
+        self.assertTrue(c.known(gid))
+        c.to_home()
+        c.open_game(gid)
+        self.assertNotIn("catalog_identity", self.sup.last("game"))
+
+    def test_mismatched_download_does_not_follow_the_game_into_direct_lookup(self):
+        c = self.connect(games=[])
+        gid = "github:studio/arcade/hop"
+        c.open_game(gid, catalog_identity={"repo_id": 22, "owner_id": 44})
+        c.on_sup({"event": "download", "id": gid, "state": "downloading"})
+        c.on_sup({"event": "download", "id": gid, "state": "failed",
+                  "error": {"kind": "catalog_mismatch"}})
+        self.assertNotIn(gid, c.downloads)
+        self.assertNotEqual(c.screen, "game")
+        c.open_game(gid)
+        self.assertNotIn("catalog_identity", self.sup.last("game"))
+        c.catalog_generation = 25
+        c.on_sup_down()
+        self.assertEqual(c.catalog_generation, 0)
+
+    def test_catalog_change_reloads_discover_and_current_keywords_once_but_leaves_direct_queries_alone(self):
+        c = self.connect(games=[])
+        c.start_search()
+        c.type_text("hop")
+        self.press("start")
+        for generation in (21, 22):
+            c.on_sup({"event": "catalog_changed", "catalog_generation": generation})
+        for query in ("", "hop"):
+            c.on_sup({"reply_to": "github_search", "query": query, "ok": True, "catalog_generation": 20,
+                      "games": [game("github:studio/arcade/hop", "Hop")]})
+        self.assertEqual((c.discover, c.search_results), ([], []))
+        self.assertEqual([m["query"] for m in self.sup.sent if m["cmd"] == "github_search"], ["", "hop", "", "hop"])
+        for query in ("", "hop"):
+            c.on_sup({"reply_to": "github_search", "query": query, "ok": True, "catalog_generation": 22,
+                      "games": []})
+        self.assertFalse(c.search_pending)
+        self.assertIn("catalog", c.search_status)
+        c.start_search(repo=True)
+        c.type_text("studio/arcade", paste=True)
+        self.press("start")
+        c.on_sup({"reply_to": "github_search", "query": "studio/arcade", "ok": True,
+                  "games": [game("github:studio/arcade/hop", "Hop")]})
+        c.on_sup({"event": "catalog_changed", "catalog_generation": 23})
+        self.assertEqual(c.search_pending, {""})
+        self.assertEqual(c.search_results[0]["name"], "Hop")
 
     def test_cover_requests_are_bounded_deduplicated_and_tied_to_the_ref(self):
         c = self.connect(games=[])
@@ -645,7 +705,10 @@ class GameInfo(Base):
         c.row_key = ("game", gid)
         c.open_game(gid)
         self.assertEqual((c.screen, c.page), ("game", gid))
-        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": gid})
+        expected = {"cmd": "game", "id": gid}
+        if gid.startswith("github:"):
+            expected["request_id"] = c.page_request
+        self.assertEqual(self.sup.last("game"), expected)
         return c
 
     def test_restored_failure_offers_retry_and_preserves_the_previous_install(self):

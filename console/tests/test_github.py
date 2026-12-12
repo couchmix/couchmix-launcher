@@ -10,7 +10,7 @@ import stat
 import sys
 import tarfile
 import tempfile
-import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -20,7 +20,7 @@ from urllib.request import BaseHandler, build_opener
 from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from library import archives, github
+from library import archives, catalog, github
 from library.registry import tree_size
 from runner.saves import DISK_RESERVE
 from runner.architecture import host_arch
@@ -56,9 +56,16 @@ GID = "github:" + REPO + "/game"
 CATALOG = github.RAW + f"/{REPO}/main/couchmix.json"
 ENTRY = {"exec": ["bin/game"]}
 MANIFEST = {"games": {"game": ENTRY}}
-META = {"full_name": REPO, "name": "Game", "description": "From GitHub", "default_branch": "main"}
+META = {"full_name": REPO, "id": 123, "owner": {"id": 45}, "name": "Game", "description": "From GitHub", "default_branch": "main"}
 RELEASES = github.API + f"/repos/{REPO}/releases?per_page={github.RELEASE_PAGE}"
 LATEST = github.API + f"/repos/{REPO}/releases/latest"
+
+
+def snapshot(games=None, stamp=None):
+    return {"version": 1, "generated_at": stamp or int(time.time()) - 60,
+            "repos": [{"repo": REPO, "repo_id": 123, "owner_id": 45, "ref": "a" * 40,
+                       "funding": {"platform": "CUSTOM", "url": "https://alice.example/tip?g=game"},
+                       "games": games or {"game": {**catalog.metadata("game", {"title": "Racer"}), "support": True}}}]}
 
 
 def tar_files(files):
@@ -101,29 +108,118 @@ class Discovery(unittest.TestCase):
         self.network.routes[github.API + "/repos/" + REPO] = META
         self.network.routes[CATALOG] = MANIFEST
 
-    def test_keyword_and_exact_search_share_persistent_cache(self):
-        url = github.API + "/search/repositories?q=racer+topic%3Acouchmix-game+archived%3Afalse&per_page=24"
-        self.network.routes[url] = {"items": [META]}
+    def test_local_search_persists_offline_and_direct_search_is_independent(self):
+        self.network.routes[catalog.URL] = snapshot()
         self.assertEqual(self.client.search("racer")[0]["id"], GID)
         reopened = github.GitHub(self.tmp.name, self.network.open)
         self.assertEqual(reopened.search("racer")[0]["description"], "")
-        self.assertEqual(self.network.calls.count(url), 1)
+        self.assertEqual(self.network.calls, [catalog.URL])
         self.assertEqual(self.client.search("Sample/Game")[0]["repo"], REPO)
         self.assertEqual(self.client.search("sample/missing"), [])
         with self.assertRaises(ValueError):
             self.client.search("a/../../outside")
 
-    def test_exhausted_search_does_not_block_core_and_old_search_remains_available(self):
-        url = github.API + "/search/repositories?q=topic%3Acouchmix-game+archived%3Afalse&per_page=24"
-        self.network.routes[url] = {"items": [META]}
-        with patch.object(github.time, "time", return_value=1):
+    def test_cold_failure_preserves_direct_install_and_an_empty_catalog_is_valid(self):
+        self.network.routes[catalog.URL] = 429
+        with self.assertRaisesRegex(github.ReleaseError, "Catalog unavailable"):
             self.client.search("")
-        self.network.routes[url] = 429
-        self.assertEqual(self.client.search("")[0]["id"], GID)
         self.assertEqual(self.client.search(REPO)[0]["id"], GID)
-        with self.assertRaisesRegex(ValueError, "rate limited"):
-            self.client.search("new")
-        self.assertEqual(self.network.calls.count(url), 2)
+        self.assertEqual(self.client.search(REPO + "/game")[0]["id"], GID)
+        self.network.routes[catalog.URL] = {**snapshot(), "repos": []}
+        self.client.directory.refresh(force=True)
+        self.assertEqual(self.client.search(""), [])
+
+    def test_unsynchronized_restart_preserves_browsing(self):
+        self.network.routes[catalog.URL] = snapshot()
+        self.client.search("")
+        with patch("time.time", return_value=1):
+            client = github.GitHub(self.tmp.name, self.network.open)
+            client.directory.clock.marker = Path(self.tmp.name) / "synced"
+            self.assertEqual(client.search("")[0]["id"], GID)
+            observed = {"repo_id": 123, "owner_id": 45}
+            self.assertIsNone(client.directory.support(GID, observed, None)[1])
+            client.directory.refresh()
+            self.assertEqual(self.network.calls, [catalog.URL])
+        client.directory.clock.marker.touch()
+        self.assertIsNotNone(client.directory.support(GID, observed, None)[1])
+
+    def test_pre_sync_download_is_browse_only_and_rechecked_immediately_on_sync(self):
+        raw = self.network.routes[catalog.URL] = snapshot()
+        directory = self.client.directory
+        directory.clock.marker = Path(self.tmp.name) / "synced"
+        observed = {"repo_id": 123, "owner_id": 45}
+        with patch("time.time", return_value=1):
+            self.assertEqual(self.client.search("")[0]["id"], GID)
+            self.assertIsNone(directory.fetched_at)
+            self.assertIsNone(directory.support(GID, observed, None)[1])
+        directory.clock.marker.touch()
+        directory.refresh()
+        self.assertEqual(self.network.calls, [catalog.URL, catalog.URL])
+        self.assertIsNotNone(directory.support(GID, observed, None)[1])
+        self.network.routes[catalog.URL] = snapshot(stamp=int(time.time()) + 3600)
+        with self.assertRaisesRegex(ValueError, "generation time"):
+            directory.refresh(force=True)
+        self.assertEqual(directory.state.generation, raw["generated_at"])
+
+    def test_rollback_between_samples_requires_new_sync(self):
+        clock = self.client.directory.clock
+        clock.marker = Path(self.tmp.name) / "synced"
+        clock.marker.touch()
+        with patch("time.time", side_effect=[100, 103]), patch("time.monotonic", side_effect=[20, 25]):
+            self.assertTrue(clock.sample()[1])
+            self.assertFalse(clock.sample()[1])
+
+    def test_direct_lookup_retires_missing_slugs_or_a_replaced_repository(self):
+        self.network.routes[catalog.URL] = snapshot(games={
+            slug: {**catalog.metadata(slug, ENTRY), "support": True} for slug in ("game", "other")})
+        self.assertEqual(len(self.client.search("")), 2)
+        self.assertEqual(self.client.search(REPO + "/other"), [])
+        self.assertEqual([g["id"] for g in self.client.search("")], [GID])
+        self.network.routes[github.API + "/repos/" + REPO] = {**META, "id": 567}
+        with patch("time.time", return_value=time.time() + github.CACHE_TTL + 1):
+            self.assertEqual(self.client.search(REPO)[0]["id"], GID)
+        self.assertEqual(github.GitHub(self.tmp.name, self.network.open).search(""), [])
+
+    def test_install_rechecks_even_a_just_previewed_identity(self):
+        self.network.routes[catalog.URL] = snapshot()
+        expected = self.client.search("")[0]["catalog_identity"]
+        self.client.default_game(GID, expected=expected)
+        self.network.routes[github.API + "/repos/" + REPO] = {**META, "owner": {"id": 76}}
+        with self.assertRaises(github.ReleaseError) as error:
+            self.client.default_game(GID, expected=expected, installing=True)
+        self.assertEqual(error.exception.kind, "catalog_mismatch")
+
+    def test_reject_bad_refreshes_and_keep_original_deadline(self):
+        source = self.network.routes[catalog.URL] = snapshot()
+        directory = self.client.directory
+        directory.refresh()
+        stamp, fetched = directory.state.generation, directory.fetched_at
+        for error in (429, 403, TimeoutError(), b"broken", b"x" * (catalog.MAX_BYTES + 1),
+                      {**source, "version": 2}, {**source, "repos": []}, snapshot(stamp=stamp - 60)):
+            self.network.routes[catalog.URL] = error
+            with self.assertRaises(ValueError):
+                directory.refresh(force=True)
+            self.assertEqual(directory.fetched_at, fetched)
+            self.assertEqual(self.client.search("")[0]["id"], GID)
+        directory.clock.marker = Path(self.tmp.name) / "synced"
+        observed = {"repo_id": 123, "owner_id": 45}
+        self.assertIsNone(directory.support(GID, observed, None)[1])
+        directory.clock.marker.touch()
+        self.network.routes[catalog.URL] = source
+        with patch("time.time", return_value=stamp + 604799) as now:
+            directory.refresh(force=True)
+            link = directory.support(GID, observed, None)[1]
+            self.assertEqual(link["expires_at"], stamp + 604800)
+            now.return_value += 1
+            directory.refresh(force=True)
+            self.assertIsNone(directory.support(GID, observed, None)[1])
+            now.return_value -= 120
+            self.assertIsNone(directory.support(GID, observed, None)[1])
+            directory.clock.marker.unlink()
+            directory.clock.marker.touch()
+            import os
+            os.utime(directory.clock.marker, (stamp, stamp))
+            self.assertIsNotNone(directory.support(GID, observed, None)[1])
 
     def test_preview_uses_release_tag_and_raw_metadata(self):
         url = RELEASES
@@ -146,11 +242,11 @@ class Discovery(unittest.TestCase):
             with self.assertRaises(github.ReleaseError):
                 self.client.default_game(GID, refresh=True)
             now.return_value += 11
-            self.assertEqual(self.client.default_game(GID, refresh=True), ("main", ENTRY))
+            self.assertEqual(self.client.default_game(GID, refresh=True), ("main", ENTRY, {"repo_id": 123, "owner_id": 45}))
             self.network.routes[url] = {**META, "default_branch": "trunk"}
             self.network.routes[github.RAW + f"/{REPO}/trunk/couchmix.json"] = MANIFEST
             now.return_value += 11
-            self.assertEqual(self.client.default_game(GID, refresh=True), ("trunk", ENTRY))
+            self.assertEqual(self.client.default_game(GID, refresh=True), ("trunk", ENTRY, {"repo_id": 123, "owner_id": 45}))
         self.assertEqual(self.network.calls.count(url), 3)
 
     def test_access_denied_does_not_poison_rate_limit_bucket(self):
@@ -197,44 +293,25 @@ class Discovery(unittest.TestCase):
         games = {"Pong": {**ENTRY, "path": "arcade/Bat & Ball", "title": "Serve", "players": 2},
                  "frog": {**ENTRY, "description": "Leap over the river"}}
         self.network.routes[CATALOG] = {"games": games}
-        for word in ("", "river", "studio", "PoNg+serve"):
-            query = word + "+" if word else ""
-            url = github.API + f"/search/repositories?q={query}topic%3Acouchmix-game+archived%3Afalse&per_page=24"
-            self.network.routes[url] = {"items": [META, {"full_name": "x/y"}]}
-        pong, frog = self.client.search("")
-        self.assertEqual([pong["id"], frog["id"]], ["github:sample/game/pong", "github:sample/game/frog"])
-        self.assertEqual((pong["name"], pong["players"], pong["cover_ref"]), ("Serve", 2, "main"))
-        self.assertEqual(self.client.search("studio"), [pong, frog])
-        self.assertEqual(self.client.search("PoNg serve"), [pong])
+        self.network.routes[catalog.URL] = snapshot({k.lower(): catalog.metadata(k.lower(), v)
+                                                      for k, v in games.items()})
+        frog, pong = self.client.search("")
+        self.assertEqual([frog["id"], pong["id"]], ["github:sample/game/frog", "github:sample/game/pong"])
+        self.assertEqual((pong["name"], pong["players"], pong["cover_ref"]), ("Serve", 2, "a" * 40))
+        self.assertEqual(self.client.search("studio"), [])
+        self.assertEqual(self.client.search("sample PoNg serve"), [pong])
         self.assertEqual(self.client.search("river"), [frog])
-        self.assertEqual(self.client.search(REPO), [pong, frog])
-        self.assertEqual(self.client.search(REPO + "/PONG"), [pong])
+        self.assertEqual(self.network.calls, [catalog.URL])
+        url = github.RAW + f"/{REPO}/{'a' * 40}/arcade/Bat%20%26%20Ball/cover.png"
+        self.network.routes[url] = b"\x89PNG\r\n\x1a\nart"
+        self.assertIsNotNone(self.client.tile_cover(pong["id"], pong["cover_ref"]))
+        self.assertEqual(self.network.calls, [catalog.URL, url])
+        direct = self.client.search(REPO)
+        self.assertEqual([r["id"] for r in direct], [pong["id"], frog["id"]])
+        self.assertNotIn("catalog_identity", direct[0])
+        self.assertEqual(self.client.search(REPO + "/PONG"), direct[:1])
         self.assertEqual(self.client.search(REPO + "/absent"), [])
         self.assertEqual(self.network.calls.count(CATALOG), 1)
-        self.assertEqual(self.network.calls.count(github.RAW + "/x/y/HEAD/couchmix.json"), 1)
-        self.assertFalse(any("cover." in url for url in self.network.calls))
-        url = github.RAW + f"/{REPO}/main/arcade/Bat%20%26%20Ball/cover.png"
-        self.network.routes[url] = b"\x89PNG\r\n\x1a\nart"
-        self.assertIsNotNone(self.client.tile_cover(pong["id"], "main"))
-        self.assertEqual(self.network.calls[-1], url)
-
-    def test_discovery_fetches_manifests_concurrently_and_skips_unusable_catalogs(self):
-        repos = ["ok", "flat", "offline", "bad", "missing", "busy"]
-        url = github.API + "/search/repositories?q=topic%3Acouchmix-game+archived%3Afalse&per_page=24"
-        self.network.routes[url] = {"items": [{"full_name": "x/" + name} for name in repos]}
-        for repo, content in zip(repos, [MANIFEST, ENTRY, TimeoutError(), b"invalid json", 404,
-                                         sqlite3.OperationalError("database is locked")]):
-            self.network.routes[github.RAW + f"/x/{repo}/HEAD/couchmix.json"] = content
-        barrier = threading.Barrier(len(repos), timeout=5)
-
-        def open_manifest(request, timeout):
-            if request.full_url.startswith(github.RAW):
-                self.assertFalse(self.client.network_lock.locked())
-                barrier.wait()
-            return self.network.open(request, timeout)
-
-        self.client.open = open_manifest
-        self.assertEqual([tile["id"] for tile in self.client.search("")], ["github:x/ok/game"])
 
     def test_direct_lookup_and_preview_require_a_valid_game(self):
         self.network.routes[RELEASES] = [release("v1")]

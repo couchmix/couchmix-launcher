@@ -566,6 +566,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.opts = None  # the Options menu: {"key", "on": "home"|"all", "idx"}
         self.page = None  # Game info's game
         self.page_rec = None
+        self.page_identity = None  # expected GitHub identity for a catalog selection
+        self.page_request = 0
+        self.catalog_generation = 0
         self.page_sel = None  # the focused action, stable when its label changes
         self.page_idx = 0
         self.page_from = "home"  # where B on Game info goes
@@ -702,6 +705,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def set_screen(self, name):
         if name != self.screen:
             self.picker = None
+            if self.screen == "game":
+                self.page_identity = None
         if self.screen == "devmode" and name != "devmode":
             self.devmode_left()
         if name != self.screen:
@@ -1538,6 +1543,12 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.send_game_cmd("game", self.page)
 
     def send_game_cmd(self, cmd, gid, **args):
+        if cmd == "game" and gid.startswith("github:"):
+            # A reply can arrive after leaving and reopening the very same game.
+            self.page_request += 1
+            args["request_id"] = self.page_request
+        if gid == self.page and self.page_identity and cmd in ("game", "check_update", "download", "update"):
+            args["catalog_identity"] = self.page_identity
         if not self.sup.send(cmd=cmd, id=gid, **args):
             return False
         self.pending.setdefault(cmd, []).append(gid)
@@ -1552,7 +1563,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         return q.pop(0) if q else None
 
     # ── Game info ──
-    def open_game(self, gid):
+    def open_game(self, gid, *, catalog_identity=None):
         rec = self.game_rec(gid) or {"id": gid}
         self.page_from = self.screen
         if self.screen == "all":
@@ -1561,6 +1572,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.row_key = ("game", gid)
             self.place_pending = None
         self.page, self.page_rec = gid, dict(rec)
+        self.page_identity = catalog_identity
         self.page_sel, self.page_idx = None, 0
         self.set_screen("game")
         if not self.send_game_cmd("game", gid):
@@ -2753,6 +2765,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.sup.send(cmd="profiles")
 
     def on_sup_down(self):
+        self.catalog_generation = 0
         self.switch = None
         self.closing = False
         self.profile_sent = self.profile_deleting = None
@@ -2995,6 +3008,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         rec = msg.get("game")
         gid = string(msg.get("id")) or (string(rec.get("id")) if isinstance(rec, dict) else None)
         asked = self.replied("game", gid)
+        if msg.get("request_id") is not None and msg["request_id"] != self.page_request:
+            return
+        generation = msg.get("catalog_generation")
+        if type(generation) is int and generation < self.catalog_generation:
+            return
         if not msg.get("ok"):
             if msg.get("error") == "no_such_game" and asked:
                 was_open = self.page == asked
@@ -3167,7 +3185,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif key[0] == "repo":
             t.update(name="Add owner/repo")
         elif key[0] == "search":
-            t.update(name="Search GitHub")
+            t.update(name="Search catalog")
         if key == self.paused_key():
             # Closing once Close game (or a switch) has sent its quit, until
             # the game's gone.
