@@ -34,7 +34,7 @@ Item {
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
-    readonly property bool modalOpen: picker.visible || dialog.visible || power.visible
+    readonly property bool modalOpen: picker.visible || dialog.visible || support.visible || power.visible
     readonly property bool shelfHome: screen === "home" && !profilePage
     readonly property bool browsePage: shelfHome || ["shelves", "search"].includes(root.screen)
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
@@ -140,7 +140,13 @@ Item {
     Dialog {
         id: dialog
         anchors.fill: parent
-        shown: root.screens && backend.dialog.kind !== undefined
+        shown: root.screens && backend.dialog.kind !== undefined && backend.dialog.kind !== "support"
+    }
+
+    SupportDialog {
+        id: support
+        anchors.fill: parent
+        visible: root.screens && backend.dialog.kind === "support" && !power.visible
     }
 
     // The power menu, and the screen while the console restarts or shuts

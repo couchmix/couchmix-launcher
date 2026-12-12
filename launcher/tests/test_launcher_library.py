@@ -86,8 +86,9 @@ class NativeLibrary(Base, unittest.TestCase):
         snapshot = {
             "version": 1, "generated_at": int(time.time()) - 60,
             "repos": [{"repo": repo, "repo_id": 123, "owner_id": 45, "ref": "a" * 40,
+                       "funding": {"platform": "KO_FI", "url": "https://ko-fi.com/alice"},
                        "games": {"hop": {"title": "Hop", "description": "Jump", "players": 2,
-                                         "path": "games/hop"}}}],
+                                         "path": "games/hop", "support": True}}}],
         }
         responses = {
             catalog.URL: snapshot,
@@ -125,6 +126,9 @@ class NativeLibrary(Base, unittest.TestCase):
         ])
         sup = couchmix_supervisor.Supervisor(args)
         sup.library.store.client.open = fake_open
+        directory = sup.library.store.client.directory
+        directory.clock.marker = root / "synced"
+        directory.clock.marker.touch()
         self.addCleanup(sup.events.close)
         self.addCleanup(sup.library.close)
 
@@ -161,6 +165,26 @@ class NativeLibrary(Base, unittest.TestCase):
         self.tap("a")
         self.assertTrue(self.pump(lambda: c.page == gid and c.page_rec.get("latest_tag") == "v1"))
         self.assertEqual(c.page_identity, {"repo_id": 123, "owner_id": 45})
+
+        def check_dialog(host, url):
+            from couchmix_launcher import qr
+            self.assertTrue(self.item("supportQr").isVisible())
+            self.assertFalse(self.item("repoQr").isVisible())
+            self.assertEqual(self.item("supportHost").property("text"), host)
+            self.assertEqual(self.backend.views["dialog"]["qr"], qr.encode(url))
+            try:
+                import zxingcpp
+            except ImportError:
+                return  # Optional independent scan of the actual Qt frame.
+            self.assertEqual([code.text for code in zxingcpp.read_barcodes(self.draw())], [url])
+
+        actions = [("Install", "download"), ("Support developer", "support")]
+        self.assertEqual(c.page_actions(), actions)
+        self.tap("down")
+        self.tap("a")
+        check_dialog("ko-fi.com", "https://ko-fi.com/alice")
+        self.both("support-qr")
+        self.tap("b")
         self.tap("b")
         c.start_search(repo=True)
         self.backend.wrap(c.type_text)(repo, True)
@@ -174,6 +198,7 @@ class NativeLibrary(Base, unittest.TestCase):
         label = "ARM64" if other == "arm64" else "x86_64"
         self.assertEqual(self.item("pageState").property("text"), f"Available for {label} consoles only.")
         self.assertNotIn(("Install", "download"), c.page_actions())
+        self.assertIsNone(c.page_support)
         self.tap("b")
         self.tap("left")
         self.tap("a")
@@ -181,7 +206,32 @@ class NativeLibrary(Base, unittest.TestCase):
         self.draw()
         self.assertEqual(self.item("pageSubtitle").property("text"), "studio/arcade/hop")
         self.assertTrue(self.item("repoQr").isVisible())
-        self.assertEqual(c.page_actions(), [("Install", "download")])
+        self.assertEqual(c.page_actions(), actions)
         self.tap("a")
         self.assertTrue(self.pump(lambda: c.page_rec.get("state") == "installed" and c.known(gid), timeout=10))
         self.assertEqual([g["id"] for g in c.games], [gid])
+        self.assertTrue(self.pump(lambda: c.page_support))
+        self.tap_to("Support developer")
+        self.tap("a")
+        self.assertTrue(c.support_open)
+
+        # A new destination requires another press, even on the same page.
+        row = snapshot["repos"][0]
+        custom = "https://support.alice.example/arcade?from=couchmix#tip"
+        row["funding"] = {"platform": "CUSTOM", "url": custom}
+        snapshot["generated_at"] += 1
+        directory.refresh(force=True)
+        self.assertTrue(self.pump(lambda: c.page_support and c.page_support["url"] == custom))
+        self.assertFalse(c.support_open)
+        self.tap_to("Support developer")
+        self.tap("a")
+        self.assertTrue(c.support_open)
+        check_dialog("support.alice.example", custom)
+        self.both("support-custom")
+        del row["games"]["hop"]["support"]
+        snapshot["generated_at"] += 1
+        directory.refresh(force=True)
+        self.assertTrue(self.pump(lambda: not c.support_open and c.page_support is None))
+        self.assertEqual(c.page_actions()[c.page_index()][0], "Play")
+        self.assertNotIn(custom, requested)
+        self.assertNotIn("https://ko-fi.com/alice", requested)

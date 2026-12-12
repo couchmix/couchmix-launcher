@@ -121,6 +121,8 @@ class Fake:
         self.server_thread = None
         self.workers = []
         self.games = seed(args.seed)
+        self.catalog_generation = int(time.time())
+        self.support = {}  # game id to support sidecar, never part of the library
         self.kept_saves = {}  # id -> save, for games removed from the library
         self.cancels = {}  # id -> Event, for downloads in progress
         self.progress = {}  # id -> the last download event
@@ -539,7 +541,8 @@ class Fake:
                 rows = [tile(term)] if re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)?", term) else []
             else:
                 rows = [row for row in seed("demo").values() if term in row["name"].lower()]
-            return {"ok": True, "query": query, "games": [self.summary(self.games.get(r["id"]) or r) for r in rows]}
+            return {"ok": True, "query": query, "catalog_generation": self.catalog_generation,
+                    "games": [self.summary(self.games.get(r["id"]) or r) for r in rows]}
         if not g and cmd in ("game", "download") and isinstance(gid, str) and gid.startswith("github:"):
             g = tile(gid[7:])
             if cmd == "download":
@@ -580,7 +583,8 @@ class Fake:
             return {"ok": False, "id": gid, "error": "no_such_game", "detail": "That game isn't in the library."}
         busy = self.running and self.running[0] == gid
         if cmd == "game":
-            return {"ok": True, "game": self.full(g)}
+            return {"ok": True, "game": self.full(g), "request_id": msg.get("request_id"),
+                    "catalog_generation": self.catalog_generation, "support": self.support.get(gid)}
         if cmd == "download":
             if gid in self.cancels:
                 return {"ok": True, "already": True}

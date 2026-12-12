@@ -72,6 +72,7 @@ class LauncherMenus(Console):
             else:
                 self.request_search(query)
         if self.screen == "game" and self.page and self.page.startswith("github:"):
+            self.clear_support()
             self.send_game_cmd("game", self.page)
 
     def retire_listing(self, gid):
