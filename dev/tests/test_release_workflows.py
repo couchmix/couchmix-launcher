@@ -125,7 +125,9 @@ class WorkflowShapes(unittest.TestCase):
             for path in ("console/pi/steps/packages.sh", "dev/sdk/**", "dev/couchmix-dev", "dev/kit/**",
                          "console/library/__init__.py", "console/library/catalog.py",
                          "console/library/registry.py", "console/library/release_assets.py",
-                         "console/runner/manifest.py", "console/runner/architecture.py", ".github/workflows/sdk-image.yml"):
+                         "console/runner/manifest.py", "console/runner/architecture.py",
+                         "console/runner/oars.py", "console/supervisor/guest_agent.py",
+                         ".github/workflows/sdk-image.yml"):
                 self.assertIn(path, paths)
         self.assertEqual(workflow["on"]["push"]["branches"], ["main"])
         builds = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
@@ -210,6 +212,8 @@ class SdkImage(unittest.TestCase):
     def test_image_ships_the_cli_from_this_checkout_without_an_entrypoint(self):
         docker = DOCKERFILE.read_text(encoding="utf-8")
         self.assertIn("python3 dev/build-zipapp.py", docker)
+        self.assertIn("console/runner/oars.py", docker)
+        self.assertIn("COPY console/supervisor/guest_agent.py console/supervisor/", docker)
         self.assertIn("COPY --from=cli /couchmix /usr/local/bin/couchmix", docker)
         self.assertNotRegex(docker, r"(?m)^\s*(ENTRYPOINT|USER)\b")
         self.assertIn("APT::Sandbox::User=root", docker)

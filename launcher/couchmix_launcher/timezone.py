@@ -193,7 +193,10 @@ class TimeZoneScreens:
         self.log("time_zone_pick", zone=zone)
         if zone == self.tz.get("zone") and not self.tz.get("auto"):
             return  # in use already, and chosen or looked up: nothing to do
-        if not self.system.send(cmd="time_zone", set=zone):
-            self.say(self.NO_SYSTEM)
-            return
-        self.tz_picked = zone
+        def proceed(**grant):
+            if self.system.send(cmd="time_zone", set=zone, **grant):
+                self.tz_picked = zone
+            else:
+                self.say(self.NO_SYSTEM)
+
+        self.authorize("time_zone", zone, "Change the time zone", proceed)

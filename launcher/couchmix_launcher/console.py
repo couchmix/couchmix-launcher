@@ -84,6 +84,7 @@ from . import osk
 from . import profiles as prof
 from . import updates
 from .installation import InstallationScreens
+from .parental import KEY_COMMANDS, KEY_MODES, Parental
 from . import timezone
 from .theme import room_theme
 
@@ -205,7 +206,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
             ("storage", "Storage"), ("timezone", "Time zone"), ("updates", "Updates"), ("about", "About"),
-            ("power", "Power")]
+            ("power", "Power"), ("parent", "Parental controls")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
 GAME_PICKERS = ("channel", "version")  # the lists over Game info
@@ -477,7 +478,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, InstallationScreens):
+class Console(Parental, updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, InstallationScreens):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -678,6 +679,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.boot_path = boot_path
         self.boot_checked = False
         self.places = {}  # profile -> home's place, for the profiles not in use
+        self.init_parental()
         self.init_installation()
         self.init_netsetup()
         self.init_devmode()
@@ -829,6 +831,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.cancel_launch(source)
         if self.cancelling:
             return  # the cancelled game is on its way out
+        if self.pin or self.review:
+            if action != "home":
+                return self.press_parent(action)
+            self.close_parent()
         if action == "home" and self.screen == "padtest" and self.at_screens():
             return  # shown on the test screen, not acted on: only B leaves it
         if action == "home" and self.setup and self.at_screens():
@@ -949,8 +955,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             if yes:
                 self.power_ask = None
                 self.log("power_press", action=what, state=self.state, game=self.game)
-                if self.send_system("power", action=what):
-                    self.start_powering(what)
+                def proceed(**grant):
+                    if self.send_system("power", action=what, **grant):
+                        self.start_powering(what)
+
+                if what == "firmware_setup":
+                    self.authorize("power", what, "Restart into firmware setup", proceed)
+                else:
+                    proceed()
             else:
                 self.log("power_cancel", action=what, why=why)
                 self.power_ask = None
@@ -981,8 +993,18 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.devmode_off_answered()
         self.confirm = None
         if cmd in ("update_apply", "update_rollback"):
-            if c["id"] == self.update_target(cmd) and not self.sup.send(cmd=cmd, version=c["id"]):
-                self.say(NOT_ANSWERING)
+            def proceed(**grant):
+                if c["id"] != self.update_target(cmd):
+                    self.expired_authorization(grant, "The update changed. Check the version and try again.")
+                elif not self.sup.send(cmd=cmd, version=c["id"], **grant):
+                    self.expired_authorization(grant, NOT_ANSWERING)
+
+            available = self.system_update.get("available") or {}
+            if cmd == "update_rollback" or available.get("channel", self.system_update.get("channel")) == "beta":
+                title = "Roll back system software" if cmd == "update_rollback" else "Install a beta system update"
+                self.authorize(cmd, c["id"], title, proceed)
+            else:
+                proceed()
             return
         if cmd == "delete_profile":
             self.log("delete_profile_press", id=c["id"])
@@ -1011,7 +1033,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             action, slot = msg.get("action"), msg.get("slot")
             if self.update_blocking():
                 return
-            if self.screen == "wifipass" and self.wifi:
+            if self.pin:
+                if msg.get("repeat"):
+                    return
+            elif self.screen == "wifipass" and self.wifi:
                 # Not logged: the presses in order spell the password. Only
                 # counted, for wifipass_close.
                 self.wifi["presses"] = self.wifi.get("presses", 0) + 1
@@ -1025,6 +1050,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             if action == "home" and self.screen == "padtest" and self.at_screens():
                 return  # couchmix-input held it back from the supervisor too
             if action == "home":
+                self.close_parent()
                 # couchmix-input has already paused or resumed the game.
                 self.log("home_press", source=f"pad{slot}", state=self.state, sent=msg.get("sent"))
                 # Only for the pause on screen: couchmix-input can see "paused"
@@ -1032,7 +1058,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 # sends a resume the supervisor refuses. Taken as pending, it
                 # would hide the next pause's home screen. Nor while the game
                 # closes: the supervisor refuses that resume too.
-                if msg.get("sent") == "resume" and self.state == "paused" and not self.quitting():
+                if (msg.get("sent") == "resume" and self.state == "paused" and not self.quitting()
+                        and not self.resume_locked):
                     self.resume_pending = True
                     # Back to the game: a dialog (a switch question, or
                     # Delete on another game) or the Options menu
@@ -1040,6 +1067,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                     self.confirm = None
                     self.opts = None
                     self.support_open = False
+                elif self.state == "paused" and self.resume_locked and not self.quitting():
+                    self.resume(f"pad{slot}")  # show why Home couldn't resume
                 elif not msg.get("sent") and self.state == "idle":
                     self.go_home(f"pad{slot}")
             elif action:
@@ -1057,7 +1086,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.inp.send(cmd="test_pad", key=self.test["key"])
         if self.sleep != "awake":
             self.inp.send(cmd="screen", asleep=True)
-        if self.screen == "wifipass":
+        if self.screen == "wifipass" or self.pin:
             self.inp.send(cmd="quiet", on=True)
 
     def on_input_down(self):
@@ -1148,6 +1177,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         in all, then All games. With nothing to play yet, how to get a
         game on: Add a game, and developer mode."""
         if self.empty_library():
+            if self.restricted:
+                return []
             return [(("search",), None), (("repo",), None), (("devmode",), None)]
         games = self.game_items()
         recent = [(key, game) for key, game in games if game.get("last_played") or key == self.paused_key()]
@@ -1162,7 +1193,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             games.sort(key=lambda item: (lib.display_name(item[1]) if item[1] else item[0][-1]).casefold())
         elif self.library_sort == "Most played":
             games.sort(key=lambda item: (item[1] or {}).get("playtime_s") or 0, reverse=True)
-        return games + ([(("repo",), None)] if self.has_library else [])
+        return games + ([(("repo",), None)] if self.has_library and not self.restricted else [])
 
     @staticmethod
     def find(items, key, idx):
@@ -1203,6 +1234,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def close_screens(self):
         """Every screen and menu closed, for home or Who's playing."""
+        self.close_parent()
         self.opts = None
         self.confirm = None
         self.picker = None
@@ -1231,6 +1263,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if self.bar:
             return self.press_bar(action)
         items = self.row_items()
+        if not items:
+            return
         i = self.row_index(items)
         j = i
         if action == "left":
@@ -1285,7 +1319,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.start_search(repo=kind == "repo")
         if kind == "devmode":
             return self.open_devmode(back_to="home")
-        if key == self.paused_key():
+        if key == self.paused_key() and not self.resume_locked:
             return self.resume("tile")
         gid = key[1]
         rec = self.game_rec(gid) or {}
@@ -1299,6 +1333,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.open_game(gid)
 
     def resume(self, source):
+        if self.resume_locked:
+            self.to_home()
+            self.say("Lift restrictions to resume, or choose a game to start again." if self.restricted else
+                     "Close this game and start it again to apply its current settings.")
+            return
         self.log("resume_press", source=source)
         # A dialog (a switch question, or Delete on another game)
         # or the Options menu is moot once we go back to the game, and would
@@ -1347,6 +1386,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.switch = None
         if kind == "profile":
             self.send_profile(key)
+        elif kind == "once":
+            self.play(key)
         elif kind == "game":
             if self.game_rec(key):
                 self.start_play(key)
@@ -1355,7 +1396,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         """Play another game while one is suspended: the supervisor runs one
         at a time, so ask to close the suspended one first."""
         self.confirm = {"cmd": "switch", "id": play[1], "name": name, "play": play,
-                        "paused": self.title_of({"game": self.game})}
+                        "paused": self.paused_title()}
         self.log("confirm_open", cmd="switch", id=play[1])
 
     def download(self, gid, tag=None):
@@ -1414,9 +1455,15 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def option_items(self, key):
         if key[0] != "game":
             return []
+        rec = self.game_rec(key[1]) or {}
+        choices = [("Game info", "info")]
+        if self.unlocked and key[1].startswith("github:") and rec.get("state") == "installed" and not rec.get("approved"):
+            choices.append(("Allow for everyone", "allow"))
         if key == self.paused_key():
-            return [] if self.quitting() else [("Close game", "close"), ("Game info", "info")]
-        return [("Game info", "info")] + [
+            return [] if self.quitting() else [("Close game", "close")] + choices
+        if self.restricted:
+            return choices
+        return choices + [
             action for action in lib.actions(self.game_rec(key[1]) or {}, self.downloads.get(key[1]))
             if action[1] in ("update", "download", "remove")
         ]
@@ -1472,6 +1519,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.close_suspended("options")
             elif cmd == "info":
                 self.open_game(key[1])
+            elif cmd == "allow":
+                self.open_review("allow", game=self.game_rec(key[1]))
             elif cmd == "download":
                 self.download(key[1])
             elif cmd == "update":
@@ -1557,7 +1606,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.send_game_cmd("game", self.page)
 
     def send_game_cmd(self, cmd, gid, **args):
-        if cmd == "game" and gid.startswith("github:"):
+        if cmd == "game":
             # A reply can arrive after leaving and reopening the very same game.
             self.page_request += 1
             args["request_id"] = self.page_request
@@ -1565,7 +1614,12 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             args["catalog_identity"] = self.page_identity
         if not self.sup.send(cmd=cmd, id=gid, **args):
             return False
-        self.pending.setdefault(cmd, []).append(gid)
+        if cmd == "game":
+            # Only the latest page can accept a reply. Denials omit the ID
+            # of the hidden game, so remember which request they apply to.
+            self.pending[cmd] = [gid]
+        else:
+            self.pending.setdefault(cmd, []).append(gid)
         return True
 
     def replied(self, cmd, gid=None):
@@ -1609,7 +1663,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def set_support(self, value):
         destination = lib.support_destination(value)
-        if not destination or not self.page.startswith("github:") or self.paused_key() == ("game", self.page):
+        if (self.restricted or not destination or not self.page.startswith("github:")
+                or self.paused_key() == ("game", self.page)):
             self.clear_support()
             return
         if not self.page_support or destination["url"] != self.page_support["url"]:
@@ -1642,10 +1697,17 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.check_support()
 
     def page_actions(self):
-        if ("game", self.page) == self.paused_key():
-            return [] if self.quitting() else [("Resume", "resume")]
         rec = self.page_rec or {}
+        extra = [("Content information", "content")] if "content_notes" in rec else []
+        if ("game", self.page) == self.paused_key() and not self.resume_locked:
+            return [] if self.quitting() else [("Resume", "resume")] + extra
         acts = lib.actions(rec, self.downloads.get(self.page), support=bool(self.page_support))
+        if self.restricted:
+            acts = [act for act in acts if act[1] == "play"]
+        elif self.controls and rec.get("shared_dev"):
+            # Manage the shared rule in Parental controls even during an unlock.
+            acts = [act for act in acts if act[1] != "set_internet"]
+        acts += extra
         if self.page in self.blocked:
             acts = [("Play anyway", "play") if cmd == "play" else (label, cmd) for label, cmd in acts]
         return acts
@@ -1679,7 +1741,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def game_action(self, cmd):
         gid = self.page
-        if cmd == "support":
+        if cmd == "content":
+            self.open_review("info", game=self.page_rec)
+        elif cmd == "support":
             self.check_support()
             if self.page_support:
                 if "qr" not in self.page_support:
@@ -1729,8 +1793,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.say(NOT_ANSWERING)
             return
         self.launch_cmd = cmd
-        self.begin_launch({"game": cmd.get("game")})
-        self.log("play", **{k: v for k, v in cmd.items() if k != "cmd"})
+        self.begin_launch({"game": cmd.get("game") or cmd.get("id")})
+        self.log("play", **{k: v for k, v in cmd.items() if k not in ("cmd", "token")})
         self.check_sleep()
 
     def begin_launch(self, what):
@@ -1773,6 +1837,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.log("launch_cancel", source=source, game=s.get("game"), state=self.state,
                  waited_s=round(self.clock() - self.starting_since, 2) if self.starting_since else None)
         if self.launch_cmd:  # not sent yet: nothing to stop
+            if self.launch_cmd.get("token"):
+                self.sup.send(cmd="parental_end", token=self.launch_cmd["token"])
             self.launch_cmd = None
             self.starting = None
             self.check_sleep()
@@ -1882,6 +1948,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         for pid in list(self.places):
             if pid not in ids:
                 del self.places[pid]  # deleted, and its place with it
+        if old is not None and old != self.profile:
+            # Restoring a different saved focus on boot isn't a live player change.
+            if self.development:
+                self.end_development()
+            self.close_parent()
         if old is None and self.place_saved and self.place_saved.get("profile") not in (None, self.profile):
             # The place restored is another profile's (one chosen elsewhere
             # since): that one's is kept, and this one's comes in.
@@ -1968,7 +2039,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return
         if self.state == "paused":
             self.confirm = {"cmd": "profile_switch", "id": pid, "name": self.profile_name(pid),
-                            "play": ("profile", pid), "paused": self.title_of({"game": self.game})}
+                            "play": ("profile", pid), "paused": self.paused_title(switching=True)}
             self.log("confirm_open", cmd="profile_switch", id=pid)
             return
         self.send_profile(pid)
@@ -2024,7 +2095,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def pmenu_items(self):
         """Player tiles followed by the add tile while there is room."""
         items = [("profile", p["id"]) for p in self.profiles]
-        if len(items) < prof.MAX:
+        if len(items) < prof.MAX and not self.restricted:
             items.append(("add", None))
         return items
 
@@ -2133,7 +2204,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 menu.update(editor="avatar" if row else "name", form=form)
 
     def profile_deletable(self):
-        return len(self.profiles) > 1 and self.state != "paused"
+        return len(self.profiles) > 1 and self.state != "paused" and not self.restricted
 
     # Add profile. Edit profile is the profile menu's own (press_pmenu).
     def open_pform(self):
@@ -2283,6 +2354,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.pair_return = "whos"  # someone still has to say who's playing
         else:
             self.pair_return = "home"
+        self.close_parent()
         self.log("pair_open", why=why, state=self.state, pads=len(self.connected()))
         self.confirm = None  # a question about what was under it has no answer now
         self.opts = None
@@ -2827,6 +2899,14 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.sup.send(cmd="profiles")
 
     def on_sup_down(self):
+        self.close_parent()
+        self.parent_pending.clear()
+        self.lock_pending = 0
+        if self.development:
+            self.end_development()
+        if self.controls:
+            self.unlocked = False
+            self.clear_private()
         self.catalog_generation = 0
         self.clear_support()
         self.page_request += 1  # invalidate any reply queued by the old connection
@@ -2850,6 +2930,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if not isinstance(state, str):
             return
         old = self.state
+        if self.restricted and state == "idle" and old != "idle":
+            # A play-once tile is visible only while that run exists.
+            self.games = [g for g in self.games if g.get("approved") or g.get("shared_dev")]
+            if self.page and not any(g.get("id") == self.page for g in self.games):
+                self.to_home()
         if state == "launching" and old != "launching":
             # A launch begins (ours or anyone's): ask that the
             # game's window stay below ours until we're clear.
@@ -2866,6 +2951,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if state != "paused":
             self.closing = False  # gone (or, from elsewhere, resumed)
         if state in GAME_FRONT:
+            self.close_parent()
             self.switch = None  # a game started meanwhile, from somewhere else
             self.opts = None
             self.pmenu = None
@@ -2938,7 +3024,21 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def on_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
-        if ev == "system_update" or isinstance(rt, str) and rt.startswith("update_"):
+        # Ignore older views while a lock is on its way. In particular, a
+        # response queued before screen-off must never reopen adult access.
+        if self.lock_pending:
+            if rt == "parental_lock":
+                self.lock_pending -= 1
+            elif rt in ("library", "game", "status") or (msg.get("parental") or {}).get("unlocked"):
+                # Consume even a cancelled PIN response so the next prompt
+                # will receive its own reply rather than the previous one's.
+                if self.parent_pending.get(rt):
+                    self.parent_pending[rt].pop(0)
+                return
+        self.parent_policy(msg.get("parental"), msg.get("reason") if ev == "parental" else None)
+        if isinstance(rt, str) and rt.startswith("parental_") and rt != "parental_play_once":
+            self.parent_reply(msg)
+        elif ev == "system_update" or isinstance(rt, str) and rt.startswith("update_"):
             self.update_message(msg)
         elif ev == "state":
             self.set_state(msg, True)
@@ -3010,9 +3110,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             # its idle is here or on the way. Not news.
             self.closing = False
             self.log("command_refused", cmd=rt, error=msg.get("error"))
-        elif rt == "launch" and not msg.get("ok"):
+        elif rt in ("launch", "parental_play_once") and not msg.get("ok"):
             self.launch_failed()
-            if msg.get("reason"):
+            if rt == "parental_play_once":
+                self.say("Couldn’t start that release. Ask a parent to review it again.")
+            elif msg.get("reason"):
                 # A refusal with a reason was broadcast as "rejected" first,
                 # and that says it better than the bare detail would.
                 self.log("launch_refused", reason=msg.get("reason"), detail=msg.get("detail"))
@@ -3061,6 +3163,15 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         for g in self.games:
             self.sync_download(g)
         self.place_arrived()
+        if self.restricted and self.page and not any(g.get("id") == self.page for g in self.games):
+            self.to_home()
+        if self.unlocked and not self.pin and not self.review and self.at_screens():
+            for g in self.games:
+                old = self.renew.get(g["id"])
+                if old and not g.get("approved") and g.get("state") == "installed":
+                    self.renew.pop(g["id"])
+                    self.open_review("renew", game=g, previous=old)
+                    break
 
     def sync_download(self, rec):
         """Recover downloads in progress when the launcher connects mid-install."""
@@ -3074,10 +3185,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def on_game(self, msg):
         rec = msg.get("game")
         gid = string(msg.get("id")) or (string(rec.get("id")) if isinstance(rec, dict) else None)
-        asked = self.replied("game", gid)
         request_id = msg.get("request_id")
         if request_id is not None and (type(request_id) is not int or request_id != self.page_request):
             return
+        asked = self.replied("game", gid)
         generation = msg.get("catalog_generation")
         if type(generation) is int and generation < self.catalog_generation:
             return
@@ -3089,6 +3200,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             else:
                 self.clear_support()
         if not msg.get("ok"):
+            if msg.get("error") == "parent_required" and asked:
+                if asked == self.page:
+                    self.to_home()
+                self.forget_game(asked)
+                return
             if msg.get("error") == "no_such_game" and asked:
                 was_open = self.page == asked
                 self.forget_game(asked)
@@ -3188,6 +3304,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         gid = string(msg.get("id"))
         if not gid:
             return
+        if self.restricted:
+            return
+        if self.unlocked and msg.get("renew_approval"):
+            previous = msg.get("previous_notes") or (self.game_rec(gid) or {}).get("content_notes")
+            self.renew[gid] = {"content_notes": previous}
         msg = clean_download(msg, gid)
         st = msg["state"]
         prev = self.downloads.get(gid)
@@ -3263,7 +3384,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             t.update(name="Add owner/repo")
         elif key[0] == "search":
             t.update(name="Search catalog")
-        if key == self.paused_key():
+        if key == self.paused_key() and not self.resume_locked:
             # Closing once Close game (or a switch) has sent its quit, until
             # the game's gone.
             if self.quitting():
@@ -3317,6 +3438,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         # The first-time setup: "Step 2 of 4" where the buttons are. The
         # zone: the clock is drawn again as soon as it changes.
         step = {"step": self.step_text()} if self.setup else {}
+        if self.controls:
+            step.update(restricted=self.restricted, unlocked=self.unlocked)
         if self.browsing_tabs:
             step["tabFocus"] = self.bar
         if self.tz.get("zone"):
@@ -3335,7 +3458,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return {}
         rows = [{"kind": "profile", "label": p["name"], "check": p["id"] == self.profile,
                  "art": prof.avatar(p)["art"]} for p in self.profiles]
-        if len(rows) < prof.MAX:
+        if len(rows) < prof.MAX and not self.restricted:
             rows.append({"kind": "add", "label": "Add profile", "check": False})
         form = self.pmenu.get("form")
         kb = form.kb if form else None
@@ -3388,7 +3511,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         icon is the tile's badge's (busy, bad, pause) or ""."""
         if self.screen != "game" or not self.page:
             return {}
-        if ("game", self.page) == self.paused_key():
+        if ("game", self.page) == self.paused_key() and not self.resume_locked:
             return {"tone": "accent", "status": "Suspended.", "icon": "pause",
                     "detail": "", "progress": -2.0}
         rec, dl = self.page_rec or {"id": self.page}, self.downloads.get(self.page)
@@ -3426,8 +3549,13 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                  ("Size", lib.size_text(rec, dl)), ("Players", lib.players_text(rec)),
                  ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Save data", lib.save_fact(rec))]
-        if isinstance(rec.get("internet"), bool):
-            facts.append(("Internet", "Allowed" if rec["internet"] else "Blocked"))
+        if self.restricted:
+            if not rec.get("shared_dev"):
+                repo = subtitle = ""
+            facts = [f for f in facts if f[0] not in ("Latest release", "Pre-release available", "Release channel")]
+        online = rec.get("child_internet") if self.restricted else rec.get("internet")
+        if isinstance(online, bool):
+            facts.append(("Internet", "Allowed" if online else "Blocked"))
         if rec.get("data_bytes"):
             facts.append(("Downloads", lib.fmt_size(rec["data_bytes"])))
         acts = self.page_actions()
@@ -3502,17 +3630,17 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return self.update_dialog(self.confirm["cmd"])
         if self.confirm and self.at_screens() and self.confirm["cmd"] in ("install", "repair"):
             return self.install_dialog(self.confirm)
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "switch":
+        if self.confirm and self.at_screens() and self.confirm["cmd"] in ("switch", "profile_switch"):
             c = self.confirm
+            paused = "The paused game" if c["paused"] == "the paused game" else c["paused"]
+            if c["cmd"] == "profile_switch":
+                who = safe((self.current() or {}).get("name") or "this profile", 40)
+                return {"kind": "confirm", "title": safe(f"Close {c['paused']} and switch to {c['name']}?", 300),
+                        "body": safe(f"{paused} is saved and closed first. Its save stays with {who}.", 400),
+                        "yes": "Close and switch", "no": "Cancel"}
             return {"kind": "confirm", "title": safe(f"Close {c['paused']} and start {c['name']}?", 300),
-                    "body": safe(f"{c['paused']} is saved and closed first. One game runs at a time.", 400),
+                    "body": safe(f"{paused} is saved and closed first. One game runs at a time.", 400),
                     "yes": "Close and start", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "profile_switch":
-            c = self.confirm
-            who = safe((self.current() or {}).get("name") or "this profile", 40)
-            return {"kind": "confirm", "title": safe(f"Close {c['paused']} and switch to {c['name']}?", 300),
-                    "body": safe(f"{c['paused']} is saved and closed first. Its save stays with {who}.", 400),
-                    "yes": "Close and switch", "no": "Cancel"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "delete_profile":
             name = self.confirm["name"]
             return {"kind": "confirm", "title": safe(f"Delete {name} and {name}'s saves?", 300),
@@ -3658,7 +3786,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if not self.idle_applies():
             self.idle_since = None
             self.idle_power_sent = False
-            if self.sleep != "awake":
+            if self.sleep != "awake" and self.powering != "suspend":
                 self.wake("game" if self.state in GAME_FRONT else "screens", None)
             return
         if self.idle_since is None:
@@ -3711,6 +3839,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                  **{"from": old})
         if old == "awake":
             self.inp.send(cmd="screen", asleep=True)  # Home mustn't resume a suspended game
+        if level == "off":
+            self.lock_parental("screen_off")
         if level == "off" and self.screen == "padtest" and self.test:
             # couchmix-input silences the motors while it's dark; the test
             # itself ends with the screen.
@@ -3728,6 +3858,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         """A press, the power button or a pad connecting: the last activity.
         If the screen is dim or off it wakes, and that press does nothing
         else, nor do the repeats of it held. True when it's taken."""
+        if self.powering == "suspend":
+            return True  # the system service distinguishes real wakes from silent battery checks
         if repeat and self.wake_hold:
             return True
         if not repeat:
@@ -3745,7 +3877,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def wake(self, source, action):
         old, self.sleep = self.sleep, "awake"
         self.check_support()
-        self.log("screen_wake", source=source, action=action, state=self.state, **{"from": old})
+        self.log("screen_wake", source=source, action=None if self.pin else action, state=self.state, **{"from": old})
         self.inp.send(cmd="screen", asleep=False)
         if old == "off" or self.dark_sent:
             self.screen_on(None)
@@ -3819,6 +3951,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.system.send(cmd="info")
 
     def on_system_down(self):
+        if self.review and self.review["mode"] in KEY_MODES:
+            self.review.update(busy=False, confirming=False, rows=[], error="Lost contact with the system service.")
+            self.keys_revision = None
+        for cmd in KEY_COMMANDS:
+            self.parent_pending.pop(cmd, None)
         if self.install_busy():
             self.install_error("Connection to the installer was interrupted. Check the selected drive before retrying.")
         self.sys = {}
@@ -3828,7 +3965,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.resume_seq = 0
         self.idle_power_sent = False
         self.idle_inhibited_was = False
-        self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
+        self.on_dev_state(None)
         self.devpair_answered = None
         self.devpair_since = None
         self.identity = {}
@@ -3885,6 +4022,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.on_net_state(msg.get("network"))
             self.on_setup_state(msg.get("setup"))
             self.on_dev_state(msg.get("devmode"))
+            self.keys_changed(msg.get("devmode"))
             self.on_identity(msg.get("identity"))
             self.on_tz_state(msg.get("time_zone"))
         elif rt == "info" and msg.get("ok"):
@@ -3895,6 +4033,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.on_net_reply(rt, msg)
         elif rt == "setup":
             self.on_setup_reply(msg)
+        elif rt in KEY_COMMANDS:
+            self.parent_reply(msg)
         elif rt in ("devmode", "devmode_pair"):
             self.on_dev_reply(rt, msg)
         elif rt == "wifi_country":
@@ -3907,8 +4047,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         elif rt in ("set_mode", "keep_mode", "revert_mode", "volume", "mute", "brightness", "stick_lights", "power") and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             if rt == "power":
-                verb = POWER_WORDS.get(self.powering, ("do that",))[0].lower()
-                self.powering = None
+                action, self.powering = self.powering, None
+                verb = POWER_WORDS.get(action, ("do that",))[0].lower()
+                if action == "suspend" and self.sleep != "awake":
+                    self.wake("suspend_failed", None)
                 self.say(f"The console couldn't {verb} right now.")
             else:
                 self.say(safe(msg.get("error") or "That didn't work.", 200))
@@ -3916,6 +4058,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     def on_resume(self):
         """The console woke from real suspend: clear Going to sleep, reset the
         idle timer, and wake the UI without popping up the Power menu."""
+        self.lock_parental("sleep")
         if self.powering == "suspend":
             self.powering = None
             self.power_seen = False
@@ -4130,6 +4273,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             if self.state == "running":
                 self.sup.send(cmd="home", t=self.clock())
             return  # a launch: paused once it runs (power_wait)
+        self.close_parent()
         self.open_power_menu("power_button")
 
     def power_wait(self, old):
@@ -4178,10 +4322,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 self.ask_power(what)
 
     def do_suspend(self, *, idle=False):
-        """Put a suspend-capable console to sleep without quitting a paused game."""
+        """Sleep keeps paused games, except for Local Dev playtests that must close."""
         self.power_menu, self.power_ask = False, None
         if self.sleep != "off":
             self.go_dark("off", 0)
+        self.lock_parental("sleep")
         self.start_powering("suspend")
         if not self.send_system("power", action="suspend"):
             self.powering = None
@@ -4228,9 +4373,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         if (state is None and n is not None and self.powering == "suspend"
                 and self.power_seen and self.system.up
                 and (self.sys.get("power") or {}).get("action") == "suspend"
-                and (self.sys.get("power") or {}).get("state") == "going"):
-            # couchmix-system is still managing suspend (e.g. across multi-hour
-            # RTC battery checks); re-arm instead of falsely timing out.
+                and (self.sys.get("power") or {}).get("state") in ("quitting", "going")):
+            # A silent RTC wake briefly returns to "quitting" while the
+            # supervisor prepares for the next suspend. Keep the display off.
             self.timer(POWER_GIVE_UP_S, lambda: self.power_done(None, "", n))
             return
         was = self.powering
@@ -4330,7 +4475,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.ask_zones()  # the pickers' list, before A asks for it
 
     def send_system(self, cmd, **kw):
-        self.log("system_cmd", cmd=cmd, **kw)
+        self.log("system_cmd", cmd=cmd, **{k: v for k, v in kw.items() if k != "token"})
         if not self.system.send(cmd=cmd, **kw):
             self.say(NO_SYSTEM)
             return False
@@ -4386,7 +4531,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def setting_do(self, act):
         what = act[0]
-        if what in ("update_apply", "update_rollback"):
+        if what == "parent":
+            self.parent_action(act[1])
+        elif what in ("update_apply", "update_rollback"):
             target = self.update_target(what)
             if target:
                 self.confirm = {"cmd": what, "id": target}
@@ -4571,7 +4718,11 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
             if p["kind"] == "update_channel":
-                self.sup.send(cmd="update_set_channel", channel=chosen)
+                if chosen == "beta":
+                    self.authorize("update_set_channel", "beta", "Switch to the Beta channel",
+                                   lambda **grant: self.sup.send(cmd="update_set_channel", channel="beta", **grant))
+                else:
+                    self.sup.send(cmd="update_set_channel", channel=chosen)
             elif p["kind"] == "channel_default":
                 if chosen != self.default_channel:
                     self.set_default_channel(chosen)
@@ -4705,8 +4856,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         return {"label": label, "rows": list(rows), "note": safe(note, 400), "tone": tone, "window": window}
 
     def setting_groups(self):
-        return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "network": self.network_groups,
+        return {"parent": self.parental_groups, "display": self.display_groups, "sound": self.sound_groups,
+                "controllers": self.controller_groups, "network": self.network_groups,
                 "storage": self.storage_groups, "timezone": self.tz_groups,
                 "updates": self.update_groups, "about": self.about_groups, "power": self.power_groups}[self.section()]()
 
@@ -4877,6 +5028,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         (the supervisor's, not couchmix-system's). About has no room for it
         under its facts."""
         R, G = self.setting_row, self.setting_group
+        if self.restricted:
+            return G()
         on = self.default_channel == "prerelease"
         return G(rows=[R("picker", "Pre-releases", "Included" if on else "Stable only", act=("channel_default",))],
                  note="Include pre-release game versions by default. "
@@ -4966,8 +5119,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                 g["more"] = f"{first + 1}–{first + w} of {n}"
         free = lib.fmt_size((self.storage or {}).get("free"))
         # Developer mode on says so beside About.
-        detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
-                  "about": "Developer mode on" if self.dev.get("on") else ""}
+        detail = {"parent": "On" if self.controls else "Off", "storage": f"{free} free" if free else "",
+                  "timezone": self.tz.get("city") or "", "about": "Developer mode on" if self.dev.get("on") else ""}
         if self.system_update.get("state") == "ready":
             detail["updates"] = "Ready to install"
         return {"focus": self.set_sel, "pane": pane, "groups": groups,

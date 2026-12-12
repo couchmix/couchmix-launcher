@@ -322,20 +322,21 @@ class Sync:
             self.close()
             raise ValueError("The console is installing a system update.") from None
 
-    def begin(self, slug, files):
+    def begin(self, slug, files, *, supervisor_locked=False):
         if self.stage or self.lock or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", slug):
             raise ValueError("Invalid game slug or unfinished sync.")
         root = CM / "dev"
         root.mkdir(parents=True, exist_ok=True)
-        locks = CM / "meta/dev-locks"
-        locks.mkdir(parents=True, exist_ok=True)
-        self.lock_updates()
-        self.lock = (locks / (slug + ".lock")).open("a+b")
-        try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            self.close()
-            raise ValueError("Another deployment is updating this game.") from None
+        if not supervisor_locked:
+            locks = CM / "meta/dev-locks"
+            locks.mkdir(parents=True, exist_ok=True)
+            self.lock_updates()
+            self.lock = (locks / (slug + ".lock")).open("a+b")
+            try:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.close()
+                raise ValueError("Another deployment is updating this game.") from None
         self.dest = root / slug
         # Only the current lock holder can create or retire a stage for this slug.
         prefix = f".{slug}.stage-"

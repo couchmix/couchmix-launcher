@@ -7,6 +7,12 @@ Keep `couchmix dev` running and open a second terminal in the same game
 folder. These commands inspect the selected console. If you have several,
 pass the same `--console` name or ID in both terminals.
 
+With [game development access](/docs/start/pair/#game-development-only),
+`logs` and `stats` show only Local Dev playtests. These are shared across
+profiles, so keep private data out of logs. Use `-n` with a value from 0
+to 500. Display details, virtual controllers and screenshots require
+full console access.
+
 ## Read the last run's log
 
 ```sh

@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from runner import manifest, oars
 from runner.saves import DISK_RESERVE
 
 from . import archives, web_runtime
@@ -72,6 +73,7 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS current (slot INTEGER PRIMARY KEY CHECK(slot=1), profile TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_settings (game TEXT PRIMARY KEY, internet INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS development_projects (game TEXT PRIMARY KEY, internet INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_channels (game TEXT PRIMARY KEY, channel TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_updates (
@@ -100,6 +102,7 @@ class Store:
                     ("players", "INTEGER"),
                     ("default_internet", "INTEGER NOT NULL DEFAULT 0"),
                     ("prerelease", "INTEGER NOT NULL DEFAULT 0"),
+                    ("content_rating", "TEXT"),
                 ):
                     if field not in columns:
                         self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {decl}")
@@ -124,7 +127,7 @@ class Store:
                         FROM installed_games g LEFT JOIN game_channels c ON c.game=g.id
                         WHERE g.source='github'
                     ) g LEFT JOIN game_updates u ON u.game=g.id AND u.channel=g.channel""")
-            self.reconcile()
+            self.reconcile(backfill_ratings="content_rating" not in columns)
         self.client = GitHub(self.meta)
 
     @property
@@ -228,6 +231,8 @@ class Store:
 
     def _upsert(self, record):
         fields = asdict(record)
+        if record.content_rating is not None:
+            fields["content_rating"] = json.dumps(record.content_rating)
         keys = ",".join(fields)
         values = ",".join("?" for _ in fields)
         # Replacing an installation also drops its release check via ON DELETE CASCADE.
@@ -339,7 +344,7 @@ class Store:
                     except FileNotFoundError:
                         pass
 
-    def reconcile(self):
+    def reconcile(self, *, backfill_ratings=False):
         # Keep previous saves even when a retired source or architecture cannot run here.
         with self.db:
             self.db.execute("DELETE FROM games WHERE source NOT IN ('github','dev')")
@@ -360,6 +365,15 @@ class Store:
                         raise ValueError("Invalid install directory.")
                 except (OSError, ValueError):
                     self.db.execute("DELETE FROM games WHERE id=?", (row["id"],))
+                    continue
+                if source == "github" and backfill_ratings:
+                    try:
+                        rating = manifest.installed_rating(path, slug.rsplit("/", 1)[-1])
+                    except (OSError, manifest.Refused):
+                        continue
+                    if rating is not None:
+                        self.db.execute("UPDATE games SET content_rating=? WHERE id=?",
+                                        (json.dumps(rating), row["id"]))
             self.db.execute("DELETE FROM game_updates WHERE game NOT IN (SELECT id FROM games WHERE source='github')")
         # The SSH guest may have exited after publishing the folder, before registration.
         # Reading its published directory under the same lock also refreshes old metadata.
@@ -405,7 +419,7 @@ class Store:
         web_runtime.collect_uploads(self.meta)
         web_runtime.collect(self.runtimes / "web")
 
-    def register(self, slug, title=None, pinned=False, generation=None):
+    def register(self, slug, title=None, pinned=False, generation=None, *, development_check=None, prepared=None):
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or slug != slug.lower() or type(pinned) is not bool:
             raise ValueError("Invalid developer game registration.")
         if title is not None and (not isinstance(title, str) or not 0 < len(title) <= 256):
@@ -420,7 +434,15 @@ class Store:
             current = f"dev:{st.st_dev}:{st.st_ino}"
             if generation is not None and generation != current:
                 raise ValueError("The staged game directory is no longer current.")
-            record = directory_record(gid, path, title, pinned, asset_id=current)
+            if prepared is None:
+                record = directory_record(gid, path, title, pinned, asset_id=current)
+            else:
+                # A restricted upload is inventoried on its worker before the
+                # exchange. Only relocate metadata for that exact inode.
+                if prepared.id != gid or prepared.asset_id != current:
+                    raise ValueError("The staged game directory is no longer current.")
+                cover = Path(prepared.cover).relative_to(prepared.install_dir) if prepared.cover else None
+                record = replace(prepared, install_dir=str(path), cover=str(path / cover) if cover else None)
             for base in [self.downloads.root, *(self.saves / p["id"] for p in self.profiles())]:
                 old, dest = base / ("dev-" + slug), base / "dev" / slug
                 if old.is_dir() and not old.is_symlink() and not os.path.lexists(dest):
@@ -429,14 +451,29 @@ class Store:
                     fsync_dir(dest.parent)
                     fsync_dir(base)
             self._upsert(record)
+            if development_check is not None:
+                # The shared setting survives a replacement, unlike a GitHub
+                # release approval. Recheck access at the commit boundary.
+                self.db.execute("INSERT OR IGNORE INTO development_projects VALUES (?,0)", (gid,))
+                if not development_check():
+                    raise ValueError("Game development access expired.")
         return gid
+
+    @staticmethod
+    def _game_fields(row):
+        game = dict(row)
+        rating = game.get("content_rating")
+        if isinstance(rating, str):  # A SQLite row, rather than an already decoded summary.
+            rating = json.loads(rating)
+        game.update(content_rating=rating, content_notes=oars.notes(rating))
+        return game
 
     def game(self, gid):
         source, slug = parts(gid)
         row = self.db.execute("SELECT * FROM games WHERE id=?", (source + ":" + slug,)).fetchone()
         if row is None:
             raise MissingGame("Game is not installed.")
-        return {**dict(row), "state": "installed"}
+        return {**self._game_fields(row), "state": "installed"}
 
     def games(self):
         rows = self.db.execute(
@@ -449,7 +486,7 @@ class Store:
         return [self._tile(r) for r in rows]
 
     def _tile(self, row):
-        game = dict(row)
+        game = self._game_fields(row)
         game.pop("repo_id", None)
         game.pop("owner_id", None)
         game.update(
@@ -874,6 +911,7 @@ class Store:
             with self.db:
                 self.db.execute("DELETE FROM games WHERE id=?", (gid,))
                 self.db.execute("DELETE FROM game_settings WHERE game=?", (gid,))
+                self.db.execute("DELETE FROM development_projects WHERE game=?", (gid,))
                 self.db.execute("DELETE FROM game_channels WHERE game=?", (gid,))
             if source == "github":
                 self._cleanup(gid)

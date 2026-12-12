@@ -253,3 +253,64 @@ turn up during discovery, `Bonded`, Pair errors and calls into the agent:
 ```sh
 bt/run-tests.sh
 ```
+
+## Parental controls
+
+The supervisor owns the console PIN, the rolling failure window and the shared
+approval for each installed GitHub release in `meta/library.sqlite3`. A
+successful PIN prompt authorizes its stated task. Only **Temporarily lift
+restrictions** opens the full library. The session ends when its launcher
+disconnects, the active player changes, the screen turns off, the console
+sleeps or restarts, or someone chooses **Restore restrictions**.
+
+The supervisor measures the 30-minute PIN cooldown using elapsed time,
+including time asleep. Clock corrections during the same boot do not
+affect it. After a reboot it uses the saved deadline and caps the remaining
+wait at 30 minutes if the clock has moved back.
+
+A restricted launch uses the shared internet choice. **Play once** always
+runs offline. Data already downloaded under `data/` stays available to all
+players of the game. A paused adult game needs adult access again, even if a
+child may start the same game offline.
+
+### Game development
+
+Use `couchmix pair --development` to request game development access. The TV
+shows the laptop's fingerprint, code and permissions before asking for the
+parent PIN when controls are enabled. Anyone with the laptop can send a game,
+including code written by someone else. Only approve computers you trust.
+
+The console runs the [installed agent](supervisor/dev_agent.py) for that key.
+It can sync a project, start a sandboxed playtest, restart its own playtest
+and read shared Local Dev logs and performance. Full console access is a
+separate grant. A development key cannot run shell commands or reset the PIN.
+
+An explicit push or playtest opens the shared Local Dev shelf. Projects with
+the same slug share a build and internet setting. Each player keeps separate
+saves and play history. Internet starts off and the parent's choice applies
+across edits, even during temporary adult access. GitHub releases keep their
+own approvals. A profile switch, sleep or restart ends the session. Run the
+kit command again on an approved laptop to start another. Turning off the
+display alone keeps both Local Dev and Play once sessions alive. Before
+sleep, the system gives a closing playtest time to save.
+
+Revoke a development laptop in **Settings → Parental controls** to stop its
+watches, transfers and playtests. Projects and saves stay on the console.
+Revoking a full console key disconnects all active SSH sessions for the
+console user. Other approved computers can reconnect.
+
+### Forgotten PIN
+
+Close any game first. From a computer that already has **full console
+access**, connect as the console user over SSH and run the following command
+on the console.
+
+```sh
+python3 ~/couchmix-console/supervisor/clear_parent_pin.py
+```
+
+The command stops and restarts the supervisor, turns off controls and clears
+shared approvals and cooldowns. It preserves profiles, saves, installed games,
+normal settings and paired computers. Set a new PIN in Settings and choose
+the shared games again. Without a computer that still has full access there
+is no PIN reset on the console.

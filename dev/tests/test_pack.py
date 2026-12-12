@@ -21,7 +21,7 @@ from kit import pack  # noqa: E402  (dev/ is on sys.path once the tool is loaded
 
 sys.path.insert(0, os.path.join(REPO, "console"))
 from library import archives  # noqa: E402
-from runner import architecture, manifest  # noqa: E402
+from runner import architecture, manifest, oars  # noqa: E402
 
 EM_X86_64 = 62
 
@@ -88,6 +88,110 @@ class Pack(unittest.TestCase):
         rc, out, err = run("pack", "--no-build", "--json", *args, cwd=cwd or self.root)
         report = json.loads(out)  # stdout is the JSON alone
         return rc, report, err
+
+    def test_native_and_web_ratings_survive_sync_and_pack(self):
+        self.game()
+        write(self.root / "index.html", "<p>Test</p>")
+        rating = {"oars-1.1": {"violence-cartoon": "unknown", "money-advertising": "moderate"}}
+        for target, launch in (("arm64", {"exec": ["bin/game"]}), ("web", {"entry": "index.html"})):
+            if target == "web":
+                (self.root / "bin/game").unlink()
+            document = {"games": {"moon-race": {**launch, "content_rating": rating}}}
+            write(self.root / "couchmix.json", json.dumps(document))
+            rc, output, error = run("check", "--json", cwd=self.root)
+            self.assertEqual(rc, 0, (output, error))
+            project = cmdev.Project(self.root)
+            self.assertEqual(json.loads(project.game_files()["couchmix.json"]), document)
+            rc, report, err = self.pack_json("--arch", target)
+            self.assertEqual(rc, 0, (report, err))
+            tree = Path(self.temp.name) / target
+            tree.mkdir()
+            archives.unpack(report["path"], tree, report["asset"])
+            self.assertEqual(manifest.load_tree(tree, arch=target).content_rating, rating)
+
+    def test_check_points_to_invalid_content_fields(self):
+        for rating, field in (
+            (None, ""), ([], ""), ({}, ""), ({"oars-2.0": {}}, ".oars-2.0"),
+            ({"oars-1.1": None}, ".oars-1.1"), ({"oars-1.1": {"bogus": "mild"}}, ".oars-1.1.bogus"),
+            ({"oars-1.1": {"money-advertising": "high"}}, ".oars-1.1.money-advertising"),
+            ({"oars-1.1": {"money-advertising": []}}, ".oars-1.1.money-advertising"),
+        ):
+            with self.subTest(rating=rating):
+                entry = {"entry": "index.html", "content_rating": rating}
+                write(self.root / "couchmix.json", json.dumps({"games": {"moon-race": entry}}))
+                rc, output, error = run("check", "--json", cwd=self.root)
+                self.assertEqual(rc, 1, error)
+                self.assertIn("games.moon-race.content_rating" + field, json.loads(output)["error"])
+
+    def test_rate_one_game_and_check_all_attributes(self):
+        sibling = {"entry": "index.html", "content_rating": {"oars-2.0": {}}}
+        game = {"entry": "index.html", "custom": True,
+                "content_rating": {"oars-1.1": {"money-gambling": "unknown"}}}
+        doc = {"metadata": [1], "games": {"other": sibling, "Moon-Race": game}}
+        path = write(self.root / "couchmix.json", json.dumps(doc))
+        write(self.root / "index.html", "<p>Test</p>")
+        self.assertEqual(len(oars.LABELS), 23)
+        answers = {key: "mild" for key in oars.LABELS}
+        answers.update({"social-chat": "intense", "money-advertising": "moderate", "money-gambling": ""})
+        with mock.patch("builtins.input", side_effect=["typo", *answers.values(), "yes"]):
+            rc, output, err = run("rate", "--game", "moon-race", cwd=self.root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Advertising — Moderate", output)
+        self.assertIn("Gambling — Unknown", output)
+        game["content_rating"] = {"oars-1.1": {**answers, "money-gambling": "unknown"}}
+        self.assertEqual(json.loads(path.read_bytes()), doc)
+        rc, output, err = run("check", "--game", "moon-race", cwd=self.root)
+        self.assertEqual(rc, 0, (output, err))
+
+    def test_rate_can_replace_invalid_information_only_after_confirmation(self):
+        path = self.root / "couchmix.json"
+        doc = json.loads(path.read_bytes())
+        game = doc["games"]["moon-race"]
+        game["content_rating"] = {"oars-1.1": {"social-chat": "sometimes"}}
+        original = json.dumps(doc).encode()
+        path.write_bytes(original)
+        with mock.patch("builtins.input", side_effect=["q"]):
+            rc, output, err = run("rate", cwd=self.root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("social-chat", output)
+        self.assertEqual(path.read_bytes(), original)
+        answers = ["mild" if key == "social-chat" else "" for key in oars.LABELS]
+        with mock.patch("builtins.input", side_effect=[*answers, "yes"]):
+            rc, _, err = run("rate", cwd=self.root)
+        self.assertEqual(rc, 0, err)
+        game["content_rating"] = {"oars-1.1": {"social-chat": "mild"}}
+        self.assertEqual(json.loads(path.read_bytes()), doc)
+
+    def test_rate_requires_confirmation_even_for_all_none(self):
+        path = self.root / "couchmix.json"
+        original = path.read_bytes()
+        blank = [""] * len(oars.LABELS)
+        for answers in (["q"], [EOFError()], [KeyboardInterrupt()], [*blank, ""], [*blank, "n"]):
+            with mock.patch("builtins.input", side_effect=answers):
+                run("rate", cwd=self.root)
+            self.assertEqual(path.read_bytes(), original)
+        with mock.patch("builtins.input", side_effect=[*blank, "y"]):
+            rc, out, err = run("rate", cwd=self.root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("no content categories apply", out)
+        self.assertEqual(json.loads(path.read_bytes())["games"]["moon-race"]["content_rating"], {"oars-1.1": {}})
+
+    def test_rate_does_not_overwrite_concurrent_edits(self):
+        path = self.root / "couchmix.json"
+        edited = path.read_bytes() + b"\n"
+
+        def confirm(prompt):
+            if "[y/N]" in prompt:
+                path.write_bytes(edited)
+                return "y"
+            return ""
+
+        with mock.patch("builtins.input", side_effect=confirm):
+            rc, _, err = run("rate", cwd=self.root)
+        self.assertEqual(rc, 1)
+        self.assertIn("couchmix.json changed", err)
+        self.assertEqual(path.read_bytes(), edited)
+        self.assertEqual(list(self.root.iterdir()), [path])
 
     def test_portable_web_game_round_trip_and_repack(self):
         write(self.root / "couchmix.json", '{"games":{"moon-race":{"entry":"index.html"}}}')
@@ -538,9 +642,9 @@ class Zipapp(unittest.TestCase):
             fake = write(temp / "fakebin/gh", "#!/bin/sh\necho 'gh: offline' >&2\nexit 1\n", 0o755)
             env["PATH"] = str(fake.parent) + os.pathsep + env.get("PATH", "")
 
-            def cli(*args, cwd=temp, check=True):
+            def cli(*args, cwd=temp, check=True, answers=None):
                 return subprocess.run([sys.executable, "-I", app, *args], cwd=cwd, env=env, check=check,
-                                      capture_output=True, text=True)
+                                      capture_output=True, text=True, input=answers)
 
             for command in ("pack", "release", "init"):
                 self.assertIn("usage:", cli(command, "--help").stdout)
@@ -550,6 +654,12 @@ class Zipapp(unittest.TestCase):
             self.assertTrue((project / ".github/workflows/release.yml").is_file())
             self.assertEqual(json.loads((project / "couchmix.json").read_text())["games"]["space-game"]["title"], "Space Game")
             self.assertTrue(json.loads(cli("check", "--json", cwd=project).stdout)["ok"])
+            self.assertNotIn("content_rating", (project / "couchmix.json").read_text())
+            answers = ["moderate" if key == "money-advertising" else "" for key in oars.LABELS]
+            rated = cli("rate", cwd=project, answers="\n".join([*answers, "yes", ""]))
+            self.assertIn("Advertising", rated.stdout)
+            game = json.loads((project / "couchmix.json").read_text())["games"]["space-game"]
+            self.assertEqual(game["content_rating"], {"oars-1.1": {"money-advertising": "moderate"}})
             report = json.loads(cli("pack", "--no-build", "--json", cwd=project).stdout)
             self.assertEqual(sorted(members(report["path"])), ["bin/game", "couchmix.json"])
             dry = cli("release", "v0.1.0", "--upload", "--dry-run", "--allow-dirty", "--repo", "studio/space",

@@ -178,7 +178,7 @@ class NativeLibrary(Base, unittest.TestCase):
                 return  # Optional independent scan of the actual Qt frame.
             self.assertEqual([code.text for code in zxingcpp.read_barcodes(self.draw())], [url])
 
-        actions = [("Install", "download"), ("Support developer", "support")]
+        actions = [("Install", "download"), ("Support developer", "support"), ("Content information", "content")]
         self.assertEqual(c.page_actions(), actions)
         self.tap("down")
         self.tap("a")

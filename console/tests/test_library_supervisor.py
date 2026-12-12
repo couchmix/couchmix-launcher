@@ -615,6 +615,93 @@ class GitHubReleases(unittest.TestCase):
         self.assertEqual(self.c.call("library")["games"], [])
         self.assertEqual(save.read_bytes(), b"progress")
 
+    def test_pending_discovery_reply_cannot_expose_games_after_relock(self):
+        self.c.call("parental_setup", pin="0123")
+        self.c.call("parental_unlock", pin="0123")
+        started, finish = threading.Event(), threading.Event()
+
+        def search(query):
+            started.set()
+            self.assertTrue(finish.wait(5))
+            return 1, [{"id": self.gid, "name": "Moon Race"}]
+
+        with mock.patch.object(self.sup.library.store, "search_page", search):
+            mark = self.c.mark()
+            self.c.sock.sendall(b'{"cmd":"github_search","query":"Moon"}\n')
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertTrue(self.c.call("parental_lock", reason="screen_off")["ok"])
+            finally:
+                finish.set()
+            reply = self.c.wait(lambda m: m.get("reply_to") == "github_search", mark)
+        self.assertEqual(reply, {"ok": False, "error": "parent_required", "reply_to": "github_search"})
+        self.assertNotIn("Moon", json.dumps(self.c.msgs[mark:]))
+
+    def test_relock_with_support_request_in_flight_keeps_approved_page_local(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        token = self.c.call("parental_setup", pin="0123")["token"]
+        game = self.c.call("parental_games", token=token)["games"][0]
+        self.assertTrue(self.c.call("parental_approve", token=token,
+                                    games=[dict(game, approved=True, internet=False)])["ok"])
+        self.c.call("parental_unlock", pin="0123")
+        started, finish = threading.Event(), threading.Event()
+
+        def support(gid, observed):
+            started.set()
+            self.assertTrue(finish.wait(5))
+            return 1, {"host": "studio.example"}
+
+        with mock.patch.object(self.sup.library.store, "support", support):
+            mark = self.c.mark()
+            request = {"cmd": "game", "id": self.gid, "request_id": 81}
+            self.c.sock.sendall((json.dumps(request) + "\n").encode())
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertTrue(self.c.call("parental_lock", reason="screen_off")["ok"])
+                page = self.c.call("game", id=self.gid, request_id=82)
+                self.assertEqual(page["request_id"], 82)
+                self.assertTrue(page["game"]["approved"])
+                self.assertNotIn("support", page)
+            finally:
+                finish.set()
+            old = self.c.wait(lambda m: m.get("request_id") == 81, mark)
+        self.assertEqual(old, {"ok": False, "error": "parent_required", "reply_to": "game", "request_id": 81})
+        self.assertNotIn("studio.example", json.dumps(self.c.msgs[mark:]))
+
+    def test_parent_approval_survives_checks_and_failed_updates_only(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        self.c.call("parental_setup", pin="1234")
+        self.c.call("parental_unlock", pin="1234")
+
+        def approve():
+            game = self.c.call("parental_games")["games"][0]
+            self.assertFalse(game["approved"])
+            reply = self.c.call("parental_approve", games=[dict(game, approved=True, internet=False)])
+            self.assertEqual(reply["skipped"], [])
+        approve()
+        url = self.release("v1")
+        self.responses[self.api_repo + "/releases?per_page=100"][0]["assets"][0]["id"] = "new asset"
+        archive = self.responses[url]
+        with mock.patch("library.github.time", wraps=time) as clock:
+            clock.time.return_value = time.time() + 3600
+            self.assertTrue(self.c.call("check_update", id=self.gid)["game"]["update_needed"])
+            self.responses[url] = b"corrupt"
+            self.install_release("update", "failed")
+            self.assertTrue(self.c.call("parental_games")["games"][0]["approved"])
+            self.responses[url] = archive
+            mark = self.c.mark()
+            self.install_release("update", "installed")
+            end = self.c.events("download", mark, state="installed")[0]
+            self.assertTrue(end["renew_approval"])
+            self.assertIn("previous_notes", end)
+            approve()
+            self.assertTrue(self.c.call("remove", id=self.gid)["ok"])
+            self.install_release("download", "installed")
+            self.c.call("parental_lock")
+            self.assertEqual(self.c.call("library")["games"], [])
+
     def test_release_channels_and_version_switching(self):
         self.release("v1.0.0")
         self.release("v2.0.0-beta.1", prerelease=True, keep=True)
@@ -686,6 +773,20 @@ class GitHubReleases(unittest.TestCase):
     def test_can_cancel_while_validating_the_installed_directory(self):
         self.release("v1")
         self.install_release("download", "installed")
+        self.cancel_during_validation({"cmd": "launch", "game": self.gid})
+
+    def test_cancelling_play_once_is_a_clean_exit_and_hides_the_game(self):
+        self.release("v1")
+        self.install_release("download", "installed")
+        rec = self.c.call("library")["games"][0]
+        self.c.call("parental_setup", pin="0123")
+        token = self.c.call("parental_verify", action="play_once", pin="0123")["token"]
+        self.cancel_during_validation({"cmd": "parental_play_once", "id": self.gid,
+                                       "tag": rec["tag"], "asset_id": rec["asset_id"], "token": token})
+        self.assertEqual(self.c.call("library")["games"], [])
+        self.assertEqual(self.c.call("launch", game=self.gid)["error"], "parent_required")
+
+    def cancel_during_validation(self, request):
         started = threading.Event()
         resume = threading.Event()
         load = couchmix_supervisor.cartmanifest.load_tree
@@ -697,7 +798,7 @@ class GitHubReleases(unittest.TestCase):
 
         with mock.patch.object(couchmix_supervisor.cartmanifest, "load_tree", wait_for_sd_card):
             mark = self.c.mark()
-            self.c.sock.sendall((json.dumps({"cmd": "launch", "game": self.gid}) + "\n").encode())
+            self.c.sock.sendall((json.dumps(request) + "\n").encode())
             try:
                 self.assertTrue(started.wait(2))
                 self.assertEqual(self.c.call("status", timeout=2)["state"], "launching")
@@ -705,6 +806,10 @@ class GitHubReleases(unittest.TestCase):
             finally:
                 resume.set()
             self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="idle"))
+
+        reply = self.c.wait(lambda m: m.get("reply_to") == request["cmd"], mark)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["ended"], "cancelled")
 
     def test_foreign_release_explains_required_arch_and_never_downloads(self):
         other = "amd64" if self.sup.library.store.client.arch == "arm64" else "arm64"

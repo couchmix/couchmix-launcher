@@ -6,7 +6,20 @@ Build [web games](#web-games) or native Linux ARM64 and AMD64 games on your lapt
 
 Run the release installer with `sh install.sh` on macOS or Linux, or `. ./install.ps1` in PowerShell. The installer adds `couchmix` to PATH and configures shell completion. From this checkout, run `dev/couchmix-dev` directly with Python 3.11 or later.
 
-Open Developer mode in the console’s Settings. On the laptop, run `couchmix find` and `couchmix pair`. Match the codes shown on both screens and select Allow. To pair before first boot, flash an SD card, mount its FAT boot partition, and run `couchmix prepare-card`. Add `--wifi SSID` to configure Wi-Fi.
+On the console, turn on **Settings → About → Developer mode**. On the laptop, run `couchmix find`. Choose the access this laptop needs.
+
+- **Game development only** works with parental controls. Run `couchmix pair --development`. Check the laptop name and key fingerprint on the TV. Type the TV's six digits into the laptop. Once the codes match, review the warning, choose **Approve** and enter the parent PIN on the TV if prompted.
+- **Full console access** includes shell access. Run `couchmix pair`, type the TV code, then choose **Allow** on the TV once the codes match. Pairing during setup with `couchmix flash` or `couchmix prepare-card` also grants full access. To pair before first boot, mount the freshly flashed SD card's FAT boot partition and run `couchmix prepare-card`. Add `--wifi SSID` to configure Wi-Fi.
+
+### Game development with parental controls
+
+The kit uses a separate SSH key and the console's installed agent. If the console is already paired, add `--console ID` to `couchmix pair --development`. This selects game development in the kit. Revoke any existing full access separately on the console. An older console that lacks the agent needs an update.
+
+Anyone using the approved laptop can run `couchmix dev`, `run` and `push` for any profile. The console runs each build in the game sandbox. On your laptop, review a downloaded project's build commands before running them. Projects with the same slug update the same Local Dev game. Each profile keeps its own saves and play history. GitHub releases have separate approvals.
+
+A watch can restart its own playtest. After a profile change, sleep, reboot or dropped connection, run the command again. No new approval is needed. The Local Dev shelf is visible during a session. Playtest logs and performance data are shared across profiles, so keep secrets out of game logs. `logs` and `stats` exclude GitHub games and system diagnostics. Resetting saves, sending controller input and taking screenshots require full access.
+
+Internet starts off even if the game requests it. Under **Settings → Parental controls**, choose **Local Dev internet access** for a per-game decision that survives edits. To end a laptop's access, open **Game development laptops**, select the laptop and confirm revocation. This ends its connections and playtests and preserves projects and saves.
 
 ## Flash a console over USB
 
@@ -82,7 +95,7 @@ Press `q` to end the session. Run `couchmix push --launch` to keep the game on t
 
 For npm projects with a build script, the generated release workflow builds once and packages `dist/`. To pack an existing build locally, run `couchmix pack --arch web --dir dist --no-build`. Set `entry` relative to the contents of `dist/`. Local Dev follows Git's ignore rules and syncs the selected game folder. To playtest an ignored build, copy the contents of `dist/` into a separate folder outside the repository and run the three commands above there.
 
-If the console needs the shared runtime, `dev`, `run` and `push` can install it over SSH even when only the laptop has internet access. The kit verifies the size and SHA-256 specified by the console on both download and cache reuse. If both devices are offline, the console needs the runtime installed or the laptop needs the matching bundle cached. Syncing to a console that already has the runtime skips the download. A new OS release can require a different bundle.
+With game development access, the console downloads the shared runtime on first launch if needed. With full console access, `dev`, `run` and `push` can install it over SSH even when only the laptop has internet access. The kit verifies the size and SHA-256 specified by the console on both download and cache reuse. If both devices are offline, the console needs the runtime installed or the laptop needs the matching bundle cached. Syncing to a console that already has the runtime skips the download. A new OS release can require a different bundle.
 
 The cache lives under `$XDG_CACHE_HOME/couchmix/runtimes/web/` on macOS and Linux (default `~/.cache/couchmix/runtimes/web/`) or `%LOCALAPPDATA%\couchmix\runtimes\web` on Windows. Each SHA-256 has its own directory.
 
@@ -138,7 +151,7 @@ Run `couchmix init` in each game subfolder of a Git checkout, or use `couchmix n
 }
 ```
 
-Use `--game` with `dev`, `run`, `push`, `check`, `pack` or `release`. If omitted, the CLI selects the only game or the closest game folder at or above the current directory. Pass the slug explicitly when games share a folder. A build runs in the selected game’s folder. Relative `--dir` and `-o` paths are relative to where you run the command.
+Use `--game` with `dev`, `run`, `push`, `check`, `rate`, `pack` or `release`. If omitted, the CLI selects the only game or the closest game folder at or above the current directory. Pass the slug explicitly when games share a folder. A build runs in the selected game’s folder. Relative `--dir` and `-o` paths are relative to where you run the command.
 
 With [`couchmix submit`](#submit-to-discover), repeat `--game` to list several games from the same repository.
 
@@ -161,11 +174,12 @@ The kit skips nested game directories when watching, syncing or packing a game's
 | `couchmix dev` | Play on the TV, follow logs and performance, and restart on edits. |
 | `couchmix run` | Sync and launch once. Add `--reset-save` to start with a fresh save for the active profile. |
 | `couchmix push` | Keep the game in the library. Add `--launch` to play immediately. |
-| `couchmix check --json` | Build and validate the selected launch target locally. |
+| `couchmix rate` | Describe the selected game's [content and interactive features](../sites/developer.couchmix.gg/src/content/docs/reference/manifest.md#content-and-interactive-features) for families. |
+| `couchmix check --json` | Validate any content declaration, build and check the selected launch target locally. |
 | `couchmix input --pad 1 a right:500ms` | Send controller input to the console. |
 | `couchmix screenshot -o frame.png` | Capture the TV output. |
 | `couchmix logs --no-follow` | Print the latest run’s log. The default follows new output. |
-| `couchmix stats --once --json` | Report frame times, memory, and display information. |
+| `couchmix stats --once --json` | Report CPU time, memory and GPU memory when available. |
 
 Use `couchmix use` to choose among paired TVs and `couchmix forget` to remove a local pairing. `couchmix upgrade` updates the installed kit and `couchmix uninstall` removes it.
 

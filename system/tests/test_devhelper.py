@@ -147,6 +147,30 @@ class AuthorizedKeys(unittest.TestCase):
         self.assertFalse(devhelper.add_key(self.path, parse_key(ED.replace("me@mac", "another comment"))))
         self.assertEqual(self.read(), ED.encode() + b"\n")
 
+    def test_review_and_revoke_include_options_and_remove_duplicate_credentials_only(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700)
+        other = b'# my keys\r\nssh-ed25519 AAAAbroken \xff\n\n' + RSA.encode() + b"\n"
+        with open(self.path, "wb") as f:
+            f.write(ED.encode() + b"\n" + other + b'command="echo \\"test key\\"",restrict ' + ED.encode())
+        fp = parse_key(ED).fingerprint()
+        self.assertEqual(devhelper.installed_keys(self.path), {fp: "me@mac", parse_key(RSA).fingerprint(): "me@mac"})
+        self.assertTrue(devhelper.revoke_key(self.path, fp))
+        self.assertEqual(self.read(), other)
+        self.assertFalse(devhelper.revoke_key(self.path, fp))
+        self.assertEqual(self.read(), other)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
+
+    def test_review_never_follows_a_link_or_opens_a_pipe_for_reading(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700)
+        self.assertEqual(devhelper.installed_keys(self.path), {})
+        os.symlink(self.path + ".target", self.path)
+        with self.assertRaises(OSError):
+            devhelper.revoke_key(self.path, parse_key(ED).fingerprint())
+        os.remove(self.path)
+        os.mkfifo(self.path)
+        with self.assertRaises(OSError):
+            devhelper.installed_keys(self.path)
+
 
 @unittest.skipIf(VISUDO is None, "no visudo")
 class Sudoers(unittest.TestCase):

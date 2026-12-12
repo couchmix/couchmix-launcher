@@ -34,8 +34,21 @@ class LauncherMenus(Console):
         self.first_shelf = self.shelf = self.item_index = 0
         super().to_home()
 
+    def clear_discovery(self):
+        self.search_keys = osk.Keyboard()
+        self.search_query = self.search_status = self.discover_status = ""
+        self.search_results, self.discover = [], []
+        self.search_pending.clear()
+        self.search_invalidated.clear()
+        self.cover_cache.clear()
+        self.cover_pending.clear()
+        self.shelf_positions.clear()
+
+    def refresh_discovery(self):
+        self.request_search("")
+
     def request_search(self, query):
-        if query in self.search_pending:
+        if self.restricted or query in self.search_pending:
             return
         if self.sup.send(cmd="github_search", query=query):
             self.search_pending.add(query)
@@ -58,7 +71,7 @@ class LauncherMenus(Console):
         self.discover_status = self.search_status = "The console is offline."
 
     def catalog_changed(self, generation):
-        if type(generation) is not int or generation < self.catalog_generation:
+        if self.restricted or type(generation) is not int or generation < self.catalog_generation:
             return
         self.catalog_generation = generation
         queries = [""]
@@ -76,6 +89,8 @@ class LauncherMenus(Console):
             self.send_game_cmd("game", self.page)
 
     def retire_listing(self, gid):
+        if self.restricted:
+            return
         # Direct lookup and the installed library stay available after a transfer.
         self.discover = [r for r in self.discover if r["id"] != gid]
         if "/" not in self.search_query:
@@ -91,8 +106,8 @@ class LauncherMenus(Console):
             return self.catalog_changed(msg.get("catalog_generation"))
         if (msg.get("error") == "catalog_mismatch"
                 and msg.get("reply_to") in ("game", "check_update", "download", "update")):
-            gid = self.replied(msg["reply_to"], msg.get("id"))
             if msg.get("request_id") in (None, self.page_request):
+                gid = self.replied(msg["reply_to"], msg.get("id"))
                 self.retire_listing(gid)
             return
         if (msg.get("event") == "download" and isinstance(msg.get("error"), dict)
@@ -156,11 +171,12 @@ class LauncherMenus(Console):
 
     def press_bar(self, action):
         if action in ("left", "right"):
-            i = TABS.index(self.bar)
-            j = max(0, min(len(TABS) - 1, i + (1 if action == "right" else -1)))
+            tabs = tuple(t for t in TABS if t != "search" or not self.restricted)
+            i = tabs.index(self.bar)
+            j = max(0, min(len(tabs) - 1, i + (1 if action == "right" else -1)))
             if j != i:
-                self.focus_tab(TABS[j])
-                self.log("focus_moved", screen=self.screen, **{"from": TABS[i], "to": TABS[j]})
+                self.focus_tab(tabs[j])
+                self.log("focus_moved", screen=self.screen, **{"from": tabs[i], "to": tabs[j]})
         elif action in ("down", "back") and self.bar in ("home", "search"):
             self.browsing_tabs = False
             self.bar = None
@@ -175,6 +191,8 @@ class LauncherMenus(Console):
             super().press_bar(action)
 
     def start_search(self, repo=False):
+        if self.restricted:
+            return
         if self.screen != "search":
             self.search_from = self.screen
         self.repo_search = repo
@@ -210,12 +228,13 @@ class LauncherMenus(Console):
         games = self.game_items()
         recent = any(g.get("last_played") or key == self.paused_key() for key, g in games)
         first = "Continue Playing" if recent else "Library"
-        if self.empty_library():
+        if self.empty_library() and not self.restricted:
             first = "Get started"
         rows = [(first, self.row_items())]
         if games and recent:
             rows.append(("Library", games))
-        rows.append(("Discover", self.listed(self.discover)))
+        if not self.restricted:
+            rows.append(("Discover", self.listed(self.discover)))
         dev = [(key, game) for key, game in games if key[1].startswith("dev:")]
         if dev:
             rows.append(("Local Dev", dev))
@@ -236,7 +255,7 @@ class LauncherMenus(Console):
                 if cached and self.clock() - cached[1] < 600:
                     self.cover_cache.move_to_end(cover)
                     rec = {**rec, "cover_file": cached[0]}
-                elif (covers_visible and self.sup.up and len(self.cover_pending) < 4 and cover not in self.cover_pending
+                elif (not self.restricted and covers_visible and self.sup.up and len(self.cover_pending) < 4 and cover not in self.cover_pending
                       and self.sup.send(cmd="github_cover", id=cover[0], ref=cover[1])):
                     self.cover_pending.add(cover)
             cards.append(self.tile(key, rec))
@@ -258,6 +277,8 @@ class LauncherMenus(Console):
                 selected = min(selected, max(0, len(entries) - 1))
                 first = selected // 6 * 6
                 status = ""
+                if self.restricted and self.empty_library():
+                    status = "Ask a parent to add games."
                 if title == "Discover":
                     status = "Loading catalog…" if "" in self.search_pending else self.discover_status
                 cards = self.cards(entries[first:first + 6], self.first_shelf <= i <= self.first_shelf + 2)
@@ -330,6 +351,8 @@ class LauncherMenus(Console):
                 self.set_screen("home")
 
     def typing(self):
+        if self.pin or self.review:
+            return False
         if self.screen == "search" and self.search_field and not self.browsing_tabs:
             return self.at_screens() and not (self.dialog_key() or self.power_menu)
         return super().typing()

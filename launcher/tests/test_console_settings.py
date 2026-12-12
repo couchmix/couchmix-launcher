@@ -109,7 +109,7 @@ class SettingsScreen(SystemBase):
         self.assertEqual([(s["label"], s["detail"]) for s in v["sections"]],
                          [("Display", ""), ("Sound", ""), ("Controllers", ""), ("Network", ""),
                           ("Storage", "41.2 GB free"), ("Time zone", ""), ("Updates", ""),
-                          ("About", ""), ("Power", "")])
+                          ("About", ""), ("Power", ""), ("Parental controls", "Off")])
         modes, screen, background = v["groups"]
         self.assertEqual(background["label"], "Room background")
         self.assertEqual((modes["label"], screen["label"]), ("TV mode", "Screen off after"))
@@ -182,8 +182,10 @@ class SettingsScreen(SystemBase):
         self.assertEqual(c.set_sel, 0)
         self.to("about")
         self.assertEqual(self.system.cmds()[-1], "info", "uptime and temperature, fresh")
-        self.press("down", "down")
+        self.press("down")
         self.assertEqual(c.section(), "power")
+        self.press("down", "down")
+        self.assertEqual(c.section(), "parent")
 
     def test_about(self):
         c = self.settings()

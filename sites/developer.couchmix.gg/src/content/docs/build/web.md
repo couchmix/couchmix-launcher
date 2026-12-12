@@ -59,8 +59,11 @@ fields `exec` and `env`.
 
 ## First launch and offline play
 
-The first web game needs a shared browser runtime. If only your computer
-has internet access, `couchmix dev`, `run` or `push` can download it and
+The first web game needs a shared browser runtime. With game development
+access, connect the console to the internet so it can install the runtime
+if needed. The game itself can stay offline.
+
+With full console access, `couchmix dev`, `run` or `push` can download it and
 send it to the console over your local network. Other web games reuse it.
 
 If both devices are offline, the console needs the runtime installed or

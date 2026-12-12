@@ -31,6 +31,13 @@ each way:
      "host", "id", "fingerprint"} or {"ok": false, "error": "declined" |
      "expired" | "unknown_session"}. An outcome is kept KEPT_S.
 
+For game development only, message 1 adds "access": "development"
+and a dedicated ed25519 key. Messages 2, 4 and the successful outcome
+echo that access. The client requires the echo before revealing its
+nonce. The code has its own domain, so changing either end's access
+changes the code. Using a key already installed for the other kind
+of access fails with key_in_use.
+
 The computer works out the same code and checks it against the one the
 person reads off the TV; only then does it pin the host key and tell them
 to choose Allow. Its nonce is committed to before it sees ours, so
@@ -97,6 +104,7 @@ In the state ("devmode"):
   {"available": bool (the helper is installed), "on": bool, "locked": null |
    "setup.sh" | "sudo group", "busy": null | "on" | "off", "how": null | "ui" |
    "boot" | "default", "ssh": "active" | "inactive" | ... | null, "keys": n,
+   "development_keys": n, "keys_revision": n (shared by both lists),
    "user", "host", "system": bool (sudo: the helper's state.json says so, or
    locked), "system_how": null | "card" |
    "setup.sh" | "sudo group" | what the helper said,
@@ -104,9 +112,10 @@ In the state ("devmode"):
    "extras_error", "error": null | why the last on or off didn't work,
    "pair": {"listening": bool, "port": 7979, "error": null | "port_busy" | str,
             "pending": null | {"code": "482913", "fingerprint", "comment", "name",
-                               "peer", "for_s": seconds left} (on the TV),
+                               "peer", "access": "full" | "development",
+                               "n": prompt number, "for_s": seconds left} (on the TV),
             "last": null | {"result": "added" | "declined" | "expired" |
-                            "write_failed" | "card", "fingerprint", "comment",
+                            "write_failed" | "key_in_use" | "card", "fingerprint", "comment",
                             "name", "added": bool, "n": counts up, one per
                             outcome}}}
 """
@@ -196,12 +205,18 @@ def lp(b):
     return len(b).to_bytes(4, "big") + b
 
 
-def pair_code(client_blob, host_blob, console_id, nc, ns):
+def pair_code(client_blob, host_blob, console_id, nc, ns, access="full"):
     """The six digits both ends show: everything the pairing binds, each
     length-prefixed so no two inputs run together."""
-    d = hashlib.sha256(b"couchmix-pair-v1\0" + lp(client_blob) + lp(host_blob) + lp(console_id.encode())
+    domain = b"couchmix-pair-development-v1\0" if access == "development" else b"couchmix-pair-v1\0"
+    d = hashlib.sha256(domain + lp(client_blob) + lp(host_blob) + lp(console_id.encode())
                        + lp(nc) + lp(ns)).digest()
     return f"{int.from_bytes(d[:8], 'big') % 1_000_000:06d}"
+
+
+def access_fields(access):
+    """Preserve the wire format of the original full-access protocol."""
+    return {"access": "development"} if access == "development" else {}
 
 
 def local_networks(if_inet6="/proc/net/if_inet6", run=subprocess.run):
@@ -372,7 +387,7 @@ class Card:
 class Pairer:
     """The pairing listener, its connections, the prompt on the TV and the
     sessions waiting on it. Lives on the service's loop: sel is its
-    selector, after(s, fn) its timers. on_key(key) adds a key and says if
+    selector, after(s, fn) its timers. on_key(key, access, name) adds a key and says if
     it did; refusal() is why no pairing now ("not_on") or None;
     console_id() the id; changed() is news; card holds the card secret."""
 
@@ -383,6 +398,7 @@ class Pairer:
         self.host_key = host_key
         self.nonce = secrets.token_bytes
         self.want_port = self.port = port  # 0: any (tests), and port is the one it got
+        self.loopback = port == 0
         self.wanted = False
         self.listener = None
         self.error = None
@@ -398,18 +414,20 @@ class Pairer:
         self.networks = []  # the console's own (nearby), read as it opens and now and then after
         self.networks_at = None
         self.pending = None  # the prompt on the TV: {"session", "key", "code", "name", "peer", "until", "n"}
-        self.prompt_n = 0
+        # A supervisor grant for a prompt mustn't match one after a restart.
+        self.prompt_n = secrets.randbits(52)
         self.sessions = {}  # session -> the reply pair_wait gets, or None while it's on the TV
         self.last = None
         self.last_n = 0
         self.spent_cards = []  # recent secrets spent by card_done (prevents duplicate concurrent acks)
 
-    def outcome(self, result, key=None, name="", added=False):
+    def outcome(self, result, key=None, name="", added=False, access="full"):
         """How the last pairing went, as the state has it: n counts up, so
         the launcher tells one card pairing from the next."""
         self.last_n += 1
         self.last = {"result": result, "fingerprint": key.fingerprint() if key else "",
-                     "comment": key.comment if key else "", "name": name, "added": added, "n": self.last_n}
+                     "comment": key.comment if key else "", "name": name, "added": added, "n": self.last_n,
+                     **access_fields(access)}
 
     @property
     def listening(self):
@@ -419,7 +437,7 @@ class Pairer:
         p = self.pending
         return {"listening": self.listening, "port": self.port, "error": self.error,
                 "pending": {"code": p["code"], "fingerprint": p["key"].fingerprint(), "comment": p["key"].comment,
-                            "name": p["name"], "peer": p["peer"],
+                            "name": p["name"], "peer": p["peer"], "access": p["access"], "n": p["n"],
                             "for_s": max(0, math.ceil(p["until"] - time.monotonic()))} if p else None,
                 "last": self.last}
 
@@ -461,8 +479,8 @@ class Pairer:
             self.changed()
 
     def listen(self):
-        """TCP on every address, IPv6 too where there is one."""
-        if socket.has_dualstack_ipv6():
+        """Test listeners stay private. Consoles also accept IPv6 where available."""
+        if not self.loopback and socket.has_dualstack_ipv6():
             try:
                 s = socket.create_server(("", self.want_port), family=socket.AF_INET6,
                                          dualstack_ipv6=True)
@@ -471,7 +489,7 @@ class Pairer:
             except OSError as e:
                 if e.errno == errno.EADDRINUSE:
                     raise
-        s = socket.create_server(("", self.want_port))
+        s = socket.create_server(("127.0.0.1" if self.loopback else "", self.want_port))
         s.setblocking(False)
         return s
 
@@ -482,7 +500,7 @@ class Pairer:
         if self.pending:
             p, self.pending = self.pending, None
             self.log("devmode_pair_answer", accept=False, why="closed", fingerprint=p["key"].fingerprint())
-            self.outcome("declined", p["key"], p["name"])
+            self.outcome("declined", p["key"], p["name"], access=p["access"])
             self.settle(p["session"], {"ok": False, "error": "declined"})
         if self.listener:
             try:
@@ -652,14 +670,16 @@ class Pairer:
             self.log("devmode_pair_try", peer=peer, result="slow_down")
             return {"ok": False, "error": "slow_down", "retry_s": math.ceil(TRY_GAP_S - (now - self.last_try))}
         self.last_try = now
-        name = msg.get("name")
+        name, access = msg.get("name"), msg.get("access", "full")
         if msg.get("pair") != 1 or isinstance(msg.get("pair"), bool) or not isinstance(msg.get("key"), str) \
                 or not isinstance(msg.get("commit"), str) or not HEX64.fullmatch(msg["commit"]) \
-                or not (name is None or isinstance(name, str)):
+                or not (name is None or isinstance(name, str)) or access not in ("full", "development"):
             self.log("devmode_pair_try", peer=peer, result="bad_request")
             return {"ok": False, "error": "bad_request"}
         try:
             key = devhelper.parse_key(msg["key"])
+            if access == "development" and key.kind != "ssh-ed25519":
+                raise ValueError("Game development requires a dedicated ed25519 key.")
         except ValueError as e:
             self.log("devmode_pair_try", peer=peer, result="bad_key", detail=str(e)[:200])
             return {"ok": False, "error": "bad_key", "detail": str(e)[:200]}
@@ -673,10 +693,10 @@ class Pairer:
             return {"ok": False, "error": "no_id"}
         ns = self.nonce(32)
         c["hello"] = {"key": key, "commit": msg["commit"], "name": clean_name(name or ""), "host": host,
-                      "id": cid, "ns": ns}
+                      "id": cid, "ns": ns, "access": access}
         self.log("devmode_pair_try", peer=peer, result="hello", fingerprint=key.fingerprint(), comment=key.comment)
         return {"ok": True, "id": cid, "host_key": self.host_key_line(host),
-                "nonce": ns.hex(), "user": self.user}
+                "nonce": ns.hex(), "user": self.user, **access_fields(access)}
 
     def host_key_line(self, host):
         return f"{host.kind} {base64.b64encode(host.blob).decode()}"
@@ -769,8 +789,8 @@ class Pairer:
         session = secrets.token_hex(16)
         self.prompt_n += 1
         n = self.prompt_n
-        self.pending = {"session": session, "key": key, "name": h["name"], "n": n,
-                        "code": pair_code(key.blob, h["host"].blob, h["id"], nc, h["ns"]),
+        self.pending = {"session": session, "key": key, "name": h["name"], "n": n, "access": h["access"],
+                        "code": pair_code(key.blob, h["host"].blob, h["id"], nc, h["ns"], h["access"]),
                         "peer": peer.split("%", 1)[0].removeprefix("::ffff:"), "until": time.monotonic() + PROMPT_S}
         self.sessions[session] = None
         self.after(PROMPT_S, lambda: self.expire(n))
@@ -778,7 +798,7 @@ class Pairer:
         self.log("devmode_pair_prompt", peer=peer, fingerprint=key.fingerprint(), comment=key.comment,
                  name=h["name"], for_s=PROMPT_S)
         self.changed()
-        return {"ok": True, "pending": True, "session": session, "for_s": int(PROMPT_S)}
+        return {"ok": True, "pending": True, "session": session, "for_s": int(PROMPT_S), **access_fields(h["access"])}
 
     def wait(self, s, c, session):
         """Message 5: the outcome, now if it's decided, else once it is."""
@@ -798,7 +818,7 @@ class Pairer:
         if p and p["n"] == n:
             self.pending = None
             self.log("devmode_pair_answer", accept=False, why="expired", fingerprint=p["key"].fingerprint())
-            self.outcome("expired", p["key"], p["name"])
+            self.outcome("expired", p["key"], p["name"], access=p["access"])
             self.miss()
             self.settle(p["session"], {"ok": False, "error": "expired"})
             self.changed()
@@ -809,29 +829,34 @@ class Pairer:
         p = self.pending
         if not p:
             return False, "not_pending"
+        # Authorization can outlast the timer while the service is checking it.
+        if time.monotonic() >= p["until"]:
+            self.expire(p["n"])
+            return False, "expired"
         self.pending = None
         key = p["key"]
         fp = key.fingerprint()
         if not accept:
             self.log("devmode_pair_answer", accept=False, fingerprint=fp)
-            self.outcome("declined", key, p["name"])
+            self.outcome("declined", key, p["name"], access=p["access"])
             self.miss()
             self.settle(p["session"], {"ok": False, "error": "declined"})
             self.changed()
             return True, None
         try:
-            added = self.on_key(key)
+            added = self.on_key(key, p["access"], p["name"])
         except OSError as e:
-            self.log("devmode_pair_answer", accept=True, peer=p["peer"], result="write_failed", error=str(e)[:200])
-            self.outcome("write_failed", key, p["name"])
-            self.settle(p["session"], {"ok": False, "error": "write_failed", "detail": str(e)[:200]})
+            error = "key_in_use" if isinstance(e, devhelper.KeyInUse) else "write_failed"
+            self.log("devmode_pair_answer", accept=True, peer=p["peer"], result=error, error=str(e)[:200])
+            self.outcome(error, key, p["name"], access=p["access"])
+            self.settle(p["session"], {"ok": False, "error": error, "detail": str(e)[:200]})
             self.changed()
-            return True, None
+            return (False, error) if error == "key_in_use" else (True, None)
         self.log("devmode_pair_answer", accept=True, peer=p["peer"], fingerprint=fp, comment=key.comment,
                  name=p["name"], added=added)
-        self.outcome("added", key, p["name"], added)
+        self.outcome("added", key, p["name"], added, p["access"])
         self.settle(p["session"], {"ok": True, "added": added, "user": self.user, "host": self.host,
-                                   "id": self.console_id(), "fingerprint": fp})
+                                   "id": self.console_id(), "fingerprint": fp, **access_fields(p["access"])})
         self.changed()
         return True, None
 
@@ -888,10 +913,10 @@ class DevMode:
     # ── the state ──
     def _stat_state(self):
         out = []
-        for p in (self.paths.state, self.paths.marker):
+        for p in (self.paths.state, self.paths.marker, self.keys_path):
             try:
-                st = os.stat(p)
-                out.append((st.st_mtime_ns, st.st_size, st.st_ino))
+                st = os.stat(p, follow_symlinks=False)
+                out.append((st.st_ctime_ns, st.st_size, st.st_ino))
             except OSError:
                 out.append(None)
         return tuple(out)
@@ -901,6 +926,9 @@ class DevMode:
         sig = self._stat_state()
         st = self.read_hardware()
         with self.lock:
+            # Refresh the parent's review even when one key replaces another.
+            changed = self._state_sig is None or self._state_sig[-1] != sig[-1]
+            st["keys_revision"] = self.status.get("keys_revision", 0) + int(changed)
             self.status = st
             self._state_sig = sig
         return st
@@ -920,7 +948,8 @@ class DevMode:
         system, system_how = devhelper.system_access(s, why)
         st = {"available": available, "on": bool(s.get("on")) or bool(why),
               "locked": why, "how": s.get("how") if s.get("how") in HOWS else None, "ssh": ssh,
-              "keys": devhelper.count_keys(self.keys_path), "system": bool(system),
+              "keys": devhelper.count_keys(self.keys_path),
+              "development_keys": devhelper.count_keys(self.keys_path, development=True), "system": bool(system),
               "system_how": str(system_how)[:20] if system and system_how else None,
               "extras": x.get("state") if x.get("state") in ("none", "installed", "failed") else "none",
               "extras_error": str(x["error"])[:300] if x.get("error") else None}
@@ -943,8 +972,7 @@ class DevMode:
             self.after(STATE_CHECK_S, self.check_state)
 
     def check_state(self):
-        """Notice when couchmix-devmode-boot (or another root helper run)
-        writes state.json or marker after couchmix-system already started."""
+        """Notice later changes to the state file, marker or authorized keys."""
         with self.lock:
             busy, prev_sig, prev = self.busy, self._state_sig, dict(self.status)
         if not busy and self._stat_state() != prev_sig:
@@ -1040,13 +1068,68 @@ class DevMode:
             self.busy, self.error = None, err
         self.changed()
 
+    # ── approved computers ──
+    def review(self, revoke=None, *, development=False):
+        """Return the current credentials even after a partial revocation."""
+        if not self.status.get("available"):
+            return ({"ok": False, "error": "not_installed"} if revoke is not None
+                    else {"ok": True, "keys": [], "keys_revision": 0})
+        error = self.revoke(revoke, development=development) if revoke is not None else None
+        names = {}
+        try:
+            keys = devhelper.installed_keys(self.keys_path, development=development, names=names)
+        except OSError as e:
+            self.log("devmode_keys_failed", error=str(e)[:200])
+            return {"ok": False, "error": error or "read_failed"}
+        last = self.pairer.last or {}
+        if not development and last.get("result") == "added" and last.get("access") != "development":
+            names[last["fingerprint"]] = last["name"]
+        result = {"ok": not error, "keys_revision": self.status.get("keys_revision", 0),
+                  "keys": [{"fingerprint": fp, "comment": comment, "name": names.get(fp, "")}
+                           for fp, comment in keys.items()]}
+        if error:
+            result["error"] = error
+        if error == "session_close_failed":
+            result["detail"] = "Key removed. Restart the console to close any remaining connections."
+        return result
+
+    def revoke(self, fingerprint, *, development=False):
+        if self.busy:
+            return "busy"
+        try:
+            if not devhelper.revoke_key(self.keys_path, fingerprint, development=development):
+                return "key_not_found"
+        except OSError as e:
+            self.log("devmode_revoke_failed", error=str(e)[:200])
+            return "write_failed"
+        if self.pairer.pending and self.pairer.pending["key"].fingerprint() == fingerprint:
+            self.pairer.decide(False)
+        if development:
+            # Each installed development agent checks its own grant. The
+            # supervisor gets a recheck request on the keys_revision change.
+            self.log("development_revoke", fingerprint=fingerprint)
+            self.read()
+            return None
+        # OpenSSH doesn't identify the key in a running session. Stop the
+        # console user's SSH workers after removing the key. The root listener
+        # stays up and other authorized computers can reconnect immediately.
+        try:
+            r = self.run(["pkill", "-KILL", "-u", str(os.getuid()), "-x", "sshd|sshd-session"],
+                         capture_output=True, timeout=3)
+            closed = r.returncode in (0, 1)  # no matching sessions is fine
+        except (OSError, subprocess.TimeoutExpired):
+            closed = False
+        self.log("devmode_revoke", fingerprint=fingerprint, sessions_closed=closed)
+        self.read()
+        return None if closed else "session_close_failed"
+
     # ── pairing ──
     def answer(self, accept):
         """Allow or Don't allow, for the computer waiting on the TV."""
         return self.pairer.decide(accept)
 
-    def add_key(self, key):
-        added = devhelper.add_key(self.keys_path, key)
+    def add_key(self, key, access, name):
+        added = devhelper.add_key(self.keys_path, key, development=access == "development", name=name)
         self.read()
         return added
 

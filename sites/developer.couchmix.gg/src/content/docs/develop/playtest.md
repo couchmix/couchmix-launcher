@@ -17,19 +17,43 @@ fix the error and save again.
 For a [repository with several games](/docs/build/multiple-games/), you can
 also run `couchmix dev --game pong` from the repository root.
 
+## With game development access
+
+A [laptop approved for game development](/docs/start/pair/#game-development-only)
+can run `dev`, `run` and `push` for any player. The console runs the build
+in the game sandbox. The build command runs directly on the laptop, so
+review it before trying someone else's project.
+
+Local Dev games are visible during a session. If you and another developer
+use the same slug, you update the same game. Saves and play history follow
+the active profile. Only the watch that started a playtest can restart it.
+If another game is running, quit it on the TV first.
+
+Switching profiles, putting the console to sleep or restarting it ends the
+session. Run the command again to start a new one. A dropped connection
+also ends the watch. The laptop keeps its approval.
+
+Internet starts off even for games that request it. A parent can change
+**Settings → Parental controls → Local Dev internet access** for each
+game. The choice applies across edits and during a temporary unlock.
+Turning off parental controls keeps the shared project's internet setting.
+You can then change it from **Game info** too.
+A GitHub release of the same game needs its own approval.
+
 ## Control the session
 
 Press these keys in the terminal running `couchmix dev`.
 
 | Key | What it does |
 | --- | --- |
-| `r` | Rebuild and restart. Use this to reconnect after a dropped connection. |
+| `r` | Rebuild and restart. With full access this also reconnects after a dropped connection. |
 | `c` | Check the current files and print the game's entry point. |
 | `p` | Save a PNG in `build/screenshots/`. |
 | `h` | Press Home to pause the game and open the launcher. |
 | `s` | Reset the active profile's save for this local game and restart. |
 | `q` | Stop watching. The game can keep running on the console. |
 
+Screenshots and save resets require full console access.
 Both `s` and `couchmix run --reset-save` move the current save aside.
 The game starts fresh on that profile. Other profiles keep their saves.
 

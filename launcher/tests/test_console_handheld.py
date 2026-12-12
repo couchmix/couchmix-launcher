@@ -320,6 +320,15 @@ class HandheldSleepAndPower(SystemBase):
         self.assertIsNone(c.powering)
         self.assertEqual(c.sleep, "awake")
 
+    def test_suspend_refusal_wakes_the_display(self):
+        c = self.connect()
+        c.on_system(self.odin_state())
+        c.do_suspend()
+        c.on_system(dict(reply_to="power", ok=False, error="busy"))
+        self.assertEqual(c.sleep, "awake")
+        self.assertIsNone(c.powering)
+        self.assertIn("couldn't sleep", c.toasts_said[-1])
+
     def test_settings_power_shows_sleep_and_auto_sleep_picker(self):
         c = self.connect()
         c.on_system(self.odin_state())
@@ -397,6 +406,16 @@ class HandheldSleepAndPower(SystemBase):
         # Cumulative monotonic time past POWER_GIVE_UP_S while system still holds suspend/going.
         self.advance(65)
         self.assertEqual(c.powering, "suspend")
+        self.assertEqual(c.toasts_said, [])
+        # Another RTC check crosses the next deadline while the supervisor
+        # is acknowledging the lock for a silent return to sleep.
+        self.advance(59)
+        c.on_system(self.odin_state(power={"action": "suspend", "state": "quitting", "detail": None}))
+        c.woken_by("pad_connected", None, False)
+        self.advance(2)
+        self.assertEqual(c.powering, "suspend")
+        self.assertEqual(c.sleep, "off")
+        self.assertIsNone(self.system.last("screen_power"))
         self.assertEqual(c.toasts_said, [])
         c.on_system(self.odin_state(power=None, idle_power={"sleep_s": 900, "poweroff_s": 14400, "resume_seq": 1}))
         self.assertIsNone(c.powering)

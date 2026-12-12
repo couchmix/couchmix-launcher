@@ -18,6 +18,7 @@ import io
 import json
 import os
 import secrets
+import shutil
 import socket
 import threading
 import time
@@ -41,8 +42,9 @@ def spec_commit(nc):
     return hashlib.sha256(b"couchmix-pair-commit\0" + nc).hexdigest()
 
 
-def spec_code(client_blob, host_blob, cid, nc, ns):
-    d = hashlib.sha256(b"couchmix-pair-v1\0" + lp(client_blob) + lp(host_blob) + lp(cid.encode())
+def spec_code(client_blob, host_blob, cid, nc, ns, development=False):
+    domain = b"couchmix-pair-development-v1\0" if development else b"couchmix-pair-v1\0"
+    d = hashlib.sha256(domain + lp(client_blob) + lp(host_blob) + lp(cid.encode())
                        + lp(nc) + lp(ns)).digest()
     return "%06d" % (int.from_bytes(d[:8], "big") % 1_000_000)
 
@@ -63,6 +65,7 @@ class FakeConsole:
                  reply2=None, for_s=300):
         self.cid, self.answer, self.user, self.host_key = cid, answer, user, host_key
         self.tv_key, self.error, self.reply2, self.for_s = tv_key, error, reply2 or {}, for_s
+        self.development = False  # by default an old console ignores "access"
         self.srv = socket.create_server(("127.0.0.1", 0))
         self.port = self.srv.getsockname()[1]
         self.shown = []        # the codes the TV showed
@@ -85,6 +88,8 @@ class FakeConsole:
             threading.Thread(target=self.serve, args=(c,), daemon=True).start()
 
     def send(self, c, msg):
+        if self.development and msg.get("ok"):
+            msg.setdefault("access", "development")
         c.sendall((json.dumps(msg) + "\n").encode())
 
     def serve(self, c):
@@ -118,7 +123,8 @@ class FakeConsole:
             nc = bytes.fromhex(m["reveal"])
             if spec_commit(nc) != commit:
                 return self.send(c, {"ok": False, "error": "bad_reveal"})
-            self.shown.append(spec_code(blob(self.tv_key or key), blob(self.host_key), self.cid, nc, ns))
+            self.shown.append(spec_code(blob(self.tv_key or key), blob(self.host_key), self.cid, nc, ns,
+                                        self.development))
             session = secrets.token_hex(16)
             with self.cv:
                 self.sessions[session] = {"key": self.tv_key or key, "outcome": None}
@@ -159,6 +165,7 @@ class Crypto(unittest.TestCase):
         self.assertEqual(cd.pair_commit(nc), "55c3d9def0d8dde53aea257848003c0a8cef73b18d27ec6c6c14106312e0b7a4")
         self.assertEqual(cd.pair_code(bytes(range(51)), bytes(range(100, 151)), "21a43c32dcb2", nc, ns), "410411")
         self.assertEqual(spec_code(bytes(range(51)), bytes(range(100, 151)), "21a43c32dcb2", nc, ns), "410411")
+        self.assertEqual(cd.pair_code(bytes(range(51)), bytes(range(100, 151)), ID, nc, ns, "development"), "184940")
 
     def test_every_input_counts(self):
         a = (blob(CLIENT_KEY), blob(HOST_KEY), ID, b"\x01" * 32, b"\x02" * 32)
@@ -206,12 +213,83 @@ class Pair(State):
         return self.pair("--console", "127.0.0.1", "--port", str(self.con.port), "--key", self.pub, *args,
                          stdin=stdin)
 
+    def development(self):
+        return self.pair("--console", "127.0.0.1", "--port", str(self.con.port), "--development", "--json")
+
     def read(self, name):
         with open(os.path.join(self.state, name)) as f:
             return f.read()
 
     def there(self, name):
         return os.path.exists(os.path.join(self.state, name))
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
+    def test_development_pair_uses_a_separate_managed_key_and_persists_across_steps(self):
+        full, _, private = cd.pair_key(None)
+        self.con.development = True
+        rc, out, err = self.development()
+        self.assertEqual(rc, 0, out + err)
+        request = self.con.received[0]
+        self.assertEqual(request["access"], "development")
+        self.assertNotEqual(blob(request["key"]), blob(full))
+        self.assertEqual(json.loads(out)["fingerprint"], fingerprint(request["key"]))
+        self.assertEqual(cd.load_pairing()["access"], "development")
+        rc, out, err = self.pair("--code", self.con.code, "--no-wait", "--json")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("parent PIN", json.loads(out)["instruction"])
+        self.assertFalse(cd.read_pins())
+        rc, out, err = self.pair("--finish", "--json")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(json.loads(out)["access"], "development")
+        target = cd.console_for(ID, cd.load_consoles())
+        self.assertEqual(target.access, "development")
+        self.assertNotEqual(target.key, private)
+        self.assertEqual(cd.pair_key(None, "development")[2], target.key)
+        self.assertEqual(cd.pair_key(None)[0], full)
+        self.assertEqual(self.con.added, [request["key"]])
+
+    def test_no_custom_key_or_switching_a_pending_full_request(self):
+        rc, _, err = self.start("--development")
+        self.assertEqual(rc, 1)
+        self.assertIn("separate managed key", err)
+        self.assertEqual(self.con.received, [])
+        self.start()
+        rc, _, err = self.pair("--development", "--code", self.con.code)
+        self.assertEqual(rc, 1)
+        self.assertIn("full console access", err)
+        self.assertFalse(cd.read_pins())
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
+    def test_development_does_not_reveal_to_an_old_server_or_accept_a_downgraded_prompt(self):
+        rc, out, _ = self.development()
+        self.assertEqual(rc, 1)
+        self.assertIn("didn't confirm development", out)
+        self.assertEqual(len(self.con.received), 1)
+        self.assertEqual(self.con.shown, [])
+        self.con.reply2 = {"access": "development"}  # pending reply still missing access
+        self.assertEqual(self.development()[0], 1)
+        self.assertEqual(len(self.con.received), 3)
+        self.assertFalse(cd.load_pairing())
+        self.assertFalse(cd.read_pins())
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
+    def test_invalid_development_outcome_preserves_previous_pair_and_pin(self):
+        self.remember()
+        before = cd.load_consoles(), cd.read_pins()
+        self.con.development = True
+        self.con.host_key = ed_key("new console")
+        self.con.answer = None
+        for change in ({"access": "full"}, {"fingerprint": None}, {"user": "root"}, {"id": None},
+                       {"ok": False, "error": "declined"}, {"ok": False, "error": "key_in_use"}):
+            with self.subTest(change=change):
+                self.assertEqual(self.development()[0], 0)
+                self.con.decide("allow")
+                session = cd.load_pairing()["session"]
+                self.con.sessions[session]["outcome"].update(change)
+                rc, _, _ = self.pair("--code", self.con.code)
+                self.assertEqual(rc, 1)
+                self.assertFalse(cd.load_pairing())
+                self.assertEqual((cd.load_consoles(), cd.read_pins()), before)
 
     def test_pair_then_the_code(self):
         rc, out, err = self.start("--json", "--name", "laptop\x1b[31m")

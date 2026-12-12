@@ -264,6 +264,24 @@ class VolumeKeysTests(unittest.TestCase):
 
 
 class HandheldServiceTests(unittest.TestCase):
+    @staticmethod
+    def paused_supervisor(svc):
+        svc.sup_state = "paused"
+        sent = []
+
+        def fake_to_sup(**msg):
+            sent.append(msg)
+            if msg.get("cmd") == "quit":
+                svc.after(0, lambda: svc.handle_sup({"event": "state", "state": "idle"}))
+            elif "sleep_request" in msg:
+                reply = {"reply_to": "parental_lock", "ok": True,
+                         "sleep_request": msg["sleep_request"], "wait_for_idle": False}
+                svc.after(0, lambda: svc.handle_sup(reply))
+            return True
+
+        svc.to_sup = fake_to_sup
+        return sent
+
     def test_service_exposes_battery_brightness_and_volume_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             ps_dir = os.path.join(tmp, "power_supply")
@@ -491,16 +509,16 @@ class HandheldServiceTests(unittest.TestCase):
 
                 # Suspend with a paused game in memory: does not quit the game, blanks display,
                 # calls systemctl suspend, detects boottime jump, restores display & increments resume_seq.
-                svc.sup_state = "paused"
-                sup_sent = []
-                svc.to_sup = lambda **m: (sup_sent.append(m), True)[1]
+                sup_sent = self.paused_supervisor(svc)
                 r = cli.call("power", action="suspend")
                 self.assertEqual(r, {"ok": True, "reply_to": "power"})
                 resumed = cli.wait(lambda m: m.get("event") == "system"
                                    and m.get("idle_power", {}).get("resume_seq") == 1
                                    and m.get("power") is None)
                 self.assertIsNotNone(resumed)
-                self.assertEqual(sup_sent, [], "suspend leaves paused game in RAM")
+                self.assertEqual(sup_sent, [{"cmd": "parental_lock", "reason": "sleep", "sleep_request": 1},
+                                            {"cmd": "parental_lock", "reason": "sleep"}],
+                                 "lock before and after suspend without closing the paused game")
                 self.assertEqual(resumed["display"]["screen"]["power"], "on")
                 self.assertIn(["wlopm", "--off", "HDMI-A-1"], cmds)
                 self.assertIn(["systemctl", "--no-ask-password", "suspend"], cmds)
@@ -688,17 +706,7 @@ class HandheldServiceTests(unittest.TestCase):
             try:
                 cli = Lines(args.listen)
                 cli.wait(lambda m: m.get("event") == "system")
-                svc.sup_state = "paused"
-                sup_sent = []
-
-                def fake_to_sup(**m):
-                    sup_sent.append(m)
-                    if m.get("cmd") == "quit":
-                        svc.sup_state = "idle"
-                        svc.after(0, lambda: svc.power_go(svc.power["n"], "game_quit"))
-                    return True
-
-                svc.to_sup = fake_to_sup
+                sup_sent = self.paused_supervisor(svc)
                 self.assertEqual(cli.call("power", action="suspend"), {"ok": True, "reply_to": "power"})
 
                 # First RTC wake (60%) silently re-suspends; second RTC wake (6%) cleanly quits paused
@@ -708,7 +716,10 @@ class HandheldServiceTests(unittest.TestCase):
                               and (m.get("power") or {}).get("state") == "going")
                 self.assertIsNotNone(ev)
                 self.assertEqual(suspend_count[0], 2)
-                self.assertEqual(sup_sent, [{"cmd": "quit"}], "paused game saved & closed before poweroff")
+                self.assertEqual(sup_sent, [{"cmd": "parental_lock", "reason": "sleep", "sleep_request": 1},
+                                            {"cmd": "parental_lock", "reason": "sleep", "sleep_request": 2},
+                                            {"cmd": "quit"}],
+                                 "each sleep locks access, then the game saves and closes before poweroff")
                 self.assertIn(["systemctl", "--no-ask-password", "poweroff"], cmds)
                 self.assertNotIn(["wlopm", "--on", "HDMI-A-1"], cmds, "screen stayed off during silent wakes")
                 self.assertNotIn("resume_seq", ev["idle_power"])

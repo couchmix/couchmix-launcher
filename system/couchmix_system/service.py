@@ -44,7 +44,8 @@ whenever something in them changes:
                  "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
                  "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
                  "denied" | "no_timedatectl" | "not_set" | "failed", "gave_up": bool},
-   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "system", "system_how", "extras",
+   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "development_keys",
+               "keys_revision", "system", "system_how", "extras",
                "error", "user", "host",
                "pair": {"listening": bool, "port": 7979, "error": null | "port_busy" | ...,
                         "pending": null | {"code", "fingerprint", "comment", "name", "peer", "for_s"},
@@ -176,9 +177,17 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         setup.sh set up
   {"cmd": "devmode_pair", "accept": true | false}
                                         Allow or Don't allow, on the TV, for the
-                                        computer asking to pair (devmode.pair.pending):
-                                        only Allow adds its key (refused: not_pending)
-  A password is never logged, nor a pairing code.
+                                        computer asking to pair (devmode.pair.pending).
+                                        Echo fingerprint, access and n for development.
+                                        Only Allow adds its key (refused: not_pending or key_in_use)
+  {"cmd": "devmode_keys"}               -> keys: [{fingerprint, comment, name}, ...]
+  {"cmd": "devmode_revoke", "fingerprint": fp}
+                                        remove one credential and close SSH sessions
+  {"cmd": "development_keys"}           -> same fields, game development grants only
+  {"cmd": "development_revoke", "fingerprint": fp}
+                                        remove one game development grant
+  Protected commands include a supervisor-issued token, checked against the
+  action and its target. Passwords, PINs and tokens stay out of the log.
 
 The first-time setup runs on a console with the marker
 file (--setup-marker, ~/couchmix/first-setup). A new factory installation supplies this marker.
@@ -628,6 +637,10 @@ class Service:
         st = self.state()
         if st == self.sent:
             return
+        if self.sent and "keys_revision" in self.sent["devmode"]:
+            old, new = self.sent["devmode"], st["devmode"]
+            if old["keys_revision"] != new["keys_revision"] or (old["on"] and not new["on"]):
+                self.to_sup(cmd="development_revoked")
         self.sent = st
         msg = {"event": "system", "t": time.monotonic(), **st}
         for c in list(self.clients):
@@ -722,6 +735,8 @@ class Service:
                 self.check_display_soon()
             else:
                 self.stick_lights.suspend()
+        if not on and self.screen_power == "off" and why != "suspend":
+            self.to_sup(cmd="parental_lock", reason="screen_off")
         return err
 
     # ── handheld battery & volume keys ──
@@ -903,6 +918,10 @@ class Service:
         return {"ok": True, "wanted": self.setup_wanted()}
 
     # ── power ──
+    def suspending(self):
+        p = self.power
+        return p is not None and p["action"] == "suspend" and p["state"] in ("quitting", "going")
+
     def power_start(self, action):
         if self.installer.wire()["phase"] == "installing":
             return {"ok": False, "error": "Disk installation is in progress."}
@@ -914,23 +933,31 @@ class Service:
             return {"ok": False, "error": "busy", "detail": f"already doing {self.power['action']}"}
         self.power_n += 1
         n = self.power_n
+        self.power = {"action": action, "state": "quitting", "detail": None, "n": n}
+        self.log("power", action=action, game_state=self.sup_state, dry_run=self.args.power_dry_run)
         if action == "suspend":
-            self.power = {"action": action, "state": "quitting", "detail": None, "n": n}
-            self.log("power", action=action, game_state=self.sup_state, dry_run=self.args.power_dry_run)
-            self.after(0, lambda: self.power_go(n, "suspend"))
+            self.prepare_suspend(n, "suspend")
             return {"ok": True}
         # Connected, but its status hasn't come back yet (this service just
         # started, or the supervisor did): a game may be in front, so it's
         # asked to quit anyway. With none, it says so and power goes on.
         game = self.sup_state in GAME_STATES or (self.sup is not None and self.sup_state is None)
-        self.power = {"action": action, "state": "quitting", "detail": None, "n": n}
-        self.log("power", action=action, game_state=self.sup_state, dry_run=self.args.power_dry_run)
         if game and self.to_sup(cmd="quit"):
             self.power["wait_until"] = time.monotonic() + QUIT_WAIT_S
             self.after(QUIT_WAIT_S, lambda: self.power_wait(n))
         else:
             self.after(0, lambda: self.power_go(n, "no_game"))  # after the reply goes out
         return {"ok": True}
+
+    def prepare_suspend(self, n, why):
+        # Only the supervisor knows if sleep ends a playtest. Wait for
+        # this lock's reply, then for that game's saves to flush if needed.
+        # A single deadline covers both steps, even on a silent re-suspend.
+        self.power.update(sleep_reason=why, wait_for_idle=False)
+        if not self.args.power_dry_run and self.to_sup(cmd="parental_lock", reason="sleep", sleep_request=n):
+            self.after(QUIT_WAIT_S, lambda: self.power_wait(n))
+        else:
+            self.after(0, lambda: self.power_go(n, why))
 
     def power_wait(self, n):
         """The wait for a quit is over, unless the supervisor said it could
@@ -941,7 +968,8 @@ class Service:
         left = p.get("wait_until", 0.0) - time.monotonic()
         if left > 0:
             return self.after(left, lambda: self.power_wait(n))
-        self.power_go(n, "quit_timeout")
+        waiting_for_lock = p["action"] == "suspend" and not p["wait_for_idle"]
+        self.power_go(n, "sleep_lock_timeout" if waiting_for_lock else "quit_timeout")
 
     def power_go(self, n, why):
         p = self.power
@@ -949,9 +977,9 @@ class Service:
             return
         p["state"] = "going"
         p["checking"] = False
-        if why != "spurious_wake_resuspend":
+        if p.get("wake_kind") != "spurious":
             p["spurious_burst"] = 0
-        if why not in ("spurious_wake_resuspend", "battery_check_resuspend"):
+        if not p.get("wake_kind"):
             p["sleep_discharging_s"] = 0.0
         self.log("power_go", action=p["action"], why=why)
         self.publish()
@@ -1107,9 +1135,14 @@ class Service:
         p["checking"] = False
         p["state"] = "quitting"
         why = "spurious_wake_resuspend" if wake_kind == "spurious" else "battery_check_resuspend"
-        self.power_go(n, why)
+        # Previous lock replies and timeout callbacks may still be queued.
+        self.power_n += 1
+        p["n"] = self.power_n
+        self.prepare_suspend(p["n"], why)
 
     def _finish_resume(self, slept_s, why, reasons=None):
+        # The supervisor connection may have been unavailable before suspend.
+        self.to_sup(cmd="parental_lock", reason="sleep")
         self.suspend_wake = None
         if self.suspend_alarm is not None:
             self.wake_alarm.clear()
@@ -1200,14 +1233,18 @@ class Service:
 
     def handle_sup(self, msg):
         was = self.sup_state
+        p = self.power
         if msg.get("reply_to") == "status" and msg.get("ok"):
             self.sup_state = msg.get("state")
         elif msg.get("event") == "state":
             self.sup_state = msg.get("state")
+        elif msg.get("reply_to") == "quit" and p and p["action"] == "suspend":
+            # Suspend only sent a lock. A late reply from an earlier
+            # shutdown must neither bypass the lock nor extend its deadline.
+            return
         elif msg.get("reply_to") == "quit" and msg.get("ok"):
             # How long the quit can take (the supervisor waits for a load).
             within = msg.get("within_s")
-            p = self.power
             if p and p["state"] == "quitting" and isinstance(within, (int, float)) and "wait_until" in p:
                 wait = min(max(within, 0) + QUIT_MARGIN_S, QUIT_WAIT_MAX_S)
                 p["wait_until"] = max(p["wait_until"], time.monotonic() + wait)
@@ -1220,16 +1257,28 @@ class Service:
                 return self.power_go(self.power["n"], "nothing_to_quit")
         # A game coming to the front gets the screen on. Only as it comes:
         # a wlopm that won't answer isn't asked again on every message.
-        if self.sup_state in FRONT_STATES and self.sup_state != was and self.screen_power == "off":
+        if (self.sup_state in FRONT_STATES and self.sup_state != was
+                and self.screen_power == "off" and not self.suspending()):
             self.set_screen_power(True, "game")
             self.publish()
         if self.sup_state in FRONT_STATES and self.sup_state != was:
             self.check_display_soon()
+        if not p or p["state"] != "quitting":
+            return
+        if p["action"] == "suspend":
+            if p["wait_for_idle"]:
+                if msg.get("event") == "state" and self.sup_state == "idle":
+                    self.power_go(p["n"], p["sleep_reason"])
+            elif (msg.get("reply_to") == "parental_lock" and msg.get("ok")
+                  and msg.get("sleep_request") == p["n"]):
+                if msg.get("wait_for_idle"):
+                    p["wait_for_idle"] = True
+                else:
+                    self.power_go(p["n"], p["sleep_reason"])
         # Only a state the supervisor has said counts: any other message can
         # come in before its status reply.
-        if (self.power and self.power["state"] == "quitting" and self.sup_state is not None
-                and self.sup_state not in GAME_STATES):
-            self.power_go(self.power["n"], "game_quit")
+        elif self.sup_state is not None and self.sup_state not in GAME_STATES:
+            self.power_go(p["n"], "game_quit")
 
     def sup_io(self, mask):
         if mask & selectors.EVENT_WRITE and self.sup:
@@ -1292,7 +1341,78 @@ class Service:
         return {"ok": True, "inhibited": True, "mode": "lease", "key": lease_key, "seconds": secs}
 
     # ── clients ──
+    def authorize_system(self, msg, target):
+        """Consult the supervisor for this operation, including when controls
+        may have changed since a pairing prompt appeared. A separate socket
+        keeps the answer independent of the status/event stream."""
+        cmd = "parental_authorize_system"
+        request = {"cmd": cmd, "action": msg["cmd"], "target": target, "token": msg.get("token")}
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(2)
+                s.connect(self.args.socket)
+                s.sendall((json.dumps(request) + "\n").encode())
+                with s.makefile("rb") as replies:
+                    deadline = time.monotonic() + 2
+                    while time.monotonic() < deadline:
+                        line = replies.readline(65536)
+                        if not line.endswith(b"\n"):
+                            break
+                        reply = json.loads(line)
+                        if isinstance(reply, dict) and reply.get("reply_to") == cmd:
+                            return reply.get("ok") is True
+        except (OSError, ValueError, RecursionError):
+            pass
+        return False
+
+    def parental_check(self, msg):
+        """Derive the real target locally. The caller cannot assert that
+        restrictions are off, or substitute an approved action or key."""
+        cmd = msg.get("cmd")
+        if cmd == "devmode_pair" and isinstance(msg.get("accept"), bool):
+            pending = self.devmode.pairer.pending
+            if not pending:
+                return "not_pending"
+            fp, access, n = pending["key"].fingerprint(), pending["access"], pending["n"]
+            # Older launchers only know full access. They cannot answer
+            # development prompts, even for an already paired fingerprint.
+            if access == "development" and ("fingerprint" not in msg or "n" not in msg):
+                return "not_pending"
+            if msg.get("access", "full") != access or msg.get("fingerprint", fp) != fp:
+                return "not_pending"
+            if "n" in msg and (type(msg["n"]) is not int or msg["n"] != n):
+                return "not_pending"
+            if not msg["accept"]:
+                return None
+            target = f"development:{fp}:{n}" if access == "development" else fp
+            if msg.get("target", target) != target:
+                return "not_pending"
+        elif cmd == "devmode" and isinstance(msg.get("on"), bool):
+            target = "on" if msg["on"] else "off"
+        elif cmd in ("devmode_keys", "development_keys"):
+            target = ""
+        elif cmd in ("devmode_revoke", "development_revoke"):
+            target = msg.get("fingerprint")
+            if not isinstance(target, str) or not target:
+                return "bad_request"
+        elif cmd == "time_zone" and "set" in msg:
+            target = msg["set"]
+        elif cmd == "power" and msg.get("action") == "firmware_setup":
+            target = "firmware_setup"
+        elif cmd == "install_start":
+            target = ("repair:" if msg.get("repair") else "install:") + str(msg.get("id", ""))
+        else:
+            return None
+        if not self.authorize_system(msg, target):
+            return "parent_required"
+        if cmd == "devmode_pair" and self.devmode.pairer.pending is not pending:
+            return "not_pending"
+        return None
+
     def command(self, msg, client=None):
+        denied = self.parental_check(msg)
+        if denied:
+            return {"ok": False, "error": denied}
         cmd = msg.get("cmd")
         if cmd == "install_status":
             self.installer.refresh()
@@ -1387,7 +1507,7 @@ class Service:
             on = msg.get("on")
             if not isinstance(on, bool):
                 return {"ok": False, "error": "on is true or false"}
-            if on and self.power and self.power["action"] == "suspend" and self.power["state"] in ("quitting", "going"):
+            if on and self.suspending():
                 if self.power.get("checking"):
                     self._finish_resume(self.power.get("slept_s", 0.0), why="user_during_check")
                     return {"ok": True, "power": self.screen_power}
@@ -1410,6 +1530,10 @@ class Service:
             return {"ok": False, "error": err} if err else {"ok": True, "n": n}
         if cmd == "setup":
             return self.setup_cmd(msg)
+        if cmd in ("devmode_keys", "development_keys"):
+            return self.devmode.review(development=cmd == "development_keys")
+        if cmd in ("devmode_revoke", "development_revoke"):
+            return self.devmode.review(revoke=msg["fingerprint"], development=cmd == "development_revoke")
         if cmd == "devmode":
             on = msg.get("on")
             if on is None:
@@ -1480,7 +1604,8 @@ class Service:
                 return self.drop_client(c)
             for msg in msgs:
                 # Never a Wi-Fi password: only that there was one.
-                self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items() if k != "t"})
+                self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items()
+                                   if k not in ("t", "pin", "new_pin", "confirm_pin", "digits", "token")})
                 try:
                     r = self.command(msg, client=c)
                 except Exception as e:  # noqa: BLE001
@@ -1696,7 +1821,8 @@ def main(argv=None):
     native = "/opt/couchmix/lib" if ab else os.path.join(home, "couchmix", "lib")
     p = argparse.ArgumentParser(prog="couchmix_system", description=__doc__.split("\n")[0])
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-system.sock"))
-    p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
+    p.add_argument("--socket", default=os.getenv("COUCHMIX_SOCKET", os.path.join(rt, "couchmix.sock")),
+                   help="the supervisor's")
     p.add_argument("--results", default=os.path.join(home, "couchmix", "results"))
     p.add_argument("--settings", default=os.path.join(home, "couchmix", "settings.json"))
     p.add_argument("--wlr-randr", default="wlr-randr", help="the wlr-randr command")

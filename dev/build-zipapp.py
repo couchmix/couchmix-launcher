@@ -15,11 +15,12 @@ DEV = Path(__file__).resolve().parent
 def build(output, version="development", repository=DEFAULT_REPOSITORY):
     repository = repository_name(repository)
     files = {"__main__.py": DEV / "couchmix-dev"}
-    for name in ("__init__.py", "manifest.py", "architecture.py"):
+    for name in ("__init__.py", "manifest.py", "architecture.py", "oars.py"):
         files[f"runner/{name}"] = DEV.parent / "console/runner" / name
     for name in ("__init__.py", "catalog.py", "registry.py", "release_assets.py"):
         files[f"library/{name}"] = DEV.parent / "console/library" / name
-    for name in ("guest_agent.py", "cli_common.py", "terminal_ui.py", "watcher.py", "project_files.py"):
+    files["guest_agent.py"] = DEV.parent / "console/supervisor/guest_agent.py"
+    for name in ("cli_common.py", "terminal_ui.py", "watcher.py", "project_files.py"):
         files[name] = DEV / name
     for source in (DEV / "kit").glob("*.py"):
         files["kit/" + source.name] = source

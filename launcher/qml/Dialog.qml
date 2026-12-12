@@ -26,7 +26,8 @@ Item {
         id: box
         objectName: "dialogBox"
         anchors.centerIn: parent
-        width: 928 * dlg.u + 2 * padding
+        // Make room for the entire development warning and key before PIN entry.
+        width: (dlg.info.fingerprint ? 1224 : 928) * dlg.u + 2 * padding
         height: col.height + 2 * padding
 
         Column {
@@ -77,11 +78,13 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideMiddle
                 textFormat: Text.PlainText
-                text: dlg.info.from || ""
+                text: dlg.info.fingerprint || dlg.info.from || ""
                 color: Theme.muted
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 28 * dlg.u
+                fontSizeMode: dlg.info.fingerprint ? Text.HorizontalFit : Text.FixedSize
+                minimumPixelSize: 18 * dlg.u
             }
             Item { width: 1; height: 28 * dlg.u; visible: code.visible }
             Rectangle {
@@ -105,6 +108,19 @@ Item {
                 }
             }
             Item { width: 1; height: (code.visible ? 28 : 20) * dlg.u; visible: bodyBox.visible }
+            Text {
+                objectName: "dialogInstruction"
+                visible: text !== ""
+                width: parent.width
+                height: 52 * dlg.u
+                horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
+                text: dlg.info.instruction || ""
+                color: Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 30 * dlg.u
+            }
             // Its lines balanced, as the pairing screen's subtitle: no
             // word left alone on the last one.
             Item {

@@ -104,6 +104,10 @@ class FakeSupervisor:
         self.quit_s = quit_s  # how long the game takes to go
         self.within_s = within_s  # what the quit reply says it can take
         self.cmds = []
+        self.authorizations = []
+        self.authorize = lambda msg: True  # controls off
+        self.locks = []
+        self.sleep_request = None
         self.conns = []
         self.idle_at = None
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -148,11 +152,22 @@ class FakeSupervisor:
                     reply = {"ok": True, **({"within_s": self.within_s} if self.within_s is not None else {})}
                     if not self.hang:
                         threading.Timer(self.quit_s, self.quit_done).start()
+                elif msg["cmd"] == "parental_authorize_system":
+                    self.authorizations.append(msg)
+                    reply = {"ok": self.authorize(msg)}
+                elif msg["cmd"] == "parental_lock":
+                    self.locks.append(msg["reason"])
+                    if "sleep_request" in msg:
+                        self.sleep_request = msg["sleep_request"]
+                        continue  # the test controls when the lock finishes
+                    reply = {"ok": True}
                 else:
                     reply = {"ok": False, "error": "no game"}
                 c.sendall((json.dumps({**reply, "reply_to": msg["cmd"]}) + "\n").encode())
         except OSError:
             return
+        finally:
+            c.close()
 
     def quit_done(self):
         self.say({"event": "saved", "game": "g1"})
@@ -164,6 +179,7 @@ class FakeSupervisor:
     def close(self):
         if self.status_gate is not None:
             self.status_gate.set()
+        self.srv.shutdown(socket.SHUT_RDWR)
         self.srv.close()
         for c in self.conns:
             c.close()
@@ -268,6 +284,8 @@ class Base(unittest.TestCase):
             results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr", wlopm="wlopm",
             drm=self.drm, kernel_cmdline=self.cmdline_path(), power_dry_run=dry_run,
             launcher_dir=os.path.join(self.tmp, "launcher"), nmcli="nmcli",
+            devmode_keys=os.path.join(self.tmp, ".ssh", "authorized_keys"),
+            devmode_root=self.tmp, devmode_helper=os.path.join(self.tmp, "no-helper"), devmode_groups=[],
             setup_marker=os.path.join(self.tmp, "first-setup"), machine_id=os.path.join(self.tmp, "machine-id"),
             console_dir=os.path.join(self.tmp, "console"), runner_stamp=os.path.join(self.tmp, "stamp"))
 
@@ -765,6 +783,44 @@ class MakeAnnouncer(Base):
         self.assertEqual(svc.announcer.changed, svc.net_changed)
 
 
+class ParentAuthorization(Base):
+    def test_permissions_fail_closed_when_supervisor_is_unavailable(self):
+        c = self.start()
+        self.assertEqual(c.call("time_zone", set="Asia/Tokyo", token="offline")["error"], "parent_required")
+        self.assertEqual(c.call("devmode", on=True)["error"], "parent_required")
+        self.assertEqual(c.call("power", action="firmware_setup")["error"], "parent_required")
+        self.assertTrue(c.call("time_zone")["ok"])
+        self.assertTrue(c.call("wifi_scan")["ok"])
+        self.assertTrue(c.call("devmode")["ok"])
+        self.assertTrue(c.call("power", action="reboot")["ok"])
+
+    def test_check_protected_actions_against_their_actual_targets(self):
+        c = self.start(sup_state="idle")
+        self.sup.authorize = lambda m: False
+        for cmd, args, target in (
+            ("devmode", {"on": True}, "on"),
+            ("devmode", {"on": False}, "off"),
+            ("power", {"action": "firmware_setup"}, "firmware_setup"),
+            ("time_zone", {"set": "Asia/Tokyo"}, "Asia/Tokyo"),
+            ("install_start", {"id": "disk", "target": "/dev/test"}, "install:disk"),
+            ("install_start", {"id": "disk", "repair": True}, "repair:disk"),
+        ):
+            reply = c.call(cmd, **args, token="private-token", pin="00001234", authorized=True, parental=False)
+            self.assertEqual(reply["error"], "parent_required")
+            self.assertEqual(self.sup.authorizations[-1],
+                             {"cmd": "parental_authorize_system", "action": cmd,
+                              "target": target, "token": "private-token"})
+        self.assertFalse(self.systemctl())
+        log = json.dumps(self.logged("cmd"))
+        self.assertNotIn("private-token", log)
+        self.assertNotIn("00001234", log)
+        self.assertNotIn("private-token", json.dumps(c.msgs))
+        self.assertTrue(c.call("wifi_scan")["ok"])
+        self.assertTrue(c.call("screen_power", on=False)["ok"])
+        self.assertEqual(self.eventually(lambda: self.sup.locks), ["screen_off"])
+        self.assertEqual(len(self.sup.authorizations), 6)
+
+
 class Power(Base):
     def wait_for_power_call(self):
         # "going" reaches clients before pending settings are flushed and logind is called.
@@ -798,6 +854,58 @@ class Power(Base):
         self.assertGreaterEqual(called_at, self.sup.idle_at, "logind after the game was gone")
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
         self.assertFalse(c.call("power", action="poweroff")["ok"], "one at a time")
+
+    def test_suspend_waits_for_lock_then_playtest_save(self):
+        c = self.start(dry_run=False, sup_state="paused")
+        self.svc.profile["power"]["can_suspend"] = True
+        self.assertTrue(c.call("screen_power", on=False)["ok"])
+        self.assertTrue(c.call("power", action="suspend")["ok"])
+        n = self.eventually(lambda: self.sup.sleep_request)
+        self.assertTrue(n)
+        # Even an idle event, or a late reply to a different lock, must not
+        # advance this request. The service still answers clients meanwhile.
+        self.sup.say({"event": "state", "state": "idle"})
+        self.sup.say({"reply_to": "parental_lock", "ok": True, "sleep_request": n - 1, "wait_for_idle": False})
+        self.sup.say({"reply_to": "quit", "ok": False, "error": "no game"})
+        self.sup.say({"event": "state", "state": "running"})
+        self.assertTrue(self.eventually(lambda: self.svc.sup_state == "running"))
+        self.assertEqual(c.call("status")["power"]["state"], "quitting")
+        self.assertEqual(self.power["HDMI-A-1"], "off", "late game events must not wake a suspending display")
+        self.sup.say({"reply_to": "parental_lock", "ok": True, "sleep_request": n, "wait_for_idle": True})
+        self.sup.say({"event": "state", "state": "paused"})
+        self.assertTrue(self.eventually(lambda: self.svc.sup_state == "paused"))
+        self.assertFalse(self.systemctl())
+        self.sup.quit_done()
+        when, cmd = self.wait_for_power_call()
+        self.assertEqual(cmd, ["systemctl", "--no-ask-password", "suspend"])
+        self.assertGreaterEqual(when, self.sup.idle_at)
+        self.assertNotIn("quit", self.sup.cmds)
+
+    def test_suspend_deadline_applies_even_if_lock_reply_missing(self):
+        self.patch(service, "QUIT_WAIT_S", 0.25)
+        c = self.start(dry_run=False, sup_state="idle")
+        self.svc.profile["power"]["can_suspend"] = True
+        started = time.monotonic()
+        self.assertTrue(c.call("power", action="suspend")["ok"])
+        when, cmd = self.wait_for_power_call()
+        self.assertEqual(cmd, ["systemctl", "--no-ask-password", "suspend"])
+        self.assertGreaterEqual(when - started, 0.25)
+        self.assertEqual(self.logged("power_go")[0]["why"], "sleep_lock_timeout")
+
+    def test_late_quit_reply_cannot_extend_sleep_deadline(self):
+        self.patch(service, "QUIT_WAIT_S", 0.4)
+        c = self.start(dry_run=False, sup_state="running")
+        self.svc.profile["power"]["can_suspend"] = True
+        started = time.monotonic()
+        self.assertTrue(c.call("power", action="suspend")["ok"])
+        n = self.eventually(lambda: self.sup.sleep_request)
+        self.assertTrue(n)
+        self.sup.say({"reply_to": "parental_lock", "ok": True, "sleep_request": n, "wait_for_idle": True})
+        self.sup.say({"reply_to": "quit", "ok": True, "within_s": 60})
+        when, cmd = self.wait_for_power_call()
+        self.assertEqual(cmd, ["systemctl", "--no-ask-password", "suspend"])
+        self.assertGreaterEqual(when - started, 0.4)
+        self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
 
     def test_a_game_that_wont_quit_doesnt_stop_it(self):
         self.patch(service, "QUIT_WAIT_S", 0.4)
@@ -871,7 +979,7 @@ class Power(Base):
 
     def test_firmware_setup_dry_run(self):
         self.replies["busctl"] = (0, 's "yes"\n', "")
-        c = self.start(dry_run=True)
+        c = self.start(dry_run=True, sup_state="idle")
         self.assertTrue(c.call("power", action="firmware_setup")["ok"])
         done = c.state(lambda m: (m["power"] or {}).get("state") == "dry_run")
         self.assertEqual(done["power"], {"action": "firmware_setup", "state": "dry_run",
@@ -879,7 +987,7 @@ class Power(Base):
         self.assertEqual(self.systemctl(), [])
 
     def test_firmware_setup_passes_flag(self):
-        c = self.start(dry_run=False)
+        c = self.start(dry_run=False, sup_state="idle")
         self.assertTrue(c.call("power", action="firmware_setup")["ok"])
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going"))
         self.assertEqual(self.wait_for_power_call()[1],
@@ -952,6 +1060,7 @@ class Hardening(Base):
              "--boot-cmdline", os.path.join(self.tmp, "no-cmdline"),
              "--timedatectl", "/nonexistent-timedatectl",
              "--devmode-root", self.tmp,
+             "--devmode-keys", os.path.join(self.tmp, "authorized_keys"),
              "--devmode-helper", os.path.join(self.tmp, "no-helper")],
             env={**os.environ, "PYTHONPATH": os.path.dirname(HERE)},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

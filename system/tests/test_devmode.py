@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import os
+from pathlib import Path
 import shutil
 import socket
 import subprocess
@@ -31,7 +32,9 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+sys.path.insert(0, str(Path(HERE).parents[1] / "console" / "supervisor"))
 
+from dev_credentials import authorized  # noqa: E402
 from couchmix_system import devhelper, devmode  # noqa: E402
 from test_devhelper import ECDSA, ED, RSA, Run, line  # noqa: E402
 from test_service import CONSOLE_ID, Base  # noqa: E402
@@ -104,6 +107,8 @@ class TheCode(unittest.TestCase):
         self.assertEqual(devmode.commit(NC), "55c3d9def0d8dde53aea257848003c0a8cef73b18d27ec6c6c14106312e0b7a4")
         self.assertEqual(devmode.pair_code(bytes(range(51)), bytes(range(100, 151)), "21a43c32dcb2", NC, NS),
                          "410411")
+        self.assertEqual(devmode.pair_code(bytes(range(51)), bytes(range(100, 151)), "21a43c32dcb2", NC, NS,
+                                           "development"), "184940")
 
     def test_the_tests_own_copy_agrees(self):
         self.assertEqual(their_commit(NC), devmode.commit(NC))
@@ -149,6 +154,7 @@ class DevBase(Base):
         return a
 
     def start(self, *a, **kw):
+        kw.setdefault("sup_state", "idle")
         c = super().start(*a, **kw)
         self.svc.devmode.pairer.nonce = lambda n: NS[:n]
         return c
@@ -200,9 +206,9 @@ class DevBase(Base):
                **extra}
         return pc, pc.ask(msg)
 
-    def pair(self, key=ED, nc=NC, name="Chris's Mac"):
+    def pair(self, key=ED, nc=NC, name="Chris's Mac", **extra):
         """Messages 1 to 4: (the connection, the hello's reply, the reveal's)."""
-        pc, hello = self.hello(key, nc, name)
+        pc, hello = self.hello(key, nc, name, **extra)
         self.assertTrue(hello["ok"], hello)
         return pc, hello, pc.ask({"reveal": nc.hex()})
 
@@ -673,10 +679,7 @@ class Listening(DevBase):
 
     def test_a_port_in_use(self):
         self.patch(devmode, "LISTEN_RETRY_S", (0.2, 0.4))
-        if socket.has_dualstack_ipv6():  # as the listener binds
-            taken = socket.create_server(("", 0), family=socket.AF_INET6, dualstack_ipv6=True)
-        else:
-            taken = socket.create_server(("", 0))
+        taken = socket.create_server(("127.0.0.1", 0))
         self.start()
         self.svc.devmode.pairer.want_port = taken.getsockname()[1]
         self.c.call("devmode", on=True)
@@ -687,6 +690,251 @@ class Listening(DevBase):
         d = self.dev(lambda d: d["pair"]["listening"], timeout=3)
         self.assertIsNone(d["pair"]["error"])
         self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+
+
+class ParentAuthorization(DevBase):
+    def test_authorize_the_actual_pending_key_even_if_controls_changed(self):
+        c = self.start()
+        self.turn_on()
+        pc, _, request = self.pair()
+        self.addCleanup(pc.close)
+        fp = self.pending()["fingerprint"]
+        self.sup.authorize = lambda m: (m["action"], m["target"], m["token"]) == ("devmode_pair", fp, "grant")
+        denied = c.call("devmode_pair", accept=True, allowed=True, parent=True)
+        self.assertEqual(denied["error"], "parent_required")
+        self.assertFalse(os.path.exists(self.keys))
+        self.assertEqual(c.call("devmode_pair", accept=True, fingerprint="stale", token="grant")["error"],
+                         "not_pending")
+        self.assertTrue(c.call("devmode_pair", accept=True, fingerprint=fp, token="grant")["ok"])
+        self.assertTrue(pc.ask({"pair_wait": request["session"]})["added"])
+        self.assertEqual(c.call("devmode", on=False, token="grant")["error"], "parent_required")
+        self.assertEqual(c.call("devmode_keys", token="grant")["error"], "parent_required")
+        self.assertEqual(self.units, ["couchmix-devmode@on.service"])
+        self.assertNotIn('"grant"', self.logged_text())
+
+    def test_expired_prompt_cannot_be_authorized(self):
+        c = self.start()
+        self.turn_on()
+        pc, _, request = self.pair()
+        self.addCleanup(pc.close)
+        fp = self.pending()["fingerprint"]
+        def delayed(msg):
+            self.svc.devmode.pairer.pending["until"] = time.monotonic() - 1
+            return True
+        self.sup.authorize = delayed
+        self.assertEqual(c.call("devmode_pair", accept=True, fingerprint=fp)["error"], "expired")
+        self.assertEqual(pc.ask({"pair_wait": request["session"]})["error"], "expired")
+        self.assertFalse(os.path.exists(self.keys))
+
+    def test_review_card_and_interactive_keys_and_revoke_only_one(self):
+        c = self.start()
+        self.turn_on()
+        # Prepared-card keys are in authorized_keys before their first pairing.
+        card = devhelper.parse_key(RSA.replace("me@mac", "on-card"))
+        devhelper.add_key(self.keys, card)
+        pc, _, _ = self.pair()
+        self.addCleanup(pc.close)
+        fp = self.pending()["fingerprint"]
+        self.assertTrue(c.call("devmode_pair", accept=True, fingerprint=fp)["ok"])
+        self.sup.authorize = lambda m: m["token"] == "manage" and m["action"] in ("devmode_keys", "devmode_revoke")
+        review = c.call("devmode_keys", token="manage")
+        self.assertEqual(review["keys"], [
+            {"fingerprint": card.fingerprint(), "comment": "on-card", "name": ""},
+            {"fingerprint": fp, "comment": "me@mac", "name": "Chris's Mac"}])
+        self.assertEqual(c.call("devmode_revoke", fingerprint=fp)["error"], "parent_required")
+        self.assertEqual(len(devhelper.installed_keys(self.keys)), 2)
+        self.assertFalse(any(a[0] == "pkill" for _, a in self.ran))
+        r = c.call("devmode_revoke", token="manage", fingerprint=fp)
+        self.assertTrue(r["ok"])
+        self.assertEqual(self.sup.authorizations[-1]["target"], fp)
+        self.assertEqual(r["keys"], review["keys"][:1])
+        self.assertGreater(r["keys_revision"], review["keys_revision"])
+        self.assertEqual([a for _, a in self.ran if a[0] == "pkill"],
+                         [["pkill", "-KILL", "-u", str(os.getuid()), "-x", "sshd|sshd-session"]])
+        self.assertTrue(self.svc.devmode.listening)
+        self.assertEqual(c.call("devmode_revoke", token="manage", fingerprint=fp)["error"], "key_not_found")
+        self.stop()
+        self.assertEqual(self.start().call("devmode_keys", token="manage")["keys"], review["keys"][:1])
+
+    def test_revoke_reports_failure_to_disconnect_and_cancels_pending_duplicate(self):
+        c = self.start()
+        self.turn_on()
+        devhelper.add_key(self.keys, devhelper.parse_key(ED))
+        pc, _, request = self.pair()
+        self.addCleanup(pc.close)
+        self.replies["pkill"] = (2, "", "failed")
+        r = c.call("devmode_revoke", fingerprint=self.pending()["fingerprint"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "session_close_failed")
+        self.assertEqual(r["keys"], [])
+        self.assertEqual(pc.ask({"pair_wait": request["session"]})["error"], "declined")
+        self.assertEqual(c.call("devmode_pair", accept=True)["error"], "not_pending")
+
+    def test_review_detects_external_replacement_at_the_same_count(self):
+        self.patch(devmode, "STATE_CHECK_S", 0.1)
+        devhelper.add_key(self.keys, devhelper.parse_key(ED))
+        c = self.start()
+        rev = c.call("devmode_keys")["keys_revision"]
+        with open(self.keys, "w") as f:
+            f.write(RSA + "\n")
+        self.dev(lambda d: d["keys"] == 1 and d["keys_revision"] > rev)
+        self.assertEqual(c.call("devmode_keys")["keys"][0]["fingerprint"], devhelper.parse_key(RSA).fingerprint())
+
+
+class Development(DevBase):
+    def request(self, key=ED):
+        pc, hello, pending = self.pair(key, access="development", name="Jo’s laptop")
+        self.addCleanup(pc.close)
+        self.assertEqual(hello["access"], "development")
+        self.assertEqual(pending["access"], "development")
+        p = self.pending()
+        self.assertEqual(p["access"], "development")
+        self.assertEqual(p["fingerprint"], devhelper.parse_key(key).fingerprint())
+        self.assertEqual(p["name"], "Jo’s laptop")
+        self.assertIs(type(p["n"]), int)
+        self.assertNotEqual(p["code"], their_code(key, HOST_KEY, CONSOLE_ID, NC, NS))
+        return {k: p[k] for k in ("access", "fingerprint", "n")}, lambda: pc.ask({"pair_wait": pending["session"]})
+
+    def test_only_approve_the_authorized_request(self):
+        c = self.start()
+        self.turn_on()
+        request, wait = self.request()
+        target = f'development:{request["fingerprint"]}:{request["n"]}'
+        self.sup.authorize = lambda m: (m["action"], m["target"], m["token"]) == ("devmode_pair", target, "allow")
+        self.assertEqual(c.call("devmode_pair", accept=True, **request)["error"], "parent_required")
+        self.assertEqual(self.sup.authorizations[-1]["target"], target)
+        for wrong in ({}, {"n": False}, {"n": request["n"] - 1}, {"access": "full"},
+                      {"fingerprint": "another"}, {"target": request["fingerprint"]}):
+            reply = c.call("devmode_pair", accept=True, token="allow", **({**request, **wrong} if wrong else {}))
+            self.assertEqual(reply["error"], "not_pending", wrong)
+        self.assertFalse(os.path.exists(self.keys))
+        self.assertTrue(c.call("devmode_pair", accept=True, token="allow", **request)["ok"])
+        outcome = wait()
+        self.assertTrue(outcome["ok"] and outcome["added"])
+        self.assertEqual(outcome["access"], "development")
+        state = c.call("devmode")["devmode"]
+        self.assertEqual((state["keys"], state["development_keys"]), (0, 1))
+        self.assertEqual(state["pair"]["last"]["access"], "development")
+        credential = self.credential()
+        self.assertTrue(authorized(self.home, credential))
+        self.assertNotIn(credential, self.logged_text() + json.dumps(c.msgs) + json.dumps(outcome))
+
+    def credential(self):
+        record = Path(self.keys).read_text().splitlines()[0]
+        self.assertRegex(record, r'^restrict,command="/usr/bin/env -i /usr/bin/python3 -I '
+                                 r'couchmix-console/supervisor/dev_agent\.py [0-9a-f]{64}" ssh-ed25519 ')
+        return record.split('"')[1].split()[-1]
+
+    def test_decline_replay_and_expiration(self):
+        c = self.start()
+        self.turn_on()
+        old, wait = self.request()
+        self.sup.authorize = lambda m: False
+        self.assertTrue(c.call("devmode_pair", accept=False, **old)["ok"])
+        self.assertEqual(wait()["error"], "declined")
+        self.gap()
+        new, wait = self.request()
+        self.assertNotEqual(old["n"], new["n"])
+        self.assertEqual(c.call("devmode_pair", accept=True, **old)["error"], "not_pending")
+        self.assertEqual(c.call("devmode_pair", accept=False, **old)["error"], "not_pending")
+
+        def delayed(msg):
+            self.svc.devmode.pairer.pending["until"] = time.monotonic() - 1
+            return True
+
+        self.sup.authorize = delayed
+        self.assertEqual(c.call("devmode_pair", accept=True, **new)["error"], "expired")
+        self.assertEqual(wait()["error"], "expired")
+        self.assertFalse(os.path.exists(self.keys))
+
+    def test_roles_must_use_separate_credentials(self):
+        c = self.start()
+        self.turn_on()
+        for key, access in ((ED, None), (ED, "unknown"), (ED, {}), (RSA, "development")):
+            pc, hello = self.hello(key, access=access)
+            pc.close()
+            self.assertEqual(hello["error"], "bad_key" if key == RSA else "bad_request")
+            self.gap()
+        for development in (False, True):
+            devhelper.add_key(self.keys, devhelper.parse_key(ED), development=development)
+            before = Path(self.keys).read_bytes()
+            if development:
+                pc, _, r = self.pair()
+                self.addCleanup(pc.close)
+                self.assertEqual(c.call("devmode_pair", accept=True)["error"], "key_in_use")
+                outcome = pc.ask({"pair_wait": r["session"]})
+            else:
+                request, wait = self.request()
+                self.assertEqual(c.call("devmode_pair", accept=True, **request)["error"], "key_in_use")
+                outcome = wait()
+            self.assertEqual(outcome["error"], "key_in_use")
+            self.assertEqual(Path(self.keys).read_bytes(), before)
+            os.remove(self.keys)
+            self.gap()
+
+    def test_separate_reviews_revoke_while_pending_and_reapprove(self):
+        devhelper.add_key(self.keys, devhelper.parse_key(ED), development=True, name="Jo’s laptop")
+        devhelper.add_key(self.keys, devhelper.parse_key(HOST_KEY), development=True, name="Sam’s laptop")
+        devhelper.add_key(self.keys, devhelper.parse_key(RSA))
+        credential = self.credential()
+        c = self.start()
+        self.turn_on()
+        request, wait = self.request()
+        fp = request["fingerprint"]
+        full = c.call("devmode_keys")["keys"]
+        self.assertEqual([key["fingerprint"] for key in full], [devhelper.parse_key(RSA).fingerprint()])
+        self.assertEqual(c.call("devmode_revoke", fingerprint=fp)["error"], "key_not_found")
+        self.sup.authorize = lambda m: m["token"] == "review" and m["action"] in ("development_keys", "development_revoke")
+        self.assertEqual(c.call("development_keys")["error"], "parent_required")
+        self.assertEqual(c.call("development_revoke", fingerprint=fp)["error"], "parent_required")
+        review = c.call("development_keys", token="review")
+        self.assertEqual(review["keys"][0], {"fingerprint": fp, "comment": "me@mac", "name": "Jo’s laptop"})
+        self.assertEqual(review["keys"][1]["name"], "Sam’s laptop")
+        self.assertTrue(authorized(Path(self.home), credential))
+        revoked = c.call("development_revoke", fingerprint=fp, token="review")
+        self.assertEqual(self.sup.authorizations[-1]["target"], fp)
+        self.assertTrue(revoked["ok"])
+        self.assertEqual(revoked["keys"], review["keys"][1:])
+        self.assertGreater(revoked["keys_revision"], review["keys_revision"])
+        self.assertEqual(wait()["error"], "declined")
+        self.assertTrue(self.eventually(lambda: "development_revoked" in self.sup.cmds))
+        self.assertFalse(any(a[0] == "pkill" for _, a in self.ran))
+        self.assertFalse(authorized(self.home, credential))
+        self.stop()
+        self.sup.authorize = lambda m: True
+        self.sup.cmds.clear()
+        c = self.start()
+        self.assertEqual(c.call("devmode_keys")["keys"], full)
+        self.assertEqual(c.call("development_keys")["keys"], revoked["keys"])
+        request, wait = self.request()
+        self.assertTrue(c.call("devmode_pair", accept=True, **request)["ok"])
+        self.assertTrue(wait()["added"])
+        self.assertFalse(authorized(self.home, credential))
+        self.assertTrue(self.eventually(lambda: "development_revoked" in self.sup.cmds))
+        self.sup.cmds.clear()
+        self.assertTrue(c.call("devmode", on=False)["ok"])
+        self.dev(lambda d: not d["busy"] and not d["on"] and not d["development_keys"])
+        self.assertTrue(self.eventually(lambda: "development_revoked" in self.sup.cmds))
+        self.assertFalse(os.path.exists(self.keys))
+
+    def test_credential_must_still_be_an_actual_forced_key(self):
+        key = devhelper.parse_key(ED)
+        devhelper.add_key(self.keys, key, development=True)
+        self.assertFalse(devhelper.add_key(self.keys, key, development=True))
+        credential = self.credential()
+        record = Path(self.keys).read_bytes()
+        for other in ("", "x"*64, credential.upper(), credential + '"', [], None):
+            self.assertFalse(authorized(self.home, other))
+        for changed in (b"# " + record, RSA.encode() + b" " + record, record.replace(b"restrict,", b""),
+                        record.replace(b"dev_agent", b"other"), record.replace(ED.encode(), b"ssh-ed25519 bogus")):
+            Path(self.keys).write_bytes(changed)
+            self.assertFalse(authorized(self.home, credential))
+        Path(self.keys).rename(self.keys + ".old")
+        os.symlink(self.keys + ".old", self.keys)
+        self.assertFalse(authorized(self.home, credential))
+        os.unlink(self.keys)
+        os.mkfifo(self.keys)
+        self.assertFalse(authorized(self.home, credential))
 
 
 class Pairing(DevBase):
@@ -707,7 +955,7 @@ class Pairing(DevBase):
         fp = devhelper.parse_key(ECDSA).fingerprint()
         self.assertEqual({k: v for k, v in p.items() if k != "for_s"},
                          {"code": code, "fingerprint": fp, "comment": "me@mac", "name": "Chris's Mac",
-                          "peer": "127.0.0.1"})
+                          "peer": "127.0.0.1", "access": "full", "n": p["n"]})
         self.assertTrue(295 <= p["for_s"] <= 300, p)
         self.assertEqual(self.c.call("devmode")["devmode"]["keys"], 0, "not added before Allow")
         # pair_wait on the same connection, held until the TV answers.
@@ -851,11 +1099,8 @@ class Pairing(DevBase):
         b, hb = self.hello()
         self.assertEqual((hb["ok"], hb["error"]), (False, "slow_down"))
         self.assertEqual(hb["retry_s"], 1)
-        if socket.has_dualstack_ipv6():
-            c = Computer(self.port(), host="::1")
-            r = c.ask({"pair": 1, "key": ED, "commit": their_commit(NC)})
-            self.assertEqual(r["error"], "slow_down", "shared: more addresses don't buy more")
-            c.close()
+        r = self.svc.devmode.pairer.hello({"peer": "::1"}, {"pair": 1, "key": ED, "commit": their_commit(NC)})
+        self.assertEqual(r["error"], "slow_down", "shared: more addresses don't buy more")
         # pair_wait isn't a new request: it's never held back.
         ra = a.ask({"reveal": NC.hex()})
         w = self.wait_on(ra["session"])

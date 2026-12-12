@@ -782,7 +782,7 @@ class Options(Base):
         c = self.open("a1")
         self.press("confirm")  # Game info
         self.assertEqual((c.screen, c.page), ("game", "a1"))
-        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "a1"})
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "a1", "request_id": c.page_request})
         self.press("back")
         self.assertEqual((c.screen, c.row_items()[c.row_index()][0]), ("home", ("game", "a1")))
 
@@ -887,9 +887,7 @@ class GameInfo(Base):
         c.row_key = ("game", gid)
         c.open_game(gid)
         self.assertEqual((c.screen, c.page), ("game", gid))
-        expected = {"cmd": "game", "id": gid}
-        if gid.startswith("github:"):
-            expected["request_id"] = c.page_request
+        expected = {"cmd": "game", "id": gid, "request_id": c.page_request}
         self.assertEqual(self.sup.last("game"), expected)
         return c
 

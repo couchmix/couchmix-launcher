@@ -34,7 +34,7 @@ Item {
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
-    readonly property bool modalOpen: picker.visible || dialog.visible || support.visible || power.visible
+    readonly property bool modalOpen: picker.visible || dialog.visible || support.visible || power.visible || parentPanel.visible
     readonly property bool shelfHome: screen === "home" && !profilePage
     readonly property bool browsePage: shelfHome || ["shelves", "search"].includes(root.screen)
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
@@ -161,6 +161,12 @@ Item {
         leftLimit: bar.visible && bar.buttons && !bar.step ? bar.navRight + 20 * root.u : 0
         rightLimit: bar.visible && !bar.step ? bar.clockLeft - 20 * root.u : root.width
         shown: root.screens
+    }
+
+    ParentPanel {
+        id: parentPanel
+        anchors.fill: parent
+        visible: root.screens && backend.parentPanel.title !== undefined
     }
 
     // The screen dimming with nobody using it, then going black before

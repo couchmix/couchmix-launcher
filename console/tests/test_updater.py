@@ -62,6 +62,39 @@ class Updates(unittest.TestCase):
         self.service.release.pop("LAYOUT")
         self.assertEqual(cmd("update_check", {})["error"], "dev_console")
 
+    def test_parent_approval_is_bound_to_signed_channel_action_and_version(self):
+        from supervisor.parental import ParentalControls
+        policy = self.sup.parental = ParentalControls(self.sup)
+        policy.set_pin("0001")
+        s = self.service
+        requester = object()
+        def request(cmd, **kw):
+            return s.command(cmd, kw, conn=requester)
+        def authorized(cmd, target):
+            return policy.grant(requester, cmd, target)["token"]
+
+        self.assertEqual(request("update_set_channel", channel="beta")["error"], "parent_required")
+        grant = authorized("update_set_channel", "beta")
+        self.assertTrue(request("update_set_channel", channel="beta", token=grant)["ok"])
+        self.assertTrue(request("update_set_channel", channel="stable")["ok"])
+        s.available = {"version": "2", "channel": "beta"}
+        s.root = {"rollback_target": "1"}
+        s.state = "ready"
+        with patch.object(s, "start") as start:
+            for token in (grant, authorized("update_apply", "3"), authorized("update_rollback", "1")):
+                self.assertEqual(request("update_apply", token=token, channel="stable")["error"], "parent_required")
+            self.assertEqual(request("update_rollback")["error"], "parent_required")
+            start.assert_not_called()
+            for action in ("update_rollback", "update_apply"):
+                target = "1" if action == "update_rollback" else "2"
+                self.assertTrue(request(action, token=authorized(action, target))["ok"])
+                s.install_lock.close()
+                s.state = "ready"
+            s.available["channel"] = "stable"
+            self.assertTrue(request("update_apply")["ok"])
+            s.install_lock.close()
+            self.assertEqual(start.call_count, 3)
+
     def test_fallback_and_verification_block(self):
         s = self.service
         s.root = {"state": "pending_boot", "target_slot": "A"}

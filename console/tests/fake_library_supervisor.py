@@ -556,7 +556,8 @@ class Fake:
         if cmd == "set_pads":
             self.slots = {str(k): {"key": v, "connected": True} for k, v in (msg.get("pads") or {}).items()}
             return {"ok": True}
-        if cmd in ("reset_failures", "sync_log"):
+        # This fixture represents a console with parental controls off.
+        if cmd in ("reset_failures", "sync_log", "parental_authorize_system", "parental_lock"):
             return {"ok": True}
         if cmd == "pads_ready":
             # couchmix-input's, as a game launches: a fake game needs no

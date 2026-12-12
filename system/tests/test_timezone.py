@@ -584,7 +584,7 @@ class OverTheSocket(unittest.TestCase):
     state says it's looked up; the picker's list; a choice."""
 
     def setUp(self):
-        from test_service import Lines
+        from test_service import FakeSupervisor, Lines
         from couchmix_system.service import Service
         from test_display import FakeRandr
         from test_sound import HDMI0, HDMI1, FakeAudio
@@ -602,7 +602,10 @@ class OverTheSocket(unittest.TestCase):
             wlopm="wlopm", drm=os.path.join(self.tmp, "drm"), kernel_cmdline=os.path.join(self.tmp, "none"),
             power_dry_run=True, launcher_dir=self.tmp, console_dir=self.tmp, runner_stamp=os.path.join(self.tmp, "s"),
             nmcli="nmcli", boot_cmdline=os.path.join(self.tmp, "none"), iw="/nowhere/iw",
+            devmode_keys=os.path.join(self.tmp, ".ssh", "authorized_keys"), devmode_groups=[],
             time_zone_marker=self.marker, localtime=self.td.localtime, zoneinfo=root, time_zone_url=self.server.url)
+        self.sup = FakeSupervisor(args.socket)
+        self.addCleanup(self.sup.close)
         self.svc = Service(args, randr=FakeRandr("samsung-4k30"), audio=FakeAudio([HDMI0, HDMI1]), run=self.td.run)
         self.svc.start()
         threading.Thread(target=self.loop, daemon=True).start()

@@ -302,7 +302,8 @@ class UpdateService:
                     self.install_lock.close()
                     self.install_lock = None
 
-    def command(self, cmd, msg):
+    def command(self, cmd, msg, conn=None):
+        policy = getattr(self.sup, "parental", None)
         if cmd == "update_status":
             return {"ok": True, "update": self.status()}
         reason = self.disabled()
@@ -322,6 +323,8 @@ class UpdateService:
             channel = msg.get("channel")
             if channel not in ("stable", "beta"):
                 return {"ok": False, "error": "invalid_channel"}
+            if channel == "beta" and policy and not policy.allowed(msg, cmd, channel, conn=conn):
+                return {"ok": False, "error": "parent_required"}
             self.setting("update_channel", channel)
             self.channel = channel
             self.available = None
@@ -350,6 +353,12 @@ class UpdateService:
             if "version" in msg and expected != msg["version"]:
                 handle.close()
                 return {"ok": False, "error": "update_target_changed"}
+            # available is the verified manifest. apply() verifies it again
+            # under the staging lock and requires an exact match before install.
+            protected = cmd == "update_rollback" or (self.available or {}).get("channel") != "stable"
+            if protected and policy and not policy.allowed(msg, cmd, expected or "", conn=conn):
+                handle.close()
+                return {"ok": False, "error": "parent_required"}
             self.install_lock = handle
             self.change("installing")
             self.start(self.apply, "install" if cmd == "update_apply" else "rollback")

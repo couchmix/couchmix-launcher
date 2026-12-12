@@ -1,7 +1,7 @@
 """The supervisor's library socket commands. Network I/O runs off its control loop."""
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from pathlib import Path
 import shutil
 import sqlite3
@@ -15,6 +15,7 @@ from library.store import MissingGame, Store
 from runner import web_runtime_pins
 from runner.manifest import Refused
 from runner.saves import chmod_dirs_nofollow
+from supervisor.parental import DENIED, identity
 
 PROFILE_COMMANDS = {"profiles", "add_profile", "edit_profile", "set_profile", "delete_profile"}
 LIBRARY_COMMANDS = PROFILE_COMMANDS | {
@@ -193,6 +194,16 @@ class LibraryService:
                 self.sup.events.write("dev_cleanup_failed", game=gid, detail=str(exc))
         self.pool.submit(collect)
 
+    def dev_published(self, gid):
+        # Registration has committed. A failure to clear old launch counters
+        # must not tell either publisher that its deployment was rejected.
+        self.sup.failures.pop(gid, None)
+        try:
+            self.sup.save_failures(gid)
+        except (OSError, sqlite3.Error) as exc:
+            self.sup.events.write("failure_reset_error", game=gid, detail=str(exc))
+        self.changed()
+
     def set_failures(self, gid, count, pending):
         with self.write_run_state() as db:
             if count or pending:
@@ -236,15 +247,33 @@ class LibraryService:
             except ValueError as exc:
                 return {"ok": False, "error": "bad_request", "detail": str(exc)}
             msg = {**msg, "id": gid}
+        policy = getattr(self.sup, "parental", None)
+        if policy and policy.restricted:
+            if cmd == "game":
+                if not policy.visible(gid):
+                    return self.denied(cmd, msg)
+            elif cmd not in ("profiles", "edit_profile", "set_profile", "library", "storage", "web_runtime"):
+                return DENIED
         try:
             if cmd in PROFILE_COMMANDS:
-                result = self.store.profile_command(cmd, msg, self.sup.running_game_id())
+                old = self.store.active
+                try:
+                    result = self.store.profile_command(cmd, msg, self.sup.running_game_id())
+                finally:
+                    # Deleting the active player can change the database even
+                    # if cleanup of their save directory fails afterwards.
+                    if policy and self.store.active != old:
+                        policy.lock("profile")
                 if cmd != "profiles" and result.get("ok", True):
                     self.sup.broadcast({"event": "profiles", **self.store.profile_command("profiles", {}, None)})
                     self.changed()
                 return {"ok": True, **result}
             if cmd == "library":
-                games = {g["id"]: g for g in self.store.games()}
+                games = {g["id"]: policy.tile(g) if policy else g for g in self.store.games()}
+                if policy and policy.restricted:
+                    return {"ok": True, "games": [g for g in games.values() if policy.visible(g["id"], tile=g)],
+                            "failures": policy.failures_for_player(), "parental": policy.state(),
+                            "profile": self.store.active, "downloads": {}, "default_channel": self.store.default_channel()}
                 for key, status in self.failed_downloads.items():
                     if key in games:
                         games[key]["download"] = status
@@ -256,6 +285,7 @@ class LibraryService:
                 downloads = {**self.failed_downloads, **self.installing}
                 return {"ok": True, "games": list(games.values()), "failures": dict(self.sup.failures),
                         "profile": self.store.active, "downloads": downloads,
+                        "parental": policy.state() if policy else None,
                         "default_channel": self.store.default_channel()}
             if cmd == "set_default_channel":
                 if msg.get("channel") not in CHANNELS:
@@ -285,12 +315,7 @@ class LibraryService:
             if cmd == "dev_register":
                 key = self.store.register(msg.get("slug"), msg.get("title"), msg.get("pinned", False),
                                           generation=msg.get("generation"))
-                self.sup.failures.pop(key, None)
-                try:
-                    self.sup.save_failures(key)
-                except (OSError, sqlite3.Error) as exc:
-                    self.sup.events.write("failure_reset_error", game=key, detail=str(exc))
-                self.changed()
+                self.dev_published(key)
                 return {"ok": True, "game": key, "id": key}
             if cmd in ("game", "github_search", "github_cover", "check_update", "storage"):
                 return self.submit(cmd, msg, conn)
@@ -309,6 +334,8 @@ class LibraryService:
                     self.store.game(gid)
                 return self.submit(cmd, msg, conn)
             if cmd == "set_internet":
+                if policy and self.sup.development.shared(gid):
+                    return self.sup.development.set_internet(gid, msg.get("enabled"))
                 result = self.store.set_internet(gid, msg.get("enabled"))
             else:
                 result = getattr(self.store, cmd)(gid)
@@ -320,6 +347,14 @@ class LibraryService:
             return {"ok": True, "id": gid, **result}
         except ERRORS as exc:
             return {"ok": False, "error": "library_error", "detail": str(exc), "id": gid}
+
+    @staticmethod
+    def denied(cmd, msg):
+        # Match a late denial to its original page without returning private
+        # metadata. A newer page may already be open when the reply arrives.
+        if cmd == "game" and type(msg.get("request_id")) is int:
+            return {**DENIED, "request_id": msg["request_id"]}
+        return DENIED
 
     def submit(self, cmd, msg, conn):
         pool, slots = (self.cover_pool, self.cover_slots) if cmd == "github_cover" else (self.pool, self.slots)
@@ -334,7 +369,14 @@ class LibraryService:
             self.installing[msg["id"]] = status
             self.failed_downloads.pop(msg["id"], None)
             self.sup.broadcast(status)
-        pool.submit(self.worker, cmd, msg, conn, slots)
+        policy = getattr(self.sup, "parental", None)
+        approved = None
+        if policy and policy.enabled and install:
+            rec = policy.installed(msg["id"])
+            if policy.approval(rec) is not None:
+                approved = rec
+        pool.submit(self.worker, cmd, msg, conn, slots,
+                    local=bool(policy and policy.restricted), before=approved)
         if install:
             return {"ok": True, "id": msg["id"]}
         return None
@@ -386,7 +428,7 @@ class LibraryService:
 
         return self.store.install(gid, progress=progress, tag=tag, expected=expected)
 
-    def worker(self, cmd, msg, conn, slots):
+    def worker(self, cmd, msg, conn, slots, *, local=False, before=None):
         gid = msg.get("id")
         install = cmd in ("download", "update")
         updating = cmd == "update"
@@ -407,6 +449,8 @@ class LibraryService:
                 archive = self.store.meta / msg["stage"] / "bundle"
                 self.store.ensure_web_runtime(archive=archive)
                 payload = {"installed": True}
+            elif cmd == "game" and local:
+                payload = {"game": self.store.summary(self.store.game(gid), detail=True)}
             elif install:
                 payload = {"game": self.install(cmd, gid, release_tag(msg.get("tag")), expected)}
             else:
@@ -444,9 +488,9 @@ class LibraryService:
             self.sup.events.write("library_error", cmd=cmd, error=repr(exc))
             result = {"ok": False, "error": "internal_error", "detail": str(exc)}
         finally:
-            self.store.close()
             slots.release()
-        with self.sup.lock:
+        # Final policy checks can also open the worker's thread-local DB.
+        with closing(self.store), self.sup.lock:
             if install:
                 self.installing.pop(gid, None)
                 if result["ok"]:
@@ -455,6 +499,8 @@ class LibraryService:
                 event = {"event": "download", "id": gid, "updating": updating,
                          "state": "installed" if result["ok"] else "failed",
                          "error": None if result["ok"] else {"kind": result["error"], "detail": result["detail"]}}
+                if result["ok"] and before and identity(before) != identity(result["game"]):
+                    event.update(renew_approval=True, previous_notes=before.get("content_notes"))
                 if not result["ok"] and result["error"] != "catalog_mismatch":
                     if "available_arches" in result:
                         event["error"]["available_arches"] = result["available_arches"]
@@ -464,7 +510,16 @@ class LibraryService:
                 self.sup.broadcast(event)
                 self.changed()
             else:
-                if cmd == "game" and result["ok"]:
+                policy = getattr(self.sup, "parental", None)
+                if policy and policy.restricted and cmd != "storage":
+                    # An adult search, preview or cover may finish after relock.
+                    if (cmd != "game" or not local or not result["ok"] or not policy.visible(gid)
+                            or identity(result["game"]) != identity(policy.installed(gid))):
+                        self.sup.reply(conn, {"reply_to": cmd, **self.denied(cmd, msg)})
+                        return
+                if cmd == "game" and result["ok"] and policy:
+                    policy.tile(result["game"])
+                if cmd == "game" and result["ok"] and not local:
                     transfer = self.installing.get(gid) or self.failed_downloads.get(gid)
                     if transfer:
                         result["game"]["download"] = transfer

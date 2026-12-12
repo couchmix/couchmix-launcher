@@ -10,7 +10,8 @@ RUN apt-get -o APT::Sandbox::User=root update \
 WORKDIR /src
 COPY dev/ dev/
 COPY console/library/__init__.py console/library/catalog.py console/library/registry.py console/library/release_assets.py console/library/
-COPY console/runner/__init__.py console/runner/manifest.py console/runner/architecture.py console/runner/
+COPY console/runner/__init__.py console/runner/manifest.py console/runner/architecture.py console/runner/oars.py console/runner/
+COPY console/supervisor/guest_agent.py console/supervisor/
 COPY console/updater/__init__.py console/updater/artifacts.py console/updater/slots.py console/updater/
 COPY image/update-keys/update-signers image/update-keys/
 RUN python3 dev/build-zipapp.py --version "$COUCHMIX_VERSION" -o /couchmix

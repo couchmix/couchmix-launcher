@@ -18,7 +18,8 @@ Item {
     readonly property real u: root.u
     readonly property real dividerGap: 48 * u
 
-    readonly property real navRight: x + searchButton.x + searchButton.width
+    readonly property real navRight: x + (searchButton.visible ? searchButton.x + searchButton.width
+                                                            : libraryButton.x + libraryButton.width)
     readonly property real clockLeft: x + rightGroup.x
     readonly property bool motion: visible && root.live
     property real rightExpansion: focused === "avatar" || focused === "gear" ? 1 : 0
@@ -105,7 +106,8 @@ Item {
     }
     HeaderButton {
         id: searchButton
-        visible: homeButton.visible
+        objectName: "searchTab"
+        visible: homeButton.visible && !backend.header.restricted
         x: libraryButton.x + libraryButton.width + 22 * bar.u
         title: "Search"
         path: Theme.icons.search
@@ -133,6 +135,17 @@ Item {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         spacing: 28 * bar.u
+
+        Icon {
+            objectName: "restrictionsLifted"
+            visible: backend.header.unlocked === true
+            Accessible.name: "Restrictions temporarily lifted"
+            anchors.verticalCenter: parent.verticalCenter
+            width: 42 * bar.u
+            height: width
+            color: Theme.accent
+            path: "M7 11V7a4.5 4.5 0 0 1 9-1M5 11h14v10H5zM12 15v2"
+        }
 
         Row {
             id: batteryBadge

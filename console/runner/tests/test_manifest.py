@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from runner import architecture, manifest
+from runner import architecture, manifest, oars
 
 
 def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), elf_type=3,
@@ -92,6 +92,32 @@ class Manifest(unittest.TestCase):
         self.assertTrue(self.ok(native_scale=True).native_scale)
         self.refused("manifest_damaged", {"exec": ["bin/game"], "native_scale": 1})
         self.refused("manifest_damaged", {"exec": ["bin/game"], "native_scale": "yes"})
+
+    def test_absent_empty_and_unknown_ratings_are_distinct(self):
+        self.assertIsNone(self.ok().content_rating)
+        self.assertEqual(oars.notes(None)["status"], "Content information unavailable")
+        for attributes in ({}, {"money-advertising": "none"}):
+            game = self.ok(content_rating={"oars-1.1": attributes})
+            self.assertEqual(oars.notes(game.content_rating),
+                             {"status": "No applicable content reported", "content": [], "interactive": []})
+        rating = {"oars-1.1": {"violence-cartoon": "mild", "money-advertising": "unknown"}}
+        game = self.ok(content_rating=rating)
+        self.assertEqual(game.content_rating, rating)
+        self.assertEqual(oars.notes(game.content_rating),
+                         {"status": "", "content": ["Cartoon violence — Mild"],
+                          "interactive": ["Advertising — Unknown"]})
+
+    def test_unrecognized_ratings_keep_games_loadable_and_show_only_known_information(self):
+        for rating in (None, [], {}, {"oars-1.1": []}, {"oars-2.0": {}},
+                       {"oars-1.1": {"social-audio": "future"}}, {"oars-1.1": {"social-chat": {}}}):
+            with self.subTest(rating=rating):
+                game = self.ok(content_rating=rating)
+                self.assertEqual(oars.notes(game.content_rating)["status"], "Incomplete content information")
+        for extra in ({"oars-2.0": {}}, {"oars-1.1": {"new": "none", "money-advertising": "intense"}}):
+            rating = {"oars-1.1": {"money-advertising": "intense"}, **extra}
+            self.assertEqual(oars.notes(self.ok(content_rating=rating).content_rating),
+                             {"status": "Incomplete content information", "content": [],
+                              "interactive": ["Advertising — Intense"]})
 
     def test_legacy_save_limits_are_ignored(self):
         for value in (0, 64 << 20, 257 << 20):

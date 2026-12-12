@@ -1359,6 +1359,27 @@ class ServiceTest(unittest.TestCase):
         self.ui = None
         self.until(lambda: self.svc.quiet is None)
 
+    def test_secret_entry_is_private_to_the_requesting_connection(self):
+        self.start()
+        self.add_pad(10, "pad-a")
+        other = UI(self.args.listen)
+        self.addCleanup(other.sock.close)
+        self.assertTrue(self.ask(cmd="quiet", on=True)["ok"])
+        for value in (True, False):
+            self.assertFalse(self.ask(other, cmd="quiet", on=value)["ok"])
+        self.ask(other, cmd="test_pad", key="pad-a")
+        for action in ("left", "confirm", "x", "right"):
+            self.tap(10, action)
+        self.until(lambda: len(self.ui.events("release")) == 4)
+        self.ask(other, cmd="status")
+        for kind in ("press", "release", "pad_state"):
+            self.assertEqual(other.events(kind), [])
+        self.assertFalse(any("via" in r for r in self.logged() if r["kind"] == "press"))
+        self.assertTrue(self.ask(cmd="quiet", on=False)["ok"])
+        self.tap(10, "up")
+        self.until(lambda: other.read() or other.presses())
+        self.assertEqual(other.presses(), ["up"])
+
     def test_asleep_home_only_wakes_the_screen(self):
         """The screen off: the press that wakes it does
         nothing else, so Home doesn't resume the suspended game. Any press

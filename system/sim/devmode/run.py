@@ -29,6 +29,8 @@ It checks, in order:
     add that key, and only it; ssh in with the pinned host key (as the
     user, no sudo), and a password isn't even offered; a key in
     authorized_keys2 isn't taken (sshd reads authorized_keys only);
+  - revoking a key ends its active SSH session and prevents reconnects
+    while another key still works;
   - no extras (they're system access's);
   - off: no SSH (refused), no keys (authorized_keys2 too), no sudo, no
     extras, the pairing port closed and the record saying state=off;
@@ -73,6 +75,7 @@ IMAGE = "couchmix-devmode-e2e"
 NET = "cm-devmode-e2e"
 CONSOLE = "cm-devmode-console"
 SOCK = "/run/couchmix-e2e/system.sock"
+SUP = "/run/couchmix-supervisor-e2e/sup.sock"
 SSH_OPTS = "-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5"
 # ssh takes a private key that's its user's alone: a copy, in the container.
 KEY = "install -m 600 /keys/id_ed25519 /tmp/k && "
@@ -199,9 +202,14 @@ def check(name, ok, detail=""):
 def start_system():
     dx("systemctl stop couchmix-system-e2e 2>/dev/null; systemctl reset-failed couchmix-system-e2e 2>/dev/null; "
        "install -d -o couchmix -g couchmix /home/couchmix/couchmix /home/couchmix/couchmix/results; true")
+    dx("systemctl is-active --quiet couchmix-supervisor-e2e || "
+       "systemd-run --unit=couchmix-supervisor-e2e --uid=couchmix --gid=couchmix "
+       "-p Type=notify -p RuntimeDirectory=couchmix-supervisor-e2e -p RuntimeDirectoryMode=0700 "
+       "--setenv=HOME=/home/couchmix --setenv=XDG_RUNTIME_DIR=/run/couchmix-supervisor-e2e "
+       f"/usr/bin/python3 /repo/console/supervisor/couchmix_supervisor.py --no-scope --focus none --socket {SUP}")
     dx("systemd-run --unit=couchmix-system-e2e --uid=couchmix --gid=couchmix -p RuntimeDirectory=couchmix-e2e "
        "-p RuntimeDirectoryMode=0700 --setenv=PYTHONPATH=/repo/system --setenv=HOME=/home/couchmix "
-       f"/usr/bin/python3 -m couchmix_system --listen {SOCK} --socket /run/couchmix-e2e/sup.sock "
+       f"/usr/bin/python3 -m couchmix_system --listen {SOCK} --socket {SUP} "
        "--results /home/couchmix/couchmix/results --settings /home/couchmix/couchmix/settings.json --power-dry-run")
     for _ in range(100):
         if as_user(f"test -S {SOCK}", check=False).returncode == 0:
@@ -395,6 +403,23 @@ def run(keys):
     r = mac(f"install -m 600 /keys/id2 /tmp/k2 && ssh {SSH_OPTS} -i /tmp/k2 couchmix@{ip} true", keys, check=False)
     check("a key in authorized_keys2 doesn't get in", r.returncode != 0, r.stderr)
 
+    # A second, already authorized computer (as with a prepared card).
+    as_user("sh -c 'cat ~/.ssh/authorized_keys2 >> ~/.ssh/authorized_keys'")
+    reviewed = ask({"cmd": "devmode_keys"})
+    check("review lists both computers", {row["fingerprint"] for row in reviewed["keys"]} ==
+          {fingerprint(keys), fingerprint(keys, "id2")}, reviewed)
+    active = mac_bg(f"{KEY}ssh {pinned} -i /tmp/k couchmix@{ip} 'touch /tmp/active-ssh && sleep 30'", keys)
+    dx("timeout 15 sh -c 'until test -e /tmp/active-ssh; do sleep 0.1; done'")
+    revoked = ask({"cmd": "devmode_revoke", "fingerprint": fingerprint(keys)})
+    check("revoking one key leaves the other", revoked["ok"] and
+          [row["fingerprint"] for row in revoked["keys"]] == [fingerprint(keys, "id2")], revoked)
+    _, err = active.communicate(timeout=10)
+    check("revocation ends an active SSH session", active.returncode != 0, err)
+    r = mac(f"{KEY}ssh {pinned} -i /tmp/k couchmix@{ip} true", keys, check=False)
+    check("the revoked key cannot reconnect", r.returncode != 0 and "permission denied" in r.stderr.lower(), r.stderr)
+    r = mac(f"install -m 600 /keys/id2 /tmp/k2 && ssh {pinned} -i /tmp/k2 couchmix@{ip} true", keys, check=False)
+    check("the other computer can connect", r.returncode == 0, r.stderr)
+
     # ── no extras: they're system access's ──
     check("no extras: no reboot fallback dry run",
           dx("test -e /home/couchmix/.config/couchmix/reboot-dry-run", check=False).returncode != 0)
@@ -524,7 +549,8 @@ def main():
     except Exception as e:  # noqa: BLE001
         err = e
         print(f"stopped: {e}", flush=True)
-        print(dx("journalctl -u 'couchmix-devmode*' -u couchmix-system-e2e -n 60 --no-pager", check=False).stdout)
+        print(dx("journalctl -u 'couchmix-devmode*' -u couchmix-system-e2e -u couchmix-supervisor-e2e "
+                 "-n 60 --no-pager", check=False).stdout)
     finally:
         if not args.keep:
             sh("docker", "rm", "-f", CONSOLE, check=False)
