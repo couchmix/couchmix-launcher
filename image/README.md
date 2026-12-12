@@ -16,7 +16,7 @@ Use a Linux container engine that can run the target architecture with privilege
 image/build.sh --board pi5 --out image/out --cache image/cache
 image/check-rootfs.sh image/out/<name>.img.xz
 image/test-firstboot.sh image/out/<name>.img.xz
-./test image
+./scripts/test.py image
 ```
 
 The image and SHA-256 sidecar are ready to flash. Keep the matching `.records/` and `.slots/` directories for verification and OTA packaging. The static check mounts the image read-only. The first-boot check starts real systemd services in a container, switches slots against a shared DATA volume, checks system access and exercises the developer override. The PC installer also has a QEMU/OVMF Secure Boot test in `image/test-install.sh`. It places its disposable disks in the user cache by default. Set `TMPDIR` to use another filesystem with room for the live image and virtual NVMe.

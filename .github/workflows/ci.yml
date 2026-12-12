@@ -86,7 +86,7 @@ jobs:
               export USER="$(id -un)"
               /usr/bin/python3 -c "import seccomp, evdev"
               make -C console/runner all
-              /usr/bin/python3 ./test --sanitize
+              /usr/bin/python3 ./scripts/test.py --sanitize
               bash image/spike/rock5c/test-selector.sh
               bash image/boards/rk3588/test-selector.sh rock5c
               bash image/boards/rk3588/test-selector.sh opi5b

@@ -131,7 +131,7 @@ jobs:
         run: |
           if [[ ! -c /dev/loop-control ]]; then sudo modprobe loop; fi
           sudo losetup --find
-          ./test image
+          ./scripts/test.py image
 
       - name: Check board firmware distribution status
         env:

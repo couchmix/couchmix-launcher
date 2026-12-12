@@ -16,7 +16,7 @@ import time
 from typing import Callable
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 SANITIZE_BASE_CFLAGS = (
     "-O1 -g -Wall -Wextra -Wno-unused-parameter -fPIC -fno-omit-frame-pointer"

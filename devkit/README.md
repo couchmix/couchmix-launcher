@@ -191,7 +191,7 @@ Game repositories release with [`couchmix/release-action`](https://github.com/co
 ## Verify the kit
 
 ```sh
-./test dev
+./scripts/test.py dev
 python3 devkit/build-zipapp.py -o /tmp/couchmix.pyz
 python3 /tmp/couchmix.pyz new /tmp/my-game
 python3 /tmp/couchmix.pyz -C /tmp/my-game check
