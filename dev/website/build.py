@@ -33,6 +33,7 @@ SHOP = SOURCE / "shop.toml"
 SHOP_ROUTE = "devices/shop/"
 TYPE_ICONS = {
     "Single-board computer": "single-board-computer.svg",
+    "PC": "pc.svg",
     "Mini PC": "mini-pc.svg",
     "Handheld": "handheld.svg",
 }

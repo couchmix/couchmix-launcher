@@ -1,10 +1,9 @@
 # Couchmix Launcher
 
-[Couchmix](https://couchmix.gg/) turns a Raspberry Pi, mini PC, or handheld
-into an open-source game console. Install games straight from GitHub and
-play with an Xbox, PlayStation, or Switch Pro controller. Build games in
-your favorite engine. One command publishes a GitHub release you can
-share with friends.
+[Couchmix](https://couchmix.gg/) turns a single-board computer (SBC),
+mini PC, or handheld into an open-source game console. Install games
+straight from GitHub and play with an Xbox, PlayStation, or Switch Pro
+controller. Build games in your favorite engine.
 
 [Device guides](https://couchmix.gg/devices/guides/) · [Downloads](https://github.com/couchmix/couchmix-launcher/releases/latest) · [Developer docs](https://developer.couchmix.gg/docs/) · [Contributing](#work-on-couchmix) · [Discord](https://discord.gg/couchmix)
 
@@ -16,36 +15,11 @@ share with friends.
 
 ## Set up a console
 
-| Setup guide | Installation |
-| --- | --- |
-| [x86-64 UEFI PC](docs/HARDWARE.md), including the [wo-we H7](https://couchmix.gg/devices/wo-we-h7/) | Boot from a USB stick. Choose **Try from USB** to leave the internal drive untouched. |
-| [Raspberry Pi 5](https://couchmix.gg/devices/raspberry-pi-5/) | Write the Pi 5 image to a microSD card and boot from it. |
-| [Radxa ROCK 5C](https://couchmix.gg/devices/rock-5c/) or [Orange Pi 5B](https://couchmix.gg/devices/orange-pi-5b/) | Flash the image for your board to microSD or eMMC. |
-| [AYN Odin 2 Portal](https://couchmix.gg/devices/ayn-odin-2-portal/) | **Back up Android before installing over USB-C.** The first install replaces the bootloader and erases Android user data, even with dual boot. |
-
-Connect a USB or Bluetooth controller, or use the Portal's built-in controls.
-Follow [first-time setup](https://couchmix.gg/first-time-setup/) to join
-your network and create a local profile. Players share the library. Each
-profile keeps its own saves, playtime, and recently played games.
-
-## Play a game
-
-Your library starts empty. Browse **Discover** or use **Search** to find
-games by keyword. If a friend sends you a GitHub link, enter `owner/repo`
-to see all the games in that repository or `owner/repo/slug` for one game.
-
-Choose **Install**, then open the game from **Library**. Press **Home**
-to pause and return to the launcher. Press it again to resume.
-
-Couchmix looks for a native Linux build for your device (ARM64 or AMD64)
-and falls back to the web build. It downloads a shared runtime when you
-install your first web game.
-
-> [!NOTE]
-> [Couchmix v0.2.0](https://github.com/couchmix/couchmix-launcher/blob/v0.2.0/docs/DEVELOPING.md)
-> supports one native game per repository. For web games or multiple games
-> per repository, use the [console image](image/README.md) and
-> [`dev/couchmix-dev`](dev/README.md#install-and-pair) from `main`.
+- [x86-64 PC](https://couchmix.gg/devices/x86-64/)
+- [Raspberry Pi 5](https://couchmix.gg/devices/raspberry-pi-5/)
+- [Radxa ROCK 5C](https://couchmix.gg/devices/rock-5c/)
+- [Orange Pi 5B](https://couchmix.gg/devices/orange-pi-5b/)
+- [AYN Odin 2 Portal](https://couchmix.gg/devices/ayn-odin-2-portal/)
 
 ## Make a game
 
@@ -108,21 +82,7 @@ making games.
 | [Console images](image/README.md) | Build, verify, and flash an image for your device |
 | [Development kit](dev/README.md) and [game format](docs/DEVELOPING.md) | CLI commands, game manifests, native and web builds, and saves |
 | [Website](dev/website/README.md) and [developer site](developer/README.md) | Device guides, hardware catalog, and developer documentation |
-
-### Testing
-
-Run tests from the repository root. The launcher suite works without a
-console and skips the Qt tests if PySide6 is missing.
-
-```sh
-./test --list
-./test --suite launcher
-```
-
-Run `./test` for all suites or `./test --suite runner-c --sanitize` for
-the native runner with sanitizers. [CI](.github/workflows/ci.yml) lists
-the Linux dependencies. Before deploying to the shared Raspberry Pi or
-running hardware tests on it, [claim the Pi](CLAUDE.md#claim-the-pi-before-you-use-it).
+| [Testing](DEVELOPMENT.md#testing) | Run test suites locally, enable sanitizers, and claim the shared Raspberry Pi |
 
 ## License
 

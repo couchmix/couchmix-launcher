@@ -1,0 +1,94 @@
+{% extends "guide.html.j2" %}
+
+{% block accessories %}
+<dl class="manual-parts manual-kit">
+  <div>
+    <dt>PC</dt>
+    <dd><span class="part-name">{{ device.specs.processor }} and 64-bit UEFI</span>You can make the USB stick on the same PC before you restart, or use another computer running Windows, macOS, or Linux.</dd>
+  </div>
+  <div>
+    <dt>Graphics</dt>
+    <dd><span class="part-name">AMD or Intel graphics</span>Look for AMD Vega or RDNA, or Intel Gen11, Gen12, or Xe. On a PC with an NVIDIA card, connect the display to an AMD or Intel output. Couchmix doesn’t support NVIDIA graphics.</dd>
+  </div>
+  <div>
+    <dt>USB stick</dt>
+    <dd><span class="part-name">16 GB or larger</span>Use a USB 3.0 drive if you have one. Keep the stick after setup for repairs.</dd>
+  </div>
+  <div>
+    <dt>Controls</dt>
+    <dd><span class="part-name">Keyboard and a USB or Bluetooth controller</span>Use the keyboard for the boot menu. Once Couchmix starts, switch to the controller.</dd>
+  </div>
+  <div>
+    <dt>Display</dt>
+    <dd><span class="part-name">TV or monitor</span>Connect over HDMI or DisplayPort for video and sound.</dd>
+  </div>
+  <div>
+    <dt>Storage</dt>
+    <dd><span class="part-name">Internal NVMe or SATA drive (optional)</span>You can try Couchmix from USB without installing on an internal drive.</dd>
+  </div>
+</dl>
+{% endblock %}
+
+{% block accessory_notes %}
+<details>
+  <summary>How do I check my PC in Windows?</summary>
+  <p>Press <strong>Windows + R</strong>, type <code>msinfo32</code>, and press <strong>Enter</strong>. In <a href="https://support.microsoft.com/en-us/windows/experience/description-of-microsoft-system-information-msinfo32-exe-tool">System Information</a>, look for <strong>x64-based PC</strong> under System Type and <strong>UEFI</strong> under BIOS Mode. If Windows reports Legacy mode, check your PC’s manual for UEFI USB boot support.</p>
+</details>
+{% endblock %}
+
+{% block setup %}
+{% include "guides/_x86-usb.html.j2" %}
+
+<h3 id="boot-usb">2. Boot the PC from USB</h3>
+<ol>
+  <li>Connect the display, keyboard, and Couchmix USB stick. Turn on the display and select the input connected to your PC.</li>
+  <li>Start or restart the PC. Open the one-time boot menu with the key shown at startup. The key varies by model. Check your PC’s manual if the prompt goes by too quickly.</li>
+  <li>Select the <strong>UEFI</strong> entry for the USB stick and press <strong>Enter</strong>. Leave the stick connected.</li>
+  <li>When Couchmix starts, plug in a controller or <a href="{{ root }}first-time-setup/#pair-controller">pair a Bluetooth controller</a>.</li>
+</ol>
+
+<h3 id="try-usb">3. Try a game before installing</h3>
+<p>On the <strong>Install Couchmix</strong> screen, select <strong>Try from USB</strong>. Couchmix runs from the stick and leaves your internal drives untouched.</p>
+<p>Follow <a href="{{ root }}first-time-setup/#tv-and-network">first-time setup</a> to get online and play a game. Check the picture, sound, and controller. If the installer flagged a hardware problem, open <strong>Settings → About</strong> for details.</p>
+<p>Games and saves from the USB session won’t transfer to a new installation. To go back to your usual operating system, shut down the PC, remove the stick, and start the PC again.</p>
+
+<h3 id="install-drive">4. Install on an internal drive (optional)</h3>
+<p><strong>Installation erases every file and operating system on the selected drive, including Windows.</strong> Back up anything you want to keep before you continue.</p>
+<ol>
+  <li>Boot from the USB stick again. If several drives appear, highlight <strong>Choose drive</strong> and press left or right to select the target.</li>
+  <li>Check the model and capacity. Select <strong>Install Couchmix to this PC</strong>, check the drive again, then confirm <strong>Erase and install</strong>.</li>
+  <li>When installation finishes, select <strong>Shut down</strong>. Wait until the PC is off, remove the USB stick, and turn the PC back on.</li>
+</ol>
+{% endblock %}
+
+{% block next_step %}
+<a id="first-game" class="manual-next" href="{{ root }}first-time-setup/">Finish setup and install your first game <span aria-hidden="true">→</span></a>
+{% endblock %}
+
+{% block troubleshooting %}
+<details>
+  <summary>The PC starts the usual operating system</summary>
+  <p>Connect the stick directly to a USB port before powering on. Open the boot menu and look for the stick under UEFI devices. If the stick is missing, check that you wrote the image with a flashing tool. Copying the downloaded file onto the stick won’t make a bootable drive.</p>
+</details>
+<details>
+  <summary>Secure Boot rejects the USB stick</summary>
+  <p>Couchmix uses Debian’s signed bootloader. Check your PC’s firmware documentation for the <strong>Microsoft third-party UEFI CA</strong> setting. Secure Boot needs to trust that certificate to start the installer. If you use BitLocker, <a href="https://support.microsoft.com/en-us/windows/security/encryption/back-up-your-bitlocker-recovery-key">back up your recovery key</a> before changing firmware settings.</p>
+</details>
+<details>
+  <summary>The TV has no picture or sound</summary>
+  <p>Check the TV input and try another HDMI or DisplayPort connector. On a desktop with integrated graphics, try the motherboard’s display output. Test sound in a game with the TV connected before the PC starts.</p>
+</details>
+<details>
+  <summary>The installer can’t find my internal drive</summary>
+  <p>Check that the drive appears in UEFI setup. The installer lists internal NVMe or SATA drives that are writable and have no partitions in use. External USB drives won’t appear as targets. You can still choose <strong>Try from USB</strong>.</p>
+</details>
+<details id="repair">
+  <summary>Repair an existing installation and keep my saves</summary>
+  <p>Boot from the Couchmix USB stick and select the drive with your existing installation. Choose <strong>Repair Couchmix</strong> to restore the system while keeping games, saves, and settings. When the repair finishes, select <strong>Shut down</strong>, remove the stick, and start the PC again.</p>
+  <p>If the repair option is missing, stop and check the selected drive. <strong>Erase and install</strong> would delete your saves.</p>
+</details>
+{% endblock %}
+
+{% block tested %}
+<p>The <a href="{{ devices_url }}wo-we-h7/#tested">wo-we H7 Mini PC</a> is one tested configuration. The same USB image works across different PC models. Graphics, Wi-Fi, Bluetooth, and audio support depend on the components in your PC. Use <strong>Try from USB</strong> to check your setup.</p>
+{% endblock %}

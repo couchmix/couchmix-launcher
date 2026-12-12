@@ -98,6 +98,23 @@ board = "opi5b"
 setup_cost = "$110–$170"
 description = "Complete Couchmix setup guide for Orange Pi 5B: where to buy, required accessories, estimated time, instructions for writing to onboard storage over USB-C, and tested hardware details."
 
+[x86-64]
+name = "x86-64 PC"
+type = "PC"
+arch = "x86_64"
+tier = "Depends on GPU"
+
+[x86-64.specs]
+processor = "64-bit Intel or AMD processor"
+
+[x86-64.guide]
+setup_time = "15–20 minutes to try from USB"
+intro = "Boot your desktop, laptop, or mini PC from a USB stick. Play a game and check the sound and controls without changing your internal drive."
+photo = { file = "developer-laptop.webp", width = 960, height = 640, alt = "A laptop running a platform game with a controller beside the keyboard." }
+board = "x86_64"
+setup_cost = "Varies"
+description = "Check your PC’s graphics and UEFI support, make a Couchmix USB stick, and try games before installing Couchmix on an internal drive."
+
 [wo-we-h7]
 name = "wo-we H7"
 type = "Mini PC"

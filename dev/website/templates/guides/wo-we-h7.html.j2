@@ -16,24 +16,7 @@
 {% endblock %}
 
 {% block setup %}
-<h3 id="write-usb">1. Make a Couchmix USB stick</h3>
-<p><strong>Writing the installer erases the USB stick.</strong> Check the drive model and capacity before you confirm. The H7’s internal SSD is a separate installation step.</p>
-<div data-tabs>
-  <div class="manual-tabs" role="tablist" aria-label="USB writing tool">
-    <button type="button" role="tab" data-tab="cli" id="cli-tab" aria-controls="cli-panel" aria-selected="true">Couchmix CLI</button>
-    <button type="button" role="tab" data-tab="gui" id="gui-tab" aria-controls="gui-panel" aria-selected="false" tabindex="-1">Etcher or Rufus</button>
-  </div>
-  <div role="tabpanel" data-panel="cli" id="cli-panel" aria-labelledby="cli-tab" tabindex="0">
-    <p>Plug the USB stick into your computer and install the CLI.</p>
-    {{ cli_installers() }}
-    {{ command('Write the live USB stick', 'couchmix flash --board ' ~ device.guide.board ~ ' --no-prepare') }}
-    <p>Select the USB stick from the numbered list and confirm the erase prompt. The CLI downloads and verifies the x86_64 image. Give it 3–5 minutes to write and verify the stick, then eject it.</p>
-    {{ wifi_setup() }}
-  </div>
-  <div role="tabpanel" data-panel="gui" id="gui-panel" aria-labelledby="gui-tab" tabindex="0" hidden>
-    <p>Download <code>couchmix-launcher-x86_64-*.img.xz</code> from the <a href="https://github.com/couchmix/couchmix-launcher/releases/latest" target="_blank" rel="noopener">latest Couchmix release</a>. Open balenaEtcher or Rufus, select the image and your USB stick, and write it. Choose <strong>DD Image mode</strong> if Rufus asks. Eject the stick when it finishes.</p>
-  </div>
-</div>
+{% include "guides/_x86-usb.html.j2" %}
 
 <h3 id="boot-usb">2. Start the H7 from USB</h3>
 <ol>

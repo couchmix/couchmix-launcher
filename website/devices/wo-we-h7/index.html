@@ -125,7 +125,7 @@
         <section id="setup" aria-labelledby="setup-title">
           <h2 id="setup-title">Install Couchmix</h2>
 <h3 id="write-usb">1. Make a Couchmix USB stick</h3>
-<p><strong>Writing the installer erases the USB stick.</strong> Check the drive model and capacity before you confirm. The H7’s internal SSD is a separate installation step.</p>
+<p><strong>Writing the installer erases the USB stick.</strong> Check the drive model and capacity before you confirm. You’ll choose whether to install on the internal drive after booting from USB.</p>
 <div data-tabs>
   <div class="manual-tabs" role="tablist" aria-label="USB writing tool">
     <button type="button" role="tab" data-tab="cli" id="cli-tab" aria-controls="cli-panel" aria-selected="true">Couchmix CLI</button>
@@ -173,7 +173,7 @@
 <span class="copy-status sr-only" role="status"></span></div>
   <pre data-copy="couchmix flash --board x86_64 --no-prepare"><code class="language-bash"><span class="nf">couchmix</span><span class="w"> </span>flash<span class="w"> </span><span class="na">--board</span><span class="w"> </span>x86_64<span class="w"> </span><span class="na">--no-prepare</span></code></pre>
 </div>
-    <p>Select the USB stick from the numbered list and confirm the erase prompt. The CLI downloads and verifies the x86_64 image. Give it 3–5 minutes to write and verify the stick, then eject it.</p>
+    <p>Select the USB stick from the numbered list and confirm the erase prompt. The CLI downloads the <code>x86_64</code> image, writes the stick, and verifies the result. Eject the stick when the command finishes.</p>
     <details>
   <summary>Set up Wi-Fi and developer pairing while flashing</summary>
   <p>To pair this computer with the console and have the console join your network on first boot, use this command with your network name.</p>

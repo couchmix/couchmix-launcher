@@ -214,6 +214,27 @@ class BuildIntegrationTests(unittest.TestCase):
             self.assertTrue(device["specs"], f"{device['slug']} is missing [specs]")
         self.assertTrue(build.build(check=True))
 
+    def test_x86_pc_has_a_setup_guide_without_a_shop_listing_or_comparison(self):
+        pages = build.render_pages(site_url="https://couchmix.gg/")
+        home = pages[build.PUBLIC / "index.html"]
+        guide = pages[build.PUBLIC / "devices/x86-64/index.html"]
+        shop = pages[build.PUBLIC / "devices/shop/index.html"]
+        for page, root in (("index.html", ""), ("devices/index.html", "../"),
+                           ("devices/guides/index.html", "../../")):
+            self.assertIn(f'href="{root}devices/x86-64/">x86-64 PC</a>', pages[build.PUBLIC / page])
+        self.assertIn("https://couchmix.gg/devices/x86-64/", pages[build.PUBLIC / "sitemap.xml"])
+        self.assertNotIn('data-device="x86-64"', home)
+        self.assertNotIn('data-models="x86-64"', shop)
+        self.assertNotIn("?device=x86-64", guide)
+
+        h7 = pages[build.PUBLIC / "devices/wo-we-h7/index.html"]
+        for html in (guide, h7):
+            self.assertIn('data-copy="couchmix flash --board x86_64 --no-prepare"', html)
+            self.assertIn('couchmix-launcher-x86_64-*.img.xz', html)
+        self.assertIn('href="../../first-time-setup/#pair-controller"', guide)
+        self.assertIn('href="../../first-time-setup/#tv-and-network"', guide)
+        self.assertIn('data-models="wo-we-h7"', shop)
+
     def test_odin_portal_routes_to_its_guide_and_handheld_setup(self):
         pages = build.render_pages()
         slug = "ayn-odin-2-portal"
