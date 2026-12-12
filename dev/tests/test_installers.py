@@ -66,7 +66,7 @@ class Installers(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "requires sh")
     def test_website_installer(self):
-        script = (DEV.parent / "website/install.sh").read_bytes()
+        script = (DEV.parent / "sites/couchmix.gg/public/install.sh").read_bytes()
         curl = self.root / "curl"
         curl.write_text(
             '#!/bin/sh\nset -eu\n'
@@ -111,8 +111,8 @@ class Installers(unittest.TestCase):
             run = subprocess.run(installer, env=env, check=True, capture_output=True, text=True)
             self.assertIn('export PATH="$HOME/.local/bin:$PATH"', run.stdout)
             self.assertIn("    couchmix new my-game\n    cd my-game\n", run.stdout)
+            self.assertIn("    https://developer.couchmix.gg/docs/start/pair/\n", run.stdout)
             self.assertIn("    couchmix dev\n", run.stdout)
-            self.assertIn("/dev/README.md#install-and-pair\n", run.stdout)
             self.assertIn("    couchmix --help\n", run.stdout)
             self.assertNotIn("# ", run.stdout)
         cli = self.root / ".local/bin/couchmix"
@@ -347,7 +347,7 @@ class Installers(unittest.TestCase):
         env = dict(os.environ, LOCALAPPDATA=str(self.root / "amd64"), FIXTURE=str(self.app), COUCHMIX_ARTIFACT_DIR="",
                    PYTHON_FIXTURE=sys.executable, ZIP_FIXTURE=str(archive),
                    FIXTURE_MACHINE=str(0x8664), FIXTURE_PROCESS="0",
-                   SCRIPT_FIXTURE=str(script), WEBSITE_SCRIPT=str(DEV.parent / "website/install.ps1"))
+                   SCRIPT_FIXTURE=str(script), WEBSITE_SCRIPT=str(DEV.parent / "sites/couchmix.gg/public/install.ps1"))
         harness = WINDOWS_API + r"""
 $ErrorActionPreference = 'Stop'
 $userPathBefore = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -395,8 +395,8 @@ finally {
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("couchmix new my-game", result.stdout)
+        self.assertIn("https://developer.couchmix.gg/docs/start/pair/", result.stdout)
         self.assertIn("couchmix dev", result.stdout)
-        self.assertIn("#install-and-pair", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
         dst = Path(env["LOCALAPPDATA"]) / "couchmix"
         shim_text = (dst / "couchmix.cmd").read_text()
@@ -423,8 +423,8 @@ finally {
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("couchmix new my-game", result.stdout)
+        self.assertIn("https://developer.couchmix.gg/docs/start/pair/", result.stdout)
         self.assertIn("couchmix dev", result.stdout)
-        self.assertIn("#install-and-pair", result.stdout)
         self.assertIn("couchmix --help", result.stdout)
         runtime = "python-3.13.17-amd64"
         self.assertIn(runtime, (dst / "couchmix.cmd").read_text())

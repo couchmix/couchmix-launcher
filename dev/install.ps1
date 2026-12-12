@@ -174,11 +174,11 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
         Write-Output "    ${cCyan}couchmix new my-game${cReset}"
         Write-Output "    ${cCyan}cd my-game${cReset}"
         Write-Output ''
+        Write-Output "  ${cDim}Pair your console${cReset}"
+        Write-Output "    ${cCyan}https://developer.couchmix.gg/docs/start/pair/${cReset}"
+        Write-Output ''
         Write-Output "  ${cDim}Run it on your Couchmix TV${cReset}"
         Write-Output "    ${cCyan}couchmix dev${cReset}"
-        Write-Output ''
-        Write-Output "  ${cDim}First time? Set up the TV with couchmix flash:${cReset}"
-        Write-Output "    ${cCyan}https://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#install-and-pair${cReset}"
         Write-Output ''
         Write-Output "  ${cDim}See project commands (new, init, dev, check, push)${cReset}"
         Write-Output "    ${cCyan}couchmix --help${cReset}"

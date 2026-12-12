@@ -53,7 +53,7 @@ class Submission(unittest.TestCase):
                     "browser_download_url": "https://github.com/alice/arcade/releases/download/v1/" + name}
 
         self.update(repo={"nameWithOwner": "Alice/Arcade", "fullDatabaseId": "918273645",
-                          "owner": {"login": "Alice", "databaseId": 123456},
+                          "owner": {"databaseId": 123456},
                           "defaultBranchRef": {"target": {"oid": "a" * 40}},
                           "visibility": "PUBLIC", "isArchived": False,
                           "fundingLinks": [{"platform": "KO_FI", "url": "https://ko-fi.com/alice"}]},
@@ -279,7 +279,6 @@ class Submission(unittest.TestCase):
         self.update(manifest={"games": {"pong": GAMES["pong"]}})
         for link, host in [({"platform": "CUSTOM", "url": "https://support.alice.example/?q=1#tip"},
                             "support.alice.example"),
-                           ({"platform": "GITHUB", "url": "https://github.com/bob"}, "github.com"),
                            ({"platform": "CUSTOM", "url": "https://example.org/" + "x" * 458}, None)]:
             self.update(repo={**self.state()["repo"], "fundingLinks": [link]})
             report, err = self.command("--dry-run")
@@ -287,6 +286,29 @@ class Submission(unittest.TestCase):
             self.assertEqual(report["funding_host"], host)
             if not host:
                 self.assertIn("458", err)
+        self.assertEqual(self.state()["writes"], [])
+
+    def test_preview_uses_only_funding_links_and_normalizes_only_github_platform(self):
+        for platform, url, expected in [
+            ("GITHUB", "https://github.com/bob", "https://github.com/sponsors/bob"),
+            ("GITHUB", "https://github.com/sponsors/alice", "https://github.com/sponsors/alice"),
+            ("CUSTOM", "https://github.com/bob", "https://github.com/bob"),
+        ]:
+            self.update(repo={**self.state()["repo"], "fundingLinks": [{"platform": platform, "url": url}]})
+            report, err = self.command("--support", "pong", "--dry-run")
+            self.assertEqual(report["funding_host"], "github.com")
+            self.assertIn(f"Selected support destination: {expected} (github.com)", err)
+            self.assertEqual("doesn't verify GitHub Sponsors status" in err, platform == "GITHUB")
+        for path in ("sponsors/", "alice/repo"):
+            invalid = {"platform": "GITHUB", "url": "https://github.com/" + path}
+            self.update(repo={**self.state()["repo"], "fundingLinks": [invalid]})
+            report, err = self.command("--support", "pong", "--dry-run")
+            self.assertIsNone(report["funding_host"])
+            self.assertIn("GITHUB: skipped (Expected a GitHub beneficiary.)", err)
+        self.update(repo={**self.state()["repo"], "fundingLinks": []})
+        report, err = self.command("--support", "pong", "--dry-run")
+        self.assertIsNone(report["funding_host"])
+        self.assertIn("none (support will stay hidden)", err)
         self.assertEqual(self.state()["writes"], [])
 
     def test_standalone_source_override_and_completions(self):

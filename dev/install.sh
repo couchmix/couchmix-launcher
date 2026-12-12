@@ -302,10 +302,10 @@ install_couchmix() {
     printf '  %sStart a game from the starter project%s\n' "$c_dim" "$c_reset"
     printf '    %scouchmix new my-game%s\n' "$c_cyan" "$c_reset"
     printf '    %scd my-game%s\n\n' "$c_cyan" "$c_reset"
+    printf '  %sPair your console%s\n' "$c_dim" "$c_reset"
+    printf '    %shttps://developer.couchmix.gg/docs/start/pair/%s\n\n' "$c_cyan" "$c_reset"
     printf '  %sRun it on your Couchmix TV%s\n' "$c_dim" "$c_reset"
     printf '    %scouchmix dev%s\n\n' "$c_cyan" "$c_reset"
-    printf '  %sFirst time? Set up the TV with couchmix flash:%s\n' "$c_dim" "$c_reset"
-    printf '    %shttps://github.com/couchmix/couchmix-launcher/blob/main/dev/README.md#install-and-pair%s\n\n' "$c_cyan" "$c_reset"
     printf '  %sSee project commands (new, init, dev, check, push)%s\n' "$c_dim" "$c_reset"
     printf '    %scouchmix --help%s\n\n' "$c_cyan" "$c_reset"
 }

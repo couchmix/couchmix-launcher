@@ -20,7 +20,7 @@ Run this as your usual user. The CLI finds the board, verifies the image and USB
 | --- | --- | --- |
 | Raspberry Pi 5 | Remove power, hold the Pi’s Power button, and connect a USB-C **data** cable. | An inserted microSD or attached NVMe that the Pi exposes over USB. For NVMe, the Pi firmware must already support booting from it. |
 | Radxa ROCK 5C | Remove power and microSD. Install eMMC, short the MaskROM pins, connect the upper blue USB-A OTG port to the computer, and apply USB-C power. Release the short after detection. | The installed eMMC module. Verify the model on the board, since multiple Rockchip boards share its USB ID. |
-| [AYN Odin 2 Portal](https://couchmix.github.io/couchmix-launcher/devices/ayn-odin-2-portal/) | On the powered-off Portal, hold Volume Down and Power to enter Fastboot. Connect the bottom USB-C port with a data cable. | Internal storage. Back up Android before the first install, even for dual-boot. Use the [Portal image and bootstrapper](../image/README.md#ayn-odin-2-portal). |
+| [AYN Odin 2 Portal](https://couchmix.gg/devices/ayn-odin-2-portal/) | On the powered-off Portal, hold Volume Down and Power to enter Fastboot. Connect the bottom USB-C port with a data cable. | Internal storage. Back up Android before the first install, even for dual-boot. Use the [Portal image and bootstrapper](../image/README.md#ayn-odin-2-portal). |
 
 You can also flash a card reader or external enclosure. Supply the **whole drive** and a board or image. Examples below use Linux device names.
 
@@ -33,7 +33,7 @@ couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz
 
 The first flash downloads the USB tool and firmware for your board. The kit verifies their pinned SHA-256 on download and on cache reuse. macOS and Linux store them under `$XDG_CACHE_HOME/couchmix/flash-tools` (default `~/.cache/couchmix/flash-tools`). Windows uses `%LOCALAPPDATA%\couchmix\flash-tools`. After the first download, use `--image` with a local image for an offline flash.
 
-For a mini PC, write its live USB with `couchmix flash --board x86_64 --device /dev/sdX`. Boot the PC from that drive to try Couchmix, install to internal storage, or repair an existing installation while preserving games and saves. [Mini PC hardware and installation](../docs/HARDWARE.md)
+For an [x86-64 PC](https://couchmix.gg/devices/x86-64/), write the live USB with `couchmix flash --board x86_64 --device /dev/sdX`. Boot the PC from that drive to try Couchmix, install to internal storage, or repair an existing installation while preserving games and saves.
 
 Raw disk writes use a scoped sudo or UAC prompt. On Windows, an unbound Pi recovery device uses Raspberry Pi’s signed WinUSB package. Windows can also ask you to trust Raspberry Pi as the package publisher. An unbound ROCK 5C uses the Microsoft WinUSB driver included with Windows. Linux may also request sudo for USB recovery access. RK3588 USB flashing needs temporary space for the **uncompressed image**. Pi and card-reader flashing stream the image and stage its FAT partition for provisioning.
 
@@ -78,7 +78,7 @@ couchmix dev
 
 The generated `couchmix.json` selects `index.html`. Every game needs a manifest, including for local play. To start on a different page, change `entry` under the game's key, for example `"entry": "play/start.html"`. Web games omit `exec` and `env`.
 
-Press `q` to end the session. Run `couchmix push --launch` to keep the game on the TV or `couchmix pack --arch web` to create `build/<slug>-web.tar.gz` for both CPU architectures. See the [web game guide](../docs/DEVELOPING.md#web-games) for controller input, saves, media and browser limits.
+Press `q` to end the session. Run `couchmix push --launch` to keep the game on the TV or `couchmix pack --arch web` to create `build/<slug>-web.tar.gz` for both CPU architectures. See the [web game guide](https://developer.couchmix.gg/docs/build/web/) for controller input, saves, media and browser limits.
 
 For npm projects with a build script, the generated release workflow builds once and packages `dist/`. To pack an existing build locally, run `couchmix pack --arch web --dir dist --no-build`. Set `entry` relative to the contents of `dist/`. Local Dev follows Git's ignore rules and syncs the selected game folder. To playtest an ignored build, copy the contents of `dist/` into a separate folder outside the repository and run the three commands above there.
 
@@ -140,6 +140,8 @@ Run `couchmix init` in each game subfolder of a Git checkout, or use `couchmix n
 
 Use `--game` with `dev`, `run`, `push`, `check`, `pack` or `release`. If omitted, the CLI selects the only game or the closest game folder at or above the current directory. Pass the slug explicitly when games share a folder. A build runs in the selected game’s folder. Relative `--dir` and `-o` paths are relative to where you run the command.
 
+With [`couchmix submit`](#submit-to-discover), repeat `--game` to list several games from the same repository.
+
 ```sh
 couchmix check --game pong
 couchmix dev --game racer
@@ -180,7 +182,7 @@ Use `couchmix use` to choose among paired TVs and `couchmix forget` to remove a 
 
 For a shared release, upload each game with the same version (for example, `couchmix release --game racer v1.0.0 --upload`). Uploads keep the tag exactly as given. Keep version numbers increasing when switching between shared and scoped tags. The console compares the version after removing the game prefix.
 
-`release` requires the selected game in the root manifest. It warns if the repository is private or the game folder lacks a cover. Use `--add-topic` to add `couchmix-game` for older consoles that search by topic. `--dry-run` shows the plan without changing anything. `--notes` and `--notes-file` replace GitHub's generated release notes. The [game guide](../docs/DEVELOPING.md#publish-on-github) covers the release workflows, SDK container and pre-releases.
+`release` requires the selected game in the root manifest. It warns if the repository is private or the game folder lacks a cover. Use `--add-topic` to add `couchmix-game` for older consoles that search by topic. `--dry-run` shows the plan without changing anything. `--notes` and `--notes-file` replace GitHub's generated release notes. See the guides to [release workflows and the SDK](https://developer.couchmix.gg/docs/publish/workflows/) and [updates and pre-releases](https://developer.couchmix.gg/docs/publish/updates/).
 
 ### Maintaining the release action
 
@@ -203,7 +205,7 @@ Remove `--dry-run` to submit. After review, both games can appear in Discover. P
 ## Verify the kit
 
 ```sh
-./test dev
+./scripts/test.py dev
 python3 dev/build-zipapp.py -o /tmp/couchmix.pyz
 python3 /tmp/couchmix.pyz new /tmp/my-game
 python3 /tmp/couchmix.pyz -C /tmp/my-game check

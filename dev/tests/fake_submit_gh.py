@@ -44,16 +44,14 @@ def files():
 if state.get("logged_out"):
     sys.exit("gh auth login required")
 if endpoint == "graphql":
+    assert "sponsor" not in data["query"].lower() and "repositoryOwner" not in data["query"]
     if "query CatalogRepo" in data["query"]:
+        assert "fundingLinks" in data["query"]
         assert data["variables"] == {"owner": "alice", "repo": "arcade"}
         if state.get("error"):
             print(json.dumps({"errors": [state["error"]], "data": {"repository": None}}))
             sys.exit("gh: GraphQL error")
         done({"data": {"repository": state["repo"]}})
-    if "query Beneficiary" in data["query"]:
-        assert data["variables"]["login"] == "bob"
-        done({"data": {"repositoryOwner": {"hasSponsorsListing": True, "sponsorsListing": {
-            "isPublic": True, "url": "https://github.com/sponsors/bob"}}}})
     assert "mutation SubmitGames" in data["query"]
     proposal = data["variables"]["input"]
     assert proposal["branch"] == {"repositoryNameWithOwner": target[6:], "branchName": state["branch"]}

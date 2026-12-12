@@ -153,24 +153,24 @@ def _check_releases(repo, slugs):
 
 
 def _funding(node, stream):
-    def resolve(login):
-        owner = _graphql(directory.SPONSOR_QUERY, login=login)["repositoryOwner"]
-        return directory.sponsor_url(owner)
-
     for link in node.get("fundingLinks") or []:
         try:
             directory.funding_host(link["url"])
             destination = link["url"]
+            if link["platform"] == "GITHUB":
+                destination = directory.github_sponsors_url(destination)
         except ValueError as error:
             destination = f"skipped ({error})"
         say(f"  {clean_text(link['platform'])}: {destination}", stream)
-    funding = directory.funding_for(node, resolve)
+    funding = directory.funding_for(node)
     host = directory.funding_host(funding["url"]) if funding else None
     selected = f"{funding['url']} ({host})" if funding else "none (support will stay hidden)"
     say(f"Selected support destination: {selected}", stream)
+    if funding and funding["platform"] == "GITHUB":
+        say("Couchmix doesn't verify GitHub Sponsors status. Check that the page accepts sponsorships.", stream)
     say("QR links must use HTTPS, an ASCII hostname and at most 458 UTF-8 bytes.", stream)
-    say("GitHub account defaults or public Sponsors may apply if FUNDING.yml is removed. "
-        "Use --no-support SLUG to disable support.", stream)
+    say("Deleting FUNDING.yml may restore GitHub account defaults. Without an eligible funding link, "
+        "support stays hidden. Use --no-support SLUG to disable support for a game.", stream)
     return host
 
 

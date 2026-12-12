@@ -64,9 +64,6 @@ class Source:
             identity = {"repo_id": rest["id"], "owner_id": rest["owner"]["id"]}
         return node, identity
 
-    def sponsor(self, login):
-        return catalog.sponsor_url(self.query(catalog.SPONSOR_QUERY, login=login).get("repositoryOwner"))
-
     def games(self, repo, ref):
         return manifest.games(self.read(f"/{repo}/{ref}/couchmix.json", raw=True, limit=manifest.MANIFEST_MAX))
 
@@ -166,11 +163,7 @@ def inspect(source, row, *, review=False):
         return None
     result = {"repo": repo, **identity, "ref": ref, "games": games}
     if any(game.get("support") for game in games.values()):
-        try:
-            funding = catalog.funding_for(node, source.sponsor)
-        except (OSError, HTTPException, ValueError):
-            funding = None
-            report("Funding lookup failed", repo=repo)
+        funding = catalog.funding_for(node)
         if funding:
             result["funding"] = funding
         if review:

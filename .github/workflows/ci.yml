@@ -23,16 +23,17 @@ jobs:
       - name: Check generated website
         run: |
           python3 -m venv "$RUNNER_TEMP/website-venv"
-          "$RUNNER_TEMP/website-venv/bin/pip" install -r dev/website/requirements.txt
-          "$RUNNER_TEMP/website-venv/bin/python" -m unittest discover -s dev/website -p 'test_*.py'
-          "$RUNNER_TEMP/website-venv/bin/python" dev/website/build.py --check
+          "$RUNNER_TEMP/website-venv/bin/pip" install -r sites/couchmix.gg/requirements.txt
+          "$RUNNER_TEMP/website-venv/bin/python" -m unittest discover -s sites/couchmix.gg -p 'test_*.py'
+          "$RUNNER_TEMP/website-venv/bin/python" sites/couchmix.gg/build.py
+          "$RUNNER_TEMP/website-venv/bin/python" sites/couchmix.gg/build.py --check
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: developer/package-lock.json
+          cache-dependency-path: sites/developer.couchmix.gg/package-lock.json
       - name: Check developer docs
-        working-directory: developer
+        working-directory: sites/developer.couchmix.gg
         run: |
           npm ci
           npm run build
@@ -85,7 +86,7 @@ jobs:
               export USER="$(id -un)"
               /usr/bin/python3 -c "import seccomp, evdev"
               make -C console/runner all
-              /usr/bin/python3 ./test --sanitize
+              /usr/bin/python3 ./scripts/test.py --sanitize
               bash image/spike/rock5c/test-selector.sh
               bash image/boards/rk3588/test-selector.sh rock5c
               bash image/boards/rk3588/test-selector.sh opi5b
