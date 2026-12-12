@@ -65,6 +65,31 @@ class Installers(unittest.TestCase):
             render("v1.2.3", self.dist, "company/../private")
 
     @unittest.skipUnless(os.name == "posix", "requires sh")
+    def test_website_installer(self):
+        script = (DEV.parent / "website/install.sh").read_bytes()
+        curl = self.root / "curl"
+        curl.write_text(
+            '#!/bin/sh\nset -eu\n'
+            'test "$6" = "https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh"\n'
+            'test "$7" = "-o"\n'
+            'cp "$COUCHMIX_ARTIFACT_DIR/install.sh" "$8"\n'
+            'exit "$DOWNLOAD_STATUS"\n'
+        )
+        curl.chmod(0o755)
+        env = dict(HOME=str(self.root), TMPDIR=str(self.root), COUCHMIX_ARTIFACT_DIR=str(self.dist),
+                   PATH=os.pathsep.join([str(self.root), str(Path(sys.executable).parent), os.defpath]))
+        cli = self.root / ".local/bin/couchmix"
+        # A failed curl can leave a file on disk. It must never reach sh.
+        failed = subprocess.run(["sh"], input=script, env=dict(env, DOWNLOAD_STATUS="18"))
+        self.assertEqual(failed.returncode, 18)
+        self.assertFalse(cli.exists())
+        self.assertFalse(list(self.root.glob("couchmix-install.*")))
+        subprocess.run(["sh"], input=script, env=dict(env, DOWNLOAD_STATUS="0"),
+                       check=True, stdout=subprocess.PIPE)
+        self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
+        self.assertFalse(list(self.root.glob("couchmix-install.*")))
+
+    @unittest.skipUnless(os.name == "posix", "requires sh")
     def test_unix_install_update_and_checksums(self):
         curl = self.root / "curl"
         curl.write_text(
@@ -322,12 +347,16 @@ class Installers(unittest.TestCase):
         env = dict(os.environ, LOCALAPPDATA=str(self.root / "amd64"), FIXTURE=str(self.app), COUCHMIX_ARTIFACT_DIR="",
                    PYTHON_FIXTURE=sys.executable, ZIP_FIXTURE=str(archive),
                    FIXTURE_MACHINE=str(0x8664), FIXTURE_PROCESS="0",
-                   SCRIPT_FIXTURE=str(script))
+                   SCRIPT_FIXTURE=str(script), WEBSITE_SCRIPT=str(DEV.parent / "website/install.ps1"))
         harness = WINDOWS_API + r"""
 $ErrorActionPreference = 'Stop'
 $userPathBefore = [Environment]::GetEnvironmentVariable('Path', 'User')
 function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
-    if ($Uri -eq 'https://github.com/couchmix/couchmix-launcher/releases/download/v1.2.3/couchmix.pyz') {
+    if ($Uri -eq 'https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1') {
+        $global:download = $OutFile
+        Copy-Item -LiteralPath $env:SCRIPT_FIXTURE -Destination $OutFile
+        if ($env:FAIL_INSTALLER) { throw 'Incomplete installer download' }
+    } elseif ($Uri -eq 'https://github.com/couchmix/couchmix-launcher/releases/download/v1.2.3/couchmix.pyz') {
         Copy-Item $env:FIXTURE $OutFile
     } elseif ($Uri -eq 'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip') {
         if ($env:CORRUPT) { [IO.File]::WriteAllText($OutFile, 'invalid archive') }
@@ -346,15 +375,23 @@ try {
     (Get-Item -LiteralPath $env:FIXTURE).IsReadOnly = $true
     $previous = Join-Path $env:LOCALAPPDATA 'couchmix/couchmix.pyz'
     if (Test-Path -LiteralPath $previous) { (Get-Item -LiteralPath $previous).IsReadOnly = $true }
-    & $env:SCRIPT_FIXTURE
+    & $env:WEBSITE_SCRIPT
+    if (($env:Path -split ';') -notcontains (Join-Path $env:LOCALAPPDATA 'couchmix')) {
+        throw 'Couchmix missing from the current session path'
+    }
     if ((Get-Item -LiteralPath $previous).IsReadOnly) { throw 'Installed CLI inherited the fixture read-only attribute' }
 }
 finally {
     (Get-Item -LiteralPath $env:FIXTURE).IsReadOnly = $false
     [Environment]::SetEnvironmentVariable('Path', $userPathBefore, 'User')
+    if ($global:download -and (Test-Path -LiteralPath $global:download)) { throw 'Installer was not removed' }
 }
 """
         cmd = [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", harness]
+        failed = subprocess.run(cmd, env=dict(env, FAIL_INSTALLER="1"), text=True, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Incomplete installer download", failed.stderr)
+        self.assertFalse((Path(env["LOCALAPPDATA"]) / "couchmix").exists())
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("couchmix new my-game", result.stdout)

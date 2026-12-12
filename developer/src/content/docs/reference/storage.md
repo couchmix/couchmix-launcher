@@ -1,0 +1,110 @@
+---
+title: Saves, downloads and networking
+description: Choose the right folder for player saves and shared downloads, check free space, and handle a game going offline.
+---
+
+Native games save player progress in `/save` and shared downloads in
+`/data`. Web games use [browser storage](#web-saves).
+
+## Web saves
+
+Write progress to `localStorage` or IndexedDB at checkpoints during play.
+The console keeps a separate browser profile for each game and player
+profile. The game’s origin stays the same across launches and updates, so
+the browser can read the previous save.
+
+For example, save a level number and default to level 1 on the first launch.
+
+```js
+const level = Number(localStorage.getItem("level") ?? "1")
+
+function saveLevel(nextLevel) {
+  localStorage.setItem("level", String(nextLevel))
+}
+```
+
+## Game folders
+
+| Path | Contents and lifetime |
+| --- | --- |
+| `/app` | Read-only game files. This is the working directory. Updates replace these files. |
+| `/save` | Progress and settings for the active profile. Also `$HOME` and `$COUCHMIX_SAVE_DIR`. |
+| `/data` | Downloads for this game, shared across profiles. Also `$COUCHMIX_DATA_DIR`. |
+| `/tmp` | Up to 256 MiB of temporary files for one launch. |
+| `$XDG_CACHE_HOME` | Files the game can recreate. Couchmix can clear an oversized cache after exit. |
+
+The console manages the shader cache separately from saves. Players can
+clear saves and downloads independently on the game page. Check that
+downloaded files still exist before loading a save that refers to them.
+
+## Save a game
+
+Write progress at checkpoints and when the player closes the game. A player
+can pause the game at any time, including during a write. For a single save
+file, write a temporary file beside the previous save, check that the write
+and close succeeded, then rename it over the previous file. Couchmix syncs
+the changes to disk once the files stop changing.
+
+Updates, downgrades and [pre-releases](/docs/publish/updates/) use the same
+saves. Include a format version so older builds can detect a newer save and
+leave it intact.
+
+### Which save will I see?
+
+The game ID and the active profile determine which files appear in
+`/save`. For a game with the slug `star-hop`, the source is part of the ID.
+
+- `couchmix dev`, `run` and `push` use `dev:star-hop`. Two local projects
+  with that slug share the same saves on a console.
+- A release installed from a GitHub repository called `orbit/games` uses
+  `github:orbit/games/star-hop`. Its saves are separate from Local Dev.
+
+To test a first launch, run `couchmix run --reset-save`. This moves the
+active profile’s Local Dev save aside. Other profiles, the GitHub install
+and shared downloads keep their data.
+
+## Disk space
+
+Leave at least **256 MiB** free. Couchmix can stop a running game if its
+saves, downloads or cache grow while free space is below that reserve.
+The download folder can hold up to 100,000 files and directories combined.
+Saves have no fixed file count limit.
+
+In a native game, call `statvfs` on `/data` before a large download. This
+function returns the number of bytes available after the reserve, or zero
+if the check fails.
+
+```c
+#include <stdint.h>
+#include <sys/statvfs.h>
+
+uint64_t download_budget(void) {
+    struct statvfs fs;
+    if (statvfs("/data", &fs) != 0) return 0;
+    uint64_t available = (uint64_t)fs.f_bavail * fs.f_frsize;
+    uint64_t reserve = 256ULL << 20;
+    return available > reserve ? available - reserve : 0;
+}
+```
+
+Allow room for temporary files and the extracted content. Free space can
+change during a download, so handle a failed write even after this check.
+
+## Internet access
+
+Games start offline by default. Set `"internet": true` inside the game’s
+[`couchmix.json` entry](/docs/reference/manifest/#game-fields) to request
+access by default. Players can override this setting on the game page.
+
+With access enabled, native games can make outbound TCP and UDP connections
+to public IPv4 addresses and resolve domain names. Games cannot reach other
+devices on the player’s LAN or accept unsolicited inbound connections.
+
+Web games still follow browser rules for remote assets. The runtime uses
+`Cross-Origin-Embedder-Policy: require-corp`. A remote server must allow
+the request through CORS or a suitable `Cross-Origin-Resource-Policy`
+header. Bundle assets with your game when you need them for offline play.
+
+Try a playtest with access turned off. Then turn it on and press **Home**
+during a download. On resume, check that a timed-out request can retry or
+cancel without losing the player’s save.

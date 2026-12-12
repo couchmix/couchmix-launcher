@@ -1,0 +1,119 @@
+---
+title: Release workflows
+description: Customize the GitHub Actions workflow for your game, choose the files to upload, and give each game its own version.
+---
+
+`couchmix new` and `couchmix init` write a GitHub Actions workflow under
+`.github/workflows/`. Start with that file when you change how your game
+builds. GitHub runs the workflow from the commit you tag.
+
+## Choose a tag
+
+| Workflow | Example tag | When to use it |
+| --- | --- | --- |
+| `release.yml` | `v1.0.0` | One game or a shared version |
+| `release-pong.yml` | `pong/v1.0.0` | A game with its own version |
+
+For example, if `pong` lives in `games/pong/` and has `release-pong.yml`,
+the following command pushes `pong/v1.0.0`.
+
+```sh
+couchmix release --game pong v1.0.0
+```
+
+The kit looks for the game's own workflow first. If it finds only
+`release.yml`, it expects a shared tag such as `v1.0.0`. With `--upload`,
+the kit always uses the tag exactly as you give it.
+
+## Build a web game
+
+The [web workflow](/docs/build/web/) runs once with `arch: web`. For a
+static game it packages the game folder. If `package.json` has a `build`
+script, the generated workflow installs dependencies, runs `npm run build`,
+and packages `dist/`.
+
+If your build writes to another folder, change `dir` in the release step.
+Set `entry` relative to that folder. For example, use `"entry": "index.html"`
+for `dist/index.html`.
+
+## Build a native game for both CPUs
+
+The starter runs one job on each Linux architecture. Both jobs check out
+the same tag and run the build inside the Couchmix SDK image.
+
+```yaml title=".github/workflows/release.yml"
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+          - {arch: amd64, runner: ubuntu-24.04}
+    runs-on: ${{ matrix.runner }}
+    container: ghcr.io/couchmix/sdk:v1
+    env:
+      COUCHMIX_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 build.py --force --with native
+      - uses: couchmix/release-action@v1
+        with:
+          arch: ${{ matrix.arch }}
+```
+
+The SDK includes a C and C++ toolchain, CMake, Ninja, and the development
+files for the [console libraries](/docs/reference/runtime/). If your
+engine needs a different build environment, use its Linux build tools
+and keep the release action as the last step.
+
+## Pass the build to the release action
+
+[The release action](https://github.com/couchmix/release-action) checks
+the files, packs them, and uploads the archive to the tag's GitHub
+Release. It skips the build command in `couchmix-dev.json`, so finish the
+build before this step.
+
+For [several games in one repository](/docs/build/multiple-games/), give
+the action the game slug even when it's part of the tag. Set `dir`
+relative to the checkout root, even if your build step runs in a subfolder.
+
+```yaml
+- uses: couchmix/release-action@v1
+  with:
+    game: pong
+    dir: games/pong/dist
+    arch: ${{ matrix.arch }}
+```
+
+Omit `dir` to package the selected game's folder. Omit `tag` to use the
+pushed tag. The `prerelease` input accepts `auto`, `true`, or `false`.
+Set `generate-notes: false` to skip automatic release notes.
+
+## Share a version across games
+
+To release Pong and Racer together, put both builds in `release.yml`.
+Have the workflow run on `v*` tags. Call the action once per web game and
+once per CPU for each native game. For Racer, change `game` to `racer` and
+`dir` to `games/racer/dist`. Remove the separate `release-pong.yml` and
+`release-racer.yml` files when you switch to the shared workflow.
+
+Commit the workflow and run `couchmix release --game pong v1.0.0 --dry-run`.
+Check that the proposed tag is `v1.0.0`. When you publish, the shared
+workflow builds both games regardless of which slug you used to push the
+tag. Only games with a matching archive on that release get an update.
+
+## Recover from a failed job
+
+If one CPU build succeeded, the release may already be visible on that
+console. For a temporary failure, rerun the failed job to add the missing
+archive to the same release. If you changed code or the workflow to fix
+the build, commit the fix and [publish a new tag](/docs/publish/release/).

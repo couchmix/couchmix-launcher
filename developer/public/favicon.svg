@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 -6.6 70 70" role="img" aria-labelledby="title">
+  <title id="title">Couchmix Docs</title>
+  <g id="mark" stroke="#14151A" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <g fill="white">
+      <rect x="9.8" y="8" width="25.3" height="29.5" rx="7.1"/>
+      <rect x="35.1" y="8" width="25.3" height="29.5" rx="7.1"/>
+    </g>
+    <path d="m26.2 15.6-6.5 5.1 6.5 5.1m17.8-10.2 6.5 5.1-6.5 5.1" fill="none" stroke-width="3.3"/>
+    <path d="M4.5 28.6a5.8 5.8 0 0 1 11.6 0v5.2h38.1v-5.2a5.8 5.8 0 0 1 11.6 0v12.7c0 4.5-3 7.4-7.5 7.4H12c-4.5 0-7.5-2.9-7.5-7.4Z" fill="#FF4F17"/>
+  </g>
+</svg>

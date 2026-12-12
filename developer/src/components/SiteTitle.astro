@@ -1,0 +1,31 @@
+---
+import light from '../../../website/assets/couchmix-emerald.svg';
+import dark from '../../../website/assets/couchmix-lilac.svg';
+---
+
+<a href="/docs/" class="site-title" aria-label={Astro.locals.starlightRoute.siteTitle}>
+  <svg viewBox="0 0 292 60" width="292" height="60" aria-hidden="true">
+    <use href="/favicon.svg#mark" />
+    <use class="dark:sl-hidden" href={`${light.src}#wordmark`} />
+    <use class="light:sl-hidden" href={`${dark.src}#wordmark`} />
+  </svg>
+  <span>Docs</span>
+</a>
+
+<style>
+  .site-title {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 0.85rem;
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+  }
+  svg { width: min(10.625rem, 39vw); height: auto; }
+  span {
+    border-inline-start: 1px solid var(--sl-color-gray-5);
+    padding-inline-start: 0.85rem;
+    font-weight: 650;
+    line-height: 1.35;
+  }
+</style>

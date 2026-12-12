@@ -1,0 +1,120 @@
+---
+title: couchmix.json
+description: Give a game a name, tell the console what to launch, and set the player count, hardware requirements and internet access.
+---
+
+If you installed [v0.2.0](/docs/start/install/#check-your-kit-version), use the
+[v0.2.0 manifest format](https://github.com/couchmix/couchmix-launcher/blob/v0.2.0/docs/DEVELOPING.md#game-folder).
+That version puts the fields at the top level of the file.
+
+Put one `couchmix.json` at the root of your repository. The console reads it to
+list your games and the development kit uses it to choose which files to send.
+Run `couchmix init` in an existing game folder to create a first draft.
+
+If your Linux executable is `bin/star-hop`, this is a complete manifest.
+
+```json title="couchmix.json"
+{
+  "games": {
+    "star-hop": {
+      "title": "Star Hop",
+      "description": "Hop between planets and collect more crystals than your rival.",
+      "players": 2,
+      "exec": ["bin/star-hop"]
+    }
+  }
+}
+```
+
+Run `couchmix check` from the game folder to build the game and check the
+launch command. Use `couchmix check --game star-hop` to pick a game by slug.
+
+## Game IDs
+
+The key under `games` is the **slug**. Couchmix uses it in release filenames,
+game IDs and [save folders](/docs/reference/storage/). To rename a game for
+players, change `title`. Changing the slug gives the game a new set of saves.
+
+- Start a slug with an ASCII letter or digit. The rest can also include dots,
+  underscores and hyphens. The limit is 128 characters.
+- Couchmix converts slugs to lowercase. It rejects a file that contains both
+  `Star-Hop` and `star-hop`.
+- List 1 to 64 games in the `games` object. The file can contain up to 64 KiB of
+  UTF-8 JSON. Each key in an object must be unique.
+
+## Game fields
+
+Each game needs exactly one launch target, either `exec` or `entry`. All
+other fields are optional.
+
+| Field | Meaning |
+| --- | --- |
+| `title` | Display name. The public listing falls back to the slug. |
+| `description` | Text players see on the game page. Defaults to an empty string. |
+| `players` | Player count from 1 to 8. Defaults to 1. The console provides up to four controllers. |
+| `path` | Game folder relative to the repository root. Defaults to `.`. |
+| `exec` | Program and arguments for a native game. |
+| `entry` | Path to the first HTML file in a web package. |
+| `env` | Extra environment variables for a native game. |
+| `internet` | Initial [internet setting](/docs/reference/storage/#internet-access). Defaults to `false`. |
+| `native_scale` | Expose the display’s [native scale](/docs/reference/controllers/#display-and-sound) to the game. Defaults to `false`. |
+| `hardware` | [Memory, graphics and performance requirements](/docs/reference/hardware/#declare-requirements). |
+
+To add a cover, put `cover.png`, `cover.jpg` or `cover.jpeg` in the game
+folder. Couchmix checks those filenames in that order.
+
+## Paths
+
+Use forward slashes on every platform. Write `bin/star-hop` without a leading
+slash or `./`. Paths must stay inside their folder. Avoid empty path
+components, `..`, backslashes and drive letters.
+
+For example, if `path` is `games/star-hop` and `exec` starts with
+`bin/star-hop`, the kit looks for `games/star-hop/bin/star-hop`. When you
+[pack a separate build folder](/docs/publish/package/) with `--dir dist`,
+it looks for `dist/bin/star-hop` instead. The copy on the console has one game
+in its manifest and the kit removes `path`.
+
+See [Multiple games in one repository](/docs/build/multiple-games/) for
+folder layout and game selection.
+
+## Native launch command
+
+`exec` is an array of up to 32 strings. The first string names a Linux
+executable or a script with a Unix shebang. Each remaining string is one argument.
+The console passes these directly to the program without a shell. Each
+string can use up to 4,096 UTF-8 bytes.
+
+Use `env` for variables your program reads at launch. For example, a game
+that accepts a `--level` argument and reads `GAME_DATA` could use these
+fields in its entry.
+
+```json
+{
+  "exec": ["bin/star-hop", "--level", "Crystal Caves"],
+  "env": {
+    "GAME_DATA": "/app/assets"
+  }
+}
+```
+
+You can set up to 32 variables. Start each name with a letter or underscore.
+Use up to 128 ASCII letters, digits or underscores in total. Each value must
+be a string of up to 4,096 UTF-8 bytes. Leave `HOME`, `PATH`,
+`LD_LIBRARY_PATH` and all `COUCHMIX_*` variables to the console. See the full list of
+[reserved names](https://github.com/couchmix/couchmix-launcher/blob/main/console/runner/manifest.py).
+Put extra shared libraries in [`lib/`](/docs/reference/runtime/#shared-libraries).
+
+## Web packages
+
+Use `"entry": "index.html"` for a web game. The path can use up to 4,096
+UTF-8 bytes and must point to a regular `.html` file inside the game
+folder. Omit `exec` and `env`, and leave native Linux binaries out of
+the package.
+
+Set `entry` relative to the folder you package. If you run
+`couchmix pack --arch web --dir dist` and your game opens
+`dist/play/start.html`, use `"entry": "play/start.html"`.
+
+The same [web build](/docs/build/web/) runs on ARM64 and AMD64 consoles
+with the [web runtime](/docs/reference/runtime/#web-runtime).

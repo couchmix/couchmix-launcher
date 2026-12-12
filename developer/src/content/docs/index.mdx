@@ -1,0 +1,49 @@
+---
+title: Make games for Couchmix
+description: Install the development kit, pair your computer with a Couchmix console, and play your first game on the TV.
+hero:
+  title: Make games<br>for Couchmix
+---
+
+import Install from '../../components/Install.mdx';
+
+Write your game on your computer and play it on your TV. Save a change and the development kit rebuilds the game and restarts it on the console.
+
+Connect your computer and [console](https://couchmix.gg/devices/guides/) to the same network. If you already have a game, you can [use your own project](/docs/build/existing/).
+
+## Install the development kit
+
+<Install />
+
+Run `couchmix --version` to [check the installation](/docs/start/install/#check-the-installation).
+
+## Pair your console
+
+Open **Settings → About → Developer mode** on the console and make sure it's on. On your computer, run both commands.
+
+```sh
+couchmix find
+couchmix pair
+```
+
+Type the six digits from the TV into your terminal. When the terminal says the codes match, choose **Allow** on the TV. If the console doesn't appear, [try its network address](/docs/start/pair/#if-the-console-doesnt-appear).
+
+## Run the starter
+
+Start in a folder outside any existing Git project. The starter includes an ARM64 build. For a PC console, start Docker or Podman first, or use a Linux compiler with SDL3.
+
+```sh
+couchmix new my-game
+cd my-game
+couchmix dev
+```
+
+Each controller gets a character. Press **A** to hop or **B** to change color.
+
+Leave `couchmix dev` running and [make the players move faster](/docs/start/first-game/#make-the-players-faster) with a one-line change.
+
+## Where to go next
+
+- [Bring an existing game](/docs/build/existing/) if you already use an engine like Godot or Defold.
+- [Playtest on your console](/docs/develop/playtest/) to take screenshots, check logs, or keep a build on the TV.
+- [Publish on GitHub](/docs/publish/release/) so other people can install your game.
