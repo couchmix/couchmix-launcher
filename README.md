@@ -1,14 +1,16 @@
 # Couchmix Launcher
 
-[Couchmix](https://couchmix.gg/) is an open-source game console for your TV
-or handheld. Use a controller to install and update games straight from
-GitHub Releases. When you're making a game, `couchmix dev` restarts it on
-the console each time you save a change on your computer.
+[Couchmix](https://couchmix.gg/) turns a Raspberry Pi, mini PC, or handheld
+into an open-source game console. Install games straight from GitHub and
+play with an Xbox, PlayStation, or Switch Pro controller. Build games in
+your favorite engine. One command publishes a GitHub release you can
+share with friends.
 
 [Device guides](https://couchmix.gg/devices/guides/) · [Downloads](https://github.com/couchmix/couchmix-launcher/releases/latest) · [Developer docs](https://developer.couchmix.gg/docs/) · [Contributing](#work-on-couchmix) · [Discord](https://discord.gg/couchmix)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/launcher.png">
+  <source type="image/webp" srcset="docs/launcher.webp">
   <img src="docs/launcher.gif" alt="Browsing the Couchmix library in the Midday theme and opening the fictional game Bento Club in Discover">
 </picture>
 
