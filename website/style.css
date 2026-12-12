@@ -1099,98 +1099,80 @@ details[open] > summary::before {
 
 /* Footer */
 .site-footer {
-  margin-top: var(--gap);
-  padding-bottom: clamp(24px, 4vw, 44px);
-}
-
-.footer-card {
   display: grid;
-  grid-template-columns: 1.1fr 1.6fr;
-  align-items: start;
-  gap: clamp(28px, 4.5vw, 56px);
-  padding: clamp(28px, 4.2vw, 44px);
-  border-radius: var(--radius);
-  background: var(--ink);
-  color: #ffffff;
+  grid-template-columns: 1fr 1.65fr 0.85fr;
+  gap: clamp(20px, 4vw, 52px);
+  padding-block: clamp(32px, 5vw, 56px);
+  color: var(--ink);
 }
 
-.footer-brand {
+.footer-brand .brand,
+.footer-nav h2 {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 14px;
+  align-items: center;
+  min-height: 35px;
 }
 
-.footer-brand__copy {
-  max-width: 24ch;
-  font-size: 0.92rem;
-  font-weight: 600;
-  line-height: 1.48;
-  color: #969dab;
-}
-
-.footer-cols {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px 28px;
-  padding-top: 4px;
-}
-
-.footer-col__title {
+.footer-socials a {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 0.9rem;
-  font-weight: 800;
-  letter-spacing: -0.015em;
-  color: #ffffff;
-  margin-bottom: 13px;
-}
-
-.footer-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.footer-dot--tangerine {
-  background: var(--tangerine);
-}
-
-.footer-dot--cobalt {
-  background: var(--cobalt);
-}
-
-.footer-dot--mint {
-  background: #4ade80;
-}
-
-.footer-col__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
   gap: 10px;
 }
 
-.footer-col__list a {
-  font-size: 0.9rem;
-  font-weight: 600;
-  white-space: nowrap;
-  color: #969dab;
-  transition: color 140ms ease;
+.footer-socials svg {
+  color: var(--ink);
 }
 
-.footer-col__list a:hover {
-  color: #ffffff;
+.footer-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap);
 }
 
-.footer-col__list a:focus-visible {
-  outline: 2.5px solid var(--tangerine);
-  outline-offset: 3px;
-  border-radius: 4px;
+.footer-nav h2 {
+  font-size: 1.1rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+.site-footer ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.footer-nav a {
+  display: inline-block;
+}
+
+.site-footer li a {
+  padding-block: 7px;
+  color: var(--muted);
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+.footer-nav a[target="_blank"]::after {
+  content: "↗" / "";
+  margin-inline-start: 0.3em;
+  font-size: 0.85em;
+}
+
+.site-footer li a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.footer-gamepad {
+  align-self: center;
+}
+
+@media (pointer: coarse) {
+  .site-footer li a {
+    padding-block: 12px;
+  }
 }
 
 /* Responsive */
@@ -1257,8 +1239,60 @@ details[open] > summary::before {
     grid-template-columns: 1fr;
   }
 
-  .footer-card {
-    grid-template-columns: 1fr;
+  .site-footer {
+    grid-template-columns: minmax(0, 1fr);
+    reading-flow: grid-rows;
+    gap: var(--gap);
+    padding-block: 24px 20px;
+  }
+
+  .site-footer ul {
+    margin-top: 0;
+  }
+
+  .footer-nav {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr));
+  }
+
+  .footer-brand {
+    grid-row: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-top: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+    padding-top: 14px;
+  }
+
+  .footer-brand .brand {
+    min-height: 44px;
+  }
+
+  .site-footer .footer-socials {
+    display: flex;
+    margin-inline-end: -8px;
+  }
+
+  .footer-socials a {
+    width: 44px;
+    height: 44px;
+    justify-content: center;
+  }
+
+  .footer-socials svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .footer-socials span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .footer-gamepad {
+    display: none;
   }
 
   .card {
@@ -1279,15 +1313,6 @@ details[open] > summary::before {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 10px;
-  }
-
-  .footer-cols {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 24px 20px;
-  }
-
-  .footer-col__list a {
-    white-space: normal;
   }
 
   .topnav {

@@ -2,7 +2,6 @@
 :root {
   color-scheme: dark;
   --bg: #101527;
-  --footer-bg: #405375;
   --secondary-on-navy: #d1dbee;
   --headline: #effaff;
   --lime: #bdfa60;
@@ -171,7 +170,7 @@
 .oss-card {
   --ink: var(--headline);
   --muted: var(--secondary-on-navy);
-  background: color-mix(in srgb, var(--bg), var(--footer-bg));
+  background: color-mix(in srgb, var(--bg), #405375);
 }
 
 .oss-card__cta {
@@ -186,20 +185,18 @@
   background-color: #1f2940;
 }
 
-.footer-card {
-  --tangerine: #b1bdff;
-  --cobalt: #89cefb;
-  background-color: var(--footer-bg);
+.site-footer {
+  --ink: var(--headline);
+  --muted: var(--secondary-on-navy);
 }
 
-.footer-brand__copy,
-.footer-col__list a {
-  color: var(--secondary-on-navy);
+.footer-gamepad {
+  filter: hue-rotate(-40deg) saturate(.9);
 }
 
 .topbar a:focus-visible,
 .hero__cta:focus-visible,
 .oss-card a:focus-visible,
-.footer-card a:focus-visible {
+.site-footer a:focus-visible {
   outline-color: var(--lime);
 }

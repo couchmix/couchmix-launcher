@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="180" viewBox="0 0 240 180"
+     fill="none" stroke="#14151A" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <path id="lead" d="M98 74C85 19 128 3 156 23C180 40 160 54 149 42"/>
+    <path id="tail" d="M149 42C134 25 171 4 209 23"/>
+    <path id="shell" d="M-51-36H51C75-36 87-19 90 6C93 30 84 43 67 43C49 43 44 26 29 26H-29C-44 26-49 43-67 43C-84 43-93 30-90 6C-87-19-75-36-51-36Z"/>
+  </defs>
+
+  <use href="#lead" stroke-width="8" stroke="#202438"/>
+  <use href="#lead" stroke-width="4.5" stroke="#4275FF"/>
+  <use href="#tail" stroke-width="8" stroke="#202438" stroke-linecap="butt"/>
+  <use href="#tail" stroke-width="4.5" stroke="#4275FF"/>
+  <g transform="translate(205 21) rotate(26)" stroke-width="2.25">
+    <rect x="16" y="-5" width="15" height="10" rx="2" fill="#D8DDE6"/>
+    <rect x="-3" y="-8" width="22" height="16" rx="4" fill="#4275FF"/>
+    <path d="M12-4V4" stroke="#284DC3"/>
+  </g>
+
+  <g transform="translate(108 112) rotate(-13)" stroke-width="3">
+    <rect x="-6" y="-47" width="12" height="15" rx="3" fill="#648DFF" stroke-width="2.5"/>
+    <rect x="-72" y="-40" width="40" height="14" rx="6" fill="#A4AEBD"/>
+    <rect x="32" y="-40" width="40" height="14" rx="6" fill="#A4AEBD"/>
+    <use href="#shell" y="6" fill="#C5CAD4"/>
+    <use href="#shell" fill="#FBFCFE"/>
+
+    <g fill="#EDF0F6" stroke="#BCC3D0" stroke-width="1.6">
+      <circle cx="-51" r="27"/>
+      <circle cx="51" r="27"/>
+    </g>
+    <path d="M-57-18H-45V-6H-33V6H-45V18H-57V6H-69V-6H-57Z" fill="#343A47" stroke-width="2.5"/>
+    <path d="M-13 9l7-3M5 9l7-3" stroke-width="5.5"/>
+    <g stroke-width="2.5">
+      <circle cx="51" cy="-14" r="7" fill="#FFD12E"/>
+      <circle cx="37" r="7" fill="#4275FF"/>
+      <circle cx="65" r="7" fill="#FF5596"/>
+      <circle cx="51" cy="14" r="7" fill="#13B872"/>
+    </g>
+  </g>
+</svg>
