@@ -13,6 +13,13 @@ controller. Build games in your favorite engine.
 
 ## Set up a console
 
+Got a Raspberry Pi 5 or an old mini PC sitting around? On the Pi, boot
+Couchmix from a microSD card. On a compatible PC, boot from a USB stick
+and choose **Try from USB** to play without touching your internal drive.
+
+If you need hardware, [visit the Couchmix shop](https://couchmix.gg/devices/shop/)
+to find a device that fits your budget.
+
 - [x86-64 PC](https://couchmix.gg/devices/x86-64/)
 - [Raspberry Pi 5](https://couchmix.gg/devices/raspberry-pi-5/)
 - [Radxa ROCK 5C](https://couchmix.gg/devices/rock-5c/)
