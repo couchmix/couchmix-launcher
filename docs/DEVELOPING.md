@@ -274,24 +274,41 @@ back to the web build for the same slug.
    Unreal Engine is too large for GitHub's free runners, so export locally
    and run `couchmix release v0.1.0 --upload --dir dist` with the packaged folder.
 2. Commit the root manifest and each game's cover, push to the default
-   branch, and make the repository public. Add the `couchmix-game` topic
-   for keyword search and Discover. You can pass `--add-topic` to
-   `couchmix release` to do this.
+   branch, and make the repository public.
 3. Run `couchmix release v0.1.0`. It checks that the work is committed,
    tags the commit, and pushes the tag. The workflow then builds, validates
    and publishes the game. Without a release workflow, or with
    `--upload`, the kit builds and uploads from your computer with the
    [GitHub CLI](https://cli.github.com). `--dry-run` shows what would
    happen.
-4. On the TV, enter `owner/repo` in Search for all the repository's games,
-   or `owner/repo/slug` for one game. Discover and Search show separate
-   tiles for the games in a valid root manifest. Open the game's page to
-   install, play or check for updates. The QR code links to the repository.
+4. Once the release is ready, enter `owner/repo` in Search on the TV for
+   all the repository's games, or `owner/repo/slug` for one. Open the game
+   to install, play or check for updates. Direct lookup works without a
+   catalog listing.
 
-Keyword search starts with GitHub's results for repositories with the
-`couchmix-game` topic. Within each repository, Couchmix shows games whose
-slug, title or description matches the search terms. If none match, it
-shows all games in that repository. Direct lookups work without the topic.
+### Submit to Discover
+
+Discover and keyword search use the [Couchmix catalog](https://github.com/couchmix/catalog).
+Sign in with `gh auth login` and run `couchmix submit` to request a listing.
+Each game needs approval, even when several games share a repository.
+Ordinary releases of a listed game need no new submission. The
+`couchmix release --add-topic` option is for older consoles that search by
+the `couchmix-game` topic.
+
+For example, preview one pull request for Pong and Snake with optional
+developer support for Pong.
+
+```sh
+couchmix submit --game pong --game snake --support pong --dry-run
+```
+
+Remove `--dry-run` to submit. For games approved for support, the
+**Support developer** QR code links to one of your repository's funding
+options. Put a platform handle such as `ko_fi: alice` or a custom HTTPS
+link such as `custom: ["https://support.alice.example/arcade"]` in
+`.github/FUNDING.yml`. Changing the link takes effect after catalog
+publication and refresh. See the [submission guide](https://developer.couchmix.gg/docs/publish/discovery/)
+for funding defaults and a manual pull request example.
 
 ### What goes into a release
 

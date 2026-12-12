@@ -8,7 +8,7 @@ image in this repository. See the [repository overview](../README.md).
 | Path | What |
 |---|---|
 | `couchmix_launcher/console.py` | The logic, without Qt: every screen's state, what each press does, what goes to the supervisor, couchmix-input and couchmix-bt. |
-| `couchmix_launcher/navigation.py` | `LauncherMenus`: Home shelves (`BrowseShelves.qml`), Library filters/sorting, header tab navigation, and public GitHub search. |
+| `couchmix_launcher/navigation.py` | `LauncherMenus`: Home shelves (`BrowseShelves.qml`), Library filters/sorting, header tab navigation, catalog search and direct GitHub lookup. |
 | `couchmix_launcher/backend.py` | Feeds `LauncherMenus` socket messages, presses and keys, and hands QML whatever changed. |
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records used by the soak, the hardware checks and the launcher tests. |
 | `couchmix_launcher/app.py`, `sockets.py`, `power.py`, `log.py` | The native Wayland fullscreen window (`couchmix-launcher`), reconnecting JSON-line Unix sockets, physical power-button watcher (`pwr_button` / `rk805 pwrkey`), and non-blocking rotating JSONL log. |
@@ -17,7 +17,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/devmode.py` | Developer mode: Settings > About's row, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | Light and dark graphite palettes, room themes, and deterministic procedural game covers. |
-| `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info with repository QR codes, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
+| `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info with repository and support QR codes, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
 | `systemd/couchmix-launcher.service` | The user unit started by `couchmix.target`. |
 | `tests/` | Unit tests for `Console`/`LauncherMenus`, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
@@ -27,7 +27,7 @@ The room behind setup, Home shelves, Library, Search, Game details, and the laun
 ## Tests
 
 Run the launcher suites from the repository root. Discovery includes the
-controller logic, GitHub discovery and release details, QML, and socket tests.
+controller logic, catalog search and GitHub release details, QML, and socket tests.
 The UI tests use Qt's offscreen platform and skip if PySide6 is unavailable.
 
 ```sh
@@ -82,19 +82,25 @@ The top-level pages share one header row. The pane title aligns with the leading
 
 ## Home and the buttons
 
-A fresh console offers **Search GitHub**, **Add owner/repo**, and **Pair a laptop**.
+A fresh console offers **Search catalog**, **Add owner/repo**, and **Pair a laptop**.
 Continue Playing lists recently played games, with a suspended game first. Library
-lists installed games. Discover shows a tile for each game listed in the root
-`couchmix.json` of public GitHub repositories tagged `couchmix-game`. Local Dev
+lists installed games. Discover and keyword search show the games reviewed
+for the [Couchmix catalog](https://github.com/couchmix/catalog). Local Dev
 appears when a laptop pushes a game over SSH.
 
-Search accepts keywords, `owner/repo` for all games in a public repository,
-or `owner/repo/slug` for a single game. Submit a query with Start or the
-keyboard's Search button. Open a result to see the game, its release and a
-**View on GitHub** QR code that links to the repository. Install downloads
-the build for your console and uses the game's `exec` to launch it. The game
-page also shows updates, internet access, saved games and downloaded data.
+Enter `owner/repo` in Search for all games in a public repository, or
+`owner/repo/slug` for one, including games outside the catalog. Submit a
+query with Start or the keyboard's Search button. Open a result to see
+the game, its release and a **View on GitHub** QR code that links to the
+repository. Install downloads the build for your console. The game page
+also shows updates, internet access, saved games and downloaded data.
 Uninstall preserves the profile's save.
+
+On eligible game pages, choose **Support developer** to show a separate
+QR code. Check the domain beside the code before opening the link on your
+phone. Press B to go back. The console hides support when it can't verify
+the game's identity or the clock, or when the catalog is seven days old.
+Cached browsing and installed games remain available.
 
 Home and Library show **Update** when an installed GitHub game differs from
 the release on its selected channel. This includes an older replacement if
@@ -114,7 +120,7 @@ to open the focused tab, Down to return to the visible page, or B to return
 to the home row. A focused game tile grows and gently pulses. When focus
 moves to the top bar, the game tile returns to its normal size.
 
-Every dialog has two buttons, the action at the left and Cancel at the
+Confirmation dialogs have two buttons, the action at the left and Cancel at the
 right ("Close and start" | "Cancel"): left and right move the focus, A
 presses the focused one, B cancels. The focus starts on the action, except
 where it can't be taken back (Delete, Clear save data, Forget, Restart,

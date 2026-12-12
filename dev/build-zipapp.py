@@ -17,6 +17,8 @@ def build(output, version="development", repository=DEFAULT_REPOSITORY):
     files = {"__main__.py": DEV / "couchmix-dev"}
     for name in ("__init__.py", "manifest.py", "architecture.py"):
         files[f"runner/{name}"] = DEV.parent / "console/runner" / name
+    for name in ("__init__.py", "catalog.py", "registry.py", "release_assets.py"):
+        files[f"library/{name}"] = DEV.parent / "console/library" / name
     for name in ("guest_agent.py", "cli_common.py", "terminal_ui.py", "watcher.py", "project_files.py"):
         files[name] = DEV / name
     for source in (DEV / "kit").glob("*.py"):

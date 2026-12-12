@@ -46,10 +46,6 @@ check **Releases** for the files that match your game.
 - The SDL3 starter uploads `my-game-linux-arm64.tar.gz` and
   `my-game-linux-amd64.tar.gz`.
 
-To include the game in **Discover**, add the `couchmix-game` topic to your
-repository. With the [GitHub CLI](https://cli.github.com/) signed in, you
-can add the topic during the release by passing `--add-topic`.
-
 ## Upload from your computer
 
 Use `--upload` if the build depends on tools you have locally. This is also
@@ -74,9 +70,24 @@ For custom release notes, add `--notes "Added two-player mode"` or
 
 ## Try the published version
 
-On the console, open **Search**, enter `owner/repo`, and choose your game.
-Select **Install**, then **Play**. This copy has separate saves from
-**Local Dev**. If the game is missing or you can't install it, check
-[how Couchmix finds your game](/docs/publish/discovery/).
+On the console, open **Search** and enter `owner/repo` for all games or
+`owner/repo/slug` for one. Select **Install**, then **Play**. This copy has
+separate saves from **Local Dev**. Share the same search term with testers
+as soon as the build is ready.
+
+## Submit to Discover
+
+To include the game in **Discover** and keyword search, sign in with
+`gh auth login` and run this command in your checkout after the release
+has finished.
+
+```sh
+couchmix submit
+```
+
+Choose the games to [submit for review](/docs/publish/discovery/#submit-a-game).
+You can also offer [optional developer support](/docs/publish/discovery/#offer-developer-support).
+Publishing a build never submits it automatically. Once a game is listed,
+future releases need no new catalog submission.
 
 For the next version, see [updates and pre-releases](/docs/publish/updates/).

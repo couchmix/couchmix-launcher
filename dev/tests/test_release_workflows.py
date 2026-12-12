@@ -123,6 +123,8 @@ class WorkflowShapes(unittest.TestCase):
         for event in ("push", "pull_request"):
             paths = workflow["on"][event]["paths"]
             for path in ("console/pi/steps/packages.sh", "dev/sdk/**", "dev/couchmix-dev", "dev/kit/**",
+                         "console/library/__init__.py", "console/library/catalog.py",
+                         "console/library/registry.py", "console/library/release_assets.py",
                          "console/runner/manifest.py", "console/runner/architecture.py", ".github/workflows/sdk-image.yml"):
                 self.assertIn(path, paths)
         self.assertEqual(workflow["on"]["push"]["branches"], ["main"])

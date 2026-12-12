@@ -63,11 +63,13 @@ Press `q` to stop watching. Run `couchmix push` to keep a copy in
 
 Push the starter project to a public GitHub repository. Run
 [`couchmix release v0.1.0`](https://developer.couchmix.gg/docs/publish/release/)
-to publish your first build. Friends can install it by searching for
-`owner/repo` on their console.
+to publish your first build. Once the release is ready, friends can install
+it by searching for `owner/repo` or `owner/repo/slug` on their console.
 
-Add the `couchmix-game` topic to the repository so **Discover** shows a
-tile for each game listed in the root `couchmix.json`.
+Run [`couchmix submit`](https://developer.couchmix.gg/docs/publish/discovery/)
+to request a listing in **Discover** and keyword search. Choose which games
+to submit and whether to let players support you through the funding links
+in your repository's `.github/FUNDING.yml`.
 
 ## Work on Couchmix
 

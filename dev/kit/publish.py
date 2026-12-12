@@ -162,9 +162,11 @@ class Release:
                       "The TV will show a generated cover.")
 
     def check_listing(self, repo):
-        """Public and topic-tagged: what the console needs to find and install it."""
+        """Check visibility. Only older consoles use the topic for discovery."""
         if not self.gh_cmd:
-            self.say("Note: without the GitHub CLI (gh), the repository's visibility and topics aren't checked.")
+            if self.args.add_topic:
+                raise Fail("--add-topic needs the GitHub CLI. Install gh and run gh auth login.")
+            self.say("Note: without the GitHub CLI (gh), the repository's visibility isn't checked.")
             return
         result = self.gh("api", f"repos/{repo}", check=False)
         try:
@@ -172,24 +174,16 @@ class Release:
         except ValueError:
             info = None
         if not isinstance(info, dict):
-            self.say(f"Note: couldn't look up {repo} with gh, so its visibility and topics aren't checked.")
+            if self.args.add_topic:
+                raise Fail(f"Couldn't check the topics on {repo}. Check gh auth status and repository access.")
+            self.say(f"Note: couldn't look up {repo} with gh, so its visibility isn't checked.")
             return
         if info.get("private") or info.get("visibility") not in (None, "public"):
             self.warn(f"{repo} is private: consoles only find and install public repositories.")
         topics = info.get("topics") if isinstance(info.get("topics"), list) else []
-        if TOPIC in topics:
+        if not self.args.add_topic or TOPIC in topics:
             return
-        add = self.args.add_topic
-        if not add and not self.args.yes and not self.args.json and sys.stdin.isatty() and not self.args.dry_run:
-            try:
-                answer = input(f"Add the {TOPIC} topic to {repo}, so Couchmix search finds it? [Y/n] ")
-            except EOFError:
-                answer = "n"
-            add = answer.strip().lower() in ("", "y", "yes")
-        if not add:
-            self.warn(f"{repo} doesn't have the {TOPIC} topic, so it won't show up in Couchmix search "
-                      f"(couchmix release --add-topic adds it).")
-        elif self.args.dry_run:
+        if self.args.dry_run:
             self.plan(f"add the {TOPIC} topic to {repo}")
         else:
             self.gh("repo", "edit", repo, "--add-topic", TOPIC)

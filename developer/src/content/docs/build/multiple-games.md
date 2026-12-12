@@ -101,3 +101,16 @@ couchmix release --game pong v0.1.0 --dry-run
 Look for the tag `pong/v0.1.0`. Remove `--dry-run` to publish. Racer keeps its
 own version. If you prefer one version for the whole collection, use a
 [shared release workflow](/docs/publish/workflows/).
+
+## List games in Discover
+
+Once both builds are published, you can
+[submit the games for review](/docs/publish/discovery/#submit-a-game)
+together. Preview the change from the repository root.
+
+```sh
+couchmix submit --game pong --game racer --dry-run
+```
+
+Remove `--dry-run` to submit. Adding a new slug later requires its own
+approval. Players can always look up a public game by `owner/repo/slug`.

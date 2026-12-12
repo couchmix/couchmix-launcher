@@ -9,6 +9,7 @@ RUN apt-get -o APT::Sandbox::User=root update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY dev/ dev/
+COPY console/library/__init__.py console/library/catalog.py console/library/registry.py console/library/release_assets.py console/library/
 COPY console/runner/__init__.py console/runner/manifest.py console/runner/architecture.py console/runner/
 COPY console/updater/__init__.py console/updater/artifacts.py console/updater/slots.py console/updater/
 COPY image/update-keys/update-signers image/update-keys/
