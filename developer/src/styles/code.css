@@ -1,0 +1,38 @@
+/* Reserve a prompt and a space, including on wrapped commands. */
+.expressive-code .ec-line[data-prompt] { padding-inline-start: 2ch; }
+.expressive-code .ec-line[data-prompt]::before {
+  content: attr(data-prompt) / '';
+  position: absolute;
+  inset-inline-start: var(--ec-codePadInl);
+  color: #ff8960;
+  font-weight: 700;
+  user-select: none;
+}
+
+.expressive-code .frame { --button-spacing: 0.5rem; }
+.expressive-code .copy button {
+  width: 2.25rem;
+  height: 2.25rem;
+  opacity: 0.85;
+  border-radius: 0.4rem;
+}
+.expressive-code .copy button:focus-visible {
+  outline: 2px solid #ff8960;
+  outline-offset: 2px;
+}
+
+/* Leave room for the copy button on the first two lines. */
+.expressive-code .ec-line:nth-child(-n + 2) .code { padding-inline-end: 3.5rem; }
+@media (max-width: 30rem) {
+  .expressive-code {
+    --ec-codePadInl: 0.75rem;
+    --ec-codeFontSize: 0.8125rem;
+  }
+}
+
+@media print {
+  .expressive-code .ec-line :is(.code, span), .expressive-code .ec-line[data-prompt]::before {
+    color: #161720;
+  }
+  .expressive-code pre { background: none; }
+}

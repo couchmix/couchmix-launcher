@@ -31,13 +31,49 @@ export default defineConfig({
         { icon: 'github', label: 'GitHub', href: 'https://github.com/couchmix/couchmix-launcher' },
         { icon: 'discord', label: 'Discord', href: 'https://discord.gg/couchmix' },
       ],
-      customCss: ['./src/styles/docs.css'],
+      customCss: ['./src/styles/docs.css', './src/styles/code.css'],
       components: {
         SiteTitle: './src/components/SiteTitle.astro',
         SocialIcons: './src/components/SocialIcons.astro',
       },
       expressiveCode: {
-        styleOverrides: { borderRadius: '0.65rem' },
+        themes: ['github-dark'],
+        customizeTheme(theme) {
+          theme.settings.push(
+            {
+              scope: ['entity.name.command.shell', 'support.function.builtin.shell', 'support.function.powershell'],
+              settings: { foreground: '#72e6be' },
+            },
+            { scope: ['constant.other.option', 'keyword.operator.pipe.shell'], settings: { foreground: '#ff956e' } },
+            { scope: ['string.unquoted.argument.shell'], settings: { foreground: '#edf0fa' } },
+          );
+        },
+        plugins: [{
+          name: 'Shell prompts',
+          hooks: {
+            postprocessRenderedLine({ codeBlock, line, lineIndex, renderData }) {
+              if (codeBlock.props.title || !['sh', 'powershell'].includes(codeBlock.language)) return;
+              // Keep prompts out of scripts, comments, continued lines and the clipboard.
+              if (!line.text || /^[\s#]/.test(line.text)) return;
+              const isShell = codeBlock.language === 'sh';
+              const previous = lineIndex > 0 ? codeBlock.getLine(lineIndex - 1).text : '';
+              if (previous.endsWith(isShell ? '\\' : '`')) return;
+              renderData.lineAst.properties['data-prompt'] = isShell ? '$' : '>';
+            },
+          },
+        }],
+        styleOverrides: {
+          borderRadius: '0.65rem',
+          borderColor: '#30313f',
+          codeBackground: '#161720',
+          codePaddingBlock: '0.95rem',
+          frames: {
+            frameBoxShadowCssValue: 'none',
+            inlineButtonForeground: '#e6e9f7',
+            tooltipSuccessBackground: '#72e6be',
+            tooltipSuccessForeground: '#161720',
+          },
+        },
         defaultProps: { frame: 'none', wrap: true },
       },
       sidebar: [
@@ -45,7 +81,7 @@ export default defineConfig({
           label: 'Get started',
           items: [
             { label: 'Quickstart', slug: 'docs' },
-            'docs/start/install',
+            { label: 'Install the dev kit', slug: 'docs/start/install' },
             'docs/start/pair',
             'docs/start/first-game',
           ],
