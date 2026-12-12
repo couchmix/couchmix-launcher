@@ -149,6 +149,19 @@ class OfferExtractionTests(unittest.TestCase):
 
 
 class BuildIntegrationTests(unittest.TestCase):
+    def test_developer_links_and_legacy_redirect(self):
+        pages = build.render_pages(site_url="https://couchmix.gg/")
+        docs = "https://developer.couchmix.gg/docs/"
+        for path in ("index.html", "devices/guides/index.html"):
+            html = pages[build.PUBLIC / path]
+            self.assertIn('href="https://developer.couchmix.gg/">Developers</a>', html)
+            self.assertIn(f'href="{docs}reference/cli/"', html)
+            self.assertIn(f'href="{docs}publish/release/"', html)
+        legacy = pages[build.PUBLIC / "developers/index.html"]
+        self.assertIn(f'rel="canonical" href="{docs}"', legacy)
+        self.assertIn(f'location.replace("{docs}" + location.search + location.hash)', legacy)
+        self.assertNotIn("developers/", pages[build.PUBLIC / "sitemap.xml"])
+
     def test_effective_price_prefers_available_primary_variant(self):
         resolved = [
             {"variant": "2 GB", "offer": {"price_usd": 69.0, "availability": "out_of_stock"}},

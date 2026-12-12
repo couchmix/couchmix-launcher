@@ -36,12 +36,12 @@
 {% macro cli_installers() -%}
 <details>
   <summary>Install on macOS or Linux</summary>
-  {{ command('Terminal installer', 'curl -fsSL https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.sh -o install.sh\nsh install.sh') }}
-  <p>Open a new terminal or run the <code>PATH</code> line printed by the installer.</p>
+  {{ command('Terminal installer', 'curl -fsSL https://couchmix.gg/install.sh | sh') }}
+  <p>On a Mac, you need Apple silicon. Open a new terminal when the installer finishes.</p>
 </details>
 <details>
   <summary>Install on Windows</summary>
-  {{ command('PowerShell installer', 'Invoke-WebRequest -Uri https://github.com/couchmix/couchmix-launcher/releases/latest/download/install.ps1 -OutFile install.ps1\n. ./install.ps1', 'powershell') }}
+  {{ command('PowerShell installer', 'Invoke-WebRequest -UseBasicParsing https://couchmix.gg/install.ps1 -OutFile install.ps1\n.\\install.ps1', 'powershell') }}
   <p>The installer verifies the download and installs Python if needed.</p>
 </details>
 {%- endmacro %}

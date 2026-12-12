@@ -2,7 +2,7 @@
 
 The website is static HTML generated with Python 3.11+ and Jinja. The public
 directory is `website/`. The build writes the homepage, hardware directory,
-device guides, developer page, shop, `sitemap.xml` and `robots.txt` there. CSS, JavaScript files,
+device guides, shop, redirects, `sitemap.xml` and `robots.txt` there. CSS, JavaScript files,
 assets and design studies are served directly from that directory.
 
 ## Local preview
@@ -24,6 +24,13 @@ terminal and the last successful render stays available.
 ## Editing pages
 
 - Edit the head, navigation and footer in `templates/base.html.j2`.
+- The Developers link opens `developer.couchmix.gg`. The old `/developers/`
+  page redirects to `/docs/` on that site. Edit the [developer site](../../developer/README.md)
+  to change the guides.
+- `website/install.sh` and `website/install.ps1` download and run the installers
+  from the latest stable GitHub release. Change the installation steps in
+  `dev/install.sh` and `dev/install.ps1`. The release build fills in the
+  version and SHA-256 checksum in those templates.
 - Edit the homepage in `templates/home.html.j2`. The Devices page in
   `templates/devices.html.j2` links to the shop and the setup guide directory
   in `templates/directory.html.j2`.
@@ -47,7 +54,7 @@ terminal and the last successful render stays available.
   Run `python dev/website/refresh_offers.py`
   to refresh tracked prices and stock from structured vendor data (Shopify JSON,
   Schema.org JSON-LD and OpenGraph) without wiping prior results on transient
-  errors. Developer documentation links live in `templates/developers.html.j2`.
+  errors.
 - For a new guide, add its intro, setup time and product photo to the catalog
   entry and create `templates/guides/<slug>.html.j2`. Extend `guide.html.j2`
   and fill its `accessories`, `setup`, `troubleshooting` and `tested`
