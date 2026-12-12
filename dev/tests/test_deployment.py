@@ -364,7 +364,7 @@ class DirectoryDeployment(unittest.TestCase):
         self.assertNotEqual((self.target / "asset").stat().st_ino, outside.stat().st_ino)
 
     def test_files_and_directory_entries_are_durable_before_registration(self):
-        import guest_agent as guest
+        from supervisor import guest_agent as guest
         root = self.root / "couchmix/dev"
         data = b"payload"
         digest = hashlib.sha256(data).hexdigest()

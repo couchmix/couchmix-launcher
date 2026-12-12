@@ -385,6 +385,9 @@ def check_code(img):
     r = img.run("python3", "-B", f"{img.code('console')}/supervisor/couchmix_supervisor.py", "--help")
     check("the installed supervisor imports and accepts --home",
           r.returncode == 0 and "--home" in r.stdout, r.stderr.strip())
+    r = img.run("/usr/bin/env", "-i", "/usr/bin/python3", "-I", "-B", "-c",
+                f"import os, runpy; os.chdir('{HOME}'); runpy.run_path('couchmix-console/supervisor/dev_agent.py')")
+    check("the game development SSH command loads from the console user's home", r.returncode == 0, r.stderr.strip())
     for helper in ("couchmix-shim.so", "couchmix-wlproxy", "couchmix-audio-fader", "libVkLayer_couchmix_vram.so"):
         path = img.native(helper)
         check(f"{helper} installed", os.path.isfile(img.p(path)) and os.stat(img.p(path)).st_uid == 0)

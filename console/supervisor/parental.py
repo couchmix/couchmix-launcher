@@ -68,6 +68,7 @@ class ParentalControls:
 
     def state(self):
         return {"enabled": self.enabled, "unlocked": self.owner is not None,
+                "development": bool(self.sup.development.active),
                 "retry_after": max(0, math.ceil(self.until - time.time())),
                 "resume_locked": bool(self.sup.game and not self.can_resume(self.sup.game))}
 
@@ -111,16 +112,21 @@ class ParentalControls:
                        if g[0] is not conn or token is not None and token != k}
 
     def allowed(self, msg, action, target="", *, conn=None, system=False):
-        if not self.restricted:
+        # A new laptop key outlives temporary access. Confirm it even
+        # when a parent has already opened the unrestricted library.
+        confirm = self.enabled and action == "devmode_pair"
+        if not self.restricted and not confirm:
             return True
         key = msg.get("token")
         grant = self.grants.get(key) if isinstance(key, str) else None
         if not grant or (not system and grant[0] is not conn):
             return False
         _, scope, bound = grant
-        if scope in ("setup", "manage") and action in ("parental_games", "parental_approve"):
+        if scope in ("setup", "manage") and action in (
+                "parental_games", "parental_approve", "parental_projects", "parental_project_internet"):
             return True
-        if scope in ("setup", "keys") and action in ("devmode_keys", "devmode_revoke"):
+        if scope in ("setup", "keys") and action in (
+                "devmode_keys", "devmode_revoke", "development_keys", "development_revoke"):
             return True
         if scope == "play_once" and action in ("parental_games", "parental_play_once"):
             return True
@@ -144,6 +150,8 @@ class ParentalControls:
     def lock(self, reason):
         self.owner = None
         self.grants.clear()
+        if reason in ("sleep", "profile", "setup"):
+            self.sup.development.expire(all_sessions=True)
         if self.sup.game and reason in ("sleep", "profile", "setup", "disable"):
             self.sup.game.play_once = False
         self.enforce_current()
@@ -151,7 +159,9 @@ class ParentalControls:
 
     def enforce_current(self):
         game = self.sup.game
-        if game and not self.can_resume(game):
+        # Expiring a development session already asked its game to quit.
+        # Freezing it now would stop the game's save handler from finishing.
+        if game and not game.kill_reason and not self.can_resume(game):
             if self.sup.state == "running":
                 self.sup.home()
             elif self.sup.state == "launching":
@@ -171,12 +181,17 @@ class ParentalControls:
         except ValueError:
             return None
 
-    def visible(self, gid):
+    def visible(self, gid, *, tile=None):
+        """Use the already resolved tile when filtering the entire library."""
         if not self.restricted:
             return True
+        if gid and gid.startswith("dev:"):
+            return bool(self.sup.development.active and (tile or self.installed(gid)))
         game = self.sup.game
         if game and game.game_id == gid and game.play_once and self.can_resume(game):
             return True
+        if tile is not None:
+            return tile["approved"]
         return self.approval(self.installed(gid)) is not None
 
     def failures_for_player(self):
@@ -201,6 +216,11 @@ class ParentalControls:
         return msg
 
     def tile(self, rec):
+        dev = self.sup.development
+        if dev.shared(rec["id"]):
+            internet = dev.internet(rec["id"])
+            rec.update(shared_dev=True, internet=internet, child_internet=internet, approved=False)
+            return rec
         if not self.enabled:
             return rec
         approved = self.approval(rec)
@@ -212,13 +232,21 @@ class ParentalControls:
         return rec
 
     def can_resume(self, game):
-        if not self.enabled and game.adult_run:
+        dev = self.sup.development
+        if game.dev_expired:
+            return False
+        if not self.enabled and game.adult_run and not dev.shared(game.game_id):
             return True
         if game.profile != self.store.active:
             return False
         rec = self.installed(game.game_id)
         if not rec or game.release_identity != (rec.get("tag"), rec.get("asset_id")):
             return False
+        if game.dev_credential:
+            return (game.dev_credential in dev.active and dev.authorized(game.dev_credential)
+                    and dev.internet(game.game_id) == game.internet)
+        if dev.shared(game.game_id):
+            return not self.restricted and dev.internet(game.game_id) == game.internet
         if game.play_once_request and self.enabled:
             return game.play_once and not game.internet
         if self.restricted:
@@ -274,10 +302,17 @@ class ParentalControls:
             self.end(conn, msg.get("token"))
             return {"ok": True}
         if cmd == "parental_lock":
-            if self.enabled:
+            if self.enabled or msg.get("reason") == "sleep":
                 reason = msg.get("reason")
                 self.lock(reason if reason in ("sleep", "screen_off") else "manual")
             return {"ok": True}
+        if cmd in ("parental_projects", "parental_project_internet"):
+            if not self.allowed(msg, cmd, conn=conn):
+                return DENIED
+            dev = self.sup.development
+            if cmd == "parental_projects":
+                return {"ok": True, "games": dev.projects()}
+            return dev.set_internet(msg.get("id"), msg.get("internet"))
         if not self.enabled:
             return DENIED
         if cmd in ("parental_unlock", "parental_change", "parental_disable", "parental_verify"):

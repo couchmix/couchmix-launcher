@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library.github import ReleaseError
 from library.registry import parts
 from updater.service import COMMANDS as UPDATE_COMMANDS, UpdateService
+from supervisor.development import Development  # noqa: E402
 from supervisor.parental import ParentalControls, DENIED, identity  # noqa: E402
 from supervisor.library_service import LibraryService, LIBRARY_COMMANDS, LIBRARY_MUTATIONS  # noqa: E402
 from runner import device_profile, hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
@@ -463,6 +464,12 @@ class Game:
         self.initial_data = None
         self.data_thread = None
         self.internet = True
+        self.adult_run = True
+        self.play_once_request = self.play_once = False
+        self.release_identity = None
+        self.dev_credential = self.dev_watch = None
+        self.dev_expired = False
+        self.quit_after_discovery = False
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.publication = self.directory_fd = None
         self.stem = stem
@@ -616,6 +623,7 @@ class Supervisor:
         if self.thread_sampler.identity.get("gpu_render_error"):
             self.events.write("gpu_render_error", detail=self.thread_sampler.identity["gpu_render_error"])
         self.library = LibraryService(self, args.home)
+        self.development = Development(self)
         self.parental = ParentalControls(self)
         # Wakes the serve loop when a client has output waiting.
         self.stopping = False
@@ -698,13 +706,20 @@ class Supervisor:
     def broadcast(self, msg, droppable=False):
         with self.lock:
             policy = getattr(self, "parental", None)
-            if policy and policy.enabled:
+            development = getattr(self, "development", None)
+            if development and development.watches:
+                event = development.event(msg)
+                if event:
+                    for client in list(development.watches):
+                        self.reply(client, event)
+            if policy and (policy.enabled or development and development.active):
                 msg = policy.event(msg)
                 if msg is None:
                     return
             line = (json.dumps(msg) + "\n").encode()
             for c in list(self.clients):
-                self.send_line(c, line, droppable)
+                if not development or c not in development.watches:
+                    self.send_line(c, line, droppable)
 
     def reply(self, conn, msg):
         with self.lock:
@@ -716,6 +731,8 @@ class Supervisor:
         closes it, so no closed fd is left in the selector to be reused."""
         if c in self.clients:
             self.clients.remove(c)
+            if getattr(self, "development", None):
+                self.development.watches.pop(c, None)
             if getattr(self, "parental", None):
                 self.parental.disconnect(c)
         c.out.clear()
@@ -838,7 +855,7 @@ class Supervisor:
         self.broadcast(ev)
         return {"ok": False, "reason": reason, "detail": detail}
 
-    def launch(self, game, conn=None, *, once=None):
+    def launch(self, game, conn=None, *, once=None, watch=None):
         """Hold the installation stable through startup and its files until exit."""
         with self.lock:
             if self.game:
@@ -849,6 +866,10 @@ class Supervisor:
                 return {"ok": False, "error": str(exc)}
             policy = getattr(self, "parental", None)
             restricted = policy and policy.restricted
+            dev = getattr(self, "development", None) if game.startswith("dev:") else None
+            sponsor = dev.sponsor() if dev else None
+            if watch and (not sponsor or watch.credential != sponsor):
+                return DENIED
             if restricted and not once and not policy.visible(game):
                 return DENIED
             if game in self.library.installing:
@@ -866,6 +887,8 @@ class Supervisor:
                     if not restricted or once != identity(rec):
                         return DENIED
                     internet = False
+                elif dev and dev.shared(game):
+                    internet = dev.internet(game)
                 elif restricted:
                     internet = policy.approval(rec)
                     if internet is None:
@@ -896,6 +919,8 @@ class Supervisor:
             self.game = g
             g.data_path = str(data_dir)
             g.internet = internet
+            g.dev_credential = sponsor
+            g.dev_watch = watch.identity if watch else None
             g.play_once_request = g.play_once = once is not None
             g.adult_run = not restricted
             g.release_identity = (rec.get("tag"), rec.get("asset_id"))
@@ -993,6 +1018,11 @@ class Supervisor:
         with self.lock:
             if self.game is not game:
                 return  # nothing but this ends a launch that hasn't started
+            if game.dev_credential and not game.kill_reason:
+                # A grant may have changed while waiting for pads or a web
+                # runtime. Cancel before spawning even if the system service
+                # hasn't delivered the key change yet.
+                self.development.expire()
             if game.kill_reason:
                 self.game_ended(game, None)
                 r = {"ok": True, "pid": None, "unit": None, "ended": game.kill_reason}
@@ -1132,6 +1162,8 @@ class Supervisor:
         # Appending, so cut_run_log can truncate it under the game.
         self.audio_fader.reset_open()
         logf = open(g.log_path, "a")
+        if gid and gid.startswith("dev:"):
+            self.development.last_log = g.log_path
         try:
             proc = subprocess.Popen(cmd, env=env, pass_fds=fds, stdin=subprocess.DEVNULL,
                                     stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
@@ -1247,6 +1279,13 @@ class Supervisor:
             if jail_identity:
                 game.jail_start_ticks = jail_identity["start_ticks"]
             game.game_pid = pid
+            if (game.quit_after_discovery and verified and self.game is game
+                    and game.kill_reason == "quit" and not game.exited.is_set()):
+                game.quit_after_discovery = False
+                try:
+                    self.to_game(game, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
             sampler = getattr(self, "thread_sampler", None)
             source = sampler.identity.get("launcher_source_sha256") if sampler else None
             fields = {
@@ -1425,6 +1464,12 @@ class Supervisor:
             # fd, and two readers of it crash each other.
             if game.game_pid:
                 os.kill(game.game_pid, sig)
+                return
+            if game.dev_expired and game.mapped_at is not None and game.kill_reason == "quit":
+                # The first frame can arrive before bwrap's PID. Let this
+                # playtest save when find_game identifies it. The usual
+                # quit deadline still bounds a missing PID or stuck game.
+                game.quit_after_discovery = True
                 return
             sig = signal.SIGKILL  # moments old: take the jail down
         if not game.jail.child_pid:
@@ -2313,6 +2358,8 @@ class Supervisor:
                 return {"ok": False, "error": f"no running game (state {self.state})"}
             if game.exited.is_set():
                 return {"ok": False, "error": "the game has ended"}  # terminated is on its way
+            if game.kill_reason:
+                return {"ok": False, "error": f"the game is closing ({game.kill_reason})"}
             t0 = time.monotonic()
             game.paused = True
             played = self.behind(game)
@@ -2477,6 +2524,8 @@ class Supervisor:
             kernel_gpu = drm_driver_bytes(g.game_pid, accounting, self.proc_root, g.cgroup)
         with self.lock:
             t0 = time.monotonic() if now is None else now
+            if getattr(self, "development", None):
+                self.development.tick(t0)
             game = self.game
             if game and (game.proc is None or game.exited.is_set()):
                 # Waiting for its pads, nothing running yet; or exited,
@@ -2700,6 +2749,14 @@ class Supervisor:
         if not isinstance(cmd, str):
             return {"ok": False, "error": "expected a command name"}
         policy = getattr(self, "parental", None)
+        development = getattr(self, "development", None)
+        if development and (cmd == "development" or conn is not None and conn in development.watches):
+            if cmd != "development":
+                return DENIED
+            return development.command(conn, msg)
+        if cmd == "development_revoked":
+            development.expire()
+            return {"ok": True}
         if cmd.startswith("parental_"):
             result = policy.command(conn, msg)
             if result is None:

@@ -98,6 +98,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import signal
 import stat
 import subprocess
@@ -112,6 +113,11 @@ ECDSA_POINT = {"nistp256": 65, "nistp384": 97, "nistp521": 133}
 RSA_BITS = (2048, 16384)
 KEY_LINE_MAX = 16384
 COMMENT_MAX = 100
+# This exact line format is also checked by console/supervisor/dev_credentials.py.
+# sshd starts the forced command in the user's home. Only the random id goes
+# into that command. Display names and comments follow the public key.
+DEV_COMMAND = b'restrict,command="/usr/bin/env -i /usr/bin/python3 -I couchmix-console/supervisor/dev_agent.py '
+DEV_OPTIONS = re.compile(re.escape(DEV_COMMAND) + rb'[0-9a-f]{64}" ssh-ed25519 ')
 BOOT_KEY_MAX = 65536  # the boot partition's key file, read at most this much
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
@@ -143,6 +149,10 @@ class Refused(Exception):
 
 class Failed(Exception):
     """Something that didn't work (exit 1)."""
+
+
+class KeyInUse(OSError):
+    """A full console key and a development key must be distinct."""
 
 
 # ── public keys ──
@@ -239,11 +249,12 @@ def key_lines(text):
     return out
 
 
-def count_keys(path):
+def count_keys(path, *, development=False):
     """How many lines in an authorized_keys file could be keys (any line
     that isn't blank or a comment, options and all), or 0."""
     try:
-        return sum(1 for ln in _read_keys(path).split(b"\n") if ln.strip() and not ln.lstrip().startswith(b"#"))
+        return sum(1 for ln in _read_keys(path).split(b"\n")
+                   if ln.strip() and not ln.lstrip().startswith(b"#") and _development(ln) == development)
     except OSError:
         return 0
 
@@ -274,16 +285,35 @@ def _write_keys(path, data):
         raise
 
 
-def add_key(path, key):
-    """Append a plain key unless it's there already. Keep the original bytes
-    and write beside the file before renaming over it, as the file's owner."""
+def _development(line):
+    return DEV_OPTIONS.match(line.lstrip()) is not None
+
+
+def add_key(path, key, *, development=False, name=""):
+    """Never give two roles to the same public key. OpenSSH could select
+    the more powerful grant simply by matching its line first."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     old = _read_keys(path)
-    for have in key_lines(old.decode("utf-8", "replace")):
-        if have.blob == key.blob:
-            return False
+    present = False
+    for line in old.split(b"\n"):
+        have = _installed_key(line)
+        if have and have.blob == key.blob:
+            if _development(line) != development:
+                raise KeyInUse("Use a separate key for game development.")
+            present = True
+    if present:
+        return False
+    line = key.line().encode()
+    if development:
+        if key.kind != "ssh-ed25519" or name and not name.isprintable():
+            raise ValueError("invalid development key or computer name")
+        # The parsed key and comment never contain tabs. Keep the laptop
+        # name in the same atomic record so it survives a restart.
+        line = DEV_COMMAND + secrets.token_hex(32).encode() + b'" ' + line
+        if name:
+            line += b"\t" + name.encode()
     sep = b"\n" if old and not old.endswith(b"\n") else b""
-    _write_keys(path, old + sep + key.line().encode() + b"\n")
+    _write_keys(path, old + sep + line + b"\n")
     return True
 
 
@@ -315,23 +345,29 @@ def _installed_key(line):
     return Key(kind.decode("ascii", "replace"), blob, comment)
 
 
-def installed_keys(path):
+def installed_keys(path, *, development=False, names=None):
     """One entry per credential, even if it occurs on several lines."""
     keys = {}
     for line in _read_keys(path).split(b"\n"):
+        if _development(line) != development:
+            continue
+        if development:
+            line, _, name = line.lstrip().partition(b"\t")
         key = _installed_key(line)
         if key:
             keys.setdefault(key.fingerprint(), key.comment)
+            if development and names is not None:
+                names.setdefault(key.fingerprint(), name.decode("utf-8", "replace"))
     return keys
 
 
-def revoke_key(path, target):
-    """Remove every occurrence of one fingerprint and preserve all other bytes."""
+def revoke_key(path, target, *, development=False):
+    """Remove every occurrence of one grant and preserve all other bytes."""
     old = _read_keys(path)
     keep = []
     for line in io.BytesIO(old):
         key = _installed_key(line)
-        if not key or key.fingerprint() != target:
+        if not key or key.fingerprint() != target or _development(line) != development:
             keep.append(line)
     new = b"".join(keep)
     if new == old:
@@ -358,7 +394,7 @@ def sshd_text(user):
             f"# this file away and stops SSH.\n"
             "PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n"
             f"PubkeyAuthentication yes\nAuthenticationMethods publickey\nAllowUsers {user}\n"
-            "AuthorizedKeysFile .ssh/authorized_keys\n")
+            "PermitUserEnvironment no\nAuthorizedKeysFile .ssh/authorized_keys\n")
 
 
 class Paths:

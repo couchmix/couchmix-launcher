@@ -10,8 +10,9 @@ Develop on your laptop, playtest a folder over SSH, and publish on GitHub.
 1. Flash the image for your board. Complete controller pairing, Wi-Fi,
    TV fit, and profile setup. [Image guide](../image/README.md)
 2. Install the Couchmix development kit on your laptop. On the same network,
-   use `couchmix find` and `couchmix pair` and approve the laptop on the TV.
-   [Development kit](../dev/README.md)
+   run `couchmix find`. For [game development with parental controls](../dev/README.md#game-development-with-parental-controls),
+   run `couchmix pair --development` and approve the laptop on the TV.
+   Plain `couchmix pair` requests full console access, including a shell.
 3. For an existing game, run `couchmix init` in the game's directory.
    Check that the generated manifest names the right HTML page (`entry`)
    or Linux program (`exec`), then run `couchmix dev`. To start a new
@@ -25,8 +26,8 @@ Develop on your laptop, playtest a folder over SSH, and publish on GitHub.
 
    `dev` rebuilds, syncs the unpacked game over SSH, and plays it. Use
    `couchmix check` to check a build, and `couchmix push` to keep it in the
-   library. During a session, `logs`, `stats`, `input`, and `screenshot`
-   let you inspect the game from the laptop.
+   library. During a session, `logs` and `stats` show shared Local Dev
+   playtests. Full access also lets you use `input` and `screenshot`.
 
 ## Game folder
 
@@ -173,7 +174,8 @@ release selects a new version. If the required version is missing after
 an OS update, the console downloads it on the next web install or launch.
 Connect once to finish that step before playing offline.
 
-A console without internet access can still receive the runtime from
+With game development access, the console installs the runtime itself.
+With full console access, an offline console can receive the runtime from
 `couchmix dev`, `run` or `push` over the local network. The kit asks the
 console which release, architecture, size and SHA-256 it requires, checks
 the laptop cache, and downloads the bundle if needed. The console verifies
@@ -522,7 +524,9 @@ during a transfer. An oversized shader cache can be cleared after exit.
 The game runs in bubblewrap with a seccomp filter. Its internet setting
 controls outbound public IPv4 TCP and UDP with isolated DNS. Set `internet`
 to select the game's initial preference. Players can change it on the
-game page. A game should handle offline use and interrupted transfers.
+game page. For a laptop approved for game development, Local Dev internet
+starts off and follows the parent's per-game choice across edits, even
+during a temporary unlock. A game should handle offline use and interrupted transfers.
 
 On the console, `dev:<slug>` and `github:<owner>/<repo>/<slug>` identify builds.
 Profile saves live under `~/couchmix/saves/<profile>/<source>/…` and

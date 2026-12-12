@@ -72,6 +72,7 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS current (slot INTEGER PRIMARY KEY CHECK(slot=1), profile TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_settings (game TEXT PRIMARY KEY, internet INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS development_projects (game TEXT PRIMARY KEY, internet INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_channels (game TEXT PRIMARY KEY, channel TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS game_updates (
@@ -415,7 +416,7 @@ class Store:
         web_runtime.collect_uploads(self.meta)
         web_runtime.collect(self.runtimes / "web")
 
-    def register(self, slug, title=None, pinned=False, generation=None):
+    def register(self, slug, title=None, pinned=False, generation=None, *, development_check=None):
         if not isinstance(slug, str) or not SLUG.fullmatch(slug) or slug != slug.lower() or type(pinned) is not bool:
             raise ValueError("Invalid developer game registration.")
         if title is not None and (not isinstance(title, str) or not 0 < len(title) <= 256):
@@ -439,6 +440,12 @@ class Store:
                     fsync_dir(dest.parent)
                     fsync_dir(base)
             self._upsert(record)
+            if development_check is not None:
+                # The shared setting survives a replacement, unlike a GitHub
+                # release approval. Recheck access at the commit boundary.
+                self.db.execute("INSERT OR IGNORE INTO development_projects VALUES (?,0)", (gid,))
+                if not development_check():
+                    raise ValueError("Game development access expired.")
         return gid
 
     @staticmethod
@@ -870,6 +877,7 @@ class Store:
             with self.db:
                 self.db.execute("DELETE FROM games WHERE id=?", (gid,))
                 self.db.execute("DELETE FROM game_settings WHERE game=?", (gid,))
+                self.db.execute("DELETE FROM development_projects WHERE game=?", (gid,))
                 self.db.execute("DELETE FROM game_channels WHERE game=?", (gid,))
             if source == "github":
                 self._cleanup(gid)

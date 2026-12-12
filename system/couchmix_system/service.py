@@ -44,7 +44,8 @@ whenever something in them changes:
                  "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
                  "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
                  "denied" | "no_timedatectl" | "not_set" | "failed", "gave_up": bool},
-   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "keys_revision", "system", "system_how", "extras",
+   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "development_keys",
+               "keys_revision", "system", "system_how", "extras",
                "error", "user", "host",
                "pair": {"listening": bool, "port": 7979, "error": null | "port_busy" | ...,
                         "pending": null | {"code", "fingerprint", "comment", "name", "peer", "for_s"},
@@ -176,11 +177,15 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         setup.sh set up
   {"cmd": "devmode_pair", "accept": true | false}
                                         Allow or Don't allow, on the TV, for the
-                                        computer asking to pair (devmode.pair.pending):
-                                        only Allow adds its key (refused: not_pending)
+                                        computer asking to pair (devmode.pair.pending).
+                                        Echo fingerprint, access and n for development.
+                                        Only Allow adds its key (refused: not_pending or key_in_use)
   {"cmd": "devmode_keys"}               -> keys: [{fingerprint, comment, name}, ...]
   {"cmd": "devmode_revoke", "fingerprint": fp}
                                         remove one credential and close SSH sessions
+  {"cmd": "development_keys"}           -> same fields, game development grants only
+  {"cmd": "development_revoke", "fingerprint": fp}
+                                        remove one game development grant
   Protected commands include a supervisor-issued token, checked against the
   action and its target. Passwords, PINs and tokens stay out of the log.
 
@@ -632,6 +637,10 @@ class Service:
         st = self.state()
         if st == self.sent:
             return
+        if self.sent and "keys_revision" in self.sent["devmode"]:
+            old, new = self.sent["devmode"], st["devmode"]
+            if old["keys_revision"] != new["keys_revision"] or (old["on"] and not new["on"]):
+                self.to_sup(cmd="development_revoked")
         self.sent = st
         msg = {"event": "system", "t": time.monotonic(), **st}
         for c in list(self.clients):
@@ -1329,18 +1338,29 @@ class Service:
         """Derive the real target locally. The caller cannot assert that
         restrictions are off, or substitute an approved action or key."""
         cmd = msg.get("cmd")
-        if cmd == "devmode_pair" and msg.get("accept") is True:
+        if cmd == "devmode_pair" and isinstance(msg.get("accept"), bool):
             pending = self.devmode.pairer.pending
             if not pending:
                 return "not_pending"
-            target = pending["key"].fingerprint()
-            if msg.get("fingerprint", target) != target:
+            fp, access, n = pending["key"].fingerprint(), pending["access"], pending["n"]
+            # Older launchers only know full access. They cannot answer
+            # development prompts, even for an already paired fingerprint.
+            if access == "development" and ("fingerprint" not in msg or "n" not in msg):
+                return "not_pending"
+            if msg.get("access", "full") != access or msg.get("fingerprint", fp) != fp:
+                return "not_pending"
+            if "n" in msg and (type(msg["n"]) is not int or msg["n"] != n):
+                return "not_pending"
+            if not msg["accept"]:
+                return None
+            target = f"development:{fp}:{n}" if access == "development" else fp
+            if msg.get("target", target) != target:
                 return "not_pending"
         elif cmd == "devmode" and isinstance(msg.get("on"), bool):
             target = "on" if msg["on"] else "off"
-        elif cmd == "devmode_keys":
+        elif cmd in ("devmode_keys", "development_keys"):
             target = ""
-        elif cmd == "devmode_revoke":
+        elif cmd in ("devmode_revoke", "development_revoke"):
             target = msg.get("fingerprint")
             if not isinstance(target, str) or not target:
                 return "bad_request"
@@ -1354,6 +1374,8 @@ class Service:
             return None
         if not self.authorize_system(msg, target):
             return "parent_required"
+        if cmd == "devmode_pair" and self.devmode.pairer.pending is not pending:
+            return "not_pending"
         return None
 
     def command(self, msg, client=None):
@@ -1477,10 +1499,10 @@ class Service:
             return {"ok": False, "error": err} if err else {"ok": True, "n": n}
         if cmd == "setup":
             return self.setup_cmd(msg)
-        if cmd == "devmode_keys":
-            return self.devmode.review()
-        if cmd == "devmode_revoke":
-            return self.devmode.review(revoke=msg["fingerprint"])
+        if cmd in ("devmode_keys", "development_keys"):
+            return self.devmode.review(development=cmd == "development_keys")
+        if cmd in ("devmode_revoke", "development_revoke"):
+            return self.devmode.review(revoke=msg["fingerprint"], development=cmd == "development_revoke")
         if cmd == "devmode":
             on = msg.get("on")
             if on is None:

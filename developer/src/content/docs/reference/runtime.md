@@ -100,7 +100,9 @@ Web games share one copy of Electron. Allow about 105 MiB for the download
 and 295 MiB for the installed runtime, in addition to your game and the
 console’s 256 MiB free-space reserve.
 
-The kit checks the console’s required version and architecture before
+With game development access, the console downloads its own runtime on
+first launch if needed. With full access, the kit checks the console’s
+required version and architecture before
 sending the runtime over SSH. For [offline play](/docs/build/web/#first-launch-and-offline-play),
 it can reuse a download after checking the file size and SHA-256.
 

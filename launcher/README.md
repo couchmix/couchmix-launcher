@@ -179,6 +179,8 @@ can change console data and clear the PIN. Revoke access for any computer
 you no longer trust. This may disconnect other computers, which can
 reconnect with their own keys. Only a computer that already has full access
 can clear a forgotten PIN. There’s no reset on the TV.
+If laptops already have game development access, setup lists those grants
+separately before you choose games.
 
 - **Approve games** lists unapproved installed GitHub releases. Read the
   developer-reported content and interactive features for each game. LB and
@@ -189,12 +191,23 @@ can clear a forgotten PIN. There’s no reset on the TV.
 - **Approved games and internet access** lets you revoke approval or change
   shared internet access. These choices leave normal game settings intact.
   Previously downloaded data stays available to all players, even offline.
+- **Game development laptops** lists the name and key fingerprint of each
+  laptop approved for playtesting. Select one with A and press A again to
+  revoke it. Its playtests and watches stop. Other laptops keep their
+  approvals, and projects and saves stay on the console. A computer can
+  have both types of access. Revoke its full access separately.
+- **Local Dev internet access** lists shared projects by name and
+  `dev:<slug>`. Press A to change a project’s internet access, then A to
+  confirm or B to cancel. Internet starts off even if the game requests
+  it. The choice applies to all players, including after edits and while
+  restrictions are lifted. You can manage both laptops and Local Dev
+  internet access here even with parental controls off.
 - **Play once** allows one offline session with the active player’s saves.
   Home pauses and resumes the game. Quitting, changing profiles, sleep or
   restarting ends the exception. The console can’t tell who holds the
   controller.
 - **Temporarily lift restrictions** opens the full library, Search, Discover,
-  Local Dev and normal internet settings. An open padlock appears in the
+  Local Dev and normal internet settings for other games. An open padlock appears in the
   header. Use **Options → Allow for everyone** to review an installed game.
   **Restore restrictions** ends this access immediately. Changing profiles,
   screen off, sleep, shutdown and restart also end it. Dimming alone keeps
@@ -208,16 +221,34 @@ update, manual rollback or granting a computer full access.
 
 ## Developer mode
 
-Developer mode is on by default: a console turns it on at its first boot,
-and Settings can turn it off, where it then stays. It's SSH, as the
-console's user, for computers on this network that you allow, for making
-games. It doesn't make that user root: system access (passwordless sudo
-and the bench's extras, for working on Couchmix itself) goes on only at
-boot, from an empty `couchmix-system-dev` file on the card's boot
-partition (`couchmix prepare-card --system` writes one), and goes when
-developer mode goes off. Nothing on the TV turns it on.
+Developer mode starts on at first boot. Turning it off in Settings
+removes the paired keys and keeps it off across restarts.
 
-**Pairing a computer.** On a computer on this network, `couchmix pair`
+**Game development only.** On the same network, run
+`couchmix pair --development` on the laptop. The TV shows **Approve
+this laptop for game development**, the laptop’s name, its key fingerprint
+and a six-digit code. Enter the code on the laptop. Read the warning
+and choose **Approve** only if the codes match. When parental controls are
+enabled, enter the parent PIN even if restrictions are temporarily lifted.
+B declines the request. An expired request grants no access.
+
+Anyone using the laptop can run code in the game sandbox, including
+projects from other people. Couchmix can’t verify who wrote it. The
+laptop can see shared playtest logs and performance data across profiles.
+This approval gives no shell access and leaves any existing full access
+intact.
+
+Running `couchmix push`, `couchmix run` or `couchmix dev` starts a session.
+While restrictions apply, shared projects appear in the Library and
+on the **Local Dev** shelf during that session. Builds with the same
+slug update the same project. Saves and play history follow the active
+player. GitHub releases still need their own approval. Switching
+players, sleeping or restarting ends the session. Run a command from an
+approved laptop to start again without another PIN.
+
+**Full console access.** When parental controls are enabled, adding a full
+access key also requires a fresh PIN, even during temporary access.
+On a computer on this network, `couchmix pair`
 asks the console over the network; there's no code to start. The TV puts
 up "Allow this computer?" over whatever screen is up (not over a game in
 front: it comes when the screens do), with the computer's name, where it
@@ -231,6 +262,12 @@ allow. The prompt goes when couchmix-system stops saying it's pending
 first-time setup's screens too (the pairing screen, the TV check, Wi-Fi
 and its password keyboard, Who's playing), the same way: a computer can
 pair as soon as the console is on the network.
+
+Full access grants SSH as the console user. System access (passwordless
+sudo and the bench’s extras) turns on only at boot, from an empty
+`couchmix-system-dev` file on the card’s boot partition.
+`couchmix prepare-card --system` writes one. Turning off developer mode
+also removes system access. Nothing on the TV turns it on.
 
 **Pairing from the card.** `couchmix prepare-card` writes the computer's
 key and a secret on the card's boot partition; at boot the key goes in

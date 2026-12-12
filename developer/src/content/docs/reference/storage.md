@@ -59,7 +59,8 @@ The game ID and the active profile determine which files appear in
 - A release installed from a GitHub repository called `orbit/games` uses
   `github:orbit/games/star-hop`. Its saves are separate from Local Dev.
 
-To test a first launch, run `couchmix run --reset-save`. This moves the
+With full console access, run `couchmix run --reset-save` to test a first
+launch. This moves the
 active profile’s Local Dev save aside. Other profiles, the GitHub install
 and shared downloads keep their data.
 

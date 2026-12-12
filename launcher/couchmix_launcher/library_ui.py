@@ -631,7 +631,7 @@ def actions(rec, dl=None):
             else:
                 out.append(("Check for update", "check_update"))
             out += release_actions(rec)
-        if isinstance(rec.get("internet"), bool):
+        if isinstance(rec.get("internet"), bool) and not rec.get("shared_dev"):
             out.append(("Block internet" if rec["internet"] else "Allow internet", "set_internet"))
         if has_save(rec):
             out.append(("Clear save data", "clear_save"))

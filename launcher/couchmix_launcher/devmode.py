@@ -25,6 +25,10 @@ says it's no longer pending (answered here, or it ran out). It comes
 over the first-time setup's screens too: a computer can pair before the
 household has finished it.
 
+With --development, the laptop asks for sandboxed playtests on every
+profile. Display the key and warning before asking for the parent PIN.
+Both the PIN grant and the answer identify this particular request.
+
 A computer can also pair from the card (couchmix prepare-card put its
 key and a secret there, and couchmix dev proves the secret to the
 console): nothing to answer, only a toast, "<name> is paired, from the
@@ -58,6 +62,10 @@ READY_LINE = "Ready. On a computer on this network, run:"
 READY_COMMAND = "couchmix pair"
 PAIR_TITLE = "Allow this computer?"
 PAIR_LINE = "Tell your computer this code. Choose Allow once it says the codes match."
+DEVELOPMENT_WARNING = (
+    "Anyone using this laptop can run code as a game on this console, including projects downloaded from "
+    "other people. Couchmix can’t verify who wrote the code. Each build runs in the game sandbox with the "
+    "shared internet rules. This laptop can see shared playtest logs and performance data.")
 NOT_INSTALLED = "This console doesn't have developer mode."
 ERRORS = {"failed": "That didn't work. Try again in a moment.",
           "timeout": "That took too long. Try again in a moment.",
@@ -71,7 +79,7 @@ EXTRAS = ("none", "installed", "failed")
 # under four rows). The card's empty couchmix-system-dev is what that
 # command writes.
 SYSTEM_OFF = "Off: couchmix prepare-card --system"
-LAST = ("added", "declined", "expired", "write_failed", "card")
+LAST = ("added", "declined", "expired", "write_failed", "key_in_use", "card")
 ADDRESSES_MAX = 8  # identity's addresses kept: About shows the first
 
 
@@ -90,8 +98,11 @@ def clean_pair(p, s):
     if pending:
         code = pending.get("code")
         fp = s(pending.get("fingerprint"), 80)
-        if isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code) and fp:
+        access, n = pending.get("access", "full"), count(pending.get("n"))
+        if (isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code) and fp
+                and access in ("full", "development") and (access == "full" or n)):
             pending = {"code": code, "fingerprint": fp, "comment": s(pending.get("comment"), 100) or "",
+                       "access": access, "n": n,
                        "name": s(pending.get("name"), 40) or "", "peer": s(pending.get("peer"), 64) or ""}
         else:
             pending = None
@@ -117,6 +128,7 @@ def clean_devmode(d, safe):
             "locked": s(d.get("locked"), 20), "busy": d.get("busy") if d.get("busy") in ("on", "off") else None,
             "ssh": s(d.get("ssh"), 20),
             "keys": count(d.get("keys")) or 0,
+            "development_keys": count(d.get("development_keys")) or 0,
             "user": s(d.get("user"), 32) or "couchmix", "host": s(d.get("host"), 64) or "couchmix",
             "system": d.get("system") is True, "system_how": s(d.get("system_how"), 20),
             "extras": d.get("extras") if d.get("extras") in EXTRAS else "none",
@@ -172,6 +184,9 @@ class DevModeScreen:
         before = self.devpair_key()
         self.dev = clean_devmode(d, self.safe_text)
         now = self.devpair_key()
+        if before and now != before and (self.pin or {}).get("pair_request") == before:
+            self.close_parent()
+            self.say("The pairing request expired. Try again from the laptop.")
         if now is None:
             self.devpair_answered = None
         elif now != before:
@@ -205,13 +220,15 @@ class DevModeScreen:
         self.log("system_refused", cmd=rt, error=err)
         if rt == "devmode" and self.devscreen is not None:
             self.devscreen["error"] = err if err in ERRORS else "failed"
+        if rt == "devmode_pair" and err == "parent_required":
+            self.devpair_answered = self.dlg = None
+            self.say("Pairing needs parent approval. Try again.")
 
     # ── the pairing prompt, over every screen ──
     def devpair_key(self):
-        """Which request is pending, as couchmix-system says: (fingerprint,
-        code, peer), or None."""
+        """Include the access type and request number even if a laptop repeats its key."""
         p = (self.dev.get("pair") or {}).get("pending")
-        return (p["fingerprint"], p["code"], p["peer"]) if p else None
+        return (p["fingerprint"], p["code"], p["peer"], p["access"], p["n"]) if p else None
 
     def devpair_shown(self):
         """The pending request while the prompt is to be on screen, else
@@ -225,12 +242,21 @@ class DevModeScreen:
     def devpair_words(self):
         p = self.dev["pair"]["pending"]
         who = p["name"] or p["comment"] or "A computer"
+        if p["access"] == "development":
+            return {"kind": "devpair", "title": "Approve this laptop for game development", "who": who,
+                    "fingerprint": p["fingerprint"], "code": spaced(p["code"]),
+                    "instruction": "Enter this code on the laptop. Approve only if the codes match.",
+                    "body": DEVELOPMENT_WARNING,
+                    "yes": "Approve", "no": "Don’t allow"}
         # Its key's comment too, when it isn't already the name.
         sub = p["comment"] if p["name"] and p["comment"] != p["name"] else ""
         if p["peer"]:
             sub += f", from {p['peer']}" if sub else f"From {p['peer']}"
+        body = PAIR_LINE
+        if p["n"] is not None:
+            body += " This grants full console access, including the ability to clear the parent PIN."
         return {"kind": "devpair", "title": PAIR_TITLE, "who": who, "from": sub,
-                "code": spaced(p["code"]), "body": PAIR_LINE, "yes": "Allow", "no": "Don't allow"}
+                "code": spaced(p["code"]), "body": body, "yes": "Allow", "no": "Don't allow"}
 
     def answer_devpair(self, key, yes, why):
         """Allow or Don't allow (B is Don't allow). No A is taken in its
@@ -239,20 +265,29 @@ class DevModeScreen:
         if why == "confirm" and self.clock() - (self.devpair_since or 0) < CONFIRM_SETTLE_S:
             self.log("devmode_pair_early", accept=yes)
             return
-        self.log("devmode_pair_answer", accept=yes, why=why, fingerprint=key[0])
+        fp, _, _, access, n = key
+        self.log("devmode_pair_answer", accept=yes, why=why, fingerprint=fp)
+
         def answer(**grant):
             if key != self.devpair_key():
                 self.expired_authorization(grant, "The pairing request expired. Try again from the computer.")
                 return
-            if yes and self.controls:
-                grant["fingerprint"] = key[0]
+            if n is not None:
+                grant.update(fingerprint=fp, access=access, n=n)
+            elif yes and self.controls:
+                grant["fingerprint"] = fp
             if self.system.send(cmd="devmode_pair", accept=yes, **grant):
                 self.devpair_answered = key
             else:
-                self.say(self.NO_SYSTEM)
+                self.expired_authorization(grant, self.NO_SYSTEM)
 
-        if yes:
-            self.authorize("devmode_pair", key[0], "Grant full console access", answer)
+        if yes and self.controls:
+            # Approving a laptop always needs a fresh PIN, even during a temporary unlock.
+            self.dlg = None  # Cancelled PIN entry returns to Don't allow.
+            target = f"development:{fp}:{n}" if access == "development" else fp
+            title = "Approve game development" if access == "development" else "Grant full console access"
+            self.ask_pin("verify", action="devmode_pair", target=target, pair_request=key,
+                         title=title, proceed=answer)
         else:
             answer()
 
@@ -388,10 +423,13 @@ class DevModeScreen:
         if d.get("locked"):
             rows.append({"label": "Developer mode", "detail": "On, set up by setup.sh", "tone": ""})
         ssh = f"{d['user']}@{self.dev_ssh_host()}"
+        keys = str(d["keys"]) if d["keys"] else "None yet"
+        if d["development_keys"]:
+            keys = f"{d['keys']} full access   ·   {d['development_keys']} game development"
         rows += [{"label": "SSH", "detail": ssh if up else "Not running",
                   "tone": "" if up else "coral"},
-                 {"label": "Keys", "detail": str(d["keys"]) if d.get("keys") else "None yet",
-                  "tone": "" if d.get("keys") else "muted"}]
+                 {"label": "Keys", "detail": keys,
+                  "tone": "" if d["keys"] or d["development_keys"] else "muted"}]
         last = (d.get("pair") or {}).get("last")
         if last:
             who = last["comment"] or "A computer"
@@ -401,6 +439,7 @@ class DevModeScreen:
                                     "declined": f"Didn't allow {who}",
                                     "expired": "Nobody answered in time",
                                     "write_failed": f"Couldn't add {who}",
+                                    "key_in_use": "Already paired for another purpose. Use a separate key.",
                                     "card": f"{last['name'] or 'A computer'}, from the card"}[last["result"]]})
         if not d.get("locked"):
             # Sudo, for working on Couchmix itself: from the card at boot,

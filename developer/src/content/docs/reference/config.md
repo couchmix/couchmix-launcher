@@ -88,6 +88,12 @@ if you manage SSH yourself. The first available setting wins.
 3. The `console` field in this file
 4. The default [paired console](/docs/start/pair/) selected with `couchmix use`
 
+If your default console uses game development access, the project can
+select only a console paired for game development. The same restriction
+applies when you have a development pairing and no default. In either case
+the kit skips automatic pairing from prepared cards. Use `--console ID`
+to choose another console explicitly.
+
 For a shared project, use the environment variable to keep your choice local.
 Running `couchmix use` inside a project also writes its `console` setting.
 

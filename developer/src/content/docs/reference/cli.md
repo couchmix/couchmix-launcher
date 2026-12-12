@@ -70,7 +70,8 @@ inspects the build output.
 | Command | What it does |
 | --- | --- |
 | `couchmix find` | List consoles on your network. Add `--wait 30` to allow time for a console to boot. |
-| `couchmix pair` | Ask to [pair this computer](/docs/start/pair/). Use `--console` with an address or ID to choose a device. |
+| `couchmix pair --development` | Request [game development access](/docs/start/pair/#game-development-only) on every profile. Use `--console` with an address or ID to choose a device. |
+| `couchmix pair` | Request full console access, including a shell. |
 | `couchmix use den` | Make the paired console named `den` the default. Also update this project's [local settings](/docs/reference/config/#console). |
 | `couchmix forget den` | Remove the pairing and saved host key from this computer. |
 
@@ -103,14 +104,17 @@ over SSH and share the same local saves.
 | `couchmix run` | Play once. Use `--watch` to restart on edits, or `--reset-save` to clear the active profile's progress for this game. |
 | `couchmix push` | Keep the game in the library. Add `--launch` to start it too. |
 
-For a web game, all three commands can install the
+With game development access, the console installs the web runtime
+itself if needed. With full access, all three commands can install the
 [shared web runtime](/docs/reference/runtime/#first-launch) on the console
 over SSH the first time you use it.
 
 ## Inspect a run
 
 Open another terminal and run these commands while the game is playing.
-See [Debug a game](/docs/develop/debug/) for examples.
+See [Debug a game](/docs/develop/debug/) for examples. Game development
+access includes shared Local Dev logs and stats. Sending input, taking
+screenshots and resetting a save require full console access.
 
 | Command | Result |
 | --- | --- |

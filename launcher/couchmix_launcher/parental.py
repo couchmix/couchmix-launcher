@@ -14,6 +14,9 @@ ROWS, LINES = 6, 10
 UNAVAILABLE = "Content information unavailable"
 OFFLINE = "Previously downloaded data stays available to all players, even offline."
 NO_CONSOLE = "Lost contact with the console. Try again in a moment."
+KEY_MODES = {"keys": "devmode", "laptops": "development"}
+KEY_COMMANDS = tuple(f"{prefix}_{op}" for prefix in KEY_MODES.values() for op in ("keys", "revoke"))
+DEVELOPMENT_ACTIONS = {"laptops": "Game development laptops", "projects": "Local Dev internet access"}
 
 
 def content_lines(game):
@@ -31,7 +34,7 @@ def release(game):
 
 class Parental:
     def init_parental(self):
-        self.controls = self.unlocked = self.resume_locked = False
+        self.controls = self.unlocked = self.resume_locked = self.development = False
         self.retry_until = 0
         self.pin = self.review = None
         self.parent_seq = 0
@@ -47,17 +50,19 @@ class Parental:
     def parental_groups(self):
         R, G = self.setting_row, self.setting_group
         if not self.controls:
-            return [G(rows=[R("action", "Turn on parental controls", act=("parent", "setup"))],
-                      note="Set one PIN and choose which games everyone can play. Anyone can choose any "
-                           "avatar and use its saves. The console can’t tell who holds the controller. "
-                           "Only a computer with full console access can clear a forgotten PIN.")]
-        actions = ([("lock", "Restore restrictions")] if self.unlocked else
-                   [("unlock", "Temporarily lift restrictions"), ("once", "Play once")])
-        actions += [("approve", "Approve games"), ("shared", "Approved games and internet access"),
-                    ("keys", "Computers with full access"), ("change", "Change PIN"),
-                    ("disable", "Turn off parental controls")]
-        return [G(rows=[R("action", label, act=("parent", op)) for op, label in actions],
-                  note="One PIN and the same rules for every player. " + OFFLINE)]
+            actions = [("setup", "Turn on parental controls"), *DEVELOPMENT_ACTIONS.items()]
+            note = ("Set one PIN and choose which games everyone can play. Anyone can choose any "
+                    "avatar and use its saves. The console can’t tell who holds the controller. "
+                    "Only a computer with full console access can clear a forgotten PIN.")
+        else:
+            actions = ([("lock", "Restore restrictions")] if self.unlocked else
+                       [("unlock", "Temporarily lift restrictions"), ("once", "Play once")])
+            actions += [("approve", "Approve games"), ("shared", "Approved games and internet access"),
+                        ("keys", "Computers with full access"), *DEVELOPMENT_ACTIONS.items(),
+                        ("change", "Change PIN"), ("disable", "Turn off parental controls")]
+            note = "One PIN and the same rules for every player. " + OFFLINE
+        return [G("For everyone", rows=[R("action", label, act=("parent", op)) for op, label in actions],
+                  note=note, window=7)]
 
     def parent_action(self, op):
         if op == "lock":
@@ -65,9 +70,9 @@ class Parental:
         elif op in ("setup", "change", "unlock", "disable"):
             self.ask_pin(op)
         else:
-            scope = {"once": "play_once", "keys": "keys"}.get(op, "manage")
+            scope = "keys" if op in KEY_MODES else "play_once" if op == "once" else "manage"
             title = {"once": "Play once", "approve": "Approve games", "shared": "Approved games",
-                     "keys": "Computers with full access"}[op]
+                     "keys": "Computers with full access", **DEVELOPMENT_ACTIONS}[op]
             self.authorize(scope, "", title, lambda **grant: self.open_review(op, **grant))
 
     def authorize(self, action, target, title, proceed):
@@ -248,8 +253,12 @@ class Parental:
             return
         old = self.restricted
         old_controls = self.controls
+        was_developing = self.development
         self.controls = policy.get("enabled") is True
         self.unlocked = self.controls and policy.get("unlocked") is True
+        self.development = policy.get("development") is True
+        if was_developing and not self.development:
+            self.end_development()
         self.resume_locked = policy.get("resume_locked") is True
         self.retry_until = self.clock() + (policy.get("retry_after") or 0)
         if self.resume_locked:
@@ -263,6 +272,25 @@ class Parental:
         elif self.restricted != old or self.controls != old_controls:
             self.refresh_library()
             self.refresh_discovery()
+        elif self.development != was_developing:
+            self.refresh_library()
+
+    def end_development(self):
+        """Withdraw shared tiles and their cached actions before the next library reply."""
+        self.development = False
+        projects = {g["id"] for g in self.games if g.get("shared_dev")}
+        if self.page and (self.page_rec or {}).get("shared_dev"):
+            projects.add(self.page)
+        self.games = [g for g in self.games if g["id"] not in projects]
+        if self.switch and self.switch[0] == "game" and self.switch[1] in projects:
+            self.switch = None
+        if (self.launch_cmd or {}).get("game") in projects:
+            self.launch_failed()
+        if self.confirm and (self.confirm.get("id") in projects or self.game in projects):
+            self.confirm = None
+        if self.page in projects:
+            self.to_home()
+        self.drop_stale_options()
 
     def clear_private(self):
         """Immediately remove private content, including cached views behind a modal."""
@@ -306,17 +334,23 @@ class Parental:
             self.lock_pending += 1
 
     def lock_parental(self, reason):
-        if not self.controls and not self.pin:
+        end_session = reason == "sleep" and self.development
+        if not self.controls and not self.pin and not end_session:
+            if self.review:
+                self.close_parent()
             return
         self.request_lock(reason)
         self.close_parent()
+        if end_session:
+            self.end_development()
         self.unlocked = False
         if self.controls:
             self.clear_private()
 
     def paused_title(self, switching=False):
-        if self.controls and (self.game == "restricted" or
-                              switching and not (self.game_rec(self.game) or {}).get("approved")):
+        rec = self.game_rec(self.game) or {}
+        # A player change ends both Play once and the development session.
+        if self.controls and (self.game == "restricted" or switching and not rec.get("approved")):
             return "the paused game"
         return self.title_of({"game": self.game})
 
@@ -324,7 +358,7 @@ class Parental:
         self.parent_seq += 1
         self.review = dict(mode=mode, token=token, setup=setup, index=0, page=0, rows=[], selected=set(),
                            online=set(), busy=False, confirming=False, error="", previous=previous)
-        if mode == "keys":
+        if mode in KEY_MODES:
             self.ask_keys()
         elif game:
             self.fill_games([game])
@@ -333,7 +367,7 @@ class Parental:
 
     def ask_keys(self):
         r = self.review
-        r["busy"] = self.parent_send(self.system, "devmode_keys", token=r["token"])
+        r["busy"] = self.parent_send(self.system, KEY_MODES[r["mode"]] + "_keys", token=r["token"])
         if not r["busy"]:
             r["error"] = "Couldn’t check access. Try again from Parental controls."
 
@@ -341,7 +375,7 @@ class Parental:
         revision = (state or {}).get("keys_revision") if isinstance(state, dict) else None
         r = self.review
         if revision != self.keys_revision and r:
-            if r["mode"] == "keys":
+            if r["mode"] in KEY_MODES:
                 if r["busy"]:
                     r["refresh"] = True
                 else:
@@ -356,18 +390,26 @@ class Parental:
 
     def ask_games(self):
         r = self.review
+        if r["mode"] == "projects" and r["rows"]:
+            r["focus_project"] = r["rows"][r["index"]]["id"]
         r.update(mode="approve" if r["setup"] else r["mode"], rows=[], index=0, page=0, error="")
-        r["busy"] = self.parent_send(self.sup, "parental_games", token=r["token"])
+        cmd = "parental_projects" if r["mode"] == "projects" else "parental_games"
+        r["busy"] = self.parent_send(self.sup, cmd, token=r["token"])
         if not r["busy"]:
             r["error"] = NO_CONSOLE
 
     def fill_games(self, games):
         r = self.review
         shared = r["mode"] == "shared"
-        rows = [g for g in games if r["mode"] == "info" or
-                (g.get("id", "").startswith("github:") and bool(g.get("approved")) == shared)]
+        if r["mode"] == "projects":
+            rows = [g for g in games if g.get("id", "").startswith("dev:")]
+        else:
+            rows = [g for g in games if r["mode"] == "info" or
+                    (g.get("id", "").startswith("github:") and bool(g.get("approved")) == shared)]
         r.update(rows=rows, index=0, page=0)
-        if shared:
+        if project := r.pop("focus_project", None):
+            r["index"] = next((i for i, g in enumerate(rows) if g["id"] == project), 0)
+        if shared or r["mode"] == "projects":
             r["online"] = {g["id"] for g in rows if g.get("child_internet")}
 
     def cancel_decision(self):
@@ -381,7 +423,7 @@ class Parental:
     def review_reply(self, rt, msg):
         r = self.review
         r.update(busy=False, confirming=False)
-        if rt in ("devmode_keys", "devmode_revoke") and "keys_revision" in msg:
+        if rt in KEY_COMMANDS and "keys_revision" in msg:
             self.keys_revision = msg["keys_revision"]
         if r.pop("review_keys", False):
             if rt == "parental_approve" and msg.get("ok"):
@@ -393,22 +435,25 @@ class Parental:
                 self.review["error"] = "Game review failed. Check the computers and try again."
             return
         if not msg.get("ok"):
-            if rt == "parental_approve":
+            if rt in ("parental_approve", "parental_project_internet"):
                 self.cancel_decision()
             reason = {"session_close_failed": "Access changed, but active sessions may still be open.",
                       "key_not_found": "That computer no longer has access.",
                       "parent_required": "Access expired. Return to Parental controls and try again."}
             r["error"] = self.safe_text(reason.get(msg.get("error")) or msg.get("detail")
                                         or "Couldn’t complete the request. Try again.", 120)
-            if rt == "devmode_revoke":
+            if rt in ("devmode_revoke", "development_revoke"):
                 self.ask_keys()
             return
-        if rt == "parental_games":
+        if rt in ("parental_games", "parental_projects"):
             self.fill_games(msg["games"])
-        elif rt in ("devmode_keys", "devmode_revoke"):
+        elif rt in KEY_COMMANDS:
             r.update(rows=msg["keys"], index=0)
             if r.pop("refresh", False):
                 self.ask_keys()
+        elif rt == "parental_project_internet":
+            self.refresh_library()
+            self.ask_games()
         elif rt == "parental_approve":
             skipped = msg.get("skipped", [])
             self.refresh_library()
@@ -444,7 +489,9 @@ class Parental:
             return self.close_parent()
         if r["busy"]:
             return
-        if mode == "keys" and r["setup"] and action == "start" and not r["confirming"]:
+        if mode in KEY_MODES and r["setup"] and action == "start" and not r["confirming"]:
+            if mode == "keys" and self.dev.get("development_keys"):
+                return self.open_review("laptops", token=r["token"], setup=True)
             return self.ask_games()
         if not rows:
             return
@@ -453,23 +500,33 @@ class Parental:
             r.update(index=min(len(rows) - 1, max(0, i + (1 if action == "down" else -1))), page=0)
             return
         game = rows[i]
-        if action in ("lb", "rb") and mode != "keys":
+        if action in ("lb", "rb") and mode not in KEY_MODES:
             pages = self.note_pages(game)
             r["page"] = max(0, min(len(pages) - 1, r["page"] + (1 if action == "rb" else -1)))
             return
         if mode in ("info", "skipped"):
             return
-        if mode == "keys":
+        if mode in KEY_MODES:
             if action == "confirm":
                 if not r["confirming"]:
                     r.update(confirming=True, error="")
                 else:
-                    r["busy"] = self.parent_send(self.system, "devmode_revoke", token=r["token"],
+                    r["busy"] = self.parent_send(self.system, KEY_MODES[mode] + "_revoke", token=r["token"],
                                                  fingerprint=game["fingerprint"])
                     if not r["busy"]:
                         r["error"] = "Couldn’t revoke access. Check the connection and try again."
             return
         gid = game["id"]
+        if mode == "projects":
+            if not r["confirming"] and action in ("confirm", "x"):
+                r.update(confirming=True, error="")
+            elif r["confirming"] and action == "confirm":
+                r["busy"] = self.parent_send(self.sup, "parental_project_internet", token=r["token"],
+                                             id=gid, internet=gid not in r["online"])
+                if not r["busy"]:
+                    self.cancel_decision()
+                    r["error"] = NO_CONSOLE
+            return
         if not r["confirming"]:
             if action in ("confirm", "x") and not all(release(game).values()):
                 r["error"] = "Reinstall this game to review its release."
@@ -525,7 +582,7 @@ class Parental:
         first = max(0, min(len(rows) - ROWS, i - ROWS // 2))
         title = {"info": "Developer-reported content", "approve": "Approve games", "once": "Play once",
                  "shared": "Approved games", "allow": "Allow for everyone", "renew": "Renew approval",
-                 "keys": "Computers with full access", "skipped": "Skipped releases"}[mode]
+                 "keys": "Computers with full access", "skipped": "Skipped releases", **DEVELOPMENT_ACTIONS}[mode]
         start = self.control_names()[0]
         a, b, x = self.glyph("A"), self.glyph("B"), self.glyph("X")
         message = "Working…" if r["busy"] else r["error"]
@@ -534,28 +591,43 @@ class Parental:
         lines = []
         note = OFFLINE
         heading = "Developer-reported"
-        if mode == "keys":
-            note = ("Write down your PIN and keep it somewhere safe. " if r["setup"] else "") + (
-                "Anyone with full access can change console data and clear the PIN. Only a computer "
-                "that already has access can recover a lost PIN.")
-            heading = "Full console access"
+        if mode in KEY_MODES:
+            if mode == "laptops":
+                note = ("Anyone using an approved laptop can build games for every player and see shared playtest "
+                        "logs and performance data. To add a laptop, run couchmix pair --development on it.")
+                heading = "Game development"
+                lines = ["Revoking this key stops its playtests.", "Projects and saves stay on the console.",
+                         "Revoke full console access separately."]
+            else:
+                note = ("Write down your PIN and keep it somewhere safe. " if r["setup"] else "") + (
+                    "Anyone with full access can change console data and clear the PIN. Only a computer "
+                    "that already has access can recover a lost PIN.")
+                heading = "Full console access"
+                lines = ["Revoking access may disconnect other computers.", "They can reconnect with their own keys."]
             for key in rows[first:first + ROWS]:
                 items.append(dict(name=self.safe_text(key.get("name") or key.get("comment") or "Computer", 80),
                                   detail=key["fingerprint"]))
             if rows:
-                lines = ["Revoking access may disconnect other computers.", "They can reconnect with their own keys."]
                 hints.append(f"{a}  {'Confirm revocation' if confirming else 'Revoke access'}")
                 if confirming:
                     title = "Revoke access?"
-            elif not message:
-                lines = ["No computers have full access."]
+            else:
+                empty = ("No laptops approved for game development." if mode == "laptops"
+                         else "No computers have full access.")
+                lines = [] if message else [empty]
             if r["setup"] and not confirming:
-                hints.append(f"{start}  Continue to game approval")
+                next_step = ("Review development laptops" if mode == "keys" and self.dev.get("development_keys")
+                             else "Continue to game approval")
+                hints.append(f"{start}  {next_step}")
         else:
             if mode == "skipped":
                 note = "These games changed or were removed. Review their new releases before approving them."
+            if mode == "projects":
+                note = ("Internet starts off. Your choice applies to all players and future builds of the same "
+                        "project, even while restrictions are lifted. " + OFFLINE)
             if not rows and not message:
-                message = "No games approved yet." if mode == "shared" else "No installed games need approval."
+                message = {"shared": "No games approved yet.", "projects": "No Local Dev projects yet."}.get(
+                    mode, "No installed games need approval.")
             for g in rows[first:first + ROWS]:
                 gid = g["id"]
                 online = gid in r["online"] if mode != "info" else (
@@ -563,6 +635,8 @@ class Parental:
                 permission = "Internet on" if online else "Internet off"
                 flag = "✓  " if gid in r["selected"] else ""
                 tag = self.safe_text(g.get("tag") or g.get("release_tag") or "No version", 50)
+                if mode == "projects":
+                    tag = self.safe_text(gid, 100)
                 items.append(dict(name=flag + self.safe_text(lib.display_name(g), 120),
                                   detail=f"{permission}   ·   {tag}" if mode != "info" or g.get("state") == "installed" else tag))
             if rows:
@@ -591,8 +665,14 @@ class Parental:
                         title = "Revoke approval?" if r["decision"] == "revoke" else "Change internet access?"
                     else:
                         hints.append(f"{a}  Revoke")
-                if g.get("default_internet") and mode not in ("once", "info", "skipped") and not confirming:
+                if mode == "projects":
+                    if confirming:
+                        change = "Block" if g["id"] in r["online"] else "Allow"
+                        title = f"{change} internet for this project?"
+                    hints.append(f"{a}  {'Confirm' if confirming else 'Change internet access'}")
+                elif g.get("default_internet") and mode not in ("once", "info", "skipped") and not confirming:
                     hints.append(f"{x}  Internet access")
-        hints.append(f"{b}  Back" if confirming or mode == "info" else f"{b}  Done" if mode == "keys" else f"{b}  Cancel")
+        done = mode in KEY_MODES or mode == "projects"
+        hints.append(f"{b}  Back" if confirming or mode == "info" else f"{b}  Done" if done else f"{b}  Cancel")
         return dict(title=title, note=note, rows=items, focus=i - first, heading=heading,
                     lines=lines, help="       ".join(hints), message=message, count=len(rows), position=i + 1)

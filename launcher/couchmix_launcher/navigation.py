@@ -169,9 +169,8 @@ class LauncherMenus(Console):
         rows = [(first, self.row_items())]
         if games and recent:
             rows.append(("Library", games))
-        if self.restricted:
-            return rows
-        rows.append(("Discover", self.listed(self.discover)))
+        if not self.restricted:
+            rows.append(("Discover", self.listed(self.discover)))
         dev = [(key, game) for key, game in games if key[1].startswith("dev:")]
         if dev:
             rows.append(("Local Dev", dev))

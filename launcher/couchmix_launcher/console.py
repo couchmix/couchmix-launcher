@@ -84,7 +84,7 @@ from . import osk
 from . import profiles as prof
 from . import updates
 from .installation import InstallationScreens
-from .parental import Parental
+from .parental import KEY_COMMANDS, KEY_MODES, Parental
 from . import timezone
 from .theme import room_theme
 
@@ -1865,6 +1865,11 @@ class Console(Parental, updates.Updates, netsetup.NetSetup, devmode.DevModeScree
         for pid in list(self.places):
             if pid not in ids:
                 del self.places[pid]  # deleted, and its place with it
+        if old is not None and old != self.profile:
+            # Restoring a different saved focus on boot isn't a live player change.
+            if self.development:
+                self.end_development()
+            self.close_parent()
         if old is None and self.place_saved and self.place_saved.get("profile") not in (None, self.profile):
             # The place restored is another profile's (one chosen elsewhere
             # since): that one's is kept, and this one's comes in.
@@ -2814,6 +2819,8 @@ class Console(Parental, updates.Updates, netsetup.NetSetup, devmode.DevModeScree
         self.close_parent()
         self.parent_pending.clear()
         self.lock_pending = 0
+        if self.development:
+            self.end_development()
         if self.controls:
             self.unlocked = False
             self.clear_private()
@@ -2839,7 +2846,7 @@ class Console(Parental, updates.Updates, netsetup.NetSetup, devmode.DevModeScree
         old = self.state
         if self.restricted and state == "idle" and old != "idle":
             # A play-once tile is visible only while that run exists.
-            self.games = [g for g in self.games if g.get("approved")]
+            self.games = [g for g in self.games if g.get("approved") or g.get("shared_dev")]
             if self.page and not any(g.get("id") == self.page for g in self.games):
                 self.to_home()
         if state == "launching" and old != "launching":
@@ -3439,7 +3446,8 @@ class Console(Parental, updates.Updates, netsetup.NetSetup, devmode.DevModeScree
                  ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Save data", lib.save_fact(rec))]
         if self.restricted:
-            repo = subtitle = ""
+            if not rec.get("shared_dev"):
+                repo = subtitle = ""
             facts = [f for f in facts if f[0] not in ("Latest release", "Pre-release available", "Release channel")]
         online = rec.get("child_internet") if self.restricted else rec.get("internet")
         if isinstance(online, bool):
@@ -3833,9 +3841,10 @@ class Console(Parental, updates.Updates, netsetup.NetSetup, devmode.DevModeScree
         self.system.send(cmd="info")
 
     def on_system_down(self):
-        if self.review and self.review["mode"] == "keys":
-            self.review.update(busy=False, rows=[], error="Lost contact with the system service.")
-        for cmd in ("devmode_keys", "devmode_revoke"):
+        if self.review and self.review["mode"] in KEY_MODES:
+            self.review.update(busy=False, confirming=False, rows=[], error="Lost contact with the system service.")
+            self.keys_revision = None
+        for cmd in KEY_COMMANDS:
             self.parent_pending.pop(cmd, None)
         if self.install_busy():
             self.install_error("Connection to the installer was interrupted. Check the selected drive before retrying.")
@@ -3846,7 +3855,7 @@ class Console(Parental, updates.Updates, netsetup.NetSetup, devmode.DevModeScree
         self.resume_seq = 0
         self.idle_power_sent = False
         self.idle_inhibited_was = False
-        self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
+        self.on_dev_state(None)
         self.devpair_answered = None
         self.devpair_since = None
         self.identity = {}
@@ -3914,7 +3923,7 @@ class Console(Parental, updates.Updates, netsetup.NetSetup, devmode.DevModeScree
             self.on_net_reply(rt, msg)
         elif rt == "setup":
             self.on_setup_reply(msg)
-        elif rt in ("devmode_keys", "devmode_revoke"):
+        elif rt in KEY_COMMANDS:
             self.parent_reply(msg)
         elif rt in ("devmode", "devmode_pair"):
             self.on_dev_reply(rt, msg)

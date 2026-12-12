@@ -16,7 +16,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, board `model` (`/proc/device-tree/model`), uptime, temperature, throttling (`vcgencmd` on Pi 5; `None` when absent on ROCK 5C), and the console's id (`console_id`: 12 hex characters hashed from `/etc/machine-id`, which itself never leaves the console). |
 | `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli`: the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. And the console's `addresses` (`ip -o addr`: IPv4 first, then global and unique local IPv6; no loopback, link-local or temporary ones), read with the rest. |
-| `couchmix_system/devmode.py` | Developer mode: its state, turning it on and off through the root helper, and pairing a computer (`couchmix pair`) with one press of Allow on the TV, over a listener that's up while developer mode is on. |
+| `couchmix_system/devmode.py` | Tracks developer mode, starts the root helper for changes, and handles pairing for full console access or game development while developer mode is on. |
 | `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, system access (the sudo rule and the bench's extras, only from the card), off, and the card's files on the boot partition (a key, system access, the pairing secret, a Wi-Fi network). Also the public key checks and `system_access` that `devmode.py` uses. |
 | `couchmix_system/announce.py` | The console's own `_couchmix._tcp` mDNS record, always out from couchmix-system's start (port 7979; TXT `txtvers`, `id`, `state` = `setup`/`off`/`dev` and nothing else): runs `mdns.py --stdin`, sends it the TXT when the state changes, reads back avahi's host name, and starts it again with a backoff (1 s up to 60 s) when it ends. |
 | `couchmix_system/mdns.py` | Publishes one service through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). `--stdin` takes TXT updates as JSON lines and withdraws at stdin's end; prints `published`, the name and avahi's host once the record is established; takes the next name on a collision, puts the record in again after a host name change, and exits 1 if avahi leaves the bus. |
@@ -190,18 +190,35 @@ sudo. Developer mode comes in two tiers:
 Anyone with full SSH access can change console data and clear the parent
 PIN. Turning on parental controls preserves existing keys. Review them on
 the TV during setup or in **Parental controls**. The `devmode_keys` command
-reads the console's authorized keys, including prepared-card keys. It
+reads full-access keys, including prepared-card keys. It
 returns each distinct fingerprint with its comment and the computer name
 when known. A change to `devmode.keys_revision` tells the launcher to
 refresh the list even if the count stayed the same.
 
-`devmode_revoke` takes the fingerprint and removes every occurrence of
-that key. OpenSSH does not tell the service which key belongs to each
-active connection, so revoking a key disconnects the console user's SSH
+`devmode_revoke` takes the fingerprint and removes every full-access
+entry for that key. OpenSSH does not tell the service which key belongs
+to each active connection, so revoking full access disconnects the console user's SSH
 sessions. Other authorized computers keep their credentials and can
 reconnect immediately. If disconnection fails, restart the console to end
 any remaining sessions. A prepared card's network handshake only verifies
 the host and cannot restore a revoked key.
+
+For game development, run `couchmix pair --development`. The kit uses a
+dedicated Ed25519 key. Pairing cannot reuse a full-access key or promote a
+development key to full access. A laptop can keep separate grants for both.
+With parental controls enabled, the supervisor requires a fresh parent
+PIN for either kind of pairing, even during temporary adult access. The
+authorization target for full access is the key fingerprint. For game
+development it is `development:<fingerprint>:<prompt number>`. The console
+supplies these values from the live prompt.
+
+`development_keys` lists approved laptops and `development_revoke` removes
+one development grant by fingerprint. Both use the same request and reply
+fields as their full-access counterparts. `devmode.keys_revision` covers
+both lists. The supervisor rechecks the installed grants and closes the
+revoked laptop's development sessions, including incomplete uploads. Other
+laptops can keep working. Turning off developer mode removes both kinds
+of keys.
 
 The supervisor verifies the PIN. The system service asks it to authorize
 each protected operation, including accepting a pending pairing, against
@@ -258,6 +275,15 @@ available. Turning the display off or sleeping ends temporary adult access.
   minutes none for 10 minutes. The first-time setup doesn't hold it up:
   the launcher puts the prompt over its screens. The code is never logged and never sent over the
   network. devmode.py's docstring has every message and error.
+- **Game development pairing** adds `"access": "development"` to the
+  opening request. The kit checks for a matching reply before revealing
+  its nonce, and each side includes the access type when computing the
+  code. The service writes the [OpenSSH `restrict` and `command` options](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT)
+  on that key in the existing `authorized_keys` file. The command starts
+  the installed `couchmix-console/supervisor/dev_agent.py` with an empty
+  environment and isolated Python. OpenSSH denies forwarding, PTYs and
+  user SSH startup scripts. A random credential ID in the command binds
+  the session to the grant. Re-pairing a revoked key creates a fresh ID.
 - **Pairing from the card:** `couchmix prepare-card` writes the kit's key
   (`couchmix-dev.pub`) and a fresh secret (`couchmix-dev.secret`) on the
   card; at boot the key goes in and the helper moves the secret to
@@ -386,6 +412,17 @@ repo root:
 
 ```sh
 python3 system/sim/devmode/run.py
+```
+
+To check the restricted SSH command on its own, use the same image
+in a disposable container with only a loopback interface. The test runs
+the kit's pairing exchange, both console services and OpenSSH. It checks
+PIN authorization, disabled forwarding, command and environment isolation,
+and revocation during an upload while a separate full-access key stays valid.
+
+```sh
+docker build -t couchmix-devmode-e2e system/sim/devmode
+python3 system/sim/devmode/restricted.py
 ```
 
 The time zone (`tests/test_timezone.py`) runs with the rest: tzdata's

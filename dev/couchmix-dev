@@ -57,9 +57,10 @@ def stamp():
 
 # ─── On the console ───────────────────────────────────────────────────────
 #
-# Small programs run there with python3 -c, over ssh. The console has the
-# console account's library in ~/couchmix and the supervisor's socket
-# in its XDG_RUNTIME_DIR.
+# Full access runs small programs there with python3 -c, over ssh.
+# Development access uses only the console-installed forced command.
+# The console account's library lives in ~/couchmix and the supervisor's
+# socket in its XDG_RUNTIME_DIR.
 
 # The agent: one per command, holding the supervisor's socket, so a watch
 # loop pays for an ssh login once, not per restart. JSON
@@ -72,7 +73,7 @@ if ARCHIVE:
     with zipfile.ZipFile(ARCHIVE) as _kit:
         AGENT = _kit.read("guest_agent.py").decode("utf-8")
 else:
-    with open(os.path.join(os.path.dirname(__file__), "guest_agent.py"), encoding="utf-8") as _guest:
+    with open(os.path.join(REPO, "console", "supervisor", "guest_agent.py"), encoding="utf-8") as _guest:
         AGENT = _guest.read()
 
 # The game's log: the newest run's, then each newer run's as it starts.
@@ -171,6 +172,27 @@ def check_console_host(host):
     return host
 
 
+SSH = ["ssh", "-T", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+DEVELOPMENT_KEY = "id_ed25519_development"
+
+
+def development(target):
+    return getattr(target, "access", "full") == "development"
+
+
+def require_full(target, action):
+    if development(target):
+        raise Fail(f"{action} requires full console access. This laptop is paired for game development.")
+
+
+def valid_pair_key(key, access):
+    # Older records had no access field. A missing or damaged field must
+    # never turn the dedicated development key into a full-access pair.
+    if not isinstance(key, str) or not key or access not in ("full", "development"):
+        return False
+    return (access == "development") == (os.path.basename(key) == DEVELOPMENT_KEY)
+
+
 class Console:
     """A console reached over SSH."""
 
@@ -181,9 +203,10 @@ class Console:
         return f"the console ({self.host})"
 
     def ssh(self):
+        require_full(self, "Running remote commands")
         # ~ expanded here: in quotes the shell leaves it, and ssh -F doesn't.
         extra = [os.path.expanduser(a) for a in shlex.split(os.environ.get("COUCHMIX_DEV_SSH", ""))]
-        return ["ssh", "-T", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"] + self.ssh_opts() + extra
+        return SSH + self.ssh_opts() + extra
 
     def ssh_opts(self):
         return []  # the user's own ssh config decides
@@ -222,15 +245,17 @@ class PinnedConsole(Console):
         self.id = cid
         self.label = clean_text(entry.get("name") or "") or f"Couchmix {cid[:4]}"
         user, key = entry.get("user"), entry.get("key")
-        if not isinstance(user, str) or not USER_RE.fullmatch(user) or not isinstance(key, str) or not key:
+        self.access = entry.get("access", "full")  # legacy pairs always had full access
+        if not isinstance(user, str) or not USER_RE.fullmatch(user) or not valid_pair_key(key, self.access):
             raise Fail(f"{state_path('consoles.json')}: {cid} is damaged: {COMMAND} forget {cid}, then pair")
         self.user, self.key = user, key
         self.addrs = clean_addrs(entry.get("addrs") or [])
         if not self.addrs:
             raise Fail(f"no address for {self.label} ({cid}): {COMMAND} find")
         if cid not in read_pins():
+            option = " --development" if development(self) else ""
             raise Fail(f"{self.label} ({cid}) has no pinned host key in {state_path('known_hosts')}: "
-                       f"{COMMAND} pair --console {cid}")
+                       f"{COMMAND} pair{option} --console {cid}")
         self.at(self.addrs[0])
         self.reached = None
 
@@ -239,6 +264,11 @@ class PinnedConsole(Console):
 
     def __str__(self):
         return f"the console {self.label} ({self.addr})"
+
+    def development_command(self):
+        # Ignore COUCHMIX_DEV_SSH. A second -i or a shared control socket
+        # could reuse full access even when this grant has been revoked.
+        return SSH + self.ssh_opts() + ["--", self.host, "couchmix-dev-v1"]
 
     def ssh_opts(self):
         # OpenSSH parses an -o value again as an ssh_config directive.
@@ -267,7 +297,11 @@ class PinnedConsole(Console):
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                 "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
                 "-o", "ConnectTimeout=5"]
-        if not sys.stdin.isatty():
+        if development(self):
+            # OpenSSH drops a missing -i file from its list. Keep an
+            # explicit "none" so it never adds the user's default keys.
+            opts += ["-o", "IdentityFile=none", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey"]
+        if development(self) or not sys.stdin.isatty():
             opts += ["-o", "BatchMode=yes"]
         return opts
 
@@ -335,7 +369,25 @@ def explicit_console(args, cfg):
 
 def chosen_console(args, cfg, store):
     """Use the explicitly chosen console or the paired default."""
-    return explicit_console(args, cfg) or store["default"]
+    which = explicit_console(args, cfg) or store["default"]
+    if (not args.console and not os.environ.get("COUCHMIX_CONSOLE")
+            and cfg.get("console") and limit_implicit_access(store)):
+        entry = store["consoles"].get(remembered(which, store), {})
+        if entry.get("access") != "development":
+            raise Fail("This project's console isn't paired for game development. Select a TV with --console ID.")
+    return which
+
+
+def limit_implicit_access(store):
+    """A project or pending card must never silently select full SSH.
+
+    Forgetting a default leaves the other pairings intact. Until the user
+    chooses another default, preserve any remaining development restriction.
+    """
+    paired = store["consoles"]
+    if store["default"]:
+        return paired[store["default"]].get("access") == "development"
+    return any(entry.get("access") == "development" for entry in paired.values())
 
 
 def make_target(args, cfg):
@@ -347,7 +399,7 @@ def make_target(args, cfg):
     which = chosen_console(args, cfg, store)
     if not which:
         return first_target(store)
-    if not explicit_console(args, cfg):
+    if not explicit_console(args, cfg) and not limit_implicit_access(store):
         tv = try_new_cards(store)
         if tv:
             return tv
@@ -372,8 +424,11 @@ class Agent:
         # A console found again where it moved to (PinnedConsole.reach),
         # before ssh tries the address it had: each restart under a watch too.
         getattr(self.target, "reach", lambda: None)()
+        restricted = development(self.target)
+        command = self.target.development_command() if restricted else self.target.python(AGENT)
         try:
-            proc = subprocess.Popen(self.target.python(AGENT), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL if restricted else None)
         except OSError as e:
             raise Fail(f"can't reach {self.target}: {e}")
         reader = threading.Thread(target=self.read, args=(proc,), daemon=True)
@@ -384,14 +439,21 @@ class Agent:
             reader.start()
         try:
             self.hello = self.op("hello", timeout=30)
+            if restricted and (self.hello.get("access") != "development"
+                               or self.hello.get("arch") not in ("arm64", "amd64")):
+                raise Fail("Invalid development agent response")
         except Fail:
             self.close()
+            if restricted:
+                raise Fail(f"Game development access is unavailable on {self.target}. "
+                           "Check this laptop's approval and the console software version.") from None
             raise Fail(f"can't reach {self.target}")
 
     def ensure(self):
-        """Starts again if the far end went (the console restarted under
-        a watch, a dropped ssh connection)."""
+        """Only full-access watches can reconnect after a dropped login."""
         if self.closed:
+            if development(self.target):
+                raise Fail("The development session ended. Run the command again to start a new session.")
             self.close()
             self.start()
 
@@ -399,7 +461,12 @@ class Agent:
         for line in proc.stdout:
             try:
                 m = json.loads(line)
-            except ValueError:
+                if (not isinstance(m, dict) or ("sup" in m and not isinstance(m["sup"], dict))
+                        or ("r" in m and type(m["r"]) is not int)):
+                    raise ValueError
+            except (ValueError, RecursionError):
+                if development(self.target):
+                    break
                 continue
             with self.cv:
                 if proc is not self.p:
@@ -418,6 +485,17 @@ class Agent:
 
     def op(self, name, data=None, timeout=30, src=None, **kw):
         """data, or the file at src, follows the message (send_bytes)."""
+        if development(self.target):
+            if name not in ("hello", "begin", "put", "publish", "finish", "sup", "logs", "stats"):
+                require_full(self.target, name)
+            if name == "stats" and kw:
+                raise Fail("Only Local Dev playtest stats are available.")
+            if name == "sup":
+                cmd = kw["msg"]["cmd"]
+                if cmd not in ("status", "launch", "quit", "home"):
+                    require_full(self.target, cmd)
+                if cmd == "launch" and not str(kw["msg"].get("id")).startswith("dev:"):
+                    raise Fail("Game development access can launch only Local Dev projects.")
         with self.cv:
             if self.closed:
                 raise Fail(f"lost touch with {self.target}")
@@ -461,7 +539,7 @@ class Agent:
         finally:
             with self.cv:
                 del self.replies[i]
-        if not reply.get("ok"):
+        if reply.get("ok") is not True:
             raise Fail(f"{self.target}: {reply.get('error')}")
         return reply
 
@@ -843,7 +921,7 @@ def sync_game(agent, project, pinned, tick=None):
             executable = executable or bool(path.stat().st_mode & 0o111)
         specs[name] = (digest.hexdigest(), 0o755 if executable else 0o644)
     checked(agent, "status")  # establish the library connection before modifying the directory
-    if target.entry:
+    if target.entry and not development(agent.target):
         from kit.web_runtime import bundle
         pin = agent.sup("web_runtime")
         if not pin.get("ok"):
@@ -860,6 +938,9 @@ def sync_game(agent, project, pinned, tick=None):
                         agent.op("finish")
     try:
         reply = agent.op("begin", slug=project.name, files=specs, timeout=180)
+        if (not isinstance(reply.get("missing"), list)
+                or any(not isinstance(name, str) or name not in source for name in reply["missing"])):
+            raise Fail("The console requested files outside this sync.")
         for name in reply["missing"]:
             path = source[name]
             if isinstance(path, bytes):
@@ -886,13 +967,19 @@ def checked(agent, cmd, **params):
 
 
 def play(agent, project, reset=False):
+    if reset:
+        require_full(agent.target, "Resetting a save")
     status = checked(agent, "status")
     if status.get("state") != "idle":
+        if development(agent.target) and (status.get("game") != project.game
+                                         or getattr(agent, "playtest", None) != project.game):
+            raise Fail("This watch can restart only its own playtest. Quit the current game on the TV first.")
         stop_game(agent)
     if reset:
         checked(agent, "clear_save", id=project.game)
     mark = agent.mark()
     checked(agent, "launch", id=project.game)
+    agent.playtest = project.game
     def ready(event):
         return event.get("game") == project.game and (event.get("state") == "running" or
                                                       event.get("event") in ("terminated", "rejected"))
@@ -914,7 +1001,7 @@ def play(agent, project, reset=False):
                 window_deadline = time.monotonic() + LAUNCH_WAIT
         if time.monotonic() >= window_deadline:
             raise Fail(f"{project.title} didn't open a game window in time")
-    say(f"Playing {project.title} on {agent.target}")
+    say(f"Playing {clean_text(project.title, 256)} on {agent.target}")
 
 
 def run_process(command, *, tick=None, **options):
@@ -1145,7 +1232,7 @@ def dev_target(args, project):
     which = chosen_console(args, project.cfg, store)
     if not which:
         return first_target(store)
-    if not explicit_console(args, project.cfg):
+    if not explicit_console(args, project.cfg) and not limit_implicit_access(store):
         tv = try_new_cards(store)
         if tv:
             return tv
@@ -1237,7 +1324,7 @@ def try_new_cards(store):
 
 def first_target(store):
     from kit import card
-    cards = card.pending()
+    cards = [] if limit_implicit_access(store) else card.pending()
     if cards:
         tv = look_for_cards(cards, store)
         if tv:
@@ -1402,7 +1489,7 @@ def card_pair(c, entry, name):
 
 
 def dev_hud(status, stats):
-    fields = [status.get("game") or "", status.get("state") or "idle"]
+    fields = [clean_text(status.get("game") or "", 128), clean_text(status.get("state") or "idle")]
     if stats.get("cpu_seconds") is not None:
         fields.append(f"{stats['cpu_seconds']:.1f} CPU s")
     if stats.get("gpu_bytes") is not None:
@@ -1472,6 +1559,20 @@ def log_text(line, limit):
     return "".join(c for c in ANSI_ESCAPE.sub("", line).expandtabs() if c.isprintable())[:limit]
 
 
+def playtest_logs(agent, count):
+    lines = agent.op("logs", lines=count).get("lines")
+    if not isinstance(lines, list) or len(lines) > 500 or not all(isinstance(line, str) for line in lines):
+        raise Fail("Invalid playtest log response.")
+    return lines
+
+
+def game_stats(agent, status):
+    if development(agent.target):
+        stats = agent.op("stats")
+        return {k: stats.get(k) for k in ("memory", "cpu_seconds", "gpu_bytes")}
+    return agent.op("stats", pid=status.get("pid"))
+
+
 def dev_session(args, project, target, captures, reset_save=False):
     from terminal_ui import Terminal, LiveLog
     from watcher import BuildWatch
@@ -1479,7 +1580,9 @@ def dev_session(args, project, target, captures, reset_save=False):
     def scan():
         return project.scan(captures)
 
-    with closing(Agent(target)) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
+    restricted = development(target)
+    with closing(Agent(target)) as agent, \
+            (nullcontext() if restricted else closing(LiveLog(target.python(FOLLOW, "6", "1")))) as logs, \
             Terminal() as terminal, project_watcher(project) as watcher:
         project.arch = agent.hello["arch"]
         if not project.build_cmd:
@@ -1487,7 +1590,8 @@ def dev_session(args, project, target, captures, reset_save=False):
                 resolve_game(project)
             except Fail as error:
                 raise Fail(f"{error} Start a new game with {COMMAND} new my-game.") from error
-        hotkeys = "q quit  r rebuild  s reset save  h Home  p screenshot  c check"
+        hotkeys = ("q quit  r rebuild  h Home  c check" if restricted else
+                   "q quit  r rebuild  s reset save  h Home  p screenshot  c check")
         if terminal.tty and not terminal.hud("Connecting", hotkeys):
             say(hotkeys)
         pending_keys = deque()
@@ -1501,6 +1605,9 @@ def dev_session(args, project, target, captures, reset_save=False):
             while key := terminal.key():
                 if key == "q":
                     raise DevQuit()
+                if restricted and key in ("s", "p"):
+                    say("Resetting saves and taking screenshots require full console access.", sys.stderr)
+                    continue
                 if key in ("s", "r"):
                     if key == "s" and "r" in pending_keys:
                         pending_keys.remove("r")
@@ -1520,19 +1627,25 @@ def dev_session(args, project, target, captures, reset_save=False):
             nonlocal update, mark
             if terminal.tty:
                 poll_keys()
-            logs.drain(show_log)
+            if restricted:
+                agent.ensure()  # end this watch on disconnect, including during a build
+            else:
+                logs.drain(show_log)
             mark = report(agent, project, mark)
             now = time.monotonic()
             if now >= update:
-                if not agent.closed and logs.proc.poll() is not None:
+                if restricted:
+                    for line in playtest_logs(agent, 6 if not update else 500):
+                        show_log(line)
+                elif not agent.closed and logs.proc.poll() is not None:
                     logs.close()
                     logs.start(target.python(FOLLOW, "0", "1"))
                 if terminal.tty:
                     try:
-                        if agent.closed:
+                        if agent.closed and not restricted:
                             raise Fail("connection lost: press r to reconnect")
                         state = agent.sup("status")
-                        stats = agent.op("stats", pid=state.get("pid"))
+                        stats = game_stats(agent, state)
                         terminal.hud(dev_hud(state, stats), hotkeys)
                     except Fail as e:
                         terminal.hud(clean_text(e, 512), hotkeys)
@@ -1576,7 +1689,7 @@ def dev_session(args, project, target, captures, reset_save=False):
                         copy_mac_screenshot(filename)
                 elif key == "c":
                     result = resolve_game(project)
-                    say(f"{'Web' if result.entry else 'Native'} entry point: {result.program}")
+                    say(f"{'Web' if result.entry else 'Native'} entry point: {clean_text(result.program, 512)}")
             except (Fail, OSError, ValueError, subprocess.TimeoutExpired) as error:
                 say(clean_text(error, 1024), sys.stderr)
             watcher.wait(min(POLL, 0.05) if terminal.tty else POLL)
@@ -1607,14 +1720,19 @@ def report(agent, project, mark):
             agent.reported_termination = None
             continue
         if message.get("game") == project.game and message.get("event") == "terminated":
-            say(f"{project.title} ended: {clean_text(refusal(message), 256)}")
+            say(f"{clean_text(project.title, 256)} ended: {clean_text(refusal(message), 256)}")
             print_backtrace(message)
     return mark
 
 
 def cmd_run(args, target, project):
+    if args.reset_save:
+        require_full(target, "Resetting a save")
     if args.watch:
-        return dev_session(args, project, target, set(), reset_save=args.reset_save)
+        try:
+            return dev_session(args, project, target, set(), reset_save=args.reset_save)
+        except DevQuit:
+            return
     with closing(Agent(target)) as agent:
         project.arch = agent.hello["arch"]
         project.build()
@@ -1631,7 +1749,7 @@ def cmd_push(args, target, project):
         project.build(profile="release")
         agent.ensure()
         count = sync_game(agent, project, pinned=True)
-        say(f"Installed {project.title} on {target}. Sent {count} changed files.")
+        say(f"Installed {clean_text(project.title, 256)} on {target}. Sent {count} changed files.")
         if args.launch:
             play(agent, project)
 
@@ -1729,6 +1847,7 @@ def copy_mac_screenshot(path):
 
 
 def capture_frame(target, path, *, tick=None):
+    require_full(target, "Taking a screenshot")
     directory = os.path.dirname(os.path.abspath(path))
     fd, temp = tempfile.mkstemp(dir=directory, suffix=".png.part")
     try:
@@ -1790,6 +1909,7 @@ INPUT_ACTIONS = ("a", "b", "x", "y", "start", "back", "ls", "rs", "lb", "rb",
 
 
 def cmd_input(args, target, project):
+    require_full(target, "Sending controller input")
     actions = []
     for value in args.actions:
         match = re.fullmatch(r"([a-z]+)(?::([0-9]{1,5})ms)?", value.lower())
@@ -1850,8 +1970,20 @@ def cmd_check(args):
 
 
 def cmd_logs(args, target, project):
-    target.reach()
     try:
+        if development(target):
+            if not 0 <= args.lines <= 500:
+                raise Fail("Choose between 0 and 500 lines of playtest logs.")
+            with closing(Agent(target)) as agent:
+                count = args.lines
+                while True:
+                    for line in playtest_logs(agent, count):
+                        say(log_text(line, 8192))
+                    if args.no_follow:
+                        return
+                    time.sleep(.5)
+                    count = 500  # the agent holds this connection's cursor
+        target.reach()
         sys.exit(remote(target, FOLLOW, str(args.lines), "0" if args.no_follow else "1"))
     except KeyboardInterrupt:
         pass
@@ -1861,7 +1993,7 @@ def cmd_stats(args, target, project):
     with closing(Agent(target)) as agent:
         while True:
             status = checked(agent, "status")
-            stats = agent.op("stats", pid=status.get("pid"))
+            stats = game_stats(agent, status)
             if args.json:
                 report = {"game": status.get("game"), "state": status.get("state"),
                           "uptime_s": status.get("uptime_s"), **{k: v for k, v in stats.items() if k not in ("r", "ok")}}
@@ -1887,7 +2019,7 @@ def cmd_stats(args, target, project):
 # chooses Allow on the TV. What's remembered lives in state_dir():
 #
 #   consoles.json  {"default": id, "consoles": {id: {"name", "user", "addrs",
-#                   "port", "key", "paired_at"}}}
+#                   "port", "key", "paired_at", "access"}}}
 #   known_hosts    "couchmix-<id> ssh-ed25519 AAAA..." pins, written only by
 #                  pair once the code matched
 #   pairing.json   the pairing in flight, with a salted hash of its code
@@ -1913,6 +2045,7 @@ PAIR_ERRORS = {
                  "waits 10 minutes)",
     "bad_request": "The console didn't understand this computer",
     "bad_key": "The console didn't take that key",
+    "key_in_use": "That key is already paired for a different kind of access",
     "bad_reveal": "The console says this computer's answer didn't match its first message: try again",
     "not_nearby": "The console only pairs with a computer on its own network",
     "no_host_key": "The console has no SSH host key yet: restart it, or turn developer mode off and on",
@@ -2026,7 +2159,7 @@ def unpin(cid):
         write_pins(pins)
 
 
-def load_pairing():
+def load_pairing(*, require_development=False):
     try:
         with open(state_path("pairing.json")) as f:
             p = json.load(f)
@@ -2035,8 +2168,11 @@ def load_pairing():
     except (OSError, ValueError) as e:
         raise Fail(f"{state_path('pairing.json')}: {e}")
     need = ("id", "addr", "port", "host_key", "user", "session", "salt", "code_sha256", "key", "expires")
-    if not isinstance(p, dict) or any(k not in p for k in need):
+    if (not isinstance(p, dict) or any(k not in p for k in need)
+            or not valid_pair_key(p["key"], p.get("access", "full"))):
         raise Fail(f"{state_path('pairing.json')} isn't a pairing: run {COMMAND} pair again")
+    if require_development and p.get("access") != "development":
+        raise Fail(f"This request is for full console access. Run {COMMAND} pair --development first.")
     return p
 
 
@@ -2079,11 +2215,12 @@ def _lp(b):
     return len(b).to_bytes(4, "big") + b
 
 
-def pair_code(client_blob, host_blob, cid, nc, ns):
+def pair_code(client_blob, host_blob, cid, nc, ns, access="full"):
     """The 6 digits both ends work out: from both keys, the console's id
     and both nonces. Something between the two can't make them come out
     the same: it had to send its commitment to Nc before it saw Ns."""
-    d = hashlib.sha256(b"couchmix-pair-v1\0" + _lp(client_blob) + _lp(host_blob) + _lp(cid.encode())
+    domain = b"couchmix-pair-development-v1\0" if access == "development" else b"couchmix-pair-v1\0"
+    d = hashlib.sha256(domain + _lp(client_blob) + _lp(host_blob) + _lp(cid.encode())
                        + _lp(nc) + _lp(ns)).digest()
     return "%06d" % (int.from_bytes(d[:8], "big") % 1_000_000)
 
@@ -2574,12 +2711,15 @@ class PairFail(Fail):
         self.status, self.error = status, error
 
 
-def pair_error(r):
+def pair_error(r, access="full"):
     err = r.get("error")
     detail = f": {clean_text(r['detail'], 200)}" if isinstance(r.get("detail"), str) and r["detail"] else ""
-    if err in PAIR_ERRORS:
+    if isinstance(err, str) and err in PAIR_ERRORS:
+        message = PAIR_ERRORS[err]
+        if access == "development":
+            message = message.replace(f"{COMMAND} pair", f"{COMMAND} pair --development")
         return PairFail(err if err in ("declined", "expired", "unknown_session") else "failed",
-                        PAIR_ERRORS[err] + detail, err)
+                        message + detail, err)
     return PairFail("failed", f"the console said {clean_text(err, 40)!r}{detail}", err)
 
 
@@ -2605,19 +2745,28 @@ def pair_reply(f, where):
     return r
 
 
-def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
+def pair_exchange(addr, port, key, name, want=None, timeout=10.0, access="full"):
     """Messages 1 to 4 with the console at addr: what the TV now asks
     about, {"id", "host_key", "user", "session", "for_s", "code"}, code
     being what the TV should show. Raises Fail (PairFail with what the
     console said)."""
     nc = secrets.token_bytes(32)
     where = f"{addr} port {port}"
-    with socket.create_connection((addr, port), timeout=timeout) as s:
-        f = s.makefile("rb")
-        pair_line(s, {"pair": 1, "key": key, "commit": pair_commit(nc), "name": name})
-        r = pair_reply(f, where)
-        if r.get("ok") is not True:
-            raise pair_error(r)
+
+    def receive():
+        reply = pair_reply(f, where)
+        if reply.get("ok") is not True:
+            raise pair_error(reply, access)
+        if reply.get("access", "full") != access:
+            raise Fail(f"{where} didn't confirm {access} access. Check that the console is up to date.")
+        return reply
+
+    with socket.create_connection((addr, port), timeout=timeout) as s, s.makefile("rb") as f:
+        hello = {"pair": 1, "key": key, "commit": pair_commit(nc), "name": name}
+        if access == "development":
+            hello["access"] = access
+        pair_line(s, hello)
+        r = receive()
         cid, ns, user = r.get("id"), r.get("nonce"), r.get("user")
         if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
             raise Fail(f"{where} answered without a console id")
@@ -2629,14 +2778,12 @@ def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
             raise Fail(f"{where} answered with a user that can't be one")
         host_key = check_host_key(r.get("host_key"))
         pair_line(s, {"reveal": nc.hex()})
-        r = pair_reply(f, where)
-        if r.get("ok") is not True:
-            raise pair_error(r)
+        r = receive()
         session, for_s = r.get("session"), r.get("for_s")
         if r.get("pending") is not True or not isinstance(session, str) or not HEX32.fullmatch(session) \
                 or not isinstance(for_s, int) or isinstance(for_s, bool) or not 0 < for_s <= 3600:
             raise Fail(f"{where} didn't put the prompt on the TV")
-    code = pair_code(key_blob(key), key_blob(host_key), cid, nc, bytes.fromhex(ns))
+    code = pair_code(key_blob(key), key_blob(host_key), cid, nc, bytes.fromhex(ns), access)
     return {"id": cid, "host_key": host_key, "user": user, "session": session,
             "for_s": for_s, "code": code}
 
@@ -2646,7 +2793,8 @@ def pair_wait(addr, port, session, wait_s):
     with socket.create_connection((addr, port), timeout=10.0) as s:
         pair_line(s, {"pair_wait": session})
         s.settimeout(wait_s)
-        return pair_reply(s.makefile("rb"), f"{addr} port {port}")
+        with s.makefile("rb") as f:
+            return pair_reply(f, f"{addr} port {port}")
 
 
 def pick_console(which, port, store):
@@ -2715,10 +2863,10 @@ def windows_key_lock(private):
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def managed_pair_key():
+def managed_pair_key(access="full"):
     directory = state_dir()
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    private = state_path("id_ed25519")
+    private = state_path(DEVELOPMENT_KEY if access == "development" else "id_ed25519")
     public = private + ".pub"
     windows = sys.platform == "win32"
     try:
@@ -2756,15 +2904,22 @@ def managed_pair_key():
     return public
 
 
-def pair_key(path):
+def pair_key(path, access="full"):
     """(public key line, its file, the private key to log in with): the
     private key beside it, or the .pub itself (ssh -i takes one whose
     private half is in the agent)."""
+    if access == "development" and path is not None:
+        raise Fail("--development uses a separate managed key. Omit --key.")
     if not path:
-        path = managed_pair_key()
+        path = managed_pair_key(access)
     line = read_public_key(path)
     full = os.path.abspath(os.path.expanduser(path))
     priv = full[:-4] if full.endswith(".pub") and os.path.isfile(full[:-4]) else full
+    if access == "development":
+        if not line.startswith("ssh-ed25519 ") or priv == full:
+            raise Fail("Game development requires the dedicated Ed25519 key.")
+    elif not valid_pair_key(priv, access):
+        raise Fail("The development key cannot be paired for full console access.")
     return line, full, priv
 
 
@@ -2773,7 +2928,7 @@ def cmd_pair(args):
         if args.port is not None:
             checked_port(args.port, "--port")
         if args.finish:
-            return pair_allow(args, load_pairing() or pair_none())
+            return pair_allow(args, load_pairing(require_development=args.development) or pair_none())
         if args.code is not None:
             return pair_check(args, args.code)
         return pair_begin(args)
@@ -2789,14 +2944,15 @@ def pair_none():
 
 
 def pair_begin(args):
-    key, pub, priv = pair_key(args.key)
+    access = "development" if getattr(args, "development", False) else "full"
+    key, pub, priv = pair_key(args.key, access)
     store = load_consoles()
     c = getattr(args, "found", None) or pick_console(getattr(args, "console", None), args.port, store)
     name = clean_text(args.name or socket.gethostname(), 40) or "a computer"
     st, err = None, None
     for addr in c["addrs"]:
         try:
-            st = pair_exchange(addr, c["port"], key, name, want=c["id"])
+            st = pair_exchange(addr, c["port"], key, name, want=c["id"], access=access)
             break
         except PairFail as e:
             if e.error == "not_nearby" and addr != c["addrs"][-1]:
@@ -2816,8 +2972,13 @@ def pair_begin(args):
          "addrs": c["addrs"], "port": c["port"], "host_key": st["host_key"], "user": st["user"],
          "session": st["session"], "salt": salt.hex(), "code_sha256": code_hash(salt, st["code"]),
          "key": priv, "pub": pub, "fingerprint": key_fingerprint(key), "expires": time.time() + st["for_s"],
-         "matched": False}
+         "access": access, "matched": False}
     write_private(state_path("pairing.json"), json.dumps(p, indent=2) + "\n")
+    extra = {}
+    if access == "development":
+        extra = {"access": access, "fingerprint": p["fingerprint"]}
+        if not args.json:
+            say(f"Game development key for {name}: {p['fingerprint']}")
     if sys.stdin.isatty() and not args.json:
         say(f"{p['name']} ({p['id']}) is asking on its TV whether to allow this computer, and shows a "
             "6-digit code.")
@@ -2826,11 +2987,12 @@ def pair_begin(args):
         except EOFError:
             typed = ""
         return pair_check(args, typed)
+    option = " --development" if access == "development" else ""
     msg = ("The TV is asking whether to allow this computer. Ask the user for the 6-digit code on the TV, "
-           f"then run {COMMAND} pair --code <code>")
+           f"then run {COMMAND} pair{option} --code <code>")
     if args.json:
         say(json.dumps({"status": "waiting_for_code", "id": p["id"], "name": p["name"], "addr": addr,
-                        "expires_in": st["for_s"], "instruction": msg}))
+                        "expires_in": st["for_s"], "instruction": msg, **extra}))
     else:
         say(f"{p['name']} ({p['id']}, {addr}): {msg}")
     return 0
@@ -2842,10 +3004,12 @@ def pair_check(args, typed):
     code = re.sub(r"[\s-]", "", str(typed))
     if not re.fullmatch(r"\d{6}", code):
         raise PairFail("failed", "the code is the 6 digits on the TV")
-    p = load_pairing() or pair_none()
+    p = load_pairing(require_development=getattr(args, "development", False)) or pair_none()
+    restricted = p.get("access") == "development"
+    retry = f"{COMMAND} pair" + (" --development" if restricted else "")
     if time.time() > float(p["expires"]):
         drop_pairing()
-        raise PairFail("expired", f"the TV's prompt has gone (it waits 5 minutes): run {COMMAND} pair again")
+        raise PairFail("expired", f"the TV's prompt has gone (it waits 5 minutes): run {retry} again")
     try:
         salt = bytes.fromhex(p["salt"])
     except (TypeError, ValueError):
@@ -2855,18 +3019,23 @@ def pair_check(args, typed):
         drop_pairing()
         raise PairFail("code_mismatch", "That isn't the code this computer worked out. Choose Don't allow on "
                                         "the TV: something else on your network answered for the console. "
-                                        f"(A mistyped code: choose Don't allow, and run {COMMAND} pair again.)")
+                                        f"(A mistyped code: choose Don't allow, and run {retry} again.)")
     if not ID_RE.fullmatch(str(p["id"])):
         raise Fail(f"{state_path('pairing.json')} is damaged: run {COMMAND} pair again")
-    pin(p["id"], check_host_key(p["host_key"]))
+    # Keep an existing pairing usable until its replacement is approved.
+    p.setdefault("defer_pin", restricted or p["id"] in read_pins())
+    if not p["defer_pin"]:
+        pin(p["id"], check_host_key(p["host_key"]))
     p["matched"] = True
     write_private(state_path("pairing.json"), json.dumps(p, indent=2) + "\n")
+    approve = ("approve game development on the TV and enter the parent PIN there if asked"
+               if restricted else "choose Allow on the TV")
     if args.no_wait:
-        msg = ("Codes match. Tell the user to choose Allow on the TV now, then run "
-               f"{COMMAND} pair --finish to wait for it")
+        msg = (f"Codes match. Tell the user to {approve} now, then run "
+               f"{retry} --finish to wait for it")
         say(json.dumps({"status": "codes_match", "id": p["id"], "instruction": msg}) if args.json else msg)
         return 0
-    say("Codes match. Choose Allow on the TV.", sys.stderr if args.json else None)
+    say(f"Codes match. {approve[0].upper() + approve[1:]}.", sys.stderr if args.json else None)
     return pair_allow(args, p)
 
 
@@ -2883,6 +3052,14 @@ def pair_allow(args, p):
     """Waits for Allow on the TV, and remembers the console when it comes."""
     if not p.get("matched"):
         raise PairFail("failed", f"give the code on the TV first: {COMMAND} pair --code <code>")
+    access = p.get("access", "full")
+    restricted = access == "development"
+
+    def discard():
+        if not p.get("defer_pin"):
+            unpin(p["id"])
+        drop_pairing()
+
     wait_s = max(30.0, float(p["expires"]) - time.time() + 15.0)
     try:
         r = pair_wait(p["addr"], int(p["port"]), p["session"], wait_s)
@@ -2890,31 +3067,39 @@ def pair_allow(args, p):
         raise PairFail("failed", f"lost touch with the console while waiting for Allow ({e}): run "
                                  f"{COMMAND} pair --finish to keep waiting") from None
     if r.get("ok") is not True:
-        if r.get("error") in ("declined", "expired", "unknown_session"):
-            unpin(p["id"])
-            drop_pairing()
-        raise pair_error(r)
+        if r.get("error") in ("declined", "expired", "unknown_session", "key_in_use", "write_failed"):
+            discard()
+        raise pair_error(r, access)
     fp = r.get("fingerprint")
+    if (r.get("access", "full") != access
+            or restricted and (r.get("id") != p["id"] or r.get("user") != p["user"] or not fp)):
+        discard()
+        raise PairFail("failed", f"The console didn't confirm {access} access for this laptop.")
     if r.get("id", p["id"]) != p["id"] or (fp is not None and fp != p.get("fingerprint")):
-        unpin(p["id"])
-        drop_pairing()
+        discard()
         raise PairFail("failed", f"the console says it allowed another key ({clean_text(fp, 80)}), not this "
                                  f"one ({p.get('fingerprint')}): something else on your network answered")
     user = r.get("user") if isinstance(r.get("user"), str) and USER_RE.fullmatch(r["user"]) else p["user"]
     store = load_consoles()
     store["consoles"][p["id"]] = {"name": clean_text(p["name"]) or p["id"], "user": user,
                                   "addrs": clean_addrs([p["addr"]] + list(p.get("addrs") or [])),
-                                  "port": int(p["port"]), "key": p["key"], "paired_at": int(time.time())}
+                                  "port": int(p["port"]), "key": p["key"], "access": access,
+                                  "paired_at": int(time.time())}
     if not store["default"]:
         store["default"] = p["id"]
+    if p.get("defer_pin"):
+        pin(p["id"], check_host_key(p["host_key"]))
     save_consoles(store)
     drop_pairing()
     defer_pending_cards()
     default = store["default"] == p["id"]
     if args.json:
         say(json.dumps({"status": "paired", "id": p["id"], "name": p["name"], "user": user, "addr": p["addr"],
-                        "added": r.get("added") is not False, "default": default}))
+                        "added": r.get("added") is not False, "default": default,
+                        **({"access": access} if restricted else {})}))
         return 0
+    if restricted:
+        say("Paired for game development. Existing full access grants remain in effect until revoked on the TV.")
     say(f"Paired with {p['name']} ({p['id']}): {user} at {p['addr']}"
         + (", and it's your default console." if default else "."))
     console = "" if default else f" --console {p['id']}"
@@ -2934,8 +3119,13 @@ def card_key():
 
 def cmd_flash(args):
     from kit import flash
-    console_factory = (lambda: make_target(args, {})) if getattr(args, "console", None) else None
-    return flash.run(args, COMMAND, card_key, console_factory=console_factory)
+
+    def console_factory():
+        target = make_target(args, {})
+        require_full(target, "Rebooting a console for flashing")
+        return target
+
+    return flash.run(args, COMMAND, card_key, console_factory=console_factory if getattr(args, "console", None) else None)
 
 
 def cmd_prepare_card(args):
@@ -2981,7 +3171,11 @@ def cmd_forget(args):
     save_consoles(store)
     unpin(cid)
     name = clean_text((entry or {}).get("name") or cid)
-    say(f"forgot {name} ({cid}); on the console, turning developer mode off and on takes this computer's key away")
+    if entry and entry.get("access") == "development":
+        say(f"Forgot {name} ({cid}). Revoke the laptop on the TV under "
+            "Settings → Parental controls → Game development laptops.")
+    else:
+        say(f"forgot {name} ({cid}); on the console, turning developer mode off and on takes this computer's key away")
     return 0
 
 
@@ -3216,6 +3410,8 @@ def main(argv=None):
     s.set_defaults(fn=cmd_find)
 
     s = sub.add_parser("pair", parents=[here], help="pair this computer with a console: the TV asks to allow it")
+    s.add_argument("--development", action="store_true",
+                   help="request game development only, with a separate managed key and no shell access")
     s.add_argument("--console", metavar="ID|ADDR", default=argparse.SUPPRESS,
                    help="which console (default: the one find sees waiting to pair)")
     s.add_argument("--key", metavar="PUB", help="the public key to pair (default: create or reuse the dedicated Couchmix key)")

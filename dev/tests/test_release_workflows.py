@@ -124,7 +124,8 @@ class WorkflowShapes(unittest.TestCase):
             paths = workflow["on"][event]["paths"]
             for path in ("console/pi/steps/packages.sh", "dev/sdk/**", "dev/couchmix-dev", "dev/kit/**",
                          "console/runner/manifest.py", "console/runner/architecture.py",
-                         "console/runner/oars.py", ".github/workflows/sdk-image.yml"):
+                         "console/runner/oars.py", "console/supervisor/guest_agent.py",
+                         ".github/workflows/sdk-image.yml"):
                 self.assertIn(path, paths)
         self.assertEqual(workflow["on"]["push"]["branches"], ["main"])
         builds = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
@@ -210,6 +211,7 @@ class SdkImage(unittest.TestCase):
         docker = DOCKERFILE.read_text(encoding="utf-8")
         self.assertIn("python3 dev/build-zipapp.py", docker)
         self.assertIn("console/runner/oars.py", docker)
+        self.assertIn("COPY console/supervisor/guest_agent.py console/supervisor/", docker)
         self.assertIn("COPY --from=cli /couchmix /usr/local/bin/couchmix", docker)
         self.assertNotRegex(docker, r"(?m)^\s*(ENTRYPOINT|USER)\b")
         self.assertIn("APT::Sandbox::User=root", docker)

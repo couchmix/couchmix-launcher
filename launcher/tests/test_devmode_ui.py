@@ -51,6 +51,7 @@ if qt:
     from test_system_ui import design_tv
 
 PRO = "E4:17:D8:00:00:01"
+LAPTOP_KEY = line(b"ssh-ed25519", bytes(range(32, 64)), comment="laptop")
 HOST_KEY = line(b"ssh-ed25519", bytes(range(100, 132)), comment="root@couchmix")
 MACHINE_ID = "0123456789abcdef0123456789abcdef"
 CONSOLE_ID = "21a43c32dcb2"  # info.console_id's for MACHINE_ID
@@ -64,9 +65,10 @@ def lp(b):
     return len(b).to_bytes(4, "big") + b
 
 
-def pair_code(console_id, nc, ns, client=ED, host=HOST_KEY):
+def pair_code(console_id, nc, ns, client=ED, host=HOST_KEY, development=False):
     """The code, as couchmix works it out (couchmix-system's pair_code)."""
-    h = hashlib.sha256(b"couchmix-pair-v1\0" + lp(blob(client)) + lp(blob(host)) + lp(console_id.encode())
+    domain = b"couchmix-pair-development-v1\0" if development else b"couchmix-pair-v1\0"
+    h = hashlib.sha256(domain + lp(blob(client)) + lp(blob(host)) + lp(console_id.encode())
                        + lp(nc) + lp(ns)).digest()
     return "%06d" % (int.from_bytes(h[:8], "big") % 1_000_000)
 
@@ -223,23 +225,26 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.screen == "devmode"))
         self.assertTrue(self.pump(lambda: self.backend.views["devmode"].get("title") == "Developer mode"))
 
-    def ask(self, name="Test Mac"):
+    def ask(self, name="Test Mac", development=False):
         """couchmix pair from "the Mac", up to the prompt on the TV
         (messages 1-4): the session, and the code it works out."""
         self.assertTrue(self.pump(lambda: self.dsys.svc.devmode.pairer.listening, timeout=10))
         time.sleep(1.05)  # couchmix-system's TRY_GAP_S since the last
         nc = os.urandom(32)
+        key = LAPTOP_KEY if development else ED
+        msg = dict(pair=1, key=key, name=name, commit=hashlib.sha256(b"couchmix-pair-commit\0" + nc).hexdigest())
+        if development:
+            msg["access"] = "development"
         with socket.create_connection(("127.0.0.1", self.dsys.svc.devmode.pairer.port), timeout=10) as s:
             f = s.makefile("rb")
-            s.sendall((json.dumps({"pair": 1, "key": ED, "name": name, "commit": hashlib.sha256(
-                b"couchmix-pair-commit\0" + nc).hexdigest()}) + "\n").encode())
+            s.sendall((json.dumps(msg) + "\n").encode())
             hello = json.loads(f.readline())
             self.assertTrue(hello.get("ok"), hello)
             self.assertEqual((hello["id"], hello["host_key"].split()[:2]), (CONSOLE_ID, HOST_KEY.split()[:2]))
             s.sendall((json.dumps({"reveal": nc.hex()}) + "\n").encode())
             r = json.loads(f.readline())
         self.assertEqual((r.get("ok"), r.get("pending")), (True, True), r)
-        return r["session"], pair_code(hello["id"], nc, bytes.fromhex(hello["nonce"]))
+        return r["session"], pair_code(hello["id"], nc, bytes.fromhex(hello["nonce"]), key, development=development)
 
     def wait(self, session):
         """pair_wait, sent: read its answer once the TV has one."""
@@ -354,6 +359,83 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: (la.dev["pair"].get("last") or {}).get("result") == "declined"))
         rows = {r["label"]: r["detail"] for r in self.backend.views["devmode"]["rows"]}
         self.assertEqual(rows["Last pairing"], "Didn't allow me@mac")
+
+    def test_development_pairing_project_access_and_revocation(self):
+        """Real system and supervisor, temporary home, no running SSH service."""
+        from game_fixture import Supervisor, fake_runner, stage_game
+
+        def pin():
+            self.assertTrue(self.la.pin)
+            for key in ("rb", "up", "right", "down", "start"):
+                self.tap(key)
+
+        sup = Supervisor(os.path.join(self.tmp, "home", "couchmix"), runner=fake_runner(self.tmp),
+                         env={"HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""})
+        self.addCleanup(sup.cleanup)
+        self.assertTrue(sup.start().call("parental_setup", pin="0123")["ok"])
+        self.sock = sup.sock
+        self.dsys = DevSystem(self.tmp, self.sock, locked=True)
+        self.addCleanup(self.dsys.close)
+        la = self.launcher(system_socket=self.dsys.path)
+        self.assertTrue(self.pump(lambda: la.restricted and la.has_library and la.look() == "content"))
+        session, code = self.ask(development=True)
+        self.assertTrue(self.pump(lambda: la.devpair_shown()))
+        fp = devhelper.parse_key(LAPTOP_KEY).fingerprint()
+        self.checked_prompt("development-warning")
+        self.assertEqual(self.item("dialogFrom").property("text"), fp)
+        self.assertEqual(self.item("dialogCodeDigits").property("text"), code[:3] + " " + code[3:])
+        self.assertIn(devmode.DEVELOPMENT_WARNING, self.item("dialogBody").property("text"))
+        for name in ("dialogTitle", "dialogFrom", "dialogBody"):
+            self.assertFalse(self.item(name).property("truncated"), name)
+        self.assertFalse(la.pin)
+        self.tap("left")
+        self.tap("a")
+        self.assertFalse(devhelper.installed_keys(self.dsys.keys, development=True))
+        pin()
+        self.assertTrue(self.pump(lambda: la.dev["development_keys"] == 1), self.backend.errors_logged)
+        self.assertEqual(json.loads(self.wait(session).readline())["access"], "development")
+        self.assertTrue(la.restricted)
+
+        # Simulate the installed agent publishing a project with that grant.
+        with open(self.dsys.keys, "rb") as f:
+            credential = f.read().split(devhelper.DEV_COMMAND)[1].split(b'"')[0].decode()
+        agent = sup.client()
+        self.assertTrue(agent.call("development", op="attach", credential=credential)["ok"])
+        tree = stage_game(sup.dirs["dev"], "orbit", {"title": "Orbit", "internet": True})
+        stage = tree.rename(tree.with_name(".orbit.stage-01234567"))
+        published = agent.call("development", op="publish", slug="orbit", stage=stage.name, pinned=False)
+        self.assertTrue(published["ok"], published)
+        self.assertTrue(self.pump(lambda: la.known("dev:orbit")))
+        self.assertEqual([r[0] for r in la.collections()], ["Library", "Local Dev"])
+        self.assertFalse(la.game_rec("dev:orbit")["internet"])
+        self.tap("up")
+        self.tap("right", 3)
+        self.tap("a")
+        self.tap("down", [s for s, _ in console.SECTIONS].index("parent"))
+        self.tap("a")
+        self.tap("down", 6)
+        self.shot("development-settings")
+        self.tap("a")
+        pin()
+        self.assertTrue(self.pump(lambda: la.review and la.review["rows"]))
+        self.assertIn("Internet off", la.parent_view()["rows"][0]["detail"])
+        self.shot("development-projects")
+        self.tap("a", 2)
+        self.assertTrue(self.pump(lambda: la.game_rec("dev:orbit")["internet"]))
+        self.tap("b")
+        self.tap("up")
+        self.tap("a")
+        pin()
+        self.assertTrue(self.pump(lambda: la.review and la.review["rows"]))
+        self.assertEqual(la.parent_view()["rows"], [dict(name="Test Mac", detail=fp)])
+        self.tap("a")
+        self.shot("development-revoke")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: not la.development and not la.games and not la.review["busy"]),
+                        (la.development, la.games, la.parent_view(), self.backend.errors_logged))
+        self.assertFalse(la.parent_view()["rows"])
+        self.assertEqual(devhelper.installed_keys(self.dsys.keys), {devhelper.parse_key(ED).fingerprint(): "me@mac"})
+        self.assertFalse(self.backend.errors_logged)
 
     def test_set_up_by_setup_sh(self):
         la = self.ready(locked=True)

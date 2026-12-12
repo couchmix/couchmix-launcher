@@ -17,6 +17,7 @@ on:
       - console/runner/architecture.py
       - console/runner/manifest.py
       - console/runner/oars.py
+      - console/supervisor/guest_agent.py
       - console/updater/*.py
       - image/update-keys/update-signers
       - dev/couchmix-dev
@@ -32,6 +33,7 @@ on:
       - console/runner/architecture.py
       - console/runner/manifest.py
       - console/runner/oars.py
+      - console/supervisor/guest_agent.py
       - console/updater/*.py
       - image/update-keys/update-signers
       - dev/couchmix-dev

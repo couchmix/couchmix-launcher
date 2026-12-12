@@ -264,6 +264,30 @@ runs offline. Data already downloaded under `data/` stays available to all
 players of the game. A paused adult game needs adult access again, even if a
 child may start the same game offline.
 
+### Game development
+
+Use `couchmix pair --development` to request game development access. The TV
+shows the laptop's fingerprint, code and permissions before asking for the
+parent PIN when controls are enabled. Anyone with the laptop can send a game,
+including code written by someone else. Only approve computers you trust.
+
+The console runs the [installed agent](supervisor/dev_agent.py) for that key.
+It can sync a project, start a sandboxed playtest, restart its own playtest
+and read shared Local Dev logs and performance. Full console access is a
+separate grant. A development key cannot run shell commands or reset the PIN.
+
+An explicit push or playtest opens the shared Local Dev shelf. Projects with
+the same slug share a build and internet setting. Each player keeps separate
+saves and play history. Internet starts off and the parent's choice applies
+across edits, even during temporary adult access. GitHub releases keep their
+own approvals. A profile switch, sleep or restart ends the session. Run the
+kit command again on an approved laptop to start another.
+
+Revoke a development laptop in **Settings → Parental controls** to stop its
+watches, transfers and playtests. Projects and saves stay on the console.
+Revoking a full console key disconnects all active SSH sessions for the
+console user. Other approved computers can reconnect.
+
 ### Forgotten PIN
 
 Close any game first. From a computer that already has **full console

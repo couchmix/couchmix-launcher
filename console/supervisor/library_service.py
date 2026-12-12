@@ -165,6 +165,16 @@ class LibraryService:
                 self.sup.events.write("dev_cleanup_failed", game=gid, detail=str(exc))
         self.pool.submit(collect)
 
+    def dev_published(self, gid):
+        # Registration has committed. A failure to clear old launch counters
+        # must not tell either publisher that its deployment was rejected.
+        self.sup.failures.pop(gid, None)
+        try:
+            self.sup.save_failures(gid)
+        except (OSError, sqlite3.Error) as exc:
+            self.sup.events.write("failure_reset_error", game=gid, detail=str(exc))
+        self.changed()
+
     def set_failures(self, gid, count, pending):
         with self.write_run_state() as db:
             if count or pending:
@@ -218,7 +228,7 @@ class LibraryService:
                 finally:
                     # Deleting the active player can change the database even
                     # if cleanup of their save directory fails afterwards.
-                    if policy and policy.enabled and self.store.active != old:
+                    if policy and self.store.active != old:
                         policy.lock("profile")
                 if cmd != "profiles" and result.get("ok", True):
                     self.sup.broadcast({"event": "profiles", **self.store.profile_command("profiles", {}, None)})
@@ -227,9 +237,7 @@ class LibraryService:
             if cmd == "library":
                 games = {g["id"]: policy.tile(g) if policy else g for g in self.store.games()}
                 if policy and policy.restricted:
-                    playing = self.sup.running_game_id()
-                    return {"ok": True, "games": [g for g in games.values() if g["approved"] or
-                                                  g["id"] == playing and policy.visible(playing)],
+                    return {"ok": True, "games": [g for g in games.values() if policy.visible(g["id"], tile=g)],
                             "failures": policy.failures_for_player(), "parental": policy.state(),
                             "profile": self.store.active, "downloads": {}, "default_channel": self.store.default_channel()}
                 for key, status in self.failed_downloads.items():
@@ -273,12 +281,7 @@ class LibraryService:
             if cmd == "dev_register":
                 key = self.store.register(msg.get("slug"), msg.get("title"), msg.get("pinned", False),
                                           generation=msg.get("generation"))
-                self.sup.failures.pop(key, None)
-                try:
-                    self.sup.save_failures(key)
-                except (OSError, sqlite3.Error) as exc:
-                    self.sup.events.write("failure_reset_error", game=key, detail=str(exc))
-                self.changed()
+                self.dev_published(key)
                 return {"ok": True, "game": key, "id": key}
             if cmd in ("game", "github_search", "github_cover", "check_update", "storage"):
                 return self.submit(cmd, msg, conn)
@@ -297,6 +300,8 @@ class LibraryService:
                     self.store.game(gid)
                 return self.submit(cmd, msg, conn)
             if cmd == "set_internet":
+                if policy and self.sup.development.shared(gid):
+                    return self.sup.development.set_internet(gid, msg.get("enabled"))
                 result = self.store.set_internet(gid, msg.get("enabled"))
             else:
                 result = getattr(self.store, cmd)(gid)
