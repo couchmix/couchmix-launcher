@@ -25,7 +25,7 @@ python3 image/check/check_spike.py "$board" "$work/${name%.xz}" "$work/spike-$bo
 The independent verifier opens the finished image read-only. Keep its output with the physical test results. Use the dev kit from **this checkout** to flash the resulting file to disposable media. Inspect the target in the interactive device picker. `--system` provisions the lab computer's key and sudo access for the slot that first consumes the provisioning files.
 
 ```sh
-devkit/couchmix-dev flash --board "$board" --image "$work/spike-$board.img" --system
+dev/couchmix-dev flash --board "$board" --image "$work/spike-$board.img" --system
 ```
 
 Use wired Ethernet for testing. The two slots have independent SSH host keys and developer permissions. In step 2 below, on A, after logging in with the provisioned key, re-arm the same lab public key and system access for B immediately before its first trial:
@@ -87,7 +87,7 @@ for tag in "${tags[@]}"; do
 done
 ```
 
-The hardware test kit runs from this clone. On a Pi use USB boot mode for eMMC or an external SD reader. On a ROCK use an SD reader or the board's Maskrom USB path for eMMC. The host needs the dependencies for the selected [flash transport](../../devkit/README.md). Local repair requires Python with zstd support or the `zstd` executable, OpenSSH, and space for the expanded slot images. Re-running the build with the same trust file allows testing later fixes.
+The hardware test kit runs from this clone. On a Pi use USB boot mode for eMMC or an external SD reader. On a ROCK use an SD reader or the board's Maskrom USB path for eMMC. The host needs the dependencies for the selected [flash transport](../../dev/README.md). Local repair requires Python with zstd support or the `zstd` executable, OpenSSH, and space for the expanded slot images. Re-running the build with the same trust file allows testing later fixes.
 
 ### Signed installation and health
 
@@ -95,7 +95,7 @@ The hardware test kit runs from this clone. On a Pi use USB boot mode for eMMC o
 
    ```bash
    factory=("$work/builds/${tags[0]}/$board"/*.img.xz)
-   devkit/couchmix-dev flash --board "$board" --image "${factory[0]}" --system
+   dev/couchmix-dev flash --board "$board" --image "${factory[0]}" --system
    ```
 
 2. Boot slot A and pair from the build computer. Configure Wi-Fi, pair a controller, create a profile and save a game. Record the SSH host key, console ID, installed version and a SHA-256 of the save. Update eligibility requires the shipped `/opt/couchmix` runtime, so keep developer code deployment off. Set the console **Update channel** to **Beta** in Settings for these lab prereleases.
@@ -134,10 +134,10 @@ Power the lab board off and attach its test medium to a computer. On the identif
 
 ```bash
 bundle="$work/assets/couchmix-ota-$board-${tags[1]}.tar.zst"
-devkit/couchmix-dev flash --repair --board "$board" --image "$bundle" \
+dev/couchmix-dev flash --repair --board "$board" --image "$bundle" \
     --repair-signers "$work/update-signers"
 ```
 
-Local repair reads the adjacent manifest and signature, verifies the candidate against the supplied lab keys, restores both system slots and resets the selector. Verify the same DATA checksum **before booting**. Boot again and verify the baseline console ID, SSH key, Wi-Fi, controller, profile and save. For a published official build, `devkit/couchmix-dev flash --repair --board "$board" --version X.Y.Z` uses the kit's installed trust and signed GitHub assets. The default version for that path is the latest stable release.
+Local repair reads the adjacent manifest and signature, verifies the candidate against the supplied lab keys, restores both system slots and resets the selector. Verify the same DATA checksum **before booting**. Boot again and verify the baseline console ID, SSH key, Wi-Fi, controller, profile and save. For a published official build, `dev/couchmix-dev flash --repair --board "$board" --version X.Y.Z` uses the kit's installed trust and signed GitHub assets. The default version for that path is the latest stable release.
 
 Record the board, boot firmware, medium and transport, host OS, both tagged revisions, manifest hashes, tested boot direction, times, DATA checksums and serial transcripts. Qualify each supported host transport and each board. Keep the repository release gate `COUCHMIX_AB_UPDATES` off until the owner accepts both physical reports, installs the real public keys and configures the protected release environment.

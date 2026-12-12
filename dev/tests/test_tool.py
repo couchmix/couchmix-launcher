@@ -25,7 +25,7 @@ import scratch
 
 REPO = str(Path(__file__).resolve().parents[2])
 
-TOOL = os.path.join(REPO, "devkit", "couchmix-dev")
+TOOL = os.path.join(REPO, "dev", "couchmix-dev")
 
 
 def load_tool():

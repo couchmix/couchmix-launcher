@@ -454,7 +454,7 @@ def helper_main():
 
 def _helper_argv(disk, total):
     # -I shields the elevated helper from PYTHONPATH and the caller's cwd.
-    # __file__ can live inside the self-contained zipapp or under devkit/kit.
+    # __file__ can live inside the self-contained zipapp or under dev/kit.
     library = str(Path(__file__).absolute().parent.parent)
     bootstrap = ("import sys; sys.path.insert(0,sys.argv.pop(1)); "
                  "from kit.flash_host import helper_main; helper_main()")

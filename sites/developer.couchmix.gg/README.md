@@ -3,7 +3,7 @@
 Astro and Starlight build the guides in `src/content/docs/` and copy
 `public/` into `dist/`. The home page redirects to `/docs/`. The build also
 uses the [Couchmix logos](../couchmix.gg/public/assets/) and the
-[starter game cover](../../devkit/kit/starter/cover.png).
+[starter game cover](../../dev/kit/starter/cover.png).
 
 ## Edit the guides
 

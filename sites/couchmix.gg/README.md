@@ -28,7 +28,7 @@ Preview mode also serves the design studies in `concepts/`.
   to change the guides.
 - `public/install.sh` and `public/install.ps1` download and run the installers
   from the latest stable GitHub release. Change the installation steps in
-  [install.sh](../../devkit/install.sh) and [install.ps1](../../devkit/install.ps1)
+  [install.sh](../../dev/install.sh) and [install.ps1](../../dev/install.ps1)
   in the development kit. The release build fills in the
   version and SHA-256 checksum in those templates.
 - Edit the homepage in `templates/home.html.j2`. The Devices page in

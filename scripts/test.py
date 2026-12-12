@@ -90,7 +90,7 @@ def _run_system(fail_fast: bool, _sanitize: bool) -> bool:
 
 
 def _run_dev(fail_fast: bool, _sanitize: bool) -> bool:
-    return _unittest_discover("devkit/tests", cwd=ROOT, fail_fast=fail_fast)
+    return _unittest_discover("dev/tests", cwd=ROOT, fail_fast=fail_fast)
 
 
 def _run_runner_c(fail_fast: bool, sanitize: bool) -> bool:

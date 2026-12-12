@@ -186,7 +186,7 @@ class Locked(Exception):
     """Developer mode stays on here."""
 
 
-# ── the code (devkit/couchmix-dev works it out the same way) ──
+# ── the code (dev/couchmix-dev works it out the same way) ──
 
 def commit(nc):
     return hashlib.sha256(b"couchmix-pair-commit\0" + nc).hexdigest()
@@ -255,7 +255,7 @@ def clean_name(name):
     return "".join(ch for ch in name if ch.isprintable()).strip()[:NAME_MAX].strip()
 
 
-# ── the card (devkit/kit works these out the same way) ──
+# ── the card (dev/kit works these out the same way) ──
 
 def card_id(secret):
     """What the computer names the card by: sha256 of the secret, its first

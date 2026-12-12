@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from test_pack import cmdev, elf, members, run, write  # noqa: F401  (loads the CLI and devkit/ modules)
+from test_pack import cmdev, elf, members, run, write  # noqa: F401  (loads the CLI and dev/ modules)
 from kit import publish  # noqa: E402
 from cli_common import Fail  # noqa: E402
 

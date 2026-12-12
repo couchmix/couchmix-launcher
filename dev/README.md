@@ -4,7 +4,7 @@ Build [web games](#web-games) or native Linux ARM64 and AMD64 games on your lapt
 
 ## Install and pair
 
-Run the release installer with `sh install.sh` on macOS or Linux, or `. ./install.ps1` in PowerShell. The installer adds `couchmix` to PATH and configures shell completion. From this checkout, run `devkit/couchmix-dev` directly with Python 3.11 or later.
+Run the release installer with `sh install.sh` on macOS or Linux, or `. ./install.ps1` in PowerShell. The installer adds `couchmix` to PATH and configures shell completion. From this checkout, run `dev/couchmix-dev` directly with Python 3.11 or later.
 
 Open Developer mode in the console’s Settings. On the laptop, run `couchmix find` and `couchmix pair`. Match the codes shown on both screens and select Allow. To pair before first boot, flash an SD card, mount its FAT boot partition, and run `couchmix prepare-card`. Add `--wifi SSID` to configure Wi-Fi.
 
@@ -184,7 +184,7 @@ For a shared release, upload each game with the same version (for example, `couc
 
 ### Maintaining the release action
 
-Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:v1`. `devkit/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
+Game repositories release with [`couchmix/release-action`](https://github.com/couchmix/release-action), a separate repository holding one Docker action. It runs `couchmix github-action` (hidden from the help) in `ghcr.io/couchmix/sdk:v1`. `dev/kit/action.py` turns the action's inputs into `couchmix release --upload` flags and writes its outputs. The logic lives here, and the action repository holds little more than `action.yml`, so a change to the CLI reaches game repositories when the SDK image is rebuilt.
 
 `.github/workflows/sdk-image.yml` builds the SDK image for both architectures, smoke-tests it (including `couchmix github-action` against a stand-in `gh`), and publishes it from `main`. The GHCR package must be public so other repositories' workflows can pull it. The action’s optional `game` input selects a key in `couchmix.json`. Its `dir` input identifies a built folder relative to the repository root. Omit it to pack the selected game folder. GitHub passes these as `INPUT_GAME` and `INPUT_DIR`. The optional `arch` input (`INPUT_ARCH`) accepts `auto` (the default), `arm64`, `amd64` and `web`. A scoped tag does not select a game. Coordinate updates to the action’s inputs and its `v1` tag with publication of the matching SDK image.
 
@@ -192,7 +192,7 @@ Game repositories release with [`couchmix/release-action`](https://github.com/co
 
 ```sh
 ./scripts/test.py dev
-python3 devkit/build-zipapp.py -o /tmp/couchmix.pyz
+python3 dev/build-zipapp.py -o /tmp/couchmix.pyz
 python3 /tmp/couchmix.pyz new /tmp/my-game
 python3 /tmp/couchmix.pyz -C /tmp/my-game check
 ```

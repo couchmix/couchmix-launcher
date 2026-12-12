@@ -21,8 +21,8 @@ KIT_WORKFLOW = ROOT / ".github/workflows/release.yml"
 IMAGES_WORKFLOW = ROOT / ".github/workflows/images.yml"
 FLASH_TOOLS_WORKFLOW = ROOT / ".github/workflows/flash-tools.yml"
 SDK_WORKFLOW = ROOT / ".github/workflows/sdk-image.yml"
-STARTER_WORKFLOW = ROOT / "devkit/kit/starter/.github/workflows/release.yml"
-DOCKERFILE = ROOT / "devkit/sdk/Dockerfile"
+STARTER_WORKFLOW = ROOT / "dev/kit/starter/.github/workflows/release.yml"
+DOCKERFILE = ROOT / "dev/sdk/Dockerfile"
 PACKAGES = ROOT / "console/pi/steps/packages.sh"
 
 
@@ -122,7 +122,7 @@ class WorkflowShapes(unittest.TestCase):
         workflow = load_yaml(SDK_WORKFLOW)
         for event in ("push", "pull_request"):
             paths = workflow["on"][event]["paths"]
-            for path in ("console/pi/steps/packages.sh", "devkit/sdk/**", "devkit/couchmix-dev", "devkit/kit/**",
+            for path in ("console/pi/steps/packages.sh", "dev/sdk/**", "dev/couchmix-dev", "dev/kit/**",
                          "console/runner/manifest.py", "console/runner/architecture.py", ".github/workflows/sdk-image.yml"):
                 self.assertIn(path, paths)
         self.assertEqual(workflow["on"]["push"]["branches"], ["main"])
@@ -200,14 +200,14 @@ class SdkImage(unittest.TestCase):
         block = re.search(r"^PKGS_RUNTIME=\((.*?)^\)", text, re.S | re.M).group(1)
         runtime = {word for line in block.splitlines() for word in line.split("#", 1)[0].split()}
         self.assertEqual(runtime, set(self.DEV_PACKAGES),
-                         "PKGS_RUNTIME changed: add its -dev package to devkit/sdk/Dockerfile and to this table")
+                         "PKGS_RUNTIME changed: add its -dev package to dev/sdk/Dockerfile and to this table")
         docker = DOCKERFILE.read_text(encoding="utf-8")
         dev = set(re.search(r'dev="([^"]*)"', docker).group(1).replace("\\", " ").split())
         self.assertLessEqual({p for p in self.DEV_PACKAGES.values() if p}, dev)
 
     def test_image_ships_the_cli_from_this_checkout_without_an_entrypoint(self):
         docker = DOCKERFILE.read_text(encoding="utf-8")
-        self.assertIn("python3 devkit/build-zipapp.py", docker)
+        self.assertIn("python3 dev/build-zipapp.py", docker)
         self.assertIn("COPY --from=cli /couchmix /usr/local/bin/couchmix", docker)
         self.assertNotRegex(docker, r"(?m)^\s*(ENTRYPOINT|USER)\b")
         self.assertIn("APT::Sandbox::User=root", docker)
@@ -218,7 +218,7 @@ class StarterContainerImage(unittest.TestCase):
     """build.py compiles in the SDK image, pulled once, else in its own small one."""
 
     def setUp(self):
-        spec = importlib.util.spec_from_file_location("starter_build", ROOT / "devkit/kit/starter/build.py")
+        spec = importlib.util.spec_from_file_location("starter_build", ROOT / "dev/kit/starter/build.py")
         self.build = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.build)
         tmp = tempfile.TemporaryDirectory()

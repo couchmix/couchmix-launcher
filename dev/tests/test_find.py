@@ -9,7 +9,7 @@ the answers (each console's next step; link-local addresses and hostile
 TXT dropped), the unicast queries to remembered consoles, the sweep when
 multicast finds nothing, and the errors sending had.
 
-  python3 -m unittest discover -s devkit/tests -p test_find.py -v
+  python3 -m unittest discover -s dev/tests -p test_find.py -v
 """
 
 import base64
@@ -32,7 +32,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-TOOL = os.path.join(REPO, "devkit", "couchmix-dev")
+TOOL = os.path.join(REPO, "dev", "couchmix-dev")
 
 loader = importlib.machinery.SourceFileLoader("couchmix_dev_find", TOOL)
 spec = importlib.util.spec_from_loader("couchmix_dev_find", loader)

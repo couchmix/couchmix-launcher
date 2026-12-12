@@ -26,9 +26,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            devkit/kit_source.py
-            devkit/tests/install-smoke.py
-            devkit/tests/windows-embedded.ps1
+            dev/kit_source.py
+            dev/tests/install-smoke.py
+            dev/tests/windows-embedded.ps1
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -39,7 +39,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Install and smoke-test without a system Python on PATH
         shell: pwsh
-        run: ./devkit/tests/windows-embedded.ps1 -Kit kit -Arch ${{ matrix.arch }} -Receipt embedded.json
+        run: ./dev/tests/windows-embedded.ps1 -Kit kit -Arch ${{ matrix.arch }} -Receipt embedded.json
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.arch }}-embedded

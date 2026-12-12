@@ -8,11 +8,11 @@ RUN apt-get -o APT::Sandbox::User=root update \
  && apt-get -o APT::Sandbox::User=root install -y --no-install-recommends python3 \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY devkit/ devkit/
+COPY dev/ dev/
 COPY console/runner/__init__.py console/runner/manifest.py console/runner/architecture.py console/runner/
 COPY console/updater/__init__.py console/updater/artifacts.py console/updater/slots.py console/updater/
 COPY image/update-keys/update-signers image/update-keys/
-RUN python3 devkit/build-zipapp.py --version "$COUCHMIX_VERSION" -o /couchmix
+RUN python3 dev/build-zipapp.py --version "$COUCHMIX_VERSION" -o /couchmix
 
 FROM ${DEBIAN} AS tools
 LABEL org.opencontainers.image.title="Couchmix SDK" \
@@ -65,7 +65,7 @@ RUN set -eu; \
         fi; \
     done
 
-COPY devkit/sdk/*-linux-gnu.cmake /usr/local/share/couchmix/
+COPY dev/sdk/*-linux-gnu.cmake /usr/local/share/couchmix/
 ENV CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
     CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
     PKG_CONFIG_aarch64_unknown_linux_gnu=aarch64-linux-gnu-pkg-config \

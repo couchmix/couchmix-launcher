@@ -93,11 +93,11 @@ jobs:
             '
       - name: Check Linux USB flash host discovery, CLI zipapp, and PowerShell completion
         run: |
-          python3 devkit/build-zipapp.py -o "$RUNNER_TEMP/couchmix.pyz"
+          python3 dev/build-zipapp.py -o "$RUNNER_TEMP/couchmix.pyz"
           python3 "$RUNNER_TEMP/couchmix.pyz" flash --help
           python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from kit import flash_host; flash_host.recovery_devices(); flash_host.list_disks()' "$RUNNER_TEMP/couchmix.pyz"
-          python3 -m unittest discover -s devkit/tests -p 'test_completion_powershell.py'
-          python3 -m unittest discover -s devkit/tests -p 'test_installers.py' -k powershell
+          python3 -m unittest discover -s dev/tests -p 'test_completion_powershell.py'
+          python3 -m unittest discover -s dev/tests -p 'test_installers.py' -k powershell
 
   launcher-qt:
     runs-on: ubuntu-24.04

@@ -153,7 +153,7 @@ def last_json(text):
     return {}
 
 
-CD = "env XDG_CONFIG_HOME=/keys/state python3 /repo/devkit/couchmix-dev"
+CD = "env XDG_CONFIG_HOME=/keys/state python3 /repo/dev/couchmix-dev"
 
 
 def pair_on_tv(con, key):

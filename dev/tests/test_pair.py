@@ -8,7 +8,7 @@ relay in the middle would make the TV show instead, Allow, Don't allow,
 nobody answering, and what's written (consoles.json, the known_hosts pin,
 pairing.json, which never holds the code).
 
-  python3 -m unittest discover -s devkit/tests -p test_pair.py -v
+  python3 -m unittest discover -s dev/tests -p test_pair.py -v
 """
 
 import base64

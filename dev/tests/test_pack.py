@@ -17,7 +17,7 @@ from unittest import mock
 from test_tool import REPO, TOOL, load_tool
 
 cmdev = load_tool()
-from kit import pack  # noqa: E402  (devkit/ is on sys.path once the tool is loaded)
+from kit import pack  # noqa: E402  (dev/ is on sys.path once the tool is loaded)
 
 sys.path.insert(0, os.path.join(REPO, "console"))
 from library import archives  # noqa: E402
@@ -530,7 +530,7 @@ class Zipapp(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             app = temp / "couchmix.pyz"
-            subprocess.run([sys.executable, os.path.join(REPO, "devkit", "build-zipapp.py"), "-o", app], check=True)
+            subprocess.run([sys.executable, os.path.join(REPO, "dev", "build-zipapp.py"), "-o", app], check=True)
             self.assertEqual(app.stat().st_mode & 0o777, 0o755)  # the SDK image runs it as any user
             env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GH_"))}
             env["XDG_CONFIG_HOME"] = str(temp / "config")

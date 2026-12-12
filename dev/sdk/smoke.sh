@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build, check, pack and exercise the release action with a local gh stand-in.
-#   docker run --rm -v "$PWD":/src:ro IMAGE bash /src/devkit/sdk/smoke.sh native|cross
+#   docker run --rm -v "$PWD":/src:ro IMAGE bash /src/dev/sdk/smoke.sh native|cross
 set -euo pipefail
 
 way="${1:?usage: smoke.sh native|cross}"
@@ -52,7 +52,7 @@ cp "$work/pc/couchmix-override.pc" "$local_pc/couchmix-local.pc"
 "$wrapper" --exists couchmix-local
 
 say "the starter game ($way)"
-cp -R "$src/devkit/kit/starter" "$work/game"
+cp -R "$src/dev/kit/starter" "$work/game"
 cd "$work/game"
 python3 build.py --force --with "$way"
 grep -Fq "$machine" <<< "$(file bin/game)" || { file bin/game; exit 1; }
@@ -63,7 +63,7 @@ grep -Eqx '(\./)?bin/game' <<< "$packed" || { echo "the packed game has no bin/g
 
 say "couchmix github-action, as couchmix/release-action runs it (gh faked)"
 mkdir "$work/bin"
-install -m755 "$src/devkit/tests/fake_release_gh.py" "$work/bin/gh"
+install -m755 "$src/dev/tests/fake_release_gh.py" "$work/bin/gh"
 cat > "$work/gh.json" <<'EOF'
 {"repo":"couchmix/smoke-windows","private":false,"topics":["couchmix-game"],"remote_tags":["v0.1.0-beta.1"],"pushed":true,"releases":[]}
 EOF

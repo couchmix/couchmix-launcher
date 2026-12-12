@@ -6,7 +6,7 @@ description: Play the SDL3 starter on your TV, change how fast the characters mo
 The starter is a small C game. Each player controls a bouncing ball. You
 can change how it moves by editing one line of code.
 
-![Four players jumping on the purple floor in the Hello, Couch! starter game](../../../../../../devkit/kit/starter/cover.png)
+![Four players jumping on the purple floor in the Hello, Couch! starter game](../../../../../../dev/kit/starter/cover.png)
 
 ## Create a project
 

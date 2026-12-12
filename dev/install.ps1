@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Release template rendered with devkit/render-installers.py.
+# Release template rendered with dev/render-installers.py.
 & {
     $ErrorActionPreference = 'Stop'
     $tag = '@COUCHMIX_TAG@'

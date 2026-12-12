@@ -53,7 +53,7 @@ class Layout(unittest.TestCase):
         sys.path.insert(0, os.path.join(REPO, "image", "check"))
         import check_rootfs
 
-        for path in ("", "README.md", "devkit/tool.py", "console/", "console/web-runtime/main.cjs"):
+        for path in ("", "README.md", "dev/tool.py", "console/", "console/web-runtime/main.cjs"):
             with self.subTest(path=path):
                 self.assertFalse(check_rootfs.packaged(path))
 

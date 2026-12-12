@@ -13,7 +13,7 @@ import sys
 import tempfile
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "devkit"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "dev"))
 from cli_common import Fail
 from kit import fat
 

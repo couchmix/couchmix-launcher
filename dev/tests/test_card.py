@@ -9,7 +9,7 @@ test_find: the card's pairing, a reply without the secret, the one TV
 found paired with its code, several to choose from, and a fast failure
 when no one is at the keyboard or nothing is found.
 
-  python3 -m unittest discover -s devkit/tests -p test_card.py -v
+  python3 -m unittest discover -s dev/tests -p test_card.py -v
 """
 
 import argparse

@@ -9,7 +9,7 @@ export default defineConfig({
   site,
   vite: {
     server: {
-      fs: { allow: ['.', '../couchmix.gg/public/assets', '../../devkit/kit/starter/cover.png'] },
+      fs: { allow: ['.', '../couchmix.gg/public/assets', '../../dev/kit/starter/cover.png'] },
     },
   },
   devToolbar: { enabled: false },

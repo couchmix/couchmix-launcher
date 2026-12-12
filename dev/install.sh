@@ -1,5 +1,5 @@
 #!/bin/sh
-# Release template rendered with devkit/render-installers.py.
+# Release template rendered with dev/render-installers.py.
 set -eu
 
 couchmix_quote() {

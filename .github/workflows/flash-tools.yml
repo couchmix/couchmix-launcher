@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/native"
           cd "$RUNNER_TEMP/native"
-          "$GITHUB_WORKSPACE/devkit/flash-tools/build.sh" "$TARGET" "$RUNNER_TEMP/dist"
+          "$GITHUB_WORKSPACE/dev/flash-tools/build.sh" "$TARGET" "$RUNNER_TEMP/dist"
       - name: Smoke test native executables
         if: startsWith(matrix.target, 'darwin-') || startsWith(matrix.target, 'linux-')
         env:
@@ -145,4 +145,4 @@ jobs:
             echo "Set COUCHMIX_FLASH_TOOLS_TOKEN (or COUCHMIX_RELEASE_TOKEN) with contents:write on couchmix/flash-tools to publish." >&2
             exit 1
           fi
-          python3 devkit/flash-tools/release.py --run "$BUILD_RUN" --publish
+          python3 dev/flash-tools/release.py --run "$BUILD_RUN" --publish

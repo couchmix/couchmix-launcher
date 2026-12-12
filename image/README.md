@@ -28,7 +28,7 @@ Build the system image and first-install bootstrapper from the same checkout. Ru
 ```sh
 image/build.sh --board odin2portal
 project_dir=$(pwd)
-(cd "$(mktemp -d)" && "$project_dir/devkit/flash-tools/build.sh" common "$project_dir/image/out")
+(cd "$(mktemp -d)" && "$project_dir/dev/flash-tools/build.sh" common "$project_dir/image/out")
 ```
 
 The system image (`.img.xz`), its checksum, and `odin2portal-bootstrap.img` are in `image/out/`. Follow the [Portal setup guide](https://couchmix.gg/devices/ayn-odin-2-portal/) to choose a storage layout and flash over USB-C.
@@ -47,7 +47,7 @@ couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz --system
 couchmix flash --board rock5c --image ./couchmix-launcher-rock5c.img.xz
 ```
 
-The two Rockchip boards share the MaskROM USB ID `2207:350b`. Select the board explicitly when [flashing over USB](../devkit/README.md#flash-a-console-over-usb). On the ROCK 5C, attach an external IPEX antenna for Wi-Fi and Bluetooth and use a fixed 5 V supply rated for the board.
+The two Rockchip boards share the MaskROM USB ID `2207:350b`. Select the board explicitly when [flashing over USB](../dev/README.md#flash-a-console-over-usb). On the ROCK 5C, attach an external IPEX antenna for Wi-Fi and Bluetooth and use a fixed 5 V supply rated for the board.
 
 Pi 5 selects the root partition by label. Disconnect other disks with a `ROOT_A` or `ROOT_B` partition before booting. RK3588 boards and installed PCs select the root by partition UUID, so disconnect any byte-for-byte clones.
 
