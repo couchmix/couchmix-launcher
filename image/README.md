@@ -28,7 +28,7 @@ Build the system image and first-install bootstrapper from the same checkout. Ru
 ```sh
 image/build.sh --board odin2portal
 project_dir=$(pwd)
-(cd "$(mktemp -d)" && "$project_dir/dev/flash-tools/build.sh" common "$project_dir/image/out")
+(cd "$(mktemp -d)" && "$project_dir/devkit/flash-tools/build.sh" common "$project_dir/image/out")
 ```
 
 The system image (`.img.xz`), its checksum, and `odin2portal-bootstrap.img` are in `image/out/`. Follow the [Portal setup guide](https://couchmix.github.io/couchmix-launcher/devices/ayn-odin-2-portal/) to choose a storage layout and flash over USB-C.
@@ -47,7 +47,7 @@ couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz --system
 couchmix flash --board rock5c --image ./couchmix-launcher-rock5c.img.xz
 ```
 
-The two Rockchip boards share the MaskROM USB ID `2207:350b`. Select the board explicitly when flashing over USB. On the ROCK 5C, attach an external IPEX antenna for Wi-Fi and Bluetooth and use a fixed 5 V supply rated for the board. See the [flashing instructions](../dev/README.md#flash-a-console-over-usb) and [hardware qualification guide](../docs/HARDWARE.md).
+The two Rockchip boards share the MaskROM USB ID `2207:350b`. Select the board explicitly when flashing over USB. On the ROCK 5C, attach an external IPEX antenna for Wi-Fi and Bluetooth and use a fixed 5 V supply rated for the board. See the [flashing instructions](../devkit/README.md#flash-a-console-over-usb) and [hardware qualification guide](../docs/HARDWARE.md).
 
 First boot generates host keys and enables key-only SSH. Pair a computer on the TV or use `couchmix prepare-card` to provision it through the shared FAT volume. System access is required to develop the OS. After pairing, use `console/pi/deploy.sh`, `launcher/deploy.sh` or `system/deploy.sh` with the destination user and host. A deploy copies code into `/data/dev-override` and overlays it at `/opt/couchmix`. To return to the shipped application, run `sudo /usr/local/libexec/couchmix-dev-override disable` on the console.
 

@@ -1,0 +1,149 @@
+---
+title: Couchmix CLI
+description: Look up commands and options for pairing a console, creating a game, playtesting, inspecting a run, and publishing a release.
+tableOfContents:
+  maxHeadingLevel: 2
+---
+
+Run `couchmix --help` to list commands in your installed kit. Add
+`--help` after a command for its full list of options, for example
+`couchmix release --help`.
+
+## Choose a project or console
+
+Use `-C` to run a command from another directory. Use `--console` to
+choose a paired console by name or ID for one command.
+
+```sh
+couchmix -C games/pong dev --console den
+```
+
+In a [repository with several games](/docs/build/multiple-games/),
+`--game` takes a slug from [couchmix.json](/docs/reference/manifest/).
+It works with `check`, `dev`, `run`, `push`, `pack` and `release`.
+If your kit doesn't recognize this option, [check its version](/docs/start/install/#check-your-kit-version).
+
+## Create and check a game
+
+### couchmix new
+
+`couchmix new my-game` creates a [starter game](/docs/start/first-game/)
+in a new or empty directory. The default name is `my-game`.
+
+### couchmix init
+
+`couchmix init` adds Couchmix files to [an existing project](/docs/build/existing/).
+Use `--name` to set the title, `--build` for a local build command and
+`--watch` for each file pattern you want to watch.
+
+```sh
+couchmix init --template make --build "make" --watch "src/**/*"
+```
+
+Add `--no-workflow` to skip the GitHub workflow. Save your edits before
+using `--force`. It replaces the selected game entry and regenerates its
+settings and workflow. Both `new` and `init` accept `--agents` to write
+playtesting instructions in `AGENTS.md`.
+
+### couchmix check
+
+`couchmix check` runs the local build and checks the launch target.
+It doesn't need a console. Add `--json` for scripts.
+
+```sh
+couchmix check --arch arm64 --json
+```
+
+Use `arm64` for ARM boards and handhelds, `amd64` for Intel or AMD PCs,
+or `web` for [HTML packages](/docs/build/web/). The default, `auto`,
+inspects the build output.
+
+## Connect a console
+
+| Command | What it does |
+| --- | --- |
+| `couchmix find` | List consoles on your network. Add `--wait 30` to allow time for a console to boot. |
+| `couchmix pair` | Ask to [pair this computer](/docs/start/pair/). Use `--console` with an address or ID to choose a device. |
+| `couchmix use den` | Make the paired console named `den` the default. Also update this project's [local settings](/docs/reference/config/#console). |
+| `couchmix forget den` | Remove the pairing and saved host key from this computer. |
+
+### couchmix flash
+
+`couchmix flash` writes a console image to a supported device. **Flashing can
+erase the selected drive.** Follow the [setup guide for your device](https://couchmix.gg/devices/guides/)
+and check its name and capacity before confirming. Add `--wifi "Home Wi-Fi"`
+to supply a network name. The kit prompts for the password.
+
+For a console with two system slots, see the
+[repair instructions](https://github.com/couchmix/couchmix-launcher/blob/main/devkit/README.md#repair-an-ab-console)
+before using `--repair`.
+
+### couchmix prepare-card
+
+`couchmix prepare-card` sets up pairing on an already flashed card.
+Mount the boot partition on your computer before the console's first boot.
+The kit can find a single card automatically. To choose one, pass the
+mounted boot directory. Add `--wifi` to set up Wi-Fi at the same time.
+
+## Play a local build
+
+Run these commands from the game folder. They send files to the console
+over SSH and share the same local saves.
+
+| Command | When to use it |
+| --- | --- |
+| `couchmix dev` | [Play while you edit](/docs/develop/playtest/). Add `--verbose` to see more build and sync details. |
+| `couchmix run` | Play once. Use `--watch` to restart on edits, or `--reset-save` to clear the active profile's progress for this game. |
+| `couchmix push` | Keep the game in the library. Add `--launch` to start it too. |
+
+For a web game, all three commands can install the
+[shared web runtime](/docs/reference/runtime/#first-launch) on the console
+over SSH the first time you use it.
+
+## Inspect a run
+
+Open another terminal and run these commands while the game is playing.
+See [Debug a game](/docs/develop/debug/) for examples.
+
+| Command | Result |
+| --- | --- |
+| `couchmix logs` | Print the last 40 lines and follow new output. Change the count with `-n` or stop after printing with `--no-follow`. |
+| `couchmix stats` | Show resource use until you quit. Add `--once --json` for one reading. |
+| `couchmix input --pad 2 a` | Tap A on a virtual controller in slot 2. Slots run from 1 to 4. |
+| `couchmix screenshot` | Save the TV image as `screenshot.png`. Use `-o frame.png` to choose a filename. |
+
+## Package and publish
+
+### couchmix pack
+
+`couchmix pack` creates a [release archive](/docs/publish/package/) in
+`build/`. Use `--dir` for a separate export folder, `--no-build` to skip
+the build command, and `-o` to choose an existing output directory or
+the exact release filename.
+
+```sh
+couchmix pack --arch amd64 --dir dist --no-build
+```
+
+### couchmix release
+
+Preview the repository, tag and [release method](/docs/publish/release/)
+before you publish.
+
+```sh
+couchmix release v0.1.0 --dry-run
+```
+
+Remove `--dry-run` to publish. The kit pushes a tag if it finds a release
+workflow. Otherwise, it builds and uploads from this computer using the
+GitHub CLI. Use `--upload` to choose a local upload even with a workflow.
+It accepts the same build options as `pack`.
+
+## Manage the kit
+
+| Command | What it does |
+| --- | --- |
+| `couchmix --version` | Show the installed version. |
+| `couchmix upgrade` | Install the latest release. |
+| `couchmix completion --install` | Set up completion for detected shells. |
+| `couchmix uninstall` | List the files it plans to remove and ask for confirmation. |

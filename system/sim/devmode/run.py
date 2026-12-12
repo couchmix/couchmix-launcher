@@ -118,7 +118,7 @@ def wait_dev(pred, timeout=120, what="the state"):
     raise RuntimeError(f"waited {timeout} s for {what}; last: {json.dumps(d)[:600]}")
 
 
-CD = "python3 /repo/dev/couchmix-dev"
+CD = "python3 /repo/devkit/couchmix-dev"
 
 
 def mac_argv(cmd, keys):

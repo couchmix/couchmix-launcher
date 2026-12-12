@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent), str(HERE.parents[1] / "dev")]
+sys.path[:0] = [str(HERE.parent), str(HERE.parents[1] / "devkit")]
 from distribution import _gh, _release, _sha, _verified_assets
 from runner import web_runtime_pins as pins
 

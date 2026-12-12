@@ -37,7 +37,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Package the CLI and installers
-        run: python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY"
+        run: python3 devkit/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY"
       - uses: actions/upload-artifact@v4
         with:
           name: development-kit
@@ -63,9 +63,9 @@ jobs:
         with:
           path: harness
           sparse-checkout: |
-            dev/kit_source.py
-            dev/tests/install-smoke.py
-            dev/tests/windows-standard-user.ps1
+            devkit/kit_source.py
+            devkit/tests/install-smoke.py
+            devkit/tests/windows-standard-user.ps1
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -84,10 +84,10 @@ jobs:
       - name: Install the CLI and verify pairing and game validation as a standard Windows user
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./harness/dev/tests/windows-standard-user.ps1 -Kit dist -Arch ${{ matrix.arch }} -Output .
+        run: ./harness/devkit/tests/windows-standard-user.ps1 -Kit dist -Arch ${{ matrix.arch }} -Output .
       - name: Verify the installed CLI and native game scaffold
         if: runner.os != 'Windows'
-        run: python harness/dev/tests/install-smoke.py --kit dist --arch ${{ matrix.arch }} --receipt install-smoke.json
+        run: python harness/devkit/tests/install-smoke.py --kit dist --arch ${{ matrix.arch }} --receipt install-smoke.json
       - uses: actions/upload-artifact@v4
         with:
           name: install-smoke-${{ matrix.os }}
@@ -106,8 +106,8 @@ jobs:
           else
             python dist/couchmix.pyz flash --help
           fi
-          python -m unittest discover -s source/dev/tests -p 'test_flash*.py'
-          python -m unittest discover -s source/dev/tests -p 'test_completion_powershell.py'
+          python -m unittest discover -s source/devkit/tests -p 'test_flash*.py'
+          python -m unittest discover -s source/devkit/tests -p 'test_completion_powershell.py'
           python -I -c 'import os, sys; sys.path.insert(0, os.path.abspath("dist/couchmix.pyz")); from kit import flash_host; flash_host.recovery_devices(); flash_host.list_disks()'
 
   windows-embedded:
@@ -175,4 +175,4 @@ jobs:
         run: |
           args=()
           if [[ "$AB_UPDATES" == 1 ]]; then args+=(--ota); fi
-          python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --images-dir images --sha "$GITHUB_SHA" --publish "${args[@]}"
+          python3 devkit/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --images-dir images --sha "$GITHUB_SHA" --publish "${args[@]}"

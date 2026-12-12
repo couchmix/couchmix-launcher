@@ -47,7 +47,7 @@ These steps require credentials or physical hardware and must be completed by th
 The implemented layouts and selectors below are available for testing. Before enabling production releases, exercise automatic boot fallback and pull power during the FAT confirmation write on both physical boards. Record the firmware, media and result using the hardware procedure.
 
 ### 3.1 Partition Layouts (GPT + `PARTLABEL` Addressing on Both Boards)
-Current images use 2-partition MBR on `pi5` and 2-partition GPT on `rock5c` (`COUCHMIX` FAT + single rootfs). Five or six partitions exceed MBR's 4-primary limit, so **both boards move to GPT**, keeping `couchmix prepare-card` (`couchmix-boot.txt`, `MARKER_LINE = b"couchmix-boot 1"` in `dev/kit/card.py`) working on macOS, Windows, and Linux.
+Current images use 2-partition MBR on `pi5` and 2-partition GPT on `rock5c` (`COUCHMIX` FAT + single rootfs). Five or six partitions exceed MBR's 4-primary limit, so **both boards move to GPT**, keeping `couchmix prepare-card` (`couchmix-boot.txt`, `MARKER_LINE = b"couchmix-boot 1"` in `devkit/kit/card.py`) working on macOS, Windows, and Linux.
 
 **Device-path rule**: Address all slots, boot partitions, and `/data` by **`PARTLABEL`** (`/dev/disk/by-partlabel/COUCHMIX`, `BOOT_A`, `BOOT_B`, `ROOT_A`, `ROOT_B`, `DATA` — and `root=PARTLABEL=ROOT_A` / `ROOT_B` or matching `PARTUUID` in boot configs), **never** hardcoded `/dev/mmcblk0pX`, so SD, eMMC, and NVMe storage work identically on both boards.
 
@@ -290,7 +290,7 @@ Carry over the Settings UX from `Settings.qml`, `Dialog.qml`, `Picker.qml`, and 
 
 ## 8. CI Pipeline, Verification & Testing
 
-### 8.1 Image & OTA Build Pipeline (`.github/workflows/images.yml`, `release.yml`, `dev/build-release.py`)
+### 8.1 Image & OTA Build Pipeline (`.github/workflows/images.yml`, `release.yml`, `devkit/build-release.py`)
 1. `image/build.sh --board <pi5|rock5c>` outputs both:
    - Full flashable A/B SD/eMMC image (`couchmix-launcher-<board>-<date>-<rev>.img.xz` + `.sha256`), and
    - Board OTA slot bundle (`couchmix-ota-<board>-<version>.tar.zst` + `manifest.json` + `.sig`).
@@ -298,7 +298,7 @@ Carry over the Settings UX from `Settings.qml`, `Dialog.qml`, `Picker.qml`, and 
 3. **Protected `v*` tag releases (`release.yml`)**:
    - Sign per-board OTA manifests/bundles using `COUCHMIX_UPDATE_SIGNING_KEY` from the protected `release` environment (failing if placeholder keys exist in `image/update-keys/`).
    - Candidate/PR runs sign with an ephemeral test key.
-   - `dev/build-release.py --publish` publishes dev kit + `.img.xz` + signed per-board OTA bundles/manifests and verifies all SHA-256 digests via `verify_downloads()`.
+   - `devkit/build-release.py --publish` publishes dev kit + `.img.xz` + signed per-board OTA bundles/manifests and verifies all SHA-256 digests via `verify_downloads()`.
 
 ### 8.2 Automated Tests (`./test`, `image/check/check_rootfs.py`, `image/test-firstboot.sh`)
 - **`image/check/check_rootfs.py`**:
@@ -315,7 +315,7 @@ Carry over the Settings UX from `Settings.qml`, `Dialog.qml`, `Picker.qml`, and 
   - Post-boot `healthcheck.py` auto-commit soak pass → `couchmix-updater-root confirm` + cancel deadline + `state="idle"` + `rollback_target` recorded; soak fail (non-zero exit, timeout, service restart, `frames_swapped == 0` when `drm_connected` was true, or regression vs `pre_boot_hw` on BT HCI / Wi-Fi / DRM / HDMI audio) → `couchmix-updater-root mark-bad` + fallback reboot; no false rollback when `pre_boot_hw` lacked HDMI audio (speakerless monitor); fallback detection on Slot A → `state="rolled_back"`.
   - Early-boot deadline unit (`couchmix-update-deadline.service`), `emergency.service` reboot override, and `couchmix-reboot@` pending-boot reboot trigger.
   - Manual rollback via `update_rollback` (flips boot pointer to valid inactive slot and reboots).
-- **`dev/tests/` (`couchmix flash --repair`)**: writes only the system slots and resets the boot pointer; leaves `DATA` byte-identical; refuses a card without the A/B layout; rejects a bad signature and a wrong-board bundle; rewrites the per-slot root pointer; repairs to a named version and to the latest stable by default.
+- **`devkit/tests/` (`couchmix flash --repair`)**: writes only the system slots and resets the boot pointer; leaves `DATA` byte-identical; refuses a card without the A/B layout; rejects a bad signature and a wrong-board bundle; rewrites the per-slot root pointer; repairs to a named version and to the latest stable by default.
 - **`console/tests/test_updater.py`**:
   - Newest-to-oldest release walk against signed manifest `version`, `Stable` vs `Beta`, strict rejection of weekly `images-*` prereleases without signed `stable`/`beta` manifests, `Beta → Stable` non-downgrade behavior, untagged `-0.dev.N` forward sorting, `min_from_version`, unknown `schema`, `failed_version` skip.
   - Eligibility guards (`devmode-setup-sh`, non-A/B install, active `/data/dev-override/`) and busy guards (no background download/flash while game running or `library.installing` / `dev-locks` active; blocks game launch during `verifying`).
@@ -332,6 +332,6 @@ Carry over the Settings UX from `Settings.qml`, `Dialog.qml`, `Picker.qml`, and 
 3. **Milestone 3 (PR 2) — Root Helper (`couchmix-updater-root`), Local CLI, Boot Deadline, Health Check & Card Rollback**:
    - Build `/usr/local/libexec/couchmix-updater-root` + polkit rules + `image/update-keys/update-signers` (OpenSSH Ed25519 placeholders + release blocker), `.tar.zst` bundle builder + local SSH install CLI, `panic=10` + `emergency.service` reboot + `couchmix-update-deadline.service`, `couchmix-launcher.ready` (gated on `frameSwapped >= 1`), hardware-baseline `console/updater/healthcheck.py` (auto-commit on pass; regression check against `pre_boot_hw`), `couchmix-update-confirm.service`, `couchmix-reboot@.service` pending-boot hook, `couchmix flash --repair` (confirming per-partition writes on macOS, Windows and Linux first), and `test_update_apply.py`. The root helper hashes while writing, enforces board and strictly-newer version, rewrites the per-slot root pointer, and saves a failed boot's journal to `/data`. Verify real broken-slot fallback, repair with both slots broken, and owner pulled-power tests (mid-flash, mid-boot, mid-confirm) on both `pi5` and `rock5c`.
 4. **Milestone 4 (PR 3) — CI Release Pipeline & Signed OTA Publishing**:
-   - Update `.github/workflows/release.yml`, `images.yml`, and `dev/build-release.py` to produce and publish signed per-board OTA bundles/manifests on `v*` tags (using the protected `release` environment, keeping weekly `images-*` snapshots separate), with container upgrade/rollback logic checks plus documented per-release hardware verification on `pi5` and `rock5c`.
+   - Update `.github/workflows/release.yml`, `images.yml`, and `devkit/build-release.py` to produce and publish signed per-board OTA bundles/manifests on `v*` tags (using the protected `release` environment, keeping weekly `images-*` snapshots separate), with container upgrade/rollback logic checks plus documented per-release hardware verification on `pi5` and `rock5c`.
 5. **Milestone 5 (PR 4) — Supervisor Update Service (`console/updater/`), Background Download & RoomGlass UI**:
    - Wire `UpdateService` into `couchmix-supervisor` reusing `console/library/github.py`, implement `Stable`/`Beta` release walk, idle background download + verification (flashing inactive slot only on user confirm so `rollback_target` stays intact), and `update_rollback`, add `Settings → Updates` UI (including `"Roll back to vX.Y.Z"`), confirmation dialogs, `"Installing update — don't unplug..."` / `"Finishing update..."` overlays, rollback banner/toast, `About` version + active slot, `test_updater.py`, and `test_updates_ui.py`.

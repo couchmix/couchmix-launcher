@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dev"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "devkit"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from board_matrix import profiles
 from distribution import _gh, _sha, _verified_assets

@@ -1,20 +1,17 @@
 """Rebuild website logo.webp and hero.webp from one shared spray-painted COUCHMIX stencil impression.
 
 Both assets use the exact same painted pixels from design/stencil/couchmix-sprayed.webp
-(sprayed directly from website/assets/couchmix.svg), with logo.webp keeping COUCHMIX on
+(sprayed directly from sites/couchmix.gg/public/assets/couchmix.svg), with logo.webp keeping COUCHMIX on
 one line and hero.webp stacking COUCH over MIX behind design/stencil/hardware.webp.
 """
 
-from hashlib import sha256
 from pathlib import Path
-import re
 
 import numpy as np
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-SITE = HERE.parents[1] / "website"
-ASSETS = SITE / "assets"
+ASSETS = HERE.parents[1] / "sites/couchmix.gg/public/assets"
 
 # Split between COUCH (x<=814) and MIX (x>=907) in couchmix-sprayed.webp (1344x756).
 SPLIT_X = 860
@@ -117,22 +114,7 @@ def export():
     hero = build_hero(couch, mix)
     hero.save(ASSETS / "hero.webp", quality=94, method=6)
 
-    page = SITE / "index.html"
-    html = page.read_text()
-    for name, image in [("logo", logo), ("hero", hero)]:
-        url = f"assets/{name}.webp"
-        version = sha256((SITE / url).read_bytes()).hexdigest()[:8]
-        tag = rf'(<img\b[^>]*?src="){re.escape(url)}(?:\?v=[0-9a-f]+)?("[^>]*>)'
-
-        def update(match):
-            element = match[1] + url + "?v=" + version + match[2]
-            element = re.sub(r'\bwidth="\d+"', f'width="{image.width}"', element)
-            return re.sub(r'\bheight="\d+"', f'height="{image.height}"', element)
-
-        html, count = re.subn(tag, update, html)
-        if count < 1:
-            raise ValueError(f"Expected at least one {name} image in {page}")
-    page.write_text(html)
+    # The site build computes asset URLs from the exported files.
     print(f"logo.webp: {logo.size} ({(ASSETS / 'logo.webp').stat().st_size} bytes)")
     print(f"hero.webp: {hero.size} ({(ASSETS / 'hero.webp').stat().st_size} bytes)")
 

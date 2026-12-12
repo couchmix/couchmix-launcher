@@ -11,7 +11,7 @@ Develop on your laptop, playtest a folder over SSH, and publish on GitHub.
    TV fit, and profile setup. [Image guide](../image/README.md)
 2. Install the Couchmix development kit on your laptop. On the same network,
    use `couchmix find` and `couchmix pair` and approve the laptop on the TV.
-   [Development kit](../dev/README.md)
+   [Development kit](../devkit/README.md)
 3. For an existing game, run `couchmix init` in the game's directory.
    Check that the generated manifest names the right HTML page (`entry`)
    or Linux program (`exec`), then run `couchmix dev`. To start a new
@@ -161,7 +161,7 @@ A console without internet access can still receive the runtime from
 console which release, architecture, size and SHA-256 it requires, checks
 the laptop cache, and downloads the bundle if needed. The console verifies
 the transfer before installation. If both devices are offline, the matching
-bundle must already be installed or cached. [Kit cache locations](../dev/README.md#web-games)
+bundle must already be installed or cached. [Kit cache locations](../devkit/README.md#web-games)
 
 ### Native games
 
