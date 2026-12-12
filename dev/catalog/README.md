@@ -20,6 +20,13 @@ for additions. Generation checks the live repository and manifest again.
 An unavailable repository is omitted until a healthy rebuild. Inspect
 the exclusions in the build log before diagnosing a missing game.
 
+For approved games, the publisher uses only GitHub’s `fundingLinks` for
+the repository, including inherited funding defaults. An explicit
+`github: alice` becomes `https://github.com/sponsors/alice`. Check that
+the destination works during review. The publisher never verifies a
+Sponsors listing or falls back to the owner. An empty list leaves support
+hidden. The built-in Actions token is sufficient.
+
 ## Publication checks
 
 The catalog uses GitHub Actions failure notifications. If a scheduled run

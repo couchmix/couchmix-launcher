@@ -12,7 +12,10 @@ URL = "https://raw.githubusercontent.com/couchmix/catalog/published/catalog-v1.j
 MAX_BYTES = 2 << 20
 SUPPORT_TTL = 7 * 86400
 SHA = re.compile("[0-9a-f]{40}")
-LOGIN = r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}"
+GITHUB_FUNDING = re.compile(
+    r"https://github\.com/(?:sponsors/)?((?!.*--)[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/?",
+    re.ASCII | re.IGNORECASE,
+)
 CATALOG_QUERY = """
 query CatalogRepo($owner: String!, $repo: String!) {
   repository(owner: $owner, name: $repo) {
@@ -20,18 +23,9 @@ query CatalogRepo($owner: String!, $repo: String!) {
     defaultBranchRef { name target { oid } }
     fundingLinks { platform url }
     owner {
-      login
       ... on User { databaseId }
       ... on Organization { databaseId }
-      ... on Sponsorable { hasSponsorsListing sponsorsListing { isPublic url } }
     }
-  }
-}
-"""
-SPONSOR_QUERY = """
-query Beneficiary($login: String!) {
-  repositoryOwner(login: $login) {
-    ... on Sponsorable { hasSponsorsListing sponsorsListing { isPublic url } }
   }
 }
 """
@@ -128,15 +122,6 @@ def funding_host(url):
     return host if port in (None, 443) else f"{host}:{port}"
 
 
-def sponsor_url(owner):
-    listing = owner.get("sponsorsListing") if isinstance(owner, dict) else None
-    if (isinstance(listing, dict) and owner.get("hasSponsorsListing") is True and listing.get("isPublic") is True
-            and isinstance(listing.get("url"), str)
-            and re.fullmatch(r"https://github\.com/sponsors/" + LOGIN + "/?", listing["url"], re.I)):
-        return listing["url"]
-    return None
-
-
 def _valid_link(link):
     if not isinstance(link, dict):
         return None
@@ -150,45 +135,36 @@ def _valid_link(link):
     return {"platform": platform, "url": url}
 
 
-def selected_funding(links, owner_sponsors, resolve_sponsor):
-    """Use the owner's listing only for a successful empty funding query."""
+def github_sponsors_url(url):
+    """Turn an explicit GitHub beneficiary into the page a player can use."""
+    match = GITHUB_FUNDING.fullmatch(url)
+    _require(match and match[1].lower() != "sponsors", "Expected a GitHub beneficiary.")
+    return f"https://github.com/sponsors/{match[1]}"
+
+
+def funding_for(node):
+    """Choose only destinations GitHub reports for this repository."""
+    links = node.get("fundingLinks")
     if not isinstance(links, list):
         return None
-    if not links:
-        return _valid_link({"platform": "GITHUB", "url": owner_sponsors})
     order = ("POLAR", "KO_FI", "BUY_ME_A_COFFEE", "CUSTOM", "PATREON", "OPEN_COLLECTIVE", "LIBERAPAY", "GITHUB")
     candidates = []
     for entry in links:
         link = _valid_link(entry)
-        if link:
-            platform = link["platform"]
-            rank = order.index(platform if platform in order else "CUSTOM")
-            candidates.append((rank, link["url"], platform))
-    for _, url, platform in sorted(candidates):
+        if not link:
+            continue
+        platform, url = link["platform"], link["url"]
         if platform == "GITHUB":
-            match = re.fullmatch(r"https://github\.com/(?:sponsors/)?(" + LOGIN + ")/?", url, re.I)
-            if not match:
+            try:
+                url = github_sponsors_url(url)
+            except ValueError:
                 continue
-            url = resolve_sponsor(match[1])
-            if not url:
-                continue
-        candidate = _valid_link({"platform": platform, "url": url})
-        if candidate:
-            return candidate
-    return None
-
-
-def funding_for(node, resolve_sponsor):
-    owner = node.get("owner")
-    fallback = sponsor_url(owner)
-    login = owner.get("login", "") if isinstance(owner, dict) else ""
-
-    def resolve(name):
-        if isinstance(login, str) and name.lower() == login.lower():
-            return fallback
-        return resolve_sponsor(name)
-
-    return selected_funding(node.get("fundingLinks"), fallback, resolve)
+        rank = order.index(platform if platform in order else "CUSTOM")
+        candidates.append((rank, url, platform))
+    if not candidates:
+        return None
+    _, url, platform = min(candidates)
+    return {"platform": platform, "url": url}
 
 
 def metadata(slug, entry):

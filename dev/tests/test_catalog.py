@@ -31,8 +31,7 @@ MANIFEST = {"games": {
 }}
 LINK = {"platform": "KO_FI", "url": "https://ko-fi.com/alice"}
 CUSTOM = {"platform": "CUSTOM", "url": "https://support.alice.example/arcade?from=couchmix#tip"}
-OWNER = {"login": "alice", "databaseId": 123456, "hasSponsorsListing": True,
-         "sponsorsListing": {"url": "https://github.com/sponsors/alice", "isPublic": True}}
+OWNER = {"databaseId": 123456}
 NODE = {"nameWithOwner": "Alice/Arcade", "fullDatabaseId": "918273645", "visibility": "PUBLIC",
         "isArchived": False, "isFork": False, "defaultBranchRef": {"target": {"oid": "a" * 40}},
         "owner": OWNER, "fundingLinks": [LINK]}
@@ -74,6 +73,18 @@ class Publisher(unittest.TestCase):
             self.assertEqual(row["games"]["snake"]["path"], "games/maze")
             self.source.games.assert_called_with(REPO, "a" * 40)
         self.assertEqual(self.source.releases.call_count, 1)
+        self.source.open.assert_not_called()
+
+    def test_explicit_github_beneficiaries_use_only_repository_metadata(self):
+        self.assertNotIn("Sponsorable", catalog.CATALOG_QUERY)
+        self.assertNotIn("sponsorsListing", catalog.CATALOG_QUERY)
+        for path, login in (("alice", "alice"), ("Bob-Studio", "Bob-Studio"), ("sponsors/bob/", "bob")):
+            self.source.query.reset_mock()
+            self.node["fundingLinks"] = [{"platform": "GITHUB", "url": "https://github.com/" + path}]
+            row = catalog.read_snapshot(self.build(), NOW)[1][REPO]
+            self.assertEqual(row["funding"], {"platform": "GITHUB", "url": "https://github.com/sponsors/" + login})
+            self.assertNotIn("support", row["games"]["snake"])
+            self.source.query.assert_called_once_with(catalog.CATALOG_QUERY, owner="alice", repo="arcade")
         self.source.open.assert_not_called()
 
     def test_withdraw_offline_and_check_only_additions(self):
@@ -178,30 +189,31 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             publish.approvals(directory)
 
-    def test_sponsors_and_inherited_links(self):
-        github = lambda name: {"platform": "GITHUB", "url": f"https://github.com/{name}"}
-        resolve = Mock(return_value="https://github.com/sponsors/bob")
-        for links in ([], [github("alice")]):
-            self.assertEqual(catalog.funding_for(dict(NODE, fundingLinks=links), resolve)["url"],
-                             "https://github.com/sponsors/alice")
-        resolve.assert_not_called()
-        self.assertEqual(catalog.funding_for(dict(NODE, fundingLinks=[github("bob")]), resolve)["url"],
-                         "https://github.com/sponsors/bob")
-        resolve.assert_called_once_with("bob")
-        self.assertIsNone(catalog.funding_for(dict(NODE, fundingLinks=[github("a/blob")]), resolve))
-        self.assertIsNone(catalog.funding_for(dict(NODE, owner={}, fundingLinks=[]), resolve))
-        for owner in (dict(OWNER, hasSponsorsListing=False),
-                      dict(OWNER, sponsorsListing=dict(OWNER["sponsorsListing"], isPublic=False))):
-            self.assertIsNone(catalog.funding_for(dict(NODE, owner=owner, fundingLinks=[]), resolve))
-        self.assertIsNone(catalog.funding_for(dict(NODE, fundingLinks=[github("bob")]), lambda name: None))
+    def test_no_implicit_owner_fallback(self):
+        owner = dict(OWNER, login="alice", hasSponsorsListing=True,
+                     sponsorsListing={"url": "https://github.com/sponsors/alice", "isPublic": True})
+        self.assertIsNone(catalog.funding_for({"owner": owner}))
+        for links in (None, {}, [], [None], [{"platform": "CUSTOM", "url": "http://bad.example"}]):
+            self.assertIsNone(catalog.funding_for(dict(NODE, owner=owner, fundingLinks=links)))
+
+    def test_only_normalize_github_beneficiaries(self):
+        github = {"platform": "GITHUB", "url": "https://github.com/bob"}
+        for dest in ("github.com.evil.example/alice", "github.com@evil.example/alice", "example.org/alice",
+                     "github.com/sponsors", "github.com/sponsors/", "github.com/sponsors/Sponsors",
+                     "github.com/a/blob", "github.com/sponsors/bob/project", "github.com/bob?x=y",
+                     "github.com/bob#x", "github.com/-bob", "github.com/b--ob", "github.com/bob-",
+                     "github.com/" + "a" * 40, "github.com/K"):
+            invalid = dict(github, url="https://" + dest)
+            with self.subTest(dest=dest):
+                self.assertIsNone(catalog.funding_for({"fundingLinks": [invalid]}))
+                self.assertEqual(catalog.funding_for({"fundingLinks": [invalid, github]})["url"],
+                                 "https://github.com/sponsors/bob")
         custom = dict(CUSTOM, url="https://github.com/bob")
-        self.assertEqual(catalog.funding_for(dict(NODE, fundingLinks=[custom]), self.fail), custom)
-        links = [github("alice"), github("bob")]
-        self.assertEqual(catalog.selected_funding(links, None, lambda name: "http://bad" if name == "alice"
-                         else "https://github.com/sponsors/bob")["url"], "https://github.com/sponsors/bob")
-        self.assertEqual(catalog.funding_for(dict(NODE, fundingLinks=[CUSTOM, LINK]), resolve), LINK)
         unknown = dict(CUSTOM, platform="FUTURE")
-        self.assertEqual(catalog.funding_for(dict(NODE, fundingLinks=[unknown]), resolve), unknown)
+        for link in (custom, unknown):
+            self.assertEqual(catalog.funding_for({"fundingLinks": [github, link]}), link)
+        for links in ([github, CUSTOM, LINK], [LINK, CUSTOM, github]):
+            self.assertEqual(catalog.funding_for({"fundingLinks": links}), LINK)
 
     def test_funding_urls(self):
         self.assertEqual(catalog.funding_host(CUSTOM["url"]), "support.alice.example")

@@ -1052,15 +1052,11 @@ def cmd_init(args):
     say(f"This looks like {plan.label}." if args.template == "auto" else f"Set up for {plan.label} (--template).")
     notes = [n for n in plan.notes if n != scaffold.EXEC_NOTE or "couchmix.json" in wrote]
     steps = notes + [
-        "Commit these files and push them to GitHub.",
-        f"Make the repository public and add the {COMMAND_TOPIC} topic, so consoles find it "
-        f"({COMMAND} release --add-topic does that).",
+        "Commit these files and push them to a public GitHub repository.",
         f"Run {COMMAND} release v0.1.0 to publish the first release (v0.2.0-beta.1 makes a pre-release).",
+        f"Players can then search for OWNER/REPO on the TV. Run {COMMAND} submit to request a Discover listing.",
     ]
     say("Next:\n" + "\n".join(f"  {i}. {step}" for i, step in enumerate(steps, 1)))
-
-
-COMMAND_TOPIC = "couchmix-game"
 
 
 def cmd_pack(args):
@@ -1094,6 +1090,23 @@ def cmd_release(args):
         project.arch = args.arch
         release = publish.Release(args, project)
         report = release.run()
+    except (OSError, ValueError, Fail) as e:
+        if not args.json:
+            raise Fail(str(e)) from e
+        say(json.dumps({"ok": False, "error": str(e)}))
+        return 1
+    if args.json:
+        say(json.dumps(report))
+    elif not args.dry_run:
+        say(f"Once published, players can search for {report['repo']}/{project.name} on the TV. "
+            f"Run {COMMAND} submit to request a Discover listing.")
+    return 0
+
+
+def cmd_submit(args):
+    from kit import submit
+    try:
+        report = submit.run(args)
     except (OSError, ValueError, Fail) as e:
         if not args.json:
             raise Fail(str(e)) from e
@@ -3041,7 +3054,7 @@ class Commands:
             ("Develop", ("dev", "new", "init", "upgrade", "uninstall", "completion")),
             ("Playtest & inspect on the TV", ("run", "input", "screenshot", "logs", "stats", "check")),
             ("Pair a TV & deploy", ("flash", "find", "pair", "prepare-card", "use", "forget", "push")),
-            ("Publish", ("pack", "release")),
+            ("Publish", ("pack", "release", "submit")),
         ]
         grouped = {name for _, names in groups for name in names}
         groups.append(("Other commands", [name for name in self.descriptions if name not in grouped]))
@@ -3184,7 +3197,7 @@ def main(argv=None):
                    help="don't have GitHub write notes from the commits")
     s.add_argument("--allow-dirty", action="store_true", help="release even with uncommitted changes")
     s.add_argument("--add-topic", action="store_true",
-                   help="add the couchmix-game topic to the repository, so Couchmix search finds it")
+                   help="add the couchmix-game topic for older consoles that still use GitHub topic search")
     s.add_argument("--repo", metavar="OWNER/REPO", help="the GitHub repository (default: the origin remote)")
     s.add_argument("--dry-run", action="store_true", help="say what it would do, and do nothing")
     s.add_argument("-y", "--yes", action="store_true", help="don't ask anything")
@@ -3195,6 +3208,17 @@ def main(argv=None):
     action_parser = sub.add_parser("github-action")
     action_parser.add_argument("--arch", choices=arch_option["choices"])
     action_parser.set_defaults(fn=cmd_github_action, release_parser=s)
+
+    s = sub.add_parser("submit", parents=[here],
+                       help="request a Discover listing or change developer support with a catalog PR")
+    s.add_argument("--repo", metavar="OWNER/REPO", help="the public GitHub repository (default: origin)")
+    s.add_argument("--game", metavar="SLUG", action="append", help="game to list or update (repeat for more games)")
+    s.add_argument("--support", metavar="SLUG", action="append", help="request developer support for a game (repeatable)")
+    s.add_argument("--no-support", metavar="SLUG", action="append", help="remove support for a game (repeatable)")
+    s.add_argument("--dry-run", action="store_true", help="preview the catalog change without writing to GitHub")
+    s.add_argument("-y", "--yes", action="store_true", help="open the pull request without prompting")
+    s.add_argument("--json", action="store_true", help="return JSON without prompting (use --yes to submit)")
+    s.set_defaults(fn=cmd_submit)
 
     s = sub.add_parser("find", parents=[here], help="the consoles on this network, and what to do next with each")
     s.add_argument("--json", action="store_true", help="as JSON, for a program (or a coding agent)")
@@ -3277,7 +3301,7 @@ def main(argv=None):
         if getattr(args, "dir", None):
             os.chdir(args.dir)
         if args.fn in (cmd_dev, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init, cmd_new, cmd_pack, cmd_release,
-                       cmd_github_action, cmd_find, cmd_pair, cmd_flash, cmd_prepare_card, cmd_use, cmd_forget):
+                       cmd_submit, cmd_github_action, cmd_find, cmd_pair, cmd_flash, cmd_prepare_card, cmd_use, cmd_forget):
             return args.fn(args)
         if args.fn in (cmd_run, cmd_push):
             project = Project(getattr(args, "directory", "."), args.game)

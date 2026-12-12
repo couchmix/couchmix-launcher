@@ -157,6 +157,8 @@ class BuildIntegrationTests(unittest.TestCase):
             self.assertIn('href="https://developer.couchmix.gg/">Developers</a>', html)
             self.assertIn(f'href="{docs}reference/cli/"', html)
             self.assertIn(f'href="{docs}publish/release/"', html)
+            self.assertIn(f'href="{docs}publish/discovery/#find-a-game-on-your-console"', html)
+            self.assertNotIn("github.com/topics/couchmix-game", html)
         legacy = pages[build.DIST / "developers/index.html"]
         self.assertIn(f'rel="canonical" href="{docs}"', legacy)
         self.assertIn(f'location.replace("{docs}" + location.search + location.hash)', legacy)

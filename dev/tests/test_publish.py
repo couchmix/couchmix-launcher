@@ -395,18 +395,30 @@ class Release(GitHubFake):
         rc, report, err = self.release("v1.0.0")
         self.assertEqual((rc, report["sha256"], report["prerelease"]), (0, None, True), err)
 
-    def test_listing_warnings_and_adding_the_topic(self):
+    def test_visibility_warning_and_opt_in_topic_for_older_consoles(self):
         self.set_state(private=True, topics=[])
         rc, report, err = self.release("v1.0.0", "--dry-run")
         self.assertEqual(rc, 0, err)
         self.assertIn("private", err)
-        self.assertIn("couchmix-game", err)
-        self.assertEqual(len(report["warnings"]), 2)
+        self.assertNotIn("couchmix-game", err)
+        self.assertEqual(len(report["warnings"]), 1)
         self.assertEqual(self.mutations(), [])
         rc, report, err = self.release("v1.0.0", "--add-topic")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.mutations()[0], ["repo", "edit", REPO_NAME, "--add-topic", "couchmix-game"])
         self.assertIn("couchmix-game", self.state()["topics"])
+
+    def test_release_never_prompts_for_listing_or_submits_automatically(self):
+        self.set_state(topics=[])
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input") as prompt:
+            rc, out, err = run("release", "v1", "--upload", "--repo", REPO_NAME, cwd=self.root)
+        self.assertEqual(rc, 0, err)
+        prompt.assert_not_called()
+        self.assertIn("couchmix-dev submit", out)
+        self.assertIn(f"{REPO_NAME}/moon-race", out)
+        self.assertNotIn("couchmix-game", out + err)
+        self.assertEqual(self.state()["topics"], [])
+        self.assertNotIn("couchmix/catalog", str(self.calls()))
 
     def test_github_actions_gets_annotations_and_pure_json(self):
         self.set_state(private=True, topics=[], remote_tags=["v1.0.0"])
@@ -418,7 +430,7 @@ class Release(GitHubFake):
         report = json.loads(out)
         self.assertEqual(report["repo"], REPO_NAME)
         lines = [line for line in err.splitlines() if line.startswith("::warning::")]
-        self.assertEqual(len(lines), 3, err)
+        self.assertEqual(len(lines), 2, err)
         create = self.mutations()[0]
         self.assertNotIn("target_commitish", create[-1])
         self.assertTrue(any("/git/ref/tags/" in c[1] for c in self.calls()))
