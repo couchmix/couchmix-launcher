@@ -19,6 +19,7 @@ from pathlib import Path
 from runner.saves import DISK_RESERVE
 
 from . import archives, web_runtime
+from .directory import identity
 from .game_data import GameData, remove_tree
 from .github import CACHE_TTL, CHANNELS, GitHub, ReleaseError, newer
 from .registry import SLUG, canonical_id, directory_record, github_target, parts, tree_size
@@ -94,6 +95,8 @@ class Store:
                     ("tag", "TEXT"),
                     ("description", "TEXT NOT NULL DEFAULT ''"),
                     ("asset_id", "TEXT"),
+                    ("repo_id", "INTEGER"),
+                    ("owner_id", "INTEGER"),
                     ("players", "INTEGER"),
                     ("default_internet", "INTEGER NOT NULL DEFAULT 0"),
                     ("prerelease", "INTEGER NOT NULL DEFAULT 0"),
@@ -447,6 +450,8 @@ class Store:
 
     def _tile(self, row):
         game = dict(row)
+        game.pop("repo_id", None)
+        game.pop("owner_id", None)
         game.update(
             name=game["title"],
             cover_file=game["cover"],
@@ -492,9 +497,25 @@ class Store:
         return game
 
     def search(self, query=""):
-        results = self.client.search(query)
+        return self.search_page(query)[1]
+
+    def search_page(self, query):
+        generation, results = self.client.search_page(query)
         installed = {r["id"]: r for r in self.games()}
-        return [installed.get(tile["id"], tile) for tile in results]
+        for i, tile in enumerate(results):
+            local = installed.get(tile["id"])
+            if local:
+                if "catalog_identity" in tile:
+                    local["catalog_identity"] = tile["catalog_identity"]
+                results[i] = local
+        if len(json.dumps(results)) > (8 << 20) - 4096:
+            raise ReleaseError("catalog_unavailable", "Too many results. Try a more specific search.")
+        return generation, results
+
+    def support(self, gid, observed):
+        gid = canonical_id(gid)
+        installed = self.db.execute("SELECT repo_id, owner_id FROM games WHERE id=?", (gid,)).fetchone()
+        return self.client.directory.support(gid, observed, identity(installed) if installed else None)
 
     def tile_cover(self, gid, ref="HEAD"):
         if parts(gid)[0] != "github":
@@ -626,11 +647,15 @@ class Store:
             after = self.db.execute("SELECT update_needed FROM release_checks WHERE game=?", (gid,)).fetchone()
         return before["update_needed"] != after["update_needed"]
 
-    def preview(self, gid, refresh=False):
+    def preview(self, gid, refresh=False, *, expected=None):
         if parts(gid)[0] != "github":
             return self.summary(self.game(gid), detail=True)
         channel = self.channel_info(gid)
-        remote = {**self.client.preview(gid, channel=channel["channel"], refresh=refresh), **channel}
+        remote = {**self.client.preview(gid, channel=channel["channel"], refresh=refresh, expected=expected), **channel}
+        observed = remote.pop("_observed")
+        return {**self._merge_preview(remote, channel), "_observed": observed}
+
+    def _merge_preview(self, remote, channel):
         checked_at = remote.pop("release_checked_at")
         try:
             local = self.game(remote["id"])
@@ -678,21 +703,21 @@ class Store:
         # launch should not wait for an unrelated game download to finish.
         return web_runtime.ensure(self.runtimes / "web", self.client, progress, archive=archive)
 
-    def install(self, gid, progress=None, *, tag=None):
+    def install(self, gid, progress=None, *, tag=None, expected=None):
         try:
-            return self._install(gid, progress, tag)
+            return self._install(gid, progress, tag, expected)
         except OSError as exc:
             if exc.errno in (errno.ENOSPC, errno.EDQUOT):
                 raise ReleaseError("no_space", "Insufficient space for this release.") from exc
             raise
 
-    def _install(self, gid, progress, wanted=None):
+    def _install(self, gid, progress, wanted=None, expected=None):
         gid = self._github_id(gid)
         parent = self.github / parts(gid)[1]
         parent.mkdir(parents=True, exist_ok=True)
         with self.transfer, self._publication(gid):
             channel = self.effective_channel(gid)
-            self.client.default_game(gid, refresh=True)
+            _, _, observed = self.client.default_game(gid, refresh=True, expected=expected, installing=True)
             found = self.client.releases(gid, channel=channel, tag=wanted, refresh=True)
             chosen = found["selected"]
             if not chosen:
@@ -724,7 +749,8 @@ class Store:
                 if target == "web":
                     self.ensure_web_runtime(progress)
                 with self.db:
-                    self.db.execute("UPDATE games SET prerelease=? WHERE id=?", (prerelease, gid))
+                    self.db.execute("UPDATE games SET prerelease=?,repo_id=?,owner_id=? WHERE id=?",
+                                    (prerelease, observed.get("repo_id"), observed.get("owner_id"), gid))
                     self.db.execute("DELETE FROM game_updates WHERE game=?", (gid,))
                     if opt_in:
                         self._opt_in(gid)
@@ -764,7 +790,7 @@ class Store:
                 fsync_dir(self.github)
                 # The committed directory pointer switches atomically, including during a power loss.
                 with self.db:
-                    self._upsert(replace(record, install_dir=str(dest), cover=cover))
+                    self._upsert(replace(record, install_dir=str(dest), cover=cover, **observed))
                     if opt_in:
                         self._opt_in(gid)
             self._cleanup(gid)

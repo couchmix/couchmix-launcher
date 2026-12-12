@@ -56,7 +56,7 @@ Item {
                 id: queryText
                 x: -parent.scroll
                 anchors.verticalCenter: parent.verticalCenter
-                text: browse.info.query || browse.info.placeholder || "Search GitHub"
+                text: browse.info.query || browse.info.placeholder || "Search catalog"
                 color: searchField.labelColor
             }
             Rectangle {
@@ -152,6 +152,8 @@ Item {
         visible: browse.search && !browse.info.editing && browse.info.count === 0
         x: pane.contentInset
         y: browse.cardsY + 28 * browse.u
+        width: pane.width - 2 * pane.padding
+        wrapMode: Text.Wrap
         text: browse.info.status || ""
         color: Theme.muted
     }
@@ -217,6 +219,8 @@ Item {
                     Label {
                         visible: (shelfRow.row.cards || []).length === 0
                         y: 100 * browse.u
+                        width: parent.width
+                        wrapMode: Text.Wrap
                         text: shelfRow.row.status || "No games yet"
                         color: Theme.muted
                     }

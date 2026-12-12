@@ -5,6 +5,7 @@ from . import osk
 from .console import Console, dicts
 
 TABS = ("home", "library", "search", "avatar", "gear")
+SEARCH_PLACEHOLDER = "Search catalog or enter owner/repo"
 
 
 class LauncherMenus(Console):
@@ -22,6 +23,7 @@ class LauncherMenus(Console):
         self.discover = []
         self.discover_status = ""
         self.search_pending = set()
+        self.search_invalidated = set()
         self.cover_pending = set()
         self.cover_cache = OrderedDict()
         self.editing_search = False
@@ -51,10 +53,53 @@ class LauncherMenus(Console):
     def on_sup_down(self):
         super().on_sup_down()
         self.search_pending.clear()
+        self.search_invalidated.clear()
         self.cover_pending.clear()
         self.discover_status = self.search_status = "The console is offline."
 
+    def catalog_changed(self, generation):
+        if type(generation) is not int or generation < self.catalog_generation:
+            return
+        self.catalog_generation = generation
+        queries = [""]
+        if self.search_query and "/" not in self.search_query and (
+                self.screen == "search" or self.screen == "game" and self.page_from == "search"):
+            queries.append(self.search_query)
+        for query in queries:
+            # Only one search per query may be in flight. Coalesce changes until it finishes.
+            if query in self.search_pending:
+                self.search_invalidated.add(query)
+            else:
+                self.request_search(query)
+        if self.screen == "game" and self.page and self.page.startswith("github:"):
+            self.send_game_cmd("game", self.page)
+
+    def retire_listing(self, gid):
+        # Direct lookup and the installed library stay available after a transfer.
+        self.discover = [r for r in self.discover if r["id"] != gid]
+        if "/" not in self.search_query:
+            self.search_results = [r for r in self.search_results if r["id"] != gid]
+            if not self.search_results:
+                self.search_field = True
+        if self.page == gid and self.page_identity:
+            self.close_game()
+        self.say("This listing changed. Enter owner/repo in Search to look it up again.")
+
     def on_sup(self, msg):
+        if msg.get("event") == "catalog_changed":
+            return self.catalog_changed(msg.get("catalog_generation"))
+        if (msg.get("error") == "catalog_mismatch"
+                and msg.get("reply_to") in ("game", "check_update", "download", "update")):
+            gid = self.replied(msg["reply_to"], msg.get("id"))
+            if msg.get("request_id") in (None, self.page_request):
+                self.retire_listing(gid)
+            return
+        if (msg.get("event") == "download" and isinstance(msg.get("error"), dict)
+                and msg["error"].get("kind") == "catalog_mismatch"):
+            self.downloads.pop(msg.get("id"), None)
+            self.retire_listing(msg.get("id"))
+            self.refresh_library()
+            return
         if msg.get("reply_to") == "github_cover":
             key = msg.get("id"), msg.get("ref")
             if all(isinstance(part, str) for part in key) and key in self.cover_pending:
@@ -69,15 +114,28 @@ class LauncherMenus(Console):
             if not isinstance(query, str) or query not in self.search_pending:
                 return
             self.search_pending.remove(query)
+            if query in self.search_invalidated:
+                self.search_invalidated.remove(query)
+                if query in ("", self.search_query):
+                    self.request_search(query)
+                return
+            generation = msg.get("catalog_generation")
+            if "/" not in query and type(generation) is int:
+                if generation < self.catalog_generation:
+                    return
+                self.catalog_generation = generation
             rows = []
             for result in dicts(msg.get("games")):
                 gid = result.get("id")
                 if isinstance(gid, str) and gid.startswith("github:"):
                     # Whether a search result is installed comes from the live library.
                     rows.append({**result, "state": "not_installed", "tag": None})
-            status = "" if rows else "No matching games."
+            direct = "/" in query
+            status = "" if rows else ("No games found at that GitHub address." if direct else
+                                      "No matching catalog games." if query else "No games in the catalog yet.")
             if not msg.get("ok"):
-                status = self.safe_text(msg.get("detail") or "GitHub search is unavailable. Try again later.", 200)
+                fallback = "GitHub lookup failed. Try again." if direct else "Catalog unavailable. Try again."
+                status = self.safe_text(msg.get("detail") or fallback, 200)
             if not query:
                 self.discover, self.discover_status = rows, status
             if query == self.search_query:
@@ -142,8 +200,10 @@ class LauncherMenus(Console):
         self.request_search(query)
 
     def listed(self, rows):
+        # A local record can overlay the tile, but never supplies its reviewed identity.
         owned = {g["id"]: g for g in self.games}
-        return [(("game", r["id"]), owned.get(r["id"], r)) for r in rows]
+        return [(("game", r["id"]), {**owned[r["id"]], "catalog_identity": r.get("catalog_identity")}
+                 if r["id"] in owned else r) for r in rows]
 
     def collections(self):
         games = self.game_items()
@@ -198,7 +258,7 @@ class LauncherMenus(Console):
                 first = selected // 6 * 6
                 status = ""
                 if title == "Discover":
-                    status = "Searching GitHub…" if "" in self.search_pending else self.discover_status
+                    status = "Loading catalog…" if "" in self.search_pending else self.discover_status
                 cards = self.cards(entries[first:first + 6], self.first_shelf <= i <= self.first_shelf + 2)
                 rows.append(dict(title=title, cards=cards, index=selected - first, status=status))
             return {"browse": dict(rows=rows, current=current, first=self.first_shelf)}
@@ -207,13 +267,15 @@ class LauncherMenus(Console):
         entries = self.entries(self.shelf)
         self.item_index = min(self.item_index, max(0, len(entries) - 1))
         first = self.item_index // 6 * 6
-        title = "Search results" if self.search_query else "Discover"
-        status = "Searching GitHub…" if self.search_query in self.search_pending else self.search_status
+        direct = "/" in self.search_query
+        title = "GitHub results" if direct else "Catalog results" if self.search_query else "Discover"
+        loading = "Looking up GitHub repository…" if direct else "Searching catalog…"
+        status = loading if self.search_query in self.search_pending else self.search_status
         kb = self.search_keys
         cards = self.cards(entries[first:first + 6], not self.editing_search)
         return {"browse": dict(title=title, cards=cards, index=self.item_index - first,
                                count=len(entries), query=kb.text, before=kb.before(), status=status,
-                               placeholder="Enter owner/repo or owner/repo/slug" if self.repo_search else "Search GitHub",
+                               placeholder="Enter owner/repo or owner/repo/slug" if self.repo_search else SEARCH_PLACEHOLDER,
                                field=self.search_field, editing=self.editing_search,
                                keyRow=kb.row, keyCol=kb.focused().col if kb.focused() else -1, shift=kb.shift)}
 
@@ -247,15 +309,12 @@ class LauncherMenus(Console):
         items = self.entries(self.shelf)
         if action in ("left", "right"):
             self.item_index = max(0, min(len(items) - 1, self.item_index + (1 if action == "right" else -1)))
-        elif action == "confirm" and items:
-            key, _ = items[min(self.item_index, len(items) - 1)]
-            if self.screen == "shelves" and self.collections()[self.shelf][0] != "Discover":
+        elif action in ("confirm", "start") and items:
+            key, rec = items[min(self.item_index, len(items) - 1)]
+            if action == "confirm" and self.screen == "shelves" and self.collections()[self.shelf][0] != "Discover":
                 self.choose(key)
             else:
-                self.open_game(key[1])
-        elif action == "start" and items:
-            key, _ = items[min(self.item_index, len(items) - 1)]
-            self.open_game(key[1])
+                self.open_game(key[1], catalog_identity=rec.get("catalog_identity"))
         elif search and action == "up":
             self.search_field = True
         elif search and action == "back" and self.search_keys.text:

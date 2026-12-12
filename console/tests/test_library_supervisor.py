@@ -19,12 +19,13 @@ import types
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit
+
 
 from game_fixture import (CONSOLE, MiB, Client, Supervisor, counter_program, fake_pids, fake_runner,
                           fake_starts, fake_wlrctl, fake_wlrctl_calls, jail_works, read_counter, release_archive,
                           set_fake_mode, stage_game)
 from supervisor import couchmix_supervisor
+from library import catalog
 
 
 def load_supervisor():
@@ -173,7 +174,8 @@ class GitHubReleases(unittest.TestCase):
             "--no-scope", "--focus", "none", "--drm", "", "--hardware-profile", '{"graphics":{}}',
         ])
         self.sup = couchmix_supervisor.Supervisor(args)
-        self.responses = {self.api_repo: {"full_name": self.repo, "name": "arcade", "default_branch": "main"}}
+        self.responses = {self.api_repo: {"full_name": self.repo, "name": "arcade", "default_branch": "main",
+                                          "id": 123, "owner": {"id": 45}}}
         self.requests = []
         self.sup.library.store.client.open = self.open_fixture
         self.addCleanup(self.sup.events.close)
@@ -239,14 +241,9 @@ class GitHubReleases(unittest.TestCase):
         url = request.full_url
         self.requests.append(url)
         self.assertIsNone(request.get_header("Authorization"))
-        if url.startswith("https://api.github.com/search/repositories?"):
-            term = parse_qs(urlsplit(url).query)["q"][0]
-            self.assertIn("topic:couchmix-game", term)
-            data = {"items": [self.responses[self.api_repo]]}
-        else:
-            if url not in self.responses:
-                raise HTTPError(url, 404, "Not Found", {}, io.BytesIO())
-            data = self.responses[url]
+        if url not in self.responses:
+            raise HTTPError(url, 404, "Not Found", {}, io.BytesIO())
+        data = self.responses[url]
         response = io.BytesIO(data if isinstance(data, bytes) else json.dumps(data).encode())
         response.headers = {}
         return response
@@ -258,6 +255,11 @@ class GitHubReleases(unittest.TestCase):
                                "exec": ["bin/game"], "path": "games/race"}}
         if sibling:
             games["moon-race-2"] = {"title": "Moon Race 2", "exec": ["bin/game"], "path": "games/race-2"}
+        self.responses[catalog.URL] = {
+            "version": 1, "generated_at": int(time.time()) - 60,
+            "repos": [{"repo": self.repo, "repo_id": 123, "owner_id": 45, "ref": "b" * 40,
+                       "funding": {"platform": "CUSTOM", "url": "https://studio.example/support"},
+                       "games": {"moon-race": {**catalog.metadata("moon-race", games["moon-race"]), "support": True}}}]}
         assets = []
         for slug, entry in games.items():
             name = f"{slug}-{platform}.tar.gz"
@@ -509,6 +511,64 @@ class GitHubReleases(unittest.TestCase):
                 service.close()
             self.assertFalse(service.poll_thread.is_alive())
             self.assertFalse(requested.is_set())
+
+    def test_support_is_page_scoped_and_revocation_reaches_the_socket(self):
+        self.release("v1", sibling=True)
+        directory = self.sup.library.store.client.directory
+        directory.clock.marker = self.root / "synced"
+        directory.clock.marker.touch()
+        listing = self.c.call("github_search", query="")
+        self.assertEqual(len(listing["games"]), 1)
+        self.assertNotIn("support", listing["games"][0])
+        self.assertNotIn("studio.example", str(listing))
+        self.assertEqual(len(self.c.call("github_search", query=self.repo)["games"]), 2)
+        self.assertFalse(any("/search/repositories" in url for url in self.requests))
+        identity = listing["games"][0]["catalog_identity"]
+        game = self.c.call("game", id=self.gid, request_id=81, catalog_identity=identity)
+        self.assertEqual(game["request_id"], 81)
+        self.assertEqual(game["support"]["host"], "studio.example")
+        self.assertEqual(game["catalog_generation"], listing["catalog_generation"])
+        self.assertNotIn("support", game["game"])
+        self.assertIsNone(self.c.call("game", id=self.gid + "-2")["support"])
+        self.install_release("download", "installed", catalog_identity=identity)
+        self.assertNotIn("studio.example", str(self.c.call("library")))
+        mark = self.c.mark()
+        root = self.responses[catalog.URL]
+        root["generated_at"] += 1
+        del root["repos"][0]["games"]["moon-race"]["support"]
+        directory.refresh(force=True)
+        self.assertTrue(self.c.wait(lambda e: e.get("event") == "catalog_changed"
+                                    and e["catalog_generation"] == root["generated_at"], since=mark))
+        self.assertIsNone(self.c.call("game", id=self.gid)["support"])
+        self.assertEqual(self.c.call("game", id=self.gid)["game"]["state"], "installed")
+        self.assertFalse(any("studio.example" in url for url in self.requests))
+
+    def test_stale_listing_download_does_not_poison_a_direct_retry(self):
+        self.release("v1")
+        identity = self.c.call("github_search", query="")["games"][0]["catalog_identity"]
+        self.responses[self.api_repo]["id"] += 1
+        self.install_release("download", "failed", catalog_identity=identity)
+        self.assertNotIn(self.gid, self.c.call("library")["downloads"])
+        self.assertTrue(self.c.call("github_search", query=self.repo)["games"])
+        self.assertNotIn("download", self.c.call("game", id=self.gid)["game"])
+        self.install_release("download", "installed")
+
+    def test_catalog_loop_notifies_once_on_expiry_without_a_new_publication(self):
+        service = self.sup.library
+        self.release("v1")
+        directory = service.store.client.directory
+        directory.clock.marker = self.root / "synced"
+        directory.clock.marker.touch()
+        directory.refresh()
+        stamp = directory.state.generation
+        # Use a separate stop signal rather than driving the running service's threads.
+        worker = mock.Mock(store=service.store, catalog_active=True)
+        worker.poll_stop.is_set.side_effect = [False, False, True]
+        with mock.patch.object(directory, "refresh"), mock.patch.object(directory, "notify") as notify, \
+                mock.patch.object(directory.clock, "sample", side_effect=[
+                    (stamp + age, True) for age in (604799, 604800, 604801)]):
+            type(service)._catalog_loop(worker)
+        notify.assert_called_once_with()
 
     def test_search_install_update_and_remove(self):
         first_asset = self.release("v1")
