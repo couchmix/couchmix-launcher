@@ -160,6 +160,13 @@ a:focus-visible {
   color: var(--ink);
 }
 
+.topnav > a[href^="https://"]::after,
+.footer-nav a[href^="https://"]::after {
+  content: "↗" / "";
+  margin-inline-start: 0.3em;
+  font-size: 0.85em;
+}
+
 .topnav__icons {
   display: inline-flex;
   align-items: center;
@@ -1151,12 +1158,6 @@ details[open] > summary::before {
   color: var(--muted);
   font-size: 0.95rem;
   line-height: 1.35;
-}
-
-.footer-nav a[target="_blank"]::after {
-  content: "↗" / "";
-  margin-inline-start: 0.3em;
-  font-size: 0.85em;
 }
 
 .site-footer li a:hover {
