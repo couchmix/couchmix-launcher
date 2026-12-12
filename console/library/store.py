@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from runner import manifest, oars
 from runner.saves import DISK_RESERVE
 
 from . import archives, web_runtime
@@ -97,6 +98,7 @@ class Store:
                     ("players", "INTEGER"),
                     ("default_internet", "INTEGER NOT NULL DEFAULT 0"),
                     ("prerelease", "INTEGER NOT NULL DEFAULT 0"),
+                    ("content_rating", "TEXT"),
                 ):
                     if field not in columns:
                         self.db.execute(f"ALTER TABLE games ADD COLUMN {field} {decl}")
@@ -121,7 +123,7 @@ class Store:
                         FROM installed_games g LEFT JOIN game_channels c ON c.game=g.id
                         WHERE g.source='github'
                     ) g LEFT JOIN game_updates u ON u.game=g.id AND u.channel=g.channel""")
-            self.reconcile()
+            self.reconcile(backfill_ratings="content_rating" not in columns)
         self.client = GitHub(self.meta)
 
     @property
@@ -225,6 +227,8 @@ class Store:
 
     def _upsert(self, record):
         fields = asdict(record)
+        if record.content_rating is not None:
+            fields["content_rating"] = json.dumps(record.content_rating)
         keys = ",".join(fields)
         values = ",".join("?" for _ in fields)
         # Replacing an installation also drops its release check via ON DELETE CASCADE.
@@ -336,7 +340,7 @@ class Store:
                     except FileNotFoundError:
                         pass
 
-    def reconcile(self):
+    def reconcile(self, *, backfill_ratings=False):
         # Keep previous saves even when a retired source or architecture cannot run here.
         with self.db:
             self.db.execute("DELETE FROM games WHERE source NOT IN ('github','dev')")
@@ -357,6 +361,15 @@ class Store:
                         raise ValueError("Invalid install directory.")
                 except (OSError, ValueError):
                     self.db.execute("DELETE FROM games WHERE id=?", (row["id"],))
+                    continue
+                if source == "github" and backfill_ratings:
+                    try:
+                        rating = manifest.installed_rating(path, slug.rsplit("/", 1)[-1])
+                    except (OSError, manifest.Refused):
+                        continue
+                    if rating is not None:
+                        self.db.execute("UPDATE games SET content_rating=? WHERE id=?",
+                                        (json.dumps(rating), row["id"]))
             self.db.execute("DELETE FROM game_updates WHERE game NOT IN (SELECT id FROM games WHERE source='github')")
         # The SSH guest may have exited after publishing the folder, before registration.
         # Reading its published directory under the same lock also refreshes old metadata.
@@ -428,12 +441,21 @@ class Store:
             self._upsert(record)
         return gid
 
+    @staticmethod
+    def _game_fields(row):
+        game = dict(row)
+        rating = game.get("content_rating")
+        if isinstance(rating, str):  # A SQLite row, rather than an already decoded summary.
+            rating = json.loads(rating)
+        game.update(content_rating=rating, content_notes=oars.notes(rating))
+        return game
+
     def game(self, gid):
         source, slug = parts(gid)
         row = self.db.execute("SELECT * FROM games WHERE id=?", (source + ":" + slug,)).fetchone()
         if row is None:
             raise MissingGame("Game is not installed.")
-        return {**dict(row), "state": "installed"}
+        return {**self._game_fields(row), "state": "installed"}
 
     def games(self):
         rows = self.db.execute(
@@ -446,7 +468,7 @@ class Store:
         return [self._tile(r) for r in rows]
 
     def _tile(self, row):
-        game = dict(row)
+        game = self._game_fields(row)
         game.update(
             name=game["title"],
             cover_file=game["cover"],

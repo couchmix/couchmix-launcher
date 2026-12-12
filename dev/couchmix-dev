@@ -1824,10 +1824,17 @@ def cmd_screenshot(args, target, project):
     return 0 if result["ok"] else 1
 
 
+def cmd_rate(args):
+    from kit import rate
+    rate.edit(".", args.game)
+
+
 def cmd_check(args):
     from kit import pack
+    from runner import oars
     try:
         project = Project(".", args.game)
+        oars.validate(project.name, project.entry())
         project.arch = args.arch
         project.build(profile="release")
         result = resolve_game(project)
@@ -3041,7 +3048,7 @@ class Commands:
             ("Develop", ("dev", "new", "init", "upgrade", "uninstall", "completion")),
             ("Playtest & inspect on the TV", ("run", "input", "screenshot", "logs", "stats", "check")),
             ("Pair a TV & deploy", ("flash", "find", "pair", "prepare-card", "use", "forget", "push")),
-            ("Publish", ("pack", "release")),
+            ("Publish", ("rate", "pack", "release")),
         ]
         grouped = {name for _, names in groups for name in names}
         groups.append(("Other commands", [name for name in self.descriptions if name not in grouped]))
@@ -3140,6 +3147,9 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s.add_argument("--static", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("rate", parents=[game, here], help="describe your game's content for families")
+    s.set_defaults(fn=cmd_rate)
 
     s = sub.add_parser("logs", parents=[common], help="the game's log, followed")
     s.add_argument("-n", "--lines", type=int, default=40, help="lines of the latest run's log to start with")
@@ -3276,7 +3286,7 @@ def main(argv=None):
                     handlers[sig] = signal.signal(sig, signal.default_int_handler)
         if getattr(args, "dir", None):
             os.chdir(args.dir)
-        if args.fn in (cmd_dev, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init, cmd_new, cmd_pack, cmd_release,
+        if args.fn in (cmd_dev, cmd_upgrade, cmd_uninstall, cmd_check, cmd_rate, cmd_init, cmd_new, cmd_pack, cmd_release,
                        cmd_github_action, cmd_find, cmd_pair, cmd_flash, cmd_prepare_card, cmd_use, cmd_forget):
             return args.fn(args)
         if args.fn in (cmd_run, cmd_push):

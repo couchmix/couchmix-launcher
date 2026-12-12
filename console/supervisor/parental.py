@@ -1,0 +1,316 @@
+"""Console-wide parental controls. Commands are serialized by the supervisor lock.
+
+Only the PIN verifier, failure window and release approvals survive a restart.
+Temporary access belongs to the launcher connection. A one-run exception lives
+on the game itself, so failed launches cannot leave reusable permission behind.
+"""
+import hashlib
+import hmac
+import json
+import math
+import secrets
+import time
+
+WINDOW = 30 * 60
+LIMIT = 6
+DENIED = {"ok": False, "error": "parent_required"}
+INVALID = {"ok": False, "error": "bad_request"}
+
+
+def valid_pin(pin):
+    return isinstance(pin, str) and 4 <= len(pin) <= 8 and pin.isascii() and pin.isdigit()
+
+
+def digest(pin, salt):
+    return hashlib.pbkdf2_hmac("sha256", pin.encode("ascii"), salt, 600_000)
+
+
+def identity(game):
+    if not game or not str(game.get("id")).startswith("github:"):
+        return None
+    release = (game["id"], game.get("tag"), game.get("asset_id"))
+    if all(isinstance(v, str) and v for v in release):
+        return release
+    return None
+
+
+class ParentalControls:
+    def __init__(self, sup):
+        self.sup = sup
+        self.store = sup.library.store
+        self.owner = None
+        self.grants = {}
+        db = self.store.db
+        # games uses INSERT OR REPLACE on publication. The old approval is
+        # deleted atomically with the outgoing installation, even on downgrade.
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS parent_pin (
+                slot INTEGER PRIMARY KEY CHECK(slot=1), salt BLOB NOT NULL,
+                verifier BLOB NOT NULL, failures TEXT NOT NULL DEFAULT '[]',
+                until REAL NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS approvals (
+                game TEXT PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL, asset_id TEXT NOT NULL, internet INTEGER NOT NULL);
+        """)
+        self.load()
+
+    def load(self):
+        row = self.store.db.execute("SELECT * FROM parent_pin WHERE slot=1").fetchone()
+        self.enabled = row is not None
+        self.salt = row["salt"] if row else None
+        self.verifier = row["verifier"] if row else None
+        self.failures = json.loads(row["failures"]) if row else []
+        self.until = row["until"] if row else 0
+
+    @property
+    def restricted(self):
+        return self.enabled and self.owner is None
+
+    def state(self):
+        return {"enabled": self.enabled, "unlocked": self.owner is not None,
+                "retry_after": max(0, math.ceil(self.until - time.time())),
+                "resume_locked": bool(self.sup.game and not self.can_resume(self.sup.game))}
+
+    def set_pin(self, pin):
+        with self.store.db as db:
+            if pin is None:
+                db.execute("DELETE FROM parent_pin")
+                db.execute("DELETE FROM approvals")
+            else:
+                salt = secrets.token_bytes(16)
+                db.execute("INSERT OR REPLACE INTO parent_pin(slot,salt,verifier) VALUES(1,?,?)",
+                           (salt, digest(pin, salt)))
+        self.load()
+
+    def verify(self, pin):
+        now = time.time()
+        if now < self.until:
+            return "cooldown"
+        if not valid_pin(pin):
+            return "invalid_pin"
+        if hmac.compare_digest(self.verifier, digest(pin, self.salt)):
+            return None
+        self.failures = [t for t in self.failures if t > now - WINDOW] + [now]
+        if len(self.failures) >= LIMIT:
+            self.until = now + WINDOW
+        with self.store.db as db:
+            db.execute("UPDATE parent_pin SET failures=?,until=?", (json.dumps(self.failures), self.until))
+        return "cooldown" if self.until > now else "wrong_pin"
+
+    def grant(self, conn, action, target=""):
+        # At most one prompt per client. Management is a modal list, not
+        # general adult access. System commands may redeem a single exact
+        # (action, target) via couchmix-system's separate socket.
+        self.end(conn)
+        token = secrets.token_urlsafe(32)
+        self.grants[token] = (conn, action, target)
+        return {"ok": True, "token": token}
+
+    def end(self, conn, token=None):
+        self.grants = {k: g for k, g in self.grants.items()
+                       if g[0] is not conn or token is not None and token != k}
+
+    def allowed(self, msg, action, target="", *, conn=None, system=False):
+        if not self.restricted:
+            return True
+        key = msg.get("token")
+        grant = self.grants.get(key) if isinstance(key, str) else None
+        if not grant or (not system and grant[0] is not conn):
+            return False
+        _, scope, bound = grant
+        if scope in ("setup", "manage") and action in ("parental_games", "parental_approve"):
+            return True
+        if scope in ("setup", "keys") and action in ("devmode_keys", "devmode_revoke"):
+            return True
+        if scope == "play_once" and action in ("parental_games", "parental_play_once"):
+            return True
+        if scope == action and bound == target and not action.startswith("parental_"):
+            del self.grants[key]
+            return True
+        return False
+
+    def disconnect(self, conn):
+        self.end(conn)
+        if self.owner is conn:
+            self.lock("disconnect")
+
+    def refresh(self, reason=None):
+        self.sup.broadcast({"event": "parental", "parental": self.state(), "reason": reason})
+        if self.sup.game:
+            self.sup.broadcast({"event": "state", "state": self.sup.state,
+                                "game": self.sup.game.game_id, "cart": self.sup.game.cart})
+        self.sup.library.changed()
+
+    def lock(self, reason):
+        self.owner = None
+        self.grants.clear()
+        if self.sup.game and reason in ("sleep", "profile", "setup", "disable"):
+            self.sup.game.play_once = False
+        self.enforce_current()
+        self.refresh(reason)
+
+    def enforce_current(self):
+        game = self.sup.game
+        if game and not self.can_resume(game):
+            if self.sup.state == "running":
+                self.sup.home()
+            elif self.sup.state == "launching":
+                self.sup.cancel(game)
+
+    def approval(self, rec):
+        key = identity(rec)
+        if not key:
+            return None
+        row = self.store.db.execute(
+            "SELECT internet FROM approvals WHERE game=? AND tag=? AND asset_id=?", key).fetchone()
+        return bool(row[0]) if row else None
+
+    def installed(self, gid):
+        try:
+            return self.store.game(gid)
+        except ValueError:
+            return None
+
+    def visible(self, gid):
+        if not self.restricted:
+            return True
+        game = self.sup.game
+        if game and game.game_id == gid and game.play_once and self.can_resume(game):
+            return True
+        return self.approval(self.installed(gid)) is not None
+
+    def failures_for_player(self):
+        return {k: v for k, v in self.sup.failures.items() if self.visible(k)}
+
+    def event(self, msg):
+        # Service events are multicast, including on the input socket's
+        # supervisor connection. Preserve state transitions even when the
+        # title, paths, diagnostics and old download notifications are private.
+        kind = msg["event"]
+        if self.restricted:
+            if kind in ("download", "update_check"):
+                return None
+            gid = msg.get("game") or msg.get("cart")
+            if gid and not self.visible(gid):
+                if kind not in ("state", "terminated", "scope_cleanup_failed"):
+                    return None
+                msg = {"event": kind, "game": "restricted", "cart": None,
+                       **{k: msg[k] for k in ("state", "reason") if k in msg}}
+        if kind == "state":
+            msg = {**msg, "parental": self.state()}
+        return msg
+
+    def tile(self, rec):
+        if not self.enabled:
+            return rec
+        approved = self.approval(rec)
+        rec.update(approved=approved is not None, child_internet=bool(approved))
+        if self.restricted:
+            rec.update(internet=bool(approved), update_needed=False)
+            for field in ("download", "update", "repo", "latest_tag"):
+                rec.pop(field, None)
+        return rec
+
+    def can_resume(self, game):
+        if not self.enabled and game.adult_run:
+            return True
+        if game.profile != self.store.active:
+            return False
+        rec = self.installed(game.game_id)
+        if not rec or game.release_identity != (rec.get("tag"), rec.get("asset_id")):
+            return False
+        if game.play_once_request and self.enabled:
+            return game.play_once and not game.internet
+        if self.restricted:
+            return not game.adult_run and self.approval(rec) == game.internet
+        return self.store.internet(game.game_id) == game.internet
+
+    def approve(self, entries):
+        if not isinstance(entries, list) or not entries:
+            return INVALID
+        seen = set()
+        for item in entries:
+            if (not isinstance(item, dict) or identity(item) is None
+                    or type(item.get("approved")) is not bool or type(item.get("internet")) is not bool
+                    or item["id"] in seen):
+                return INVALID
+            seen.add(item["id"])
+        skipped = []
+        with self.store.db as db:
+            db.execute("BEGIN IMMEDIATE")
+            for item in entries:
+                gid = item["id"]
+                rec = self.installed(gid)
+                if (gid in self.sup.library.installing or identity(rec) != identity(item)
+                        or item["internet"] and not rec.get("default_internet")):
+                    skipped.append(gid)
+                    continue
+                if item["approved"]:
+                    db.execute("INSERT OR REPLACE INTO approvals VALUES(?,?,?,?)",
+                               (*identity(item), item["internet"]))
+                else:
+                    db.execute("DELETE FROM approvals WHERE game=?", (gid,))
+        self.enforce_current()
+        self.refresh()
+        return {"ok": True, "skipped": skipped}
+
+    def command(self, conn, msg):
+        cmd = msg["cmd"]
+        pin = msg.get("pin")
+        if cmd == "parental_authorize_system":
+            action, target = msg.get("action"), msg.get("target", "")
+            if not isinstance(action, str) or not isinstance(target, str) or action.startswith("parental_"):
+                return INVALID
+            return {"ok": True} if self.allowed(msg, action, target, system=True) else DENIED
+        if cmd == "parental_setup":
+            if self.enabled:
+                return DENIED
+            if not valid_pin(pin):
+                return {"ok": False, "error": "invalid_pin"}
+            self.set_pin(pin)
+            self.lock("setup")
+            return self.grant(conn, "setup")
+        if cmd == "parental_end":
+            self.end(conn, msg.get("token"))
+            return {"ok": True}
+        if cmd == "parental_lock":
+            if self.enabled:
+                reason = msg.get("reason")
+                self.lock(reason if reason in ("sleep", "screen_off") else "manual")
+            return {"ok": True}
+        if not self.enabled:
+            return DENIED
+        if cmd in ("parental_unlock", "parental_change", "parental_disable", "parental_verify"):
+            error = self.verify(pin)
+            if error:
+                return {"ok": False, "error": error}
+            if cmd == "parental_verify":
+                action, target = msg.get("action"), msg.get("target", "")
+                if not isinstance(action, str) or action == "setup" or not isinstance(target, str):
+                    return INVALID
+                return self.grant(conn, action, target)
+            if cmd == "parental_unlock":
+                self.owner = conn
+                self.grants.clear()
+                self.refresh()
+            elif cmd == "parental_change":
+                if not valid_pin(msg.get("new_pin")):
+                    return {"ok": False, "error": "invalid_pin"}
+                self.set_pin(msg["new_pin"])
+                self.lock("change")
+            else:
+                self.set_pin(None)
+                self.lock("disable")
+            return {"ok": True}
+        if not self.allowed(msg, cmd, conn=conn):
+            return DENIED
+        if cmd == "parental_games":
+            return {"ok": True, "games": [self.tile(g) for g in self.store.games() if g["source"] == "github"]}
+        if cmd == "parental_approve":
+            return self.approve(msg.get("games"))
+        if cmd == "parental_play_once":
+            self.end(conn)
+            if self.owner or not identity(msg) or self.sup.updates.blocked():
+                return INVALID
+            return self.sup.launch(msg["id"], conn=conn, once=identity(msg))
+        return INVALID

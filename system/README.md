@@ -185,7 +185,35 @@ sudo. Developer mode comes in two tiers:
   developer mode alone. When the card enables system access, the helper
   records `"system": true` and `"system_how": "card"` in its state.
 
-How it works:
+### Parental controls
+
+Anyone with full SSH access can change console data and clear the parent
+PIN. Turning on parental controls preserves existing keys. Review them on
+the TV during setup or in **Parental controls**. The `devmode_keys` command
+reads the console's authorized keys, including prepared-card keys. It
+returns each distinct fingerprint with its comment and the computer name
+when known. A change to `devmode.keys_revision` tells the launcher to
+refresh the list even if the count stayed the same.
+
+`devmode_revoke` takes the fingerprint and removes every occurrence of
+that key. OpenSSH does not tell the service which key belongs to each
+active connection, so revoking a key disconnects the console user's SSH
+sessions. Other authorized computers keep their credentials and can
+reconnect immediately. If disconnection fails, restart the console to end
+any remaining sessions. A prepared card's network handshake only verifies
+the host and cannot restore a revoked key.
+
+The supervisor verifies the PIN. The system service asks it to authorize
+each protected operation, including accepting a pending pairing, against
+the actual action and target. A missing or unavailable supervisor blocks
+protected operations. The launcher supplies a `token` for a specific task
+while restrictions apply. Reviewing and revoking access share the current
+computer review session. Developer mode changes, accepting a new key, time
+zone changes, firmware setup and disk installation or repair each have
+their own authorization. Wi-Fi changes and declining a pairing stay
+available. Turning the display off or sleeping ends temporary adult access.
+
+### Developer mode internals
 
 - **Root work** is the helper's alone (`devhelper.py`), run as
   `couchmix-devmode@on.service` and `@off.service`. The polkit rule

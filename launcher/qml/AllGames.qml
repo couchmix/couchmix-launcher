@@ -57,6 +57,18 @@ Fader {
         contentBottom: Math.min(all.peekBottom, all.lastTileBottom)
     }
 
+    Text {
+        visible: backend.header.restricted === true && tiles.count === 0
+        x: all.edge
+        y: all.rowTop
+        text: "Ask a parent to add games."
+        textFormat: Text.PlainText
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.medium
+        font.pixelSize: 30 * all.u
+    }
+
     // Keep the selected game clear above the menu backdrop.
     ModalBackdrop {
         z: 1

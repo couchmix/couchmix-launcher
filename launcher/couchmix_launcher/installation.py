@@ -170,7 +170,10 @@ class InstallationScreens:
         args = {"target": confirmation["id"], "id": confirmation["disk_id"], "confirm": True}
         if confirmation["cmd"] == "repair":
             args["repair"] = True
-        self.install_submitted = self.system.send(cmd="install_start", **args)
-        self.check_sleep()
-        if not self.install_submitted:
-            self.install_error("Lost contact with the system service. Try again.")
+        def proceed(**grant):
+            self.install_submitted = self.system.send(cmd="install_start", **args, **grant)
+            self.check_sleep()
+            if not self.install_submitted:
+                self.install_error("Lost contact with the system service. Try again.")
+
+        self.authorize("install_start", confirmation["cmd"] + ":" + args["id"], "Install system software", proceed)

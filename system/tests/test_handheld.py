@@ -500,7 +500,8 @@ class HandheldServiceTests(unittest.TestCase):
                                    and m.get("idle_power", {}).get("resume_seq") == 1
                                    and m.get("power") is None)
                 self.assertIsNotNone(resumed)
-                self.assertEqual(sup_sent, [], "suspend leaves paused game in RAM")
+                self.assertEqual(sup_sent, [{"cmd": "parental_lock", "reason": "sleep"}] * 2,
+                                 "lock before and after suspend without closing the paused game")
                 self.assertEqual(resumed["display"]["screen"]["power"], "on")
                 self.assertIn(["wlopm", "--off", "HDMI-A-1"], cmds)
                 self.assertIn(["systemctl", "--no-ask-password", "suspend"], cmds)
@@ -708,7 +709,8 @@ class HandheldServiceTests(unittest.TestCase):
                               and (m.get("power") or {}).get("state") == "going")
                 self.assertIsNotNone(ev)
                 self.assertEqual(suspend_count[0], 2)
-                self.assertEqual(sup_sent, [{"cmd": "quit"}], "paused game saved & closed before poweroff")
+                self.assertEqual(sup_sent, [{"cmd": "parental_lock", "reason": "sleep"}] * 2 + [{"cmd": "quit"}],
+                                 "each sleep locks access, then the game saves and closes before poweroff")
                 self.assertIn(["systemctl", "--no-ask-password", "poweroff"], cmds)
                 self.assertNotIn(["wlopm", "--on", "HDMI-A-1"], cmds, "screen stayed off during silent wakes")
                 self.assertNotIn("resume_seq", ev["idle_power"])

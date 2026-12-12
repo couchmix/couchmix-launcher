@@ -119,6 +119,48 @@ class DirectoryGames(unittest.TestCase):
         self.assertTrue(Path(old["install_dir"]).is_dir())
         self.assertEqual(list((self.home / "github" / REPO / "game").glob(".stage-*")), [])
 
+    def test_catalog_rating_gives_way_to_installed_rating_and_follows_updates(self):
+        def catalog(rating):
+            return {"games": {"game": {**ENTRY, "content_rating": rating}}}
+
+        advertised = {"oars-1.1": {}}
+        installed = {"oars-1.1": {"money-advertising": "moderate", "future": "mild"}}
+        self.release("v1", tar_game(manifest=catalog(installed)))
+        self.network.routes[CATALOG] = catalog(advertised)
+        listing = self.store.preview(GID)
+        self.assertEqual(listing["content_rating"], advertised)
+        self.assertEqual(listing["content_notes"]["status"], "No applicable content reported")
+        current = self.store.install(GID)
+        for game in (current, self.store.preview(GID), self.store.game(GID), self.store.games()[0]):
+            self.assertEqual(game["content_rating"], installed)
+            self.assertEqual(game["content_notes"]["interactive"], ["Advertising — Moderate"])
+            self.assertEqual(game["content_notes"]["status"], "Incomplete content information")
+
+        self.release("v2")
+        self.assertIsNone(self.store.install(GID)["content_rating"])
+        self.assertEqual(self.store.games()[0]["content_notes"]["status"], "Content information unavailable")
+
+    def test_old_install_rating_migrates_from_local_manifest_without_network(self):
+        rating = {"oars-1.1": {"social-chat": "unknown"}}
+        self.release("v1", tar_game(manifest={"games": {"game": {**ENTRY, "content_rating": rating}}}))
+        self.store.install(GID)
+        with self.store.db:
+            self.store.db.execute("ALTER TABLE games DROP COLUMN content_rating")
+        self.store.close()
+        with closing(Store(self.home)) as migrated:
+            self.assertEqual(migrated.game(GID)["content_rating"], rating)
+
+    def test_dev_sync_updates_ratings(self):
+        path = self.store.dev / "demo"
+        path.mkdir()
+        (path / "index.html").touch()
+        for value in ("mild", "intense"):
+            rating = {"oars-1.1": {"money-advertising": value}}
+            entry = {"entry": "index.html", "content_rating": rating}
+            (path / "couchmix.json").write_text(json.dumps({"games": {"demo": entry}}))
+            self.store.register("demo")
+            self.assertEqual(self.store.game("dev:demo")["content_rating"], rating)
+
     def test_wrong_digest_keeps_library_empty(self):
         artifact = self.release("v1")
         artifact["digest"] = "sha256:" + 64 * "a"

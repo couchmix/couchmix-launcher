@@ -183,7 +183,7 @@ tz_ask() {  # a command to the image's couchmix-system, as its user
   in_c runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 PYTHONPATH=/home/couchmix/couchmix-system \
     python3 -m couchmix_system --send "$1"
 }
-in_c runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user start couchmix-system.service \
+in_c runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user start couchmix-supervisor.service couchmix-system.service \
   || true
 for i in $(seq 1 60); do
   in_c test -S /run/user/1000/couchmix-system.sock && break

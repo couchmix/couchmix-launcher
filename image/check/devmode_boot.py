@@ -254,7 +254,7 @@ def run(con):
     check("not root", r.returncode != 0, r.stderr)
 
     print("== pairing a computer, through couchmix-system", flush=True)
-    r = con.user("systemctl --user start couchmix-system.service")
+    r = con.user("systemctl --user start couchmix-supervisor.service couchmix-system.service")
     check("couchmix-system's user unit started", r.returncode == 0, r.stderr)
     for _ in range(60):
         if con.user(f"test -S {RUN}/couchmix-system.sock").returncode == 0:

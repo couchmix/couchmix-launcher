@@ -164,7 +164,7 @@ class NativeLibrary(Base, unittest.TestCase):
         self.draw()
         self.assertEqual(self.item("pageSubtitle").property("text"), "studio/arcade/hop")
         self.assertTrue(self.item("repoQr").isVisible())
-        self.assertEqual(c.page_actions(), [("Install", "download")])
+        self.assertEqual(c.page_actions(), [("Install", "download"), ("Content information", "content")])
         self.tap("a")
         self.assertTrue(self.pump(lambda: c.page_rec.get("state") == "installed" and c.known(gid), timeout=10))
         self.assertEqual([g["id"] for g in c.games], [gid])

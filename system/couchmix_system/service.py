@@ -44,7 +44,7 @@ whenever something in them changes:
                  "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
                  "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
                  "denied" | "no_timedatectl" | "not_set" | "failed", "gave_up": bool},
-   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "system", "system_how", "extras",
+   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "keys_revision", "system", "system_how", "extras",
                "error", "user", "host",
                "pair": {"listening": bool, "port": 7979, "error": null | "port_busy" | ...,
                         "pending": null | {"code", "fingerprint", "comment", "name", "peer", "for_s"},
@@ -178,7 +178,11 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         Allow or Don't allow, on the TV, for the
                                         computer asking to pair (devmode.pair.pending):
                                         only Allow adds its key (refused: not_pending)
-  A password is never logged, nor a pairing code.
+  {"cmd": "devmode_keys"}               -> keys: [{fingerprint, comment, name}, ...]
+  {"cmd": "devmode_revoke", "fingerprint": fp}
+                                        remove one credential and close SSH sessions
+  Protected commands include a supervisor-issued token, checked against the
+  action and its target. Passwords, PINs and tokens stay out of the log.
 
 The first-time setup runs on a console with the marker
 file (--setup-marker, ~/couchmix/first-setup). A new factory installation supplies this marker.
@@ -722,6 +726,8 @@ class Service:
                 self.check_display_soon()
             else:
                 self.stick_lights.suspend()
+        if not on and self.screen_power == "off" and why != "suspend":
+            self.to_sup(cmd="parental_lock", reason="screen_off")
         return err
 
     # ── handheld battery & volume keys ──
@@ -958,6 +964,7 @@ class Service:
         self.settings.flush()
         pre_offset = self.boot_offset()
         if p["action"] == "suspend" and not self.args.power_dry_run:
+            self.to_sup(cmd="parental_lock", reason="sleep")
             if self.battery.enabled:
                 self.battery.refresh()
             self.stick_lights.suspend()
@@ -1110,6 +1117,8 @@ class Service:
         self.power_go(n, why)
 
     def _finish_resume(self, slept_s, why, reasons=None):
+        # The supervisor connection may have been unavailable before suspend.
+        self.to_sup(cmd="parental_lock", reason="sleep")
         self.suspend_wake = None
         if self.suspend_alarm is not None:
             self.wake_alarm.clear()
@@ -1292,7 +1301,65 @@ class Service:
         return {"ok": True, "inhibited": True, "mode": "lease", "key": lease_key, "seconds": secs}
 
     # ── clients ──
+    def authorize_system(self, msg, target):
+        """Consult the supervisor for this operation, including when controls
+        may have changed since a pairing prompt appeared. A separate socket
+        keeps the answer independent of the status/event stream."""
+        cmd = "parental_authorize_system"
+        request = {"cmd": cmd, "action": msg["cmd"], "target": target, "token": msg.get("token")}
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(2)
+                s.connect(self.args.socket)
+                s.sendall((json.dumps(request) + "\n").encode())
+                with s.makefile("rb") as replies:
+                    deadline = time.monotonic() + 2
+                    while time.monotonic() < deadline:
+                        line = replies.readline(65536)
+                        if not line.endswith(b"\n"):
+                            break
+                        reply = json.loads(line)
+                        if isinstance(reply, dict) and reply.get("reply_to") == cmd:
+                            return reply.get("ok") is True
+        except (OSError, ValueError, RecursionError):
+            pass
+        return False
+
+    def parental_check(self, msg):
+        """Derive the real target locally. The caller cannot assert that
+        restrictions are off, or substitute an approved action or key."""
+        cmd = msg.get("cmd")
+        if cmd == "devmode_pair" and msg.get("accept") is True:
+            pending = self.devmode.pairer.pending
+            if not pending:
+                return "not_pending"
+            target = pending["key"].fingerprint()
+            if msg.get("fingerprint", target) != target:
+                return "not_pending"
+        elif cmd == "devmode" and isinstance(msg.get("on"), bool):
+            target = "on" if msg["on"] else "off"
+        elif cmd == "devmode_keys":
+            target = ""
+        elif cmd == "devmode_revoke":
+            target = msg.get("fingerprint")
+            if not isinstance(target, str) or not target:
+                return "bad_request"
+        elif cmd == "time_zone" and "set" in msg:
+            target = msg["set"]
+        elif cmd == "power" and msg.get("action") == "firmware_setup":
+            target = "firmware_setup"
+        elif cmd == "install_start":
+            target = ("repair:" if msg.get("repair") else "install:") + str(msg.get("id", ""))
+        else:
+            return None
+        if not self.authorize_system(msg, target):
+            return "parent_required"
+        return None
+
     def command(self, msg, client=None):
+        denied = self.parental_check(msg)
+        if denied:
+            return {"ok": False, "error": denied}
         cmd = msg.get("cmd")
         if cmd == "install_status":
             self.installer.refresh()
@@ -1410,6 +1477,10 @@ class Service:
             return {"ok": False, "error": err} if err else {"ok": True, "n": n}
         if cmd == "setup":
             return self.setup_cmd(msg)
+        if cmd == "devmode_keys":
+            return self.devmode.review()
+        if cmd == "devmode_revoke":
+            return self.devmode.review(revoke=msg["fingerprint"])
         if cmd == "devmode":
             on = msg.get("on")
             if on is None:
@@ -1480,7 +1551,8 @@ class Service:
                 return self.drop_client(c)
             for msg in msgs:
                 # Never a Wi-Fi password: only that there was one.
-                self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items() if k != "t"})
+                self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items()
+                                   if k not in ("t", "pin", "new_pin", "confirm_pin", "digits", "token")})
                 try:
                     r = self.command(msg, client=c)
                 except Exception as e:  # noqa: BLE001
@@ -1696,7 +1768,8 @@ def main(argv=None):
     native = "/opt/couchmix/lib" if ab else os.path.join(home, "couchmix", "lib")
     p = argparse.ArgumentParser(prog="couchmix_system", description=__doc__.split("\n")[0])
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-system.sock"))
-    p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
+    p.add_argument("--socket", default=os.getenv("COUCHMIX_SOCKET", os.path.join(rt, "couchmix.sock")),
+                   help="the supervisor's")
     p.add_argument("--results", default=os.path.join(home, "couchmix", "results"))
     p.add_argument("--settings", default=os.path.join(home, "couchmix", "settings.json"))
     p.add_argument("--wlr-randr", default="wlr-randr", help="the wlr-randr command")

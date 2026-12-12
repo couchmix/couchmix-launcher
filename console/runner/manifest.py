@@ -13,7 +13,7 @@ import re
 import stat
 import struct
 
-from . import architecture
+from . import architecture, oars
 
 MAX_ARGS = 32
 MAX_ENV = 32
@@ -125,6 +125,15 @@ def _regular_file(path):
         yield stream
 
 
+def installed_rating(path, slug):
+    """Read just the manifest when migrating installs made before ratings."""
+    with _regular_file(path / "couchmix.json") as stream:
+        entries = _entries(stream.read(MANIFEST_MAX + 1))
+    if len(entries) == 1 and slug in entries:
+        return oars.declaration(entries[slug])
+    return None
+
+
 def path_inside(s):
     """A relative POSIX filename, interpreted identically on every host."""
     return (isinstance(s, str) and bool(s) and not any(c in s for c in ("\0", "\\", ":"))
@@ -202,6 +211,7 @@ class Manifest:
         self.cover = cover
         self.arch = None  # Native ABI or "web", filled by load_tree.
         self.hardware = parse_hardware(obj["hardware"]) if "hardware" in obj else None
+        self.content_rating = oars.declaration(obj)
         self.internet = obj.get("internet", False)
         if type(self.internet) is not bool:
             raise Refused("manifest_damaged", '"internet" must be true or false')

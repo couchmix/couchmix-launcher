@@ -16,7 +16,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from updater.artifacts import semver_key
-from runner import manifest
+from runner import manifest, oars
 from runner.architecture import PROFILES, host_arch, normalize_arch
 from runner.saves import available_space
 
@@ -205,6 +205,7 @@ def compact_releases(data):
 
 
 def tile(repo, ref, slug, entry):
+    rating = oars.declaration(entry)
     title = entry.get("title", "").strip()[:256] or slug
     return dict(
         id=github_id(repo, slug),
@@ -221,6 +222,8 @@ def tile(repo, ref, slug, entry):
         cover_file=None,
         players=entry.get("players", 1),
         cover_ref=ref,
+        content_rating=rating,
+        content_notes=oars.notes(rating),
     )
 
 

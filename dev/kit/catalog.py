@@ -30,20 +30,24 @@ def locate(start):
     raise Fail("Missing couchmix.json. Run couchmix init in your game directory.")
 
 
-def read(repo, *, replace_flat=False):
+def read_bytes(repo):
     path = repo / "couchmix.json"
     if path.is_symlink() or not path.is_file():
         raise Fail(f"Missing or invalid {path}. Run couchmix init in your game directory.")
+    with path.open("rb") as source:
+        return source.read(manifest.MANIFEST_MAX + 1)
+
+
+def read(repo, *, replace_flat=False):
+    data = read_bytes(repo)
     try:
-        with path.open("rb") as source:
-            data = source.read(manifest.MANIFEST_MAX + 1)
         # Only init --force may discard a flat object. Never discard a
         # damaged multi-game catalog, which could lose sibling entries.
         if replace_flat and "games" not in manifest.loads(data):
             return {}
         return manifest.games(data)
     except manifest.Refused as error:
-        raise Fail(f"{path}: {error}") from error
+        raise Fail(f"{repo / 'couchmix.json'}: {error}") from error
 
 
 def game_root(repo, entry):
@@ -74,6 +78,11 @@ def select(start, game):
     start = Path(start).resolve()
     repo = locate(start)
     games = read(repo)
+    name = choose(start, game, repo, games)
+    return repo, name, game_root(repo, games[name]), games
+
+
+def choose(start, game, repo, games):
     if game is not None:
         name = game.lower()
         if name not in games:
@@ -89,7 +98,7 @@ def select(start, game):
             raise Fail(f"couchmix.json has multiple games ({', '.join(matches or games)}). "
                        "Pass --game <slug> to select one.")
         name = matches[0]
-    return repo, name, game_root(repo, games[name]), games
+    return name
 
 
 def encode(games, *, pretty=False):

@@ -57,11 +57,43 @@ other fields are optional.
 | `entry` | Path to the first HTML file in a web package. |
 | `env` | Extra environment variables for a native game. |
 | `internet` | Initial [internet setting](/docs/reference/storage/#internet-access). Defaults to `false`. |
+| `content_rating` | Optional [content and interactive features](#content-and-interactive-features) reported by the developer. |
 | `native_scale` | Expose the display’s [native scale](/docs/reference/controllers/#display-and-sound) to the game. Defaults to `false`. |
 | `hardware` | [Memory, graphics and performance requirements](/docs/reference/hardware/#declare-requirements). |
 
 To add a cover, put `cover.png`, `cover.jpg` or `cover.jpeg` in the game
 folder. Couchmix checks those filenames in that order.
+
+## Content and interactive features
+
+Run `couchmix rate` to describe a native or web game for families. In a
+repository with several games, use `couchmix rate --game star-hop`. The
+questionnaire explains the choices and asks before it updates the selected
+game. You can also edit the entry directly.
+
+```json
+{
+  "entry": "index.html",
+  "content_rating": {
+    "oars-1.1": {
+      "violence-cartoon": "mild",
+      "money-advertising": "moderate"
+    }
+  }
+}
+```
+
+Use the [OARS 1.1 attributes](https://github.com/hughsie/oars/blob/master/specification/oars-1.1.rnc)
+or `money-advertising` from the [OARS questionnaire](https://hughsie.github.io/oars/generate.html).
+Each value is `none`, `mild`, `moderate`, `intense` or `unknown`. Include
+optional features that players can turn on. Use `unknown` when unsure.
+
+- Omit `content_rating` to leave content information unavailable.
+- Inside `oars-1.1`, omitted attributes count as `none`. An empty object
+  (`"content_rating": {"oars-1.1": {}}`) reports that no categories apply.
+- Run `couchmix check` to catch mistakes before publishing. The console
+  shows parents the installed release's declaration when approving a game.
+  Only parents can grant access to the game or the internet under parental controls.
 
 ## Paths
 

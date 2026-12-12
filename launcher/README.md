@@ -14,6 +14,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/app.py`, `sockets.py`, `power.py`, `log.py` | The native Wayland fullscreen window (`couchmix-launcher`), reconnecting JSON-line Unix sockets, physical power-button watcher (`pwr_button` / `rk805 pwrkey`), and non-blocking rotating JSONL log. |
 | `couchmix_launcher/osk.py`, `library_ui.py`, `profiles.py`, `qr.py` | The on-screen keyboards (a repository search, a profile's name, a Wi-Fi password), every sentence/badge the library UI says, profile avatars (`GRID_COLUMNS = 4`), and pure-Python ISO/IEC 18004 QR encoding. |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup, with automatic/manual Wi-Fi country selection, mixed into the Console. |
+| `couchmix_launcher/parental.py` | Parent PIN entry, action-specific authorization, computer review, shared game permissions and Play once. |
 | `couchmix_launcher/devmode.py` | Developer mode: Settings > About's row, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | Light and dark graphite palettes, room themes, and deterministic procedural game covers. |
@@ -64,7 +65,7 @@ user-owned developer override on DATA and restarts its user service.
 
 For development: arrows, Enter (A), Escape (B), Backspace (X), Page Up and
 Down (LB, RB), F1 or Home (Home), F2 (Y), F3 or the Menu key (Start, the
-Options button), and the power key (the power menu, as the Pi 5's `pwr_button`
+Options button), F4 (Select), and the power key (the power menu, as the Pi 5's `pwr_button`
 or ROCK 5C's `rk805 pwrkey` physical power button). On Search, typing and
 Ctrl+V go into the field and Home and End move the caret.
 
@@ -121,7 +122,7 @@ where it can't be taken back (Delete, Clear save data, Forget, Restart,
 Shut down), which start on Cancel.
 
 Settings has its sections at the left (Display, Sound, Controllers,
-Network, Storage, Time zone, About, Power) and the focused one's settings
+Network, Storage, Time zone, Updates, About, Power, Parental controls) and the focused one's settings
 at the right; A or
 right goes in among them, B or left comes back out. Display has the TV
 mode, one row saying what's in use ("Automatic  1920 × 1080 at 60 Hz"),
@@ -158,6 +159,52 @@ leaves, with a ring filling round "Hold B to leave". The
 triggers drive the pad's motors, ZL the left and ZR the right, as hard as
 they're pulled (couchmix-input does that, through a Switch pad's hidraw
 node as the runner does).
+
+## Parental controls
+
+Go to **Settings → Parental controls** to set one PIN for everyone. Controls
+start off. Turning them on leaves the games installed and starts with an
+empty approved library. Profiles keep separate saves and history. Anyone
+can choose any avatar and use that player’s saves.
+
+**Write down your PIN and keep it somewhere safe.** Enter 4–8 digits,
+including leading zeros, and press Start to submit. The discreet button
+guide stays still as you type. Press Select (View on Xbox, − on Switch,
+Share on PlayStation) for the keypad. There, A chooses a digit, X deletes
+and B cancels. Six incorrect entries within 30 minutes block PIN attempts
+for 30 minutes, even after a restart. Approved games remain playable.
+
+During setup, review **Computers with full access**. Anyone with this access
+can change console data and clear the PIN. Revoke access for any computer
+you no longer trust. This may disconnect other computers, which can
+reconnect with their own keys. Only a computer that already has full access
+can clear a forgotten PIN. There’s no reset on the TV.
+
+- **Approve games** lists unapproved installed GitHub releases. Read the
+  developer-reported content and interactive features for each game. LB and
+  RB turn pages. These notes are optional and also appear in **Game info →
+  Content information**. A selects a game. Internet starts off. Press X to
+  enable it for a game that requests it. Press Start to review the selection,
+  then A to **Allow for everyone**. An update needs a new approval.
+- **Approved games and internet access** lets you revoke approval or change
+  shared internet access. These choices leave normal game settings intact.
+  Previously downloaded data stays available to all players, even offline.
+- **Play once** allows one offline session with the active player’s saves.
+  Home pauses and resumes the game. Quitting, changing profiles, sleep or
+  restarting ends the exception. The console can’t tell who holds the
+  controller.
+- **Temporarily lift restrictions** opens the full library, Search, Discover,
+  Local Dev and normal internet settings. An open padlock appears in the
+  header. Use **Options → Allow for everyone** to review an installed game.
+  **Restore restrictions** ends this access immediately. Changing profiles,
+  screen off, sleep, shutdown and restart also end it. Dimming alone keeps
+  access. A suspended adult game needs a fresh unlock to resume. You can
+  close it and start an approved game instead.
+
+A PIN for a single task keeps restrictions in place. Wi-Fi changes and
+stable system updates need no PIN. The console asks before time zone
+changes, firmware setup, Beta channel selection, installing a beta system
+update, manual rollback or granting a computer full access.
 
 ## Developer mode
 

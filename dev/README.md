@@ -138,7 +138,7 @@ Run `couchmix init` in each game subfolder of a Git checkout, or use `couchmix n
 }
 ```
 
-Use `--game` with `dev`, `run`, `push`, `check`, `pack` or `release`. If omitted, the CLI selects the only game or the closest game folder at or above the current directory. Pass the slug explicitly when games share a folder. A build runs in the selected game’s folder. Relative `--dir` and `-o` paths are relative to where you run the command.
+Use `--game` with `dev`, `run`, `push`, `check`, `rate`, `pack` or `release`. If omitted, the CLI selects the only game or the closest game folder at or above the current directory. Pass the slug explicitly when games share a folder. A build runs in the selected game’s folder. Relative `--dir` and `-o` paths are relative to where you run the command.
 
 ```sh
 couchmix check --game pong
@@ -159,7 +159,8 @@ The kit skips nested game directories when watching, syncing or packing a game's
 | `couchmix dev` | Play on the TV, follow logs and performance, and restart on edits. |
 | `couchmix run` | Sync and launch once. Add `--reset-save` to start with a fresh save for the active profile. |
 | `couchmix push` | Keep the game in the library. Add `--launch` to play immediately. |
-| `couchmix check --json` | Build and validate the selected launch target locally. |
+| `couchmix rate` | Describe the selected game's [content and interactive features](../docs/DEVELOPING.md#content-for-families) for families. |
+| `couchmix check --json` | Validate any content declaration, build and check the selected launch target locally. |
 | `couchmix input --pad 1 a right:500ms` | Send controller input to the console. |
 | `couchmix screenshot -o frame.png` | Capture the TV output. |
 | `couchmix logs --no-follow` | Print the latest run’s log. The default follows new output. |

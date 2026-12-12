@@ -149,6 +149,7 @@ class DevBase(Base):
         return a
 
     def start(self, *a, **kw):
+        kw.setdefault("sup_state", "idle")
         c = super().start(*a, **kw)
         self.svc.devmode.pairer.nonce = lambda n: NS[:n]
         return c
@@ -673,10 +674,7 @@ class Listening(DevBase):
 
     def test_a_port_in_use(self):
         self.patch(devmode, "LISTEN_RETRY_S", (0.2, 0.4))
-        if socket.has_dualstack_ipv6():  # as the listener binds
-            taken = socket.create_server(("", 0), family=socket.AF_INET6, dualstack_ipv6=True)
-        else:
-            taken = socket.create_server(("", 0))
+        taken = socket.create_server(("127.0.0.1", 0))
         self.start()
         self.svc.devmode.pairer.want_port = taken.getsockname()[1]
         self.c.call("devmode", on=True)
@@ -687,6 +685,95 @@ class Listening(DevBase):
         d = self.dev(lambda d: d["pair"]["listening"], timeout=3)
         self.assertIsNone(d["pair"]["error"])
         self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+
+
+class ParentAuthorization(DevBase):
+    def test_authorize_the_actual_pending_key_even_if_controls_changed(self):
+        c = self.start()
+        self.turn_on()
+        pc, _, request = self.pair()
+        self.addCleanup(pc.close)
+        fp = self.pending()["fingerprint"]
+        self.sup.authorize = lambda m: (m["action"], m["target"], m["token"]) == ("devmode_pair", fp, "grant")
+        denied = c.call("devmode_pair", accept=True, allowed=True, parent=True)
+        self.assertEqual(denied["error"], "parent_required")
+        self.assertFalse(os.path.exists(self.keys))
+        self.assertEqual(c.call("devmode_pair", accept=True, fingerprint="stale", token="grant")["error"],
+                         "not_pending")
+        self.assertTrue(c.call("devmode_pair", accept=True, fingerprint=fp, token="grant")["ok"])
+        self.assertTrue(pc.ask({"pair_wait": request["session"]})["added"])
+        self.assertEqual(c.call("devmode", on=False, token="grant")["error"], "parent_required")
+        self.assertEqual(c.call("devmode_keys", token="grant")["error"], "parent_required")
+        self.assertEqual(self.units, ["couchmix-devmode@on.service"])
+        self.assertNotIn('"grant"', self.logged_text())
+
+    def test_expired_prompt_cannot_be_authorized(self):
+        c = self.start()
+        self.turn_on()
+        pc, _, request = self.pair()
+        self.addCleanup(pc.close)
+        fp = self.pending()["fingerprint"]
+        def delayed(msg):
+            self.svc.devmode.pairer.pending["until"] = time.monotonic() - 1
+            return True
+        self.sup.authorize = delayed
+        self.assertEqual(c.call("devmode_pair", accept=True, fingerprint=fp)["error"], "expired")
+        self.assertEqual(pc.ask({"pair_wait": request["session"]})["error"], "expired")
+        self.assertFalse(os.path.exists(self.keys))
+
+    def test_review_card_and_interactive_keys_and_revoke_only_one(self):
+        c = self.start()
+        self.turn_on()
+        # Prepared-card keys are in authorized_keys before their first pairing.
+        card = devhelper.parse_key(RSA.replace("me@mac", "on-card"))
+        devhelper.add_key(self.keys, card)
+        pc, _, _ = self.pair()
+        self.addCleanup(pc.close)
+        fp = self.pending()["fingerprint"]
+        self.assertTrue(c.call("devmode_pair", accept=True, fingerprint=fp)["ok"])
+        self.sup.authorize = lambda m: m["token"] == "manage" and m["action"] in ("devmode_keys", "devmode_revoke")
+        review = c.call("devmode_keys", token="manage")
+        self.assertEqual(review["keys"], [
+            {"fingerprint": card.fingerprint(), "comment": "on-card", "name": ""},
+            {"fingerprint": fp, "comment": "me@mac", "name": "Chris's Mac"}])
+        self.assertEqual(c.call("devmode_revoke", fingerprint=fp)["error"], "parent_required")
+        self.assertEqual(len(devhelper.installed_keys(self.keys)), 2)
+        self.assertFalse(any(a[0] == "pkill" for _, a in self.ran))
+        r = c.call("devmode_revoke", token="manage", fingerprint=fp)
+        self.assertTrue(r["ok"])
+        self.assertEqual(self.sup.authorizations[-1]["target"], fp)
+        self.assertEqual(r["keys"], review["keys"][:1])
+        self.assertGreater(r["keys_revision"], review["keys_revision"])
+        self.assertEqual([a for _, a in self.ran if a[0] == "pkill"],
+                         [["pkill", "-KILL", "-u", str(os.getuid()), "-x", "sshd|sshd-session"]])
+        self.assertTrue(self.svc.devmode.listening)
+        self.assertEqual(c.call("devmode_revoke", token="manage", fingerprint=fp)["error"], "key_not_found")
+        self.stop()
+        self.assertEqual(self.start().call("devmode_keys", token="manage")["keys"], review["keys"][:1])
+
+    def test_revoke_reports_failure_to_disconnect_and_cancels_pending_duplicate(self):
+        c = self.start()
+        self.turn_on()
+        devhelper.add_key(self.keys, devhelper.parse_key(ED))
+        pc, _, request = self.pair()
+        self.addCleanup(pc.close)
+        self.replies["pkill"] = (2, "", "failed")
+        r = c.call("devmode_revoke", fingerprint=self.pending()["fingerprint"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "session_close_failed")
+        self.assertEqual(r["keys"], [])
+        self.assertEqual(pc.ask({"pair_wait": request["session"]})["error"], "declined")
+        self.assertEqual(c.call("devmode_pair", accept=True)["error"], "not_pending")
+
+    def test_review_detects_external_replacement_at_the_same_count(self):
+        self.patch(devmode, "STATE_CHECK_S", 0.1)
+        devhelper.add_key(self.keys, devhelper.parse_key(ED))
+        c = self.start()
+        rev = c.call("devmode_keys")["keys_revision"]
+        with open(self.keys, "w") as f:
+            f.write(RSA + "\n")
+        self.dev(lambda d: d["keys"] == 1 and d["keys_revision"] > rev)
+        self.assertEqual(c.call("devmode_keys")["keys"][0]["fingerprint"], devhelper.parse_key(RSA).fingerprint())
 
 
 class Pairing(DevBase):
@@ -851,11 +938,8 @@ class Pairing(DevBase):
         b, hb = self.hello()
         self.assertEqual((hb["ok"], hb["error"]), (False, "slow_down"))
         self.assertEqual(hb["retry_s"], 1)
-        if socket.has_dualstack_ipv6():
-            c = Computer(self.port(), host="::1")
-            r = c.ask({"pair": 1, "key": ED, "commit": their_commit(NC)})
-            self.assertEqual(r["error"], "slow_down", "shared: more addresses don't buy more")
-            c.close()
+        r = self.svc.devmode.pairer.hello({"peer": "::1"}, {"pair": 1, "key": ED, "commit": their_commit(NC)})
+        self.assertEqual(r["error"], "slow_down", "shared: more addresses don't buy more")
         # pair_wait isn't a new request: it's never held back.
         ra = a.ask({"reveal": NC.hex()})
         w = self.wait_on(ra["session"])

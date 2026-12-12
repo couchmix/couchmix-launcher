@@ -585,6 +585,7 @@ class OverTheSocket(unittest.TestCase):
             results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr",
             wlopm="wlopm", drm=os.path.join(self.tmp, "drm"), kernel_cmdline=os.path.join(self.tmp, "none"),
             power_dry_run=True, launcher_dir=self.tmp, console_dir=self.tmp, runner_stamp=os.path.join(self.tmp, "s"),
+            devmode_keys=os.path.join(self.tmp, "authorized_keys"), devmode_groups=[],
             nmcli="nmcli", boot_cmdline=boot, iso3166=iso, regdb=os.path.join(self.tmp, "no-regdb"))
         self.svc = Service(args, randr=FakeRandr("samsung-4k30"), audio=FakeAudio([HDMI0, HDMI1]),
                            run=self.radio.run)

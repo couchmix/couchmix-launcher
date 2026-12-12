@@ -44,6 +44,23 @@ folder name to generate a slug. Changing a slug gives the game a new
 identity and separate saves. You can change `title` freely. It defaults
 to the slug. Set `players` to a number from 1 to 8 (default 1).
 
+### Content for families
+
+Run `couchmix rate` to add optional content information to a native or web
+game. The questionnaire works offline. Include optional features that players
+can enable. Type `q` to cancel, or confirm the summary to write the selected
+game's `content_rating` in `couchmix.json`.
+
+The field uses [OARS 1.1](https://github.com/hughsie/oars/blob/master/specification/oars-1.1.md)
+and accepts `money-advertising` from the [official questionnaire](https://hughsie.github.io/oars/generate.html).
+Each value is `unknown`, `none`, `mild`, `moderate` or `intense`. Omitting
+the entire field leaves the game unrated. Within a declaration, omitted
+attributes mean `none`. Set an attribute to `unknown` when unsure.
+
+Use `couchmix check` to validate your answers. The console identifies this
+information as developer-reported. Parents decide which installed releases
+can run and which can go online.
+
 ### Web games
 
 Export a static site with all the JavaScript, WebAssembly, fonts, sounds
@@ -222,7 +239,7 @@ directory to add it to the root manifest. Each game keeps its own
 the root skips other games' subdirectories when scanning, syncing, or
 packing its source files. Games that use the same directory share its files.
 
-Use `--game <slug>` to select an entry for `dev`, `push`, `check`, `pack` or
+Use `--game <slug>` to select an entry for `dev`, `push`, `check`, `rate`, `pack` or
 `release`. Without it, the CLI selects the only game in a single-game
 repository. In a multi-game repository, it searches the current directory
 and then its parents for the closest game folder. For example, you can

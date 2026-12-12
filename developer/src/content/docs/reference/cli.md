@@ -20,7 +20,7 @@ couchmix -C games/pong dev --console den
 
 In a [repository with several games](/docs/build/multiple-games/),
 `--game` takes a slug from [couchmix.json](/docs/reference/manifest/).
-It works with `check`, `dev`, `run`, `push`, `pack` and `release`.
+It works with `check`, `rate`, `dev`, `run`, `push`, `pack` and `release`.
 If your kit doesn't recognize this option, [check its version](/docs/start/install/#check-your-kit-version).
 
 ## Create and check a game
@@ -45,9 +45,16 @@ using `--force`. It replaces the selected game entry and regenerates its
 settings and workflow. Both `new` and `init` accept `--agents` to write
 playtesting instructions in `AGENTS.md`.
 
+### couchmix rate
+
+`couchmix rate` asks about a game's [content and interactive features](/docs/reference/manifest/#content-and-interactive-features).
+Press Enter to keep the suggested answer or type `q` to cancel.
+Confirm the summary to save your answers in `couchmix.json`.
+
 ### couchmix check
 
-`couchmix check` runs the local build and checks the launch target.
+`couchmix check` validates any content declaration, runs the local build
+and checks the launch target.
 It doesn't need a console. Add `--json` for scripts.
 
 ```sh

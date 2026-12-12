@@ -82,6 +82,7 @@ class Record:
     tag: str | None
     asset_id: str | None
     prerelease: bool = False
+    content_rating: dict | None = None
 
 
 def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=None, prerelease=False, target=None):
@@ -112,4 +113,5 @@ def directory_record(gid, path, title=None, pinned=True, *, tag=None, asset_id=N
         tag,
         asset_id,
         bool(prerelease),
+        game.content_rating,
     )

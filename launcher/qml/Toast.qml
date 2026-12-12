@@ -36,7 +36,8 @@ Rectangle {
             }
         } else {
             into.stop()
-            if (root.frozen) {
+            if (root.frozen || backend.header.restricted) {
+                label.text = ""
                 opacity = 0
                 offset = 40 * u
             } else {

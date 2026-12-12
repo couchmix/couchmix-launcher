@@ -104,6 +104,9 @@ class FakeSupervisor:
         self.quit_s = quit_s  # how long the game takes to go
         self.within_s = within_s  # what the quit reply says it can take
         self.cmds = []
+        self.authorizations = []
+        self.authorize = lambda msg: True  # controls off
+        self.locks = []
         self.conns = []
         self.idle_at = None
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -148,11 +151,19 @@ class FakeSupervisor:
                     reply = {"ok": True, **({"within_s": self.within_s} if self.within_s is not None else {})}
                     if not self.hang:
                         threading.Timer(self.quit_s, self.quit_done).start()
+                elif msg["cmd"] == "parental_authorize_system":
+                    self.authorizations.append(msg)
+                    reply = {"ok": self.authorize(msg)}
+                elif msg["cmd"] == "parental_lock":
+                    self.locks.append(msg["reason"])
+                    reply = {"ok": True}
                 else:
                     reply = {"ok": False, "error": "no game"}
                 c.sendall((json.dumps({**reply, "reply_to": msg["cmd"]}) + "\n").encode())
         except OSError:
             return
+        finally:
+            c.close()
 
     def quit_done(self):
         self.say({"event": "saved", "game": "g1"})
@@ -164,6 +175,7 @@ class FakeSupervisor:
     def close(self):
         if self.status_gate is not None:
             self.status_gate.set()
+        self.srv.shutdown(socket.SHUT_RDWR)
         self.srv.close()
         for c in self.conns:
             c.close()
@@ -268,6 +280,8 @@ class Base(unittest.TestCase):
             results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr", wlopm="wlopm",
             drm=self.drm, kernel_cmdline=self.cmdline_path(), power_dry_run=dry_run,
             launcher_dir=os.path.join(self.tmp, "launcher"), nmcli="nmcli",
+            devmode_keys=os.path.join(self.tmp, ".ssh", "authorized_keys"),
+            devmode_root=self.tmp, devmode_helper=os.path.join(self.tmp, "no-helper"), devmode_groups=[],
             setup_marker=os.path.join(self.tmp, "first-setup"), machine_id=os.path.join(self.tmp, "machine-id"),
             console_dir=os.path.join(self.tmp, "console"), runner_stamp=os.path.join(self.tmp, "stamp"))
 
@@ -765,6 +779,44 @@ class MakeAnnouncer(Base):
         self.assertEqual(svc.announcer.changed, svc.net_changed)
 
 
+class ParentAuthorization(Base):
+    def test_permissions_fail_closed_when_supervisor_is_unavailable(self):
+        c = self.start()
+        self.assertEqual(c.call("time_zone", set="Asia/Tokyo", token="offline")["error"], "parent_required")
+        self.assertEqual(c.call("devmode", on=True)["error"], "parent_required")
+        self.assertEqual(c.call("power", action="firmware_setup")["error"], "parent_required")
+        self.assertTrue(c.call("time_zone")["ok"])
+        self.assertTrue(c.call("wifi_scan")["ok"])
+        self.assertTrue(c.call("devmode")["ok"])
+        self.assertTrue(c.call("power", action="reboot")["ok"])
+
+    def test_check_protected_actions_against_their_actual_targets(self):
+        c = self.start(sup_state="idle")
+        self.sup.authorize = lambda m: False
+        for cmd, args, target in (
+            ("devmode", {"on": True}, "on"),
+            ("devmode", {"on": False}, "off"),
+            ("power", {"action": "firmware_setup"}, "firmware_setup"),
+            ("time_zone", {"set": "Asia/Tokyo"}, "Asia/Tokyo"),
+            ("install_start", {"id": "disk", "target": "/dev/test"}, "install:disk"),
+            ("install_start", {"id": "disk", "repair": True}, "repair:disk"),
+        ):
+            reply = c.call(cmd, **args, token="private-token", pin="00001234", authorized=True, parental=False)
+            self.assertEqual(reply["error"], "parent_required")
+            self.assertEqual(self.sup.authorizations[-1],
+                             {"cmd": "parental_authorize_system", "action": cmd,
+                              "target": target, "token": "private-token"})
+        self.assertFalse(self.systemctl())
+        log = json.dumps(self.logged("cmd"))
+        self.assertNotIn("private-token", log)
+        self.assertNotIn("00001234", log)
+        self.assertNotIn("private-token", json.dumps(c.msgs))
+        self.assertTrue(c.call("wifi_scan")["ok"])
+        self.assertTrue(c.call("screen_power", on=False)["ok"])
+        self.assertEqual(self.eventually(lambda: self.sup.locks), ["screen_off"])
+        self.assertEqual(len(self.sup.authorizations), 6)
+
+
 class Power(Base):
     def wait_for_power_call(self):
         # "going" reaches clients before pending settings are flushed and logind is called.
@@ -871,7 +923,7 @@ class Power(Base):
 
     def test_firmware_setup_dry_run(self):
         self.replies["busctl"] = (0, 's "yes"\n', "")
-        c = self.start(dry_run=True)
+        c = self.start(dry_run=True, sup_state="idle")
         self.assertTrue(c.call("power", action="firmware_setup")["ok"])
         done = c.state(lambda m: (m["power"] or {}).get("state") == "dry_run")
         self.assertEqual(done["power"], {"action": "firmware_setup", "state": "dry_run",
@@ -879,7 +931,7 @@ class Power(Base):
         self.assertEqual(self.systemctl(), [])
 
     def test_firmware_setup_passes_flag(self):
-        c = self.start(dry_run=False)
+        c = self.start(dry_run=False, sup_state="idle")
         self.assertTrue(c.call("power", action="firmware_setup")["ok"])
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going"))
         self.assertEqual(self.wait_for_power_call()[1],
@@ -952,6 +1004,7 @@ class Hardening(Base):
              "--boot-cmdline", os.path.join(self.tmp, "no-cmdline"),
              "--timedatectl", "/nonexistent-timedatectl",
              "--devmode-root", self.tmp,
+             "--devmode-keys", os.path.join(self.tmp, "authorized_keys"),
              "--devmode-helper", os.path.join(self.tmp, "no-helper")],
             env={**os.environ, "PYTHONPATH": os.path.dirname(HERE)},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

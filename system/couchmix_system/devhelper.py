@@ -93,6 +93,7 @@ import contextlib
 import errno
 import grp
 import hashlib
+import io
 import json
 import os
 import pwd
@@ -242,40 +243,24 @@ def count_keys(path):
     """How many lines in an authorized_keys file could be keys (any line
     that isn't blank or a comment, options and all), or 0."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return sum(1 for ln in f if ln.strip() and not ln.lstrip().startswith("#"))
+        return sum(1 for ln in _read_keys(path).split(b"\n") if ln.strip() and not ln.lstrip().startswith(b"#"))
     except OSError:
         return 0
 
 
-def add_key(path, key):
-    """key appended to the authorized_keys file at path, unless it's there
-    already: True if it was added. Run as the file's owner. The file is
-    written again beside it and renamed over it, what was in it kept byte
-    for byte, so it's never seen half written; ~/.ssh is made 0700 if it
-    isn't there, the file is 0600."""
-    d = os.path.dirname(path)
-    os.makedirs(d, mode=0o700, exist_ok=True)
+def _read_keys(path):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        old = b""
-    else:
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise OSError(errno.EINVAL, f"{path} is not a regular file")
-            with os.fdopen(fd, "rb") as f:
-                fd = -1
-                old = f.read()
-        finally:
-            if fd >= 0:
-                os.close(fd)
-    for have in key_lines(old.decode("utf-8", "replace")):
-        if have.blob == key.blob:
-            return False
-    sep = b"\n" if old and not old.endswith(b"\n") else b""
-    data = old + sep + key.line().encode() + b"\n"
-    tmp = os.path.join(d, f".authorized_keys.couchmix-{os.getpid()}")
+        return b""
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, f"{path} is not a regular file")
+        return f.read()
+
+
+def _write_keys(path, data):
+    tmp = os.path.join(os.path.dirname(path), f".authorized_keys.couchmix-{os.getpid()}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -287,6 +272,71 @@ def add_key(path, key):
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
+
+
+def add_key(path, key):
+    """Append a plain key unless it's there already. Keep the original bytes
+    and write beside the file before renaming over it, as the file's owner."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    old = _read_keys(path)
+    for have in key_lines(old.decode("utf-8", "replace")):
+        if have.blob == key.blob:
+            return False
+    sep = b"\n" if old and not old.endswith(b"\n") else b""
+    _write_keys(path, old + sep + key.line().encode() + b"\n")
+    return True
+
+
+def _installed_key(line):
+    """Identify an existing OpenSSH credential by its public blob. Review
+    also covers keys with options and hardware keys installed outside the
+    pairing flow. Only parse_key accepts keys for new pairings."""
+    line = line.lstrip()
+    if not line or line.startswith(b"#"):
+        return None
+    if not line.startswith((b"ssh-", b"ecdsa-", b"sk-")):
+        # One options field can contain quoted spaces and escaped quotes.
+        options = re.match(rb'^(?:[^"\s]|"(?:[^"\\]|\\.)*")+\s+', line)
+        if not options:
+            return None
+        line = line[options.end():]
+    parts = line.split(None, 2)
+    if len(parts) < 2:
+        return None
+    kind, encoded = parts[:2]
+    try:
+        blob = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+    if not blob.startswith(len(kind).to_bytes(4, "big") + kind):
+        return None
+    comment = parts[2] if len(parts) > 2 else b""
+    comment = bytes(c for c in comment if 0x20 <= c < 0x7f).decode().strip()[:COMMENT_MAX]
+    return Key(kind.decode("ascii", "replace"), blob, comment)
+
+
+def installed_keys(path):
+    """One entry per credential, even if it occurs on several lines."""
+    keys = {}
+    for line in _read_keys(path).split(b"\n"):
+        key = _installed_key(line)
+        if key:
+            keys.setdefault(key.fingerprint(), key.comment)
+    return keys
+
+
+def revoke_key(path, target):
+    """Remove every occurrence of one fingerprint and preserve all other bytes."""
+    old = _read_keys(path)
+    keep = []
+    for line in io.BytesIO(old):
+        key = _installed_key(line)
+        if not key or key.fingerprint() != target:
+            keep.append(line)
+    new = b"".join(keep)
+    if new == old:
+        return False
+    _write_keys(path, new)
     return True
 
 

@@ -32,7 +32,7 @@ if [[ $refresh = 1 || ! -s $dest/rootfs.tar.zst ]]; then
     mapfile -t qt < <(grep -vE '^(#|$)' "$repo/launcher/packages.txt")
     packages=("${PKGS_CONSOLE[@]}" "${qt[@]}" zstd gdisk fdisk e2fsprogs cloud-guest-utils dosfstools
               network-manager avahi-daemon libnss-mdns iw rfkill wpasupplicant wireless-regdb
-              sudo polkitd openssh-server systemd-sysv systemd-timesyncd libpam-systemd dbus-user-session kmod)
+              sudo polkitd openssh-server procps systemd-sysv systemd-timesyncd libpam-systemd dbus-user-session kmod)
     deb=http://deb.debian.org/debian
     security=http://deb.debian.org/debian-security
     opt=()

@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library.github import ReleaseError
 from library.registry import parts
 from updater.service import COMMANDS as UPDATE_COMMANDS, UpdateService
+from supervisor.parental import ParentalControls, DENIED, identity  # noqa: E402
 from supervisor.library_service import LibraryService, LIBRARY_COMMANDS, LIBRARY_MUTATIONS  # noqa: E402
 from runner import device_profile, hardware, jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import (PRESSURE_SCAN_INTERVAL, SaveWatch, below_reserve, cache_over, cache_usage,  # noqa: E402
@@ -615,6 +616,7 @@ class Supervisor:
         if self.thread_sampler.identity.get("gpu_render_error"):
             self.events.write("gpu_render_error", detail=self.thread_sampler.identity["gpu_render_error"])
         self.library = LibraryService(self, args.home)
+        self.parental = ParentalControls(self)
         # Wakes the serve loop when a client has output waiting.
         self.stopping = False
         self.wake_r, self.wake_w = os.pipe()
@@ -694,8 +696,13 @@ class Supervisor:
             del c.out[:n]
 
     def broadcast(self, msg, droppable=False):
-        line = (json.dumps(msg) + "\n").encode()
         with self.lock:
+            policy = getattr(self, "parental", None)
+            if policy and policy.enabled:
+                msg = policy.event(msg)
+                if msg is None:
+                    return
+            line = (json.dumps(msg) + "\n").encode()
             for c in list(self.clients):
                 self.send_line(c, line, droppable)
 
@@ -709,6 +716,8 @@ class Supervisor:
         closes it, so no closed fd is left in the selector to be reused."""
         if c in self.clients:
             self.clients.remove(c)
+            if getattr(self, "parental", None):
+                self.parental.disconnect(c)
         c.out.clear()
         try:
             c.sock.shutdown(socket.SHUT_RDWR)
@@ -829,7 +838,7 @@ class Supervisor:
         self.broadcast(ev)
         return {"ok": False, "reason": reason, "detail": detail}
 
-    def launch(self, game, conn=None):
+    def launch(self, game, conn=None, *, once=None):
         """Hold the installation stable through startup and its files until exit."""
         with self.lock:
             if self.game:
@@ -838,6 +847,10 @@ class Supervisor:
                 game = ":".join(parts(game))
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            policy = getattr(self, "parental", None)
+            restricted = policy and policy.restricted
+            if restricted and not once and not policy.visible(game):
+                return DENIED
             if game in self.library.installing:
                 return {"ok": False, "error": "downloading", "detail": "Wait for this installation to finish."}
             store = self.library.store
@@ -849,12 +862,21 @@ class Supervisor:
             try:
                 publication, directory = store.hold_launch(game)
                 rec = store.game(game)
+                if once:
+                    if not restricted or once != identity(rec):
+                        return DENIED
+                    internet = False
+                elif restricted:
+                    internet = policy.approval(rec)
+                    if internet is None:
+                        return DENIED
+                else:
+                    internet = store.internet(game)
                 tree = rec["install_dir"]
                 save_dir, cache_dir = str(store.save_dir(game)), str(store.cache_dir(game))
                 for path in (save_dir, cache_dir):
                     os.makedirs(path, exist_ok=True)
                 data_dir = store.data_dir(game)
-                internet = store.internet(game)
                 initial = store.downloads.usage(data_dir)
                 label = game.replace(":", "-").replace("/", "-")
                 g = self.new_game(game, game, profile, label, save_dir, cache_dir, tree=tree)
@@ -874,11 +896,16 @@ class Supervisor:
             self.game = g
             g.data_path = str(data_dir)
             g.internet = internet
+            g.play_once_request = g.play_once = once is not None
+            g.adult_run = not restricted
+            g.release_identity = (rec.get("tag"), rec.get("asset_id"))
             g.initial_data = initial
             wait = self.pads_wait()
             # couchmix-input makes the game's pads on this, and says so.
             g.pads_due = time.monotonic() + wait if wait else 0.0
             self.set_state("launching")
+            if once:
+                self.library.changed()
             threading.Thread(target=self.start_when_ready, args=(g, conn, rec["title"]), daemon=True).start()
             return None
 
@@ -985,7 +1012,11 @@ class Supervisor:
                                     r.get("detail") or r.get("error", "launch failed"))
                     self.back_to_idle()
             if conn is not None:
-                self.reply(conn, {**r, "reply_to": "launch"})
+                reply_to = "parental_play_once" if getattr(game, "play_once_request", False) else "launch"
+                cancelled = r.get("ok") and r.get("ended") == "cancelled"
+                if not cancelled and getattr(self, "parental", None) and not self.parental.visible(game.game_id):
+                    r = DENIED
+                self.reply(conn, {**r, "reply_to": reply_to})
 
     def start_game(self, g):
         """spawn_game, whose own failures are refusals. Anything else it
@@ -2020,6 +2051,8 @@ class Supervisor:
             self.events.write("later_slots_applied", slots=self.slots)
         self.focus("couchmix-launcher")
         self.set_state("idle")
+        if getattr(self, "parental", None) and self.parental.enabled:
+            self.library.changed()
 
     # ── playtime ──
     def front(self, game):
@@ -2306,6 +2339,8 @@ class Supervisor:
                 return {"ok": False, "error": f"no paused game (state {self.state})"}
             if game.exited.is_set():
                 return {"ok": False, "error": "the game has ended"}
+            if getattr(self, "parental", None) and not self.parental.can_resume(game):
+                return DENIED
             if game.kill_reason:
                 # On its way out (a Quit saving, or a kill): in front again
                 # it would show its last moments and drop back to the menu,
@@ -2664,9 +2699,15 @@ class Supervisor:
         cmd = msg.get("cmd")
         if not isinstance(cmd, str):
             return {"ok": False, "error": "expected a command name"}
+        policy = getattr(self, "parental", None)
+        if cmd.startswith("parental_"):
+            result = policy.command(conn, msg)
+            if result is None:
+                return None  # Play once replies when startup finishes.
+            return {**result, "parental": policy.state()}
         self.events.write("cmd", cmd=cmd, t_client=msg.get("t"))
         if cmd in UPDATE_COMMANDS:
-            return self.updates.command(cmd, msg)
+            return self.updates.command(cmd, msg, conn=conn)
         if (cmd in ("launch", "resume") or cmd in LIBRARY_MUTATIONS) and self.updates.blocked():
             return {"ok": False, "error": "system_update_in_progress"}
         if cmd == "launch":
@@ -2691,15 +2732,19 @@ class Supervisor:
             if msg.get("makes_pads") is True:
                 conn.makes_pads = True
             g = self.game
+            hidden = g and policy and not policy.visible(g.game_id)
+            if hidden:
+                g = None
             sampler = getattr(self, "thread_sampler", None)
             source = sampler.identity.get("launcher_source_sha256") if sampler else None
             return {
                 "ok": True, "update": self.updates.status(),
                 "state": self.state,
-                "failures": dict(self.failures),
+                "failures": policy.failures_for_player() if policy else dict(self.failures),
+                "parental": policy.state() if policy else None,
                 "hardware": self.hardware_profile,
                 "cart": g.cart if g else None,
-                "game": g.game_id if g else None,
+                "game": "restricted" if hidden else g.game_id if g else None,
                 "pid": g.pid if g else None,
                 "game_pid": g.game_pid if g else None,
                 "unit": g.unit if g else None,
@@ -2736,6 +2781,8 @@ class Supervisor:
                 key = ":".join(parts(msg.get("id") or msg.get("game") or msg.get("cart")))
             except ValueError as exc:
                 return {"ok": False, "error": "bad_request", "detail": str(exc)}
+            if policy and not policy.visible(key):
+                return DENIED
             self.failures.pop(key, None)
             self.save_failures(key)
             return {"ok": True}
@@ -2841,8 +2888,7 @@ class Supervisor:
                                                   trace=traceback.format_exc())
                                 resp = {"ok": False, "error": "internal_error", "detail": repr(e)}
                             if resp is not None:  # None: answered later
-                                resp["reply_to"] = msg.get("cmd")
-                                self.reply(c, resp)
+                                self.reply(c, {**resp, "reply_to": msg.get("cmd")})
         finally:
             self.probe_stop.set()
             for key in list(sel.get_map().values()):

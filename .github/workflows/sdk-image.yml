@@ -16,6 +16,7 @@ on:
       - console/runner/__init__.py
       - console/runner/architecture.py
       - console/runner/manifest.py
+      - console/runner/oars.py
       - console/updater/*.py
       - image/update-keys/update-signers
       - dev/couchmix-dev
@@ -30,6 +31,7 @@ on:
       - console/runner/__init__.py
       - console/runner/architecture.py
       - console/runner/manifest.py
+      - console/runner/oars.py
       - console/updater/*.py
       - image/update-keys/update-signers
       - dev/couchmix-dev

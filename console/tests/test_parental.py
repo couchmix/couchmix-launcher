@@ -1,0 +1,308 @@
+"""Exercise parental controls through the public supervisor socket."""
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import time
+import unittest
+
+from game_fixture import Supervisor, fake_runner, fake_starts, stage_game
+from library.registry import directory_record
+from library.store import Store
+from supervisor.clear_parent_pin import clear
+from supervisor.parental import WINDOW, valid_pin
+
+
+PIN = "01374568"
+
+
+def release(slug):
+    return dict(id="github:studio/arcade/" + slug, tag="v1", asset_id="asset-" + slug)
+
+
+class Family(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="family-")
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.game = release("racer")
+        self.hidden = release("hidden")
+        store = Store(self.home)
+        for slug in ("racer", "hidden", "other"):
+            info = release(slug)
+            tree = stage_game(self.home, slug, {"internet": slug != "other", "title": slug.title()})
+            dest = store.github / "studio" / "arcade" / slug / "release-v1"
+            dest.parent.mkdir(parents=True)
+            tree.rename(dest)
+            with store.db:
+                store._upsert(directory_record(info["id"], dest, tag=info["tag"], asset_id=info["asset_id"]))
+        store.close()
+        self.db = sqlite3.connect(self.home / "meta" / "library.sqlite3")
+        self.addCleanup(self.db.close)
+        self.sup = Supervisor(tmp.name, runner=fake_runner(tmp.name), extra=("--hardware-profile", '{"graphics":{}}'))
+        self.addCleanup(self.sup.cleanup)
+        self.c = self.sup.start()
+
+    def ok(self, cmd, **args):
+        result = self.c.call(cmd, **args)
+        self.assertTrue(result["ok"], (cmd, result, self.sup.output()))
+        return result
+
+    def denied(self, cmd, **args):
+        self.assertEqual(self.c.call(cmd, **args).get("error"), "parent_required", cmd)
+
+    def enable(self):
+        return self.ok("parental_setup", pin=PIN)["token"]
+
+    def authorize(self, action="manage", **args):
+        return self.ok("parental_verify", pin=PIN, action=action, **args)["token"]
+
+    def approve(self, token, approved=True, internet=False):
+        entries = [dict(**self.game, approved=approved, internet=internet)]
+        self.assertEqual(self.ok("parental_approve", token=token, games=entries)["skipped"], [])
+
+    def ids(self):
+        return [g["id"] for g in self.ok("library")["games"]]
+
+    def start(self, cmd="launch", **kw):
+        mark = self.c.mark()
+        self.ok(cmd, **kw)
+        self.assertIsNotNone(self.c.wait_event("state", mark, state="running"), self.sup.output())
+        # Both modes unshare the host network. Only online games get a
+        # --block-fd barrier for setup of their private network transport.
+        run = fake_starts(self.sup.root)[-1]
+        self.assertIn("--unshare-net", run["flags"])
+        return run
+
+    def quit(self):
+        mark = self.c.mark()
+        self.ok("quit")
+        self.assertIsNotNone(self.c.wait_event("state", mark, state="idle"), self.sup.output())
+
+    def restart(self):
+        self.sup.kill()
+        self.c = self.sup.start()
+
+    def test_off_by_default_and_locked_commands(self):
+        self.assertFalse(self.ok("status")["parental"]["enabled"])
+        stage_game(self.home / "dev", "local")
+        self.ok("dev_register", slug="local")
+        self.assertEqual(len(self.ids()), 4)
+        token = self.enable()
+        self.assertEqual(self.ids(), [])
+        for cmd in ("remove", "download", "update", "set_internet", "clear_data", "clear_save",
+                    "set_channel", "set_default_channel", "game", "github_cover", "github_search",
+                    "check_update", "dev_register", "reset_failures", "add_profile", "delete_profile"):
+            self.denied(cmd, id=self.hidden["id"], slug="local", authorized=True, token=token)
+        self.denied("launch", game="dev:local")
+        self.denied("parental_setup", pin="1234")
+        self.denied("parental_games", token=True)
+        self.denied("parental_games", token="forged")
+        other = self.sup.client()
+        self.assertFalse(other.call("parental_games", token=token)["ok"])
+        self.assertEqual(len(self.ok("parental_games", token=token)["games"]), 3)
+        self.ok("parental_end", token=token)
+        self.denied("parental_games", token=token)
+        self.assertFalse(self.c.call("parental_clear")["ok"])
+        self.ok("parental_unlock", pin=PIN)
+        self.assertIn("dev:local", self.ids())
+        self.start(id="dev:local")
+        mark = other.mark()
+        self.c.close()
+        self.assertIsNotNone(other.wait_event("state", mark, state="paused", game="restricted"))
+        self.c = other
+        self.denied("resume")
+        self.quit()
+        self.assertNotIn("dev:local", json.dumps(other.msgs[mark:]))
+
+    def test_task_approvals_are_scoped_consumed_and_cleared(self):
+        self.enable()
+        token = self.authorize("time_zone", target="Europe/Rome")
+        system = self.sup.client()
+        def zone(name):
+            return system.call("parental_authorize_system", token=token, action="time_zone", target=name)["ok"]
+        self.assertFalse(zone("Asia/Tokyo"))
+        self.denied("parental_games", token=token)
+        self.assertTrue(zone("Europe/Rome"))
+        self.assertFalse(zone("Europe/Rome"))
+        prior = self.authorize()
+        token = self.authorize("keys")
+        self.ok("parental_end", token=prior)
+        self.denied("parental_games", token=token)
+        self.assertTrue(system.call("parental_authorize_system", action="devmode_keys", token=token)["ok"])
+        self.ok("parental_lock", reason="screen_off")
+        self.denied("parental_authorize_system", action="devmode_keys", token=token)
+        self.assertFalse(self.ok("status")["parental"]["unlocked"])
+
+    def test_shared_bulk_exact_releases_and_profiles(self):
+        jo = self.ok("add_profile", name="Jo")["id"]
+        self.ok("set_internet", id=self.game["id"], enabled=False)
+        token = self.enable()
+        entries = [dict(**g, approved=True, internet=g == self.game) for g in
+                   (self.hidden, self.game, release("other"), release("removed"))]
+        with self.db:
+            self.db.execute("UPDATE games SET asset_id='replacement' WHERE id=?", (self.hidden["id"],))
+        skipped = self.ok("parental_approve", token=token, games=entries)["skipped"]
+        self.assertEqual(skipped, [self.hidden["id"], release("removed")["id"]])
+        self.assertCountEqual(self.ids(), [self.game["id"], release("other")["id"]])
+        self.assertTrue(self.ok("game", id=self.game["id"])["game"]["internet"])
+        self.ok("parental_unlock", pin=PIN)
+        self.ok("set_profile", id=jo)
+        self.assertFalse(self.ok("status")["parental"]["unlocked"])
+        self.denied("parental_games", token=token)
+        self.assertCountEqual(self.ids(), [self.game["id"], release("other")["id"]])
+        run = self.start(id=self.game["id"])
+        self.assertIn(jo, run["binds"]["/save"])
+        self.assertIn("--block-fd", run["flags"])
+        self.quit()
+        self.restart()
+        self.assertIn(self.game["id"], self.ids())
+        self.approve(self.authorize(), approved=False)
+        self.denied("launch", id=self.game["id"])
+        self.assertEqual(self.ids(), [release("other")["id"]])
+        self.ok("parental_unlock", pin=PIN)
+        self.assertNotIn("--block-fd", self.start(id=self.game["id"])["flags"])
+        self.quit()
+
+    def test_setup_while_paused_and_relock_without_switching(self):
+        gid = self.game["id"]
+        self.assertIn("--block-fd", self.start(id=gid)["flags"])
+        self.ok("home")
+        mark = self.c.mark()
+        token = self.enable()
+        self.assertTrue(self.ok("status")["parental"]["resume_locked"])
+        self.assertNotIn(gid, json.dumps(self.c.msgs[mark:]))
+        self.approve(token)
+        self.denied("resume")
+        self.ok("parental_unlock", pin=PIN)
+        self.ok("resume")
+        self.ok("home")
+        for reason in ("screen_off", "manual", "sleep"):
+            self.ok("parental_lock", reason=reason)
+            self.denied("resume")
+            self.assertEqual(self.ok("status")["profile"], "default")
+            self.ok("parental_unlock", pin=PIN)
+        self.ok("parental_lock")
+        self.quit()
+        self.assertNotIn("--block-fd", self.start(id=gid)["flags"])
+        self.ok("home")
+        self.approve(self.authorize(), internet=True)
+        self.denied("resume")
+        self.quit()
+
+    def test_play_once_is_one_offline_run(self):
+        self.enable()
+        token = self.authorize("play_once")
+        self.denied("parental_approve", token=token, games=[])
+        self.denied("parental_play_once", token=token, **dict(self.game, asset_id="stale"))
+        self.denied("parental_play_once", token=token, **self.game)
+        for ending in ("sleep", "exit", "replacement"):
+            token = self.authorize("play_once")
+            start = self.start("parental_play_once", token=token, **self.game)
+            self.assertNotIn("--block-fd", start["flags"])
+            self.assertEqual(self.ids(), [self.game["id"]])
+            self.ok("home")
+            self.ok("resume")
+            self.ok("home")
+            if ending == "sleep":
+                self.ok("parental_lock", reason="sleep")
+            if ending == "replacement":
+                with self.db:
+                    self.db.execute("UPDATE games SET asset_id='replacement' WHERE id=?", (self.game["id"],))
+            if ending != "exit":
+                self.denied("resume")
+                self.assertEqual(self.ids(), [])
+            self.quit()
+            self.assertEqual(self.ids(), [])
+            self.denied("launch", id=self.game["id"])
+
+    def test_play_once_cannot_follow_an_avatar_or_survive_reboot(self):
+        jo = self.ok("add_profile", name="Jo")["id"]
+        self.enable()
+        token = self.authorize("play_once")
+        self.ok("set_profile", id=jo)
+        self.ok("set_profile", id="default")
+        self.denied("parental_play_once", token=token, **self.game)
+
+        token = self.authorize("play_once")
+        self.start("parental_play_once", token=token, **self.game)
+        self.ok("home")
+        self.assertEqual(self.c.call("set_profile", id=jo)["error"], "game")
+        self.quit()
+        self.ok("set_profile", id=jo)
+        self.assertEqual(self.ids(), [])
+        self.denied("launch", id=self.game["id"])
+        self.ok("set_profile", id="default")
+        self.assertEqual(self.ids(), [])
+        token = self.authorize("play_once")
+        self.start("parental_play_once", token=token, **self.game)
+        self.ok("home")
+        self.restart()
+        self.assertEqual(self.ids(), [])
+        self.denied("parental_play_once", token=token, **self.game)
+        self.denied("launch", id=self.game["id"])
+
+    def test_faulty_package_exhausts_play_once_without_a_stale_tile(self):
+        self.enable()
+        token = self.authorize("play_once")
+        path = self.home / "github/studio/arcade/racer/release-v1/couchmix.json"
+        saved = path.read_bytes()
+        path.write_text("{}")
+        result = self.c.call("parental_play_once", token=token, **self.game)
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.ok("status")["state"], "idle")
+        self.assertEqual(self.ids(), [])
+        path.write_bytes(saved)
+        self.denied("parental_play_once", token=token, **self.game)
+        self.denied("launch", id=self.game["id"])
+
+    def test_cooldown_persists_and_never_stops_approved_play(self):
+        self.approve(self.enable())
+        for i in range(5):
+            r = self.c.call(("parental_unlock", "parental_change", "parental_disable")[i % 3], pin="9999")
+            self.assertEqual(r["error"], "wrong_pin")
+        self.restart()
+        r = self.c.call("parental_verify", action="manage", pin="0000")
+        self.assertEqual(r["error"], "cooldown")
+        self.assertGreaterEqual(r["parental"]["retry_after"], WINDOW - 1)
+        deadline = self.db.execute("SELECT until FROM parent_pin").fetchone()[0]
+        self.restart()
+        self.assertEqual(self.c.call("parental_unlock", pin=PIN)["error"], "cooldown")
+        self.assertEqual(deadline, self.db.execute("SELECT until FROM parent_pin").fetchone()[0])
+        self.start(id=self.game["id"])
+        self.quit()
+        with self.db:
+            old = time.time() - WINDOW - 10
+            failures = [old] + [time.time() - 5] * 4
+            self.db.execute("UPDATE parent_pin SET failures=?,until=?", (json.dumps(failures), old))
+        self.restart()
+        self.assertEqual(self.c.call("parental_unlock", pin="0000")["error"], "wrong_pin")
+        self.ok("parental_unlock", pin=PIN)
+        self.restart()
+        self.assertFalse(self.ok("status")["parental"]["unlocked"])
+
+    def test_pin_validation_change_disable_and_offline_clear(self):
+        for bad in ("123", "012345678", "１２３４", "12 4", [], None, 1234):
+            self.assertFalse(valid_pin(bad))
+            self.assertEqual(self.c.call("parental_setup", pin=bad)["error"], "invalid_pin")
+        current = PIN
+        self.enable()
+        for n in range(4, 9):
+            pin = PIN[:n]
+            self.ok("parental_change", pin=current, new_pin=pin)
+            current = pin
+        self.assertNotIn(PIN, json.dumps(self.c.msgs))
+        self.assertNotIn(PIN, self.sup.output())
+        events = self.sup.events()
+        self.assertTrue(events)
+        self.assertNotIn(PIN, json.dumps(events))
+        self.assertNotIn(PIN, str(self.db.execute("SELECT * FROM parent_pin").fetchone()))
+        self.ok("parental_disable", pin=current)
+        self.approve(self.enable())
+        self.sup.kill()
+        clear(self.home)
+        self.c = self.sup.start()
+        self.assertFalse(self.ok("status")["parental"]["enabled"])
+        self.assertEqual(len(self.ids()), 3)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 0)
+        self.assertEqual(self.ok("status")["profile"], "default")

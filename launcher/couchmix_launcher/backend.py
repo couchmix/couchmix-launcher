@@ -161,6 +161,7 @@ class Backend(QObject):
     launchChanged, launch = view_property("launch", "QVariantMap")
     toastChanged, toast = view_property("toast", str)
     toastQuietChanged, toastQuiet = view_property("toastQuiet", bool)
+    parentPanelChanged, parentPanel = view_property("parentPanel", "QVariantMap")
     settingsChanged, settings = view_property("settings", "QVariantMap")
     powerScreenChanged, powerScreen = view_property("powerScreen", "QVariantMap")
 
@@ -172,6 +173,7 @@ class Backend(QObject):
         "allGames": LauncherMenus.all_view,
         "options": LauncherMenus.options_view,
         "header": LauncherMenus.header_view,
+        "parentPanel": LauncherMenus.parent_view,
         "pmenu": LauncherMenus.pmenu_view,
         "whos": LauncherMenus.whos_view,
         "pform": LauncherMenus.pform_view,
@@ -642,7 +644,7 @@ class Backend(QObject):
             Qt.Key_Return: "confirm", Qt.Key_Enter: "confirm", Qt.Key_Select: "confirm",
             Qt.Key_Escape: "back", Qt.Key_Back: "back", Qt.Key_Backspace: "x", Qt.Key_Delete: "delete",
             Qt.Key_PageUp: "lb", Qt.Key_PageDown: "rb", Qt.Key_F1: "home", Qt.Key_Home: "home",
-            Qt.Key_F2: "y", Qt.Key_F3: "start", Qt.Key_Menu: "start"}
+            Qt.Key_F2: "y", Qt.Key_F4: "select", Qt.Key_F3: "start", Qt.Key_Menu: "start"}
 
     def key(self, ev):
         """A key on a real keyboard (for development, and the Mac later):
@@ -685,7 +687,7 @@ class Backend(QObject):
                 self.wrap(c.type_text)(ev.text())
                 return True
         action = self.KEYS.get(k)
-        if action and (action in REPEATS or not ev.isAutoRepeat()):
+        if action and (not ev.isAutoRepeat() or action in REPEATS and not c.pin):
             self.wrap(c.press)(action, "keyboard")
         return True
 

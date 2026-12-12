@@ -383,6 +383,7 @@ class Pairer:
         self.host_key = host_key
         self.nonce = secrets.token_bytes
         self.want_port = self.port = port  # 0: any (tests), and port is the one it got
+        self.loopback = port == 0
         self.wanted = False
         self.listener = None
         self.error = None
@@ -461,8 +462,8 @@ class Pairer:
             self.changed()
 
     def listen(self):
-        """TCP on every address, IPv6 too where there is one."""
-        if socket.has_dualstack_ipv6():
+        """Test listeners stay private. Consoles also accept IPv6 where available."""
+        if not self.loopback and socket.has_dualstack_ipv6():
             try:
                 s = socket.create_server(("", self.want_port), family=socket.AF_INET6,
                                          dualstack_ipv6=True)
@@ -471,7 +472,7 @@ class Pairer:
             except OSError as e:
                 if e.errno == errno.EADDRINUSE:
                     raise
-        s = socket.create_server(("", self.want_port))
+        s = socket.create_server(("127.0.0.1" if self.loopback else "", self.want_port))
         s.setblocking(False)
         return s
 
@@ -809,6 +810,10 @@ class Pairer:
         p = self.pending
         if not p:
             return False, "not_pending"
+        # Authorization can outlast the timer while the service is checking it.
+        if time.monotonic() >= p["until"]:
+            self.expire(p["n"])
+            return False, "expired"
         self.pending = None
         key = p["key"]
         fp = key.fingerprint()
@@ -888,10 +893,10 @@ class DevMode:
     # ── the state ──
     def _stat_state(self):
         out = []
-        for p in (self.paths.state, self.paths.marker):
+        for p in (self.paths.state, self.paths.marker, self.keys_path):
             try:
-                st = os.stat(p)
-                out.append((st.st_mtime_ns, st.st_size, st.st_ino))
+                st = os.stat(p, follow_symlinks=False)
+                out.append((st.st_ctime_ns, st.st_size, st.st_ino))
             except OSError:
                 out.append(None)
         return tuple(out)
@@ -901,6 +906,9 @@ class DevMode:
         sig = self._stat_state()
         st = self.read_hardware()
         with self.lock:
+            # Refresh the parent's review even when one key replaces another.
+            changed = self._state_sig is None or self._state_sig[-1] != sig[-1]
+            st["keys_revision"] = self.status.get("keys_revision", 0) + int(changed)
             self.status = st
             self._state_sig = sig
         return st
@@ -943,8 +951,7 @@ class DevMode:
             self.after(STATE_CHECK_S, self.check_state)
 
     def check_state(self):
-        """Notice when couchmix-devmode-boot (or another root helper run)
-        writes state.json or marker after couchmix-system already started."""
+        """Notice later changes to the state file, marker or authorized keys."""
         with self.lock:
             busy, prev_sig, prev = self.busy, self._state_sig, dict(self.status)
         if not busy and self._stat_state() != prev_sig:
@@ -1039,6 +1046,53 @@ class DevMode:
         with self.lock:
             self.busy, self.error = None, err
         self.changed()
+
+    # ── full console access ──
+    def review(self, revoke=None):
+        """Return the current credentials even after a partial revocation."""
+        if not self.status.get("available"):
+            return ({"ok": False, "error": "not_installed"} if revoke is not None
+                    else {"ok": True, "keys": [], "keys_revision": 0})
+        error = self.revoke(revoke) if revoke is not None else None
+        try:
+            keys = devhelper.installed_keys(self.keys_path)
+        except OSError as e:
+            self.log("devmode_keys_failed", error=str(e)[:200])
+            return {"ok": False, "error": error or "read_failed"}
+        last = self.pairer.last or {}
+        names = {last["fingerprint"]: last["name"]} if last.get("result") == "added" else {}
+        result = {"ok": not error, "keys_revision": self.status.get("keys_revision", 0),
+                  "keys": [{"fingerprint": fp, "comment": comment, "name": names.get(fp, "")}
+                           for fp, comment in keys.items()]}
+        if error:
+            result["error"] = error
+        if error == "session_close_failed":
+            result["detail"] = "Key removed. Restart the console to close any remaining connections."
+        return result
+
+    def revoke(self, fingerprint):
+        if self.busy:
+            return "busy"
+        try:
+            if not devhelper.revoke_key(self.keys_path, fingerprint):
+                return "key_not_found"
+        except OSError as e:
+            self.log("devmode_revoke_failed", error=str(e)[:200])
+            return "write_failed"
+        if self.pairer.pending and self.pairer.pending["key"].fingerprint() == fingerprint:
+            self.pairer.decide(False)
+        # OpenSSH doesn't identify the key in a running session. Stop the
+        # console user's SSH workers after removing the key. The root listener
+        # stays up and other authorized computers can reconnect immediately.
+        try:
+            r = self.run(["pkill", "-KILL", "-u", str(os.getuid()), "-x", "sshd|sshd-session"],
+                         capture_output=True, timeout=3)
+            closed = r.returncode in (0, 1)  # no matching sessions is fine
+        except (OSError, subprocess.TimeoutExpired):
+            closed = False
+        self.log("devmode_revoke", fingerprint=fingerprint, sessions_closed=closed)
+        self.read()
+        return None if closed else "session_close_failed"
 
     # ── pairing ──
     def answer(self, accept):

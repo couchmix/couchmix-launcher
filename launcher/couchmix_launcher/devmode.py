@@ -218,7 +218,7 @@ class DevModeScreen:
         None: over the screens (not over a game in front; it comes when
         they do), and not once it's been answered here."""
         key = self.devpair_key()
-        if key is None or key == self.devpair_answered or self.look() != "content":
+        if self.pin or self.review or key is None or key == self.devpair_answered or self.look() != "content":
             return None
         return self.dev["pair"]["pending"]
 
@@ -240,10 +240,21 @@ class DevModeScreen:
             self.log("devmode_pair_early", accept=yes)
             return
         self.log("devmode_pair_answer", accept=yes, why=why, fingerprint=key[0])
-        if self.system.send(cmd="devmode_pair", accept=yes):
-            self.devpair_answered = key
+        def answer(**grant):
+            if key != self.devpair_key():
+                self.expired_authorization(grant, "The pairing request expired. Try again from the computer.")
+                return
+            if yes and self.controls:
+                grant["fingerprint"] = key[0]
+            if self.system.send(cmd="devmode_pair", accept=yes, **grant):
+                self.devpair_answered = key
+            else:
+                self.say(self.NO_SYSTEM)
+
+        if yes:
+            self.authorize("devmode_pair", key[0], "Grant full console access", answer)
         else:
-            self.say(self.NO_SYSTEM)
+            answer()
 
     # ── the screen ──
     def open_devmode(self, back_to="settings"):
@@ -319,7 +330,8 @@ class DevModeScreen:
         if what == "back":
             self.close_devmode()
         elif what == "on":
-            self.send_system("devmode", on=True)
+            self.authorize("devmode", "on", "Turn on developer mode",
+                           lambda **grant: self.send_system("devmode", on=True, **grant))
         elif what == "off":
             self.confirm = {"cmd": "devmode_off", "id": "devmode", "name": TITLE}
             self.log("confirm_open", cmd="devmode_off")
@@ -327,7 +339,8 @@ class DevModeScreen:
     def devmode_off_answered(self):
         self.confirm = None
         self.log("devmode_off_press")
-        self.send_system("devmode", on=False)
+        self.authorize("devmode", "off", "Turn off developer mode",
+                       lambda **grant: self.send_system("devmode", on=False, **grant))
 
     def devmode_off_words(self):
         gone = "SSH stops and its keys are taken away, and system access too." if self.dev.get("system") \

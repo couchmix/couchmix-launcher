@@ -119,9 +119,9 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                          while it's off
   {"cmd": "quiet", "on": bool}           presses are logged without which they
                                          were, until off or the client goes:
-                                         the launcher's Wi-Fi password keyboard
-                                         is up, and the presses would spell the
-                                         password
+                                         only this client receives presses,
+                                         releases and pad snapshots during
+                                         Wi-Fi password or parent PIN entry
   While a game has the pads (launching, running), a pad test ends, the
   motors stop, and test_pad is refused: the game's rumble
   writes the same hidraw node.
@@ -1268,7 +1268,10 @@ class Service:
     def publish(self, msg, to=None):
         """To every client, or to those in `to`."""
         msg.setdefault("t", time.monotonic())
+        private = self.quiet if msg["event"] in ("press", "release", "pad_state") else None
         for c in list(self.clients if to is None else to):
+            if private and c is not private:
+                continue
             if not c.send(msg):
                 self.drop_client(c)
             elif c.out:
@@ -1792,7 +1795,7 @@ class Service:
                 if not repeat:
                     # Quiet: the password keyboard is up, and the presses
                     # in order would spell what was typed.
-                    self.log("press", **({} if self.quiet else {"action": action}), key=k, slot=s, via=via)
+                    self.log("press", **({} if self.quiet else {"action": action, "via": via}), key=k, slot=s)
                 self.publish({"event": "press", "action": action, "slot": s, "key": k,
                               "repeat": repeat, "via": via})
             else:
@@ -2048,6 +2051,8 @@ class Service:
             on = msg.get("on")
             if not isinstance(on, bool):
                 return {"ok": False, "error": "on is true or false"}
+            if self.quiet and self.quiet is not (c or True):
+                return {"ok": False, "error": "another client is entering a secret"}
             if on != bool(self.quiet):
                 self.log("quiet", on=on)
             self.quiet = (c or True) if on else None

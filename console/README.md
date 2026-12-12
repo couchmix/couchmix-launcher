@@ -249,3 +249,33 @@ turn up during discovery, `Bonded`, Pair errors and calls into the agent:
 ```sh
 bt/run-tests.sh
 ```
+
+## Parental controls
+
+The supervisor owns the console PIN, the rolling failure window and the shared
+approval for each installed GitHub release in `meta/library.sqlite3`. A
+successful PIN prompt authorizes its stated task. Only **Temporarily lift
+restrictions** opens the full library. The session ends when its launcher
+disconnects, the active player changes, the screen turns off, the console
+sleeps or restarts, or someone chooses **Restore restrictions**.
+
+A restricted launch uses the shared internet choice. **Play once** always
+runs offline. Data already downloaded under `data/` stays available to all
+players of the game. A paused adult game needs adult access again, even if a
+child may start the same game offline.
+
+### Forgotten PIN
+
+Close any game first. From a computer that already has **full console
+access**, connect as the console user over SSH and run the following command
+on the console.
+
+```sh
+python3 ~/couchmix-console/supervisor/clear_parent_pin.py
+```
+
+The command stops and restarts the supervisor, turns off controls and clears
+shared approvals and cooldowns. It preserves profiles, saves, installed games,
+normal settings and paired computers. Set a new PIN in Settings and choose
+the shared games again. Without a computer that still has full access there
+is no PIN reset on the console.
