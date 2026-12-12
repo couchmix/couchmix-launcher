@@ -4,14 +4,14 @@ The supervisor launches a web or native Linux game from its installed folder in
 a systemd scope using bubblewrap, seccomp, and a dedicated Wayland proxy. The
 library manages public GitHub releases and developer builds. Input and
 Bluetooth services route controllers and handle the Home button.
-[Making games for Couchmix](../docs/DEVELOPING.md)
+[Making games for Couchmix](https://developer.couchmix.gg/docs/)
 
 The supervisor's data directory defaults to `~/couchmix` and can be set
 with `--home`. Each installed game and Local Dev build needs a root
 `couchmix.json` with exactly one entry in `games` and an explicit launch
 target (`exec` for native builds, `entry` for web packages). The lowercased
 key is the game's slug. The CLI selects that
-entry from the [repository manifest](../docs/DEVELOPING.md#game-folder)
+entry from the [repository manifest](https://developer.couchmix.gg/docs/reference/manifest/)
 when packing or syncing a game.
 
 | Source | Game ID | Game path under the data directory |
@@ -39,6 +39,10 @@ Each game scope requests `TasksMax=15%` of the system-wide task limit.
 Each thread in the game, bubblewrap, and their helper processes counts
 toward it. To set an absolute limit, pass a positive integer with
 `--tasks-max N`.
+
+On PCs with AMD graphics, the supervisor checks GPU memory once a second.
+It adds private resident VRAM and GTT to the game's cgroup memory use
+when enforcing the limit. The out-of-memory event reports the GPU share.
 
 ## Failure evidence
 
@@ -89,7 +93,7 @@ when the OS image is built, including compositor settings, udev rules and
 root helpers. Rebuild the image to apply those changes.
 Developer mode with system access also makes
 the reboot fallback log while you test. Turning developer mode off restores
-the factory application. See [the development guide](../docs/DEVELOPING.md).
+the factory application. See [Flash and develop](../image/README.md#flash-and-develop).
 
 ## On a Radxa ROCK 5C
 

@@ -6,9 +6,9 @@ straight from GitHub and play with an Xbox, PlayStation, or Switch Pro
 controller. Build games in your favorite engine.
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/launcher.png">
-  <source type="image/webp" srcset="docs/launcher.webp">
-  <img src="docs/launcher.gif" alt="Browsing the Couchmix library in the Midday theme and opening the fictional game Bento Club in Discover">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/launcher.png">
+  <source type="image/webp" srcset="assets/launcher.webp">
+  <img src="assets/launcher.gif" alt="Browsing the Couchmix library in the Midday theme and opening the fictional game Bento Club in Discover">
 </picture>
 
 ## Set up a console

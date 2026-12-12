@@ -4,7 +4,8 @@ Couchmix runs native Linux games on Raspberry Pi 5, ROCK 5C, Orange Pi
 5B and x86_64 PCs. RoomGlass discovers public GitHub games and selects a
 release asset for the console's architecture. The development kit syncs unpacked game folders over SSH to Local
 Dev. The supervisor, library, runner and device services live beside the
-launcher in this repository. See the [game contract](docs/DEVELOPING.md)
+launcher in this repository. See the
+[game manifest](sites/developer.couchmix.gg/src/content/docs/reference/manifest.md)
 and [board image instructions](image/README.md).
 
 ## Claim the Pi before you use it

@@ -31,7 +31,7 @@ project_dir=$(pwd)
 (cd "$(mktemp -d)" && "$project_dir/devkit/flash-tools/build.sh" common "$project_dir/image/out")
 ```
 
-The system image (`.img.xz`), its checksum, and `odin2portal-bootstrap.img` are in `image/out/`. Follow the [Portal setup guide](https://couchmix.github.io/couchmix-launcher/devices/ayn-odin-2-portal/) to choose a storage layout and flash over USB-C.
+The system image (`.img.xz`), its checksum, and `odin2portal-bootstrap.img` are in `image/out/`. Follow the [Portal setup guide](https://couchmix.gg/devices/ayn-odin-2-portal/) to choose a storage layout and flash over USB-C.
 
 ### Build stages
 
@@ -47,12 +47,22 @@ couchmix flash --board pi5 --image ./couchmix-launcher-pi5.img.xz --system
 couchmix flash --board rock5c --image ./couchmix-launcher-rock5c.img.xz
 ```
 
-The two Rockchip boards share the MaskROM USB ID `2207:350b`. Select the board explicitly when flashing over USB. On the ROCK 5C, attach an external IPEX antenna for Wi-Fi and Bluetooth and use a fixed 5 V supply rated for the board. See the [flashing instructions](../devkit/README.md#flash-a-console-over-usb) and [hardware qualification guide](../docs/HARDWARE.md).
+The two Rockchip boards share the MaskROM USB ID `2207:350b`. Select the board explicitly when [flashing over USB](../devkit/README.md#flash-a-console-over-usb). On the ROCK 5C, attach an external IPEX antenna for Wi-Fi and Bluetooth and use a fixed 5 V supply rated for the board.
+
+Pi 5 selects the root partition by label. Disconnect other disks with a `ROOT_A` or `ROOT_B` partition before booting. RK3588 boards and installed PCs select the root by partition UUID, so disconnect any byte-for-byte clones.
 
 First boot generates host keys and enables key-only SSH. Pair a computer on the TV or use `couchmix prepare-card` to provision it through the shared FAT volume. System access is required to develop the OS. After pairing, use `console/pi/deploy.sh`, `launcher/deploy.sh` or `system/deploy.sh` with the destination user and host. A deploy copies code into `/data/dev-override` and overlays it at `/opt/couchmix`. To return to the shipped application, run `sudo /usr/local/libexec/couchmix-dev-override disable` on the console.
 
+## Hardware checks
+
+[Claim the shared Pi](../CLAUDE.md#claim-the-pi-before-you-use-it) before testing it. Record the image checksum, firmware version, display mode and output of `couchmix-hw-check --json`. Run a [native game](../console/README.md#native-diagnostics), check display and sound, and pair a Bluetooth controller while Wi-Fi is busy. On the Pi, check [display scanout](../system/pi/check_display.py) and compare frame times with the same game and settings.
+
+Keep a known save on DATA and verify it survives a failed trial boot, a successful update, rollback and repair. Follow the [A/B hardware procedure](spike/README.md#full-gated-candidate) on Pi 5 and ROCK 5C. On a PC, test [repair from the live USB](https://couchmix.gg/devices/x86-64/#repair).
+
 ## CI and releases
 
-The default image matrix discovers release-enabled `board.conf` files and selects native ARM64 or AMD64 runners. Pull requests cache the Debian base by architecture and permitted BSP inputs by lock. Weekly builds, tagged releases and manual publication require verified downloads from the public BSP mirrors. Tagged releases call the image workflow and publish a matching `.records.zip` with package versions and source pointers for each image. Weekly snapshots retain the latest three prereleases. Production OTA signing requires the project's provisioned signing keys. Pull requests and manual candidate builds can sign with an ephemeral test key.
+The default image matrix discovers release-enabled `board.conf` files and selects native ARM64 or AMD64 runners. Pull requests cache the Debian base by architecture and permitted BSP inputs by lock. Weekly builds, tagged releases and manual publication require verified downloads from the public BSP mirrors. Tagged releases call the image workflow and publish a matching `.records.zip` with package versions and source pointers for each image. Weekly snapshots retain the latest three prereleases.
+
+Pull requests and manual `ab_candidate` builds sign OTA manifests with an ephemeral key. Before enabling [signed OTA releases](../.github/workflows/release.yml), complete the [hardware checks](#hardware-checks), replace the [signing placeholders](update-keys/update-signers) with distinct release and recovery public keys, and protect version tags. Set `COUCHMIX_UPDATE_SIGNING_KEY` in the protected `release` environment, keep the recovery key offline, then set the repository variable `COUCHMIX_AB_UPDATES` to `1`.
 
 Orange Pi 5B ships unmodified Rockchip AP6275P Wi-Fi/Bluetooth firmware under `LICENSE.rockchip`. [Orange Pi 5B firmware provenance](boards/opi5b/provenance)
