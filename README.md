@@ -7,7 +7,10 @@ the console each time you save a change on your computer.
 
 [Device guides](https://couchmix.gg/devices/guides/) · [Downloads](https://github.com/couchmix/couchmix-launcher/releases/latest) · [Developer docs](https://developer.couchmix.gg/docs/) · [Contributing](#work-on-couchmix) · [Discord](https://discord.gg/couchmix)
 
-![Couchmix Home in the Midday theme with fictional games in Library and Discover](docs/launcher.png)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/launcher.png">
+  <img src="docs/launcher.gif" alt="Browsing the Couchmix library in the Midday theme and opening the fictional game Bento Club in Discover">
+</picture>
 
 ## Set up a console
 
