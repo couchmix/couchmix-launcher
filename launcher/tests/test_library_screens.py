@@ -277,6 +277,60 @@ class GameInfo(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))  # the full record
         return gid
 
+    def test_support_dialog_shows_one_qr_and_the_entire_host_in_both_modes(self):
+        la = self.start(seed="channels")
+        gid = next(g["id"] for g in la.games if g["name"] == "Comet Dash")
+        host = "ko-fi.com.example.org"
+        url = f"https://{host}/arcade?from=tv#support"
+        with self.fake.lock:
+            self.fake.games[gid].update(data_bytes=123, save={"state": "saved"})
+            self.fake.support[gid] = {"host": host, "url": url, "expires_at": int(time.time()) + 600}
+        self.open("Comet Dash")
+        self.assertTrue(self.pump(lambda: la.page_support))
+        self.assertEqual(la.page_actions()[:2], [("Play", "play"), ("Support developer", "support")])
+        self.assertEqual(la.page_index(), 0)
+        self.draw()
+        self.assertTrue(self.item("repoQr").isVisible())
+        self.on_screen("buttons")
+        self.both("game-info-support")
+        width = self.item("details").width()
+        self.tap_to("Support developer")
+        self.tap("a")
+        self.assertFalse(self.item("repoQr").isVisible())
+        self.assertEqual(self.item("details").width(), width)
+        self.assertTrue(self.item("supportQr").isVisible())
+        self.assertEqual(self.item("supportHost").property("text"), host)
+        self.assertEqual(self.item("supportGame").property("text"), "Comet Dash")
+        self.assertEqual(self.backend.views["dialog"]["qr"], console.qr.encode(url))
+        self.both("support-developer")
+        self.tap("b")
+        self.assertTrue(self.item("repoQr").isVisible())
+        self.assertEqual(la.page_actions()[la.page_index()][1], "support")
+        with self.fake.lock:
+            host = ".".join(["w" * 62] * 4)
+            url = f"https://{host}/".ljust(458, "x")
+            title = "<b>" + "W" * 249 + "</b>"
+            self.fake.games[gid]["title"] = title
+            self.fake.support[gid] = {"host": host, "url": url, "expires_at": int(time.time()) + 600}
+            self.fake.changed()
+        self.assertTrue(self.pump(lambda: la.page_support and la.page_support["url"] == url))
+        self.view.resize(1280, 720)
+        self.tap("a")
+        self.on_screen("supportPanel", (1280, 720))
+        self.assertEqual(self.item("supportGame").property("text"), title)
+        self.assertFalse(self.item("supportGame").property("truncated"))
+        self.assertEqual(self.item("supportHost").property("text"), host)
+        self.assertFalse(self.item("supportHost").property("truncated"))
+        self.shot("support-long")
+        with self.fake.lock:
+            self.fake.support.clear()
+            self.fake.catalog_generation += 1
+            self.fake.broadcast({"event": "catalog_changed", "catalog_generation": self.fake.catalog_generation})
+        self.assertTrue(self.pump(lambda: not la.support_open and not la.pending["game"]))
+        self.assertEqual(la.page_index(), 0)
+        self.assertTrue(self.item("repoQr").isVisible())
+        self.assertNotIn("Support developer", self.backend.views["page"]["actions"])
+
     def test_hardware_note_stays_visible_on_a_full_game_page(self):
         la = self.start()
         self.open("Probe")

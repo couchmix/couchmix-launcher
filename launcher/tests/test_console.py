@@ -430,6 +430,188 @@ class GitHubSearch(Base):
         self.assertEqual(c.search_status, "")
 
 
+class DeveloperSupport(Base):
+    gid = "github:alice/arcade/pong"
+
+    def setUp(self):
+        super().setUp()
+        self.record = game(self.gid, "Pong", tag="v1")
+        self.connect(games=[self.record])
+        self.c.wall_clock = self.clock
+        self.c.open_game(self.gid)
+        self.link = {"url": "https://alice.example/tip?game=pong#thanks", "host": "alice.example",
+                     "expires_at": int(self.clock()) + 10}
+
+    def reply(self, value, **fields):
+        self.c.on_sup({"reply_to": "game", "id": self.gid, "request_id": self.c.page_request,
+                       "catalog_generation": 10, "ok": True, "game": self.record, "support": value, **fields})
+
+    def show(self):
+        self.reply(self.link)
+        self.press("down", "confirm")
+        self.assertEqual(self.c.dialog_view()["kind"], "support")
+
+    def test_late_link_preserves_focus_and_stays_out_of_the_library(self):
+        c = self.c
+        self.press("down")
+        self.reply(self.link)
+        self.assertEqual(c.page_actions()[c.page_index()][1], "check_update")
+        self.assertEqual(c.page_index(), 2)
+        self.assertNotIn("support", c.page_rec)
+        self.assertNotIn("support", c.games[0])
+        self.press("up", "confirm")
+        self.assertEqual(c.dialog_view()["qr"], qr.encode(self.link["url"]))
+        self.press("confirm")
+        self.assertEqual(c.page_sel, "support")
+        self.assertEqual(c.dialog_view(), {})
+        self.press("confirm")
+        c.prompt = {"name": "Pad"}
+        self.assertEqual(c.dialog_view()["kind"], "prompt")
+        self.press("back")
+        self.assertEqual(c.dialog_view()["kind"], "support")
+        self.press("back")
+        self.assertEqual((c.screen, c.page_sel), ("game", "support"))
+
+    def test_expiry_closes_dialog_and_returns_to_primary_without_launching(self):
+        self.show()
+        self.advance(9)
+        self.assertTrue(self.c.support_open)
+        self.advance(1)
+        self.assertEqual(self.c.dialog_view(), {})
+        self.assertEqual(self.c.page_index(), 0)
+        self.assertIsNone(self.c.launch_cmd)
+        self.assertNotIn(("Support developer", "support"), self.c.page_actions())
+
+    def test_clock_change_checked_at_activation_and_wake(self):
+        c = self.c
+        self.reply(self.link)
+        self.press("down")
+        self.clock.t += 10
+        self.press("confirm")
+        self.assertIsNone(c.page_support)
+        self.assertIsNone(c.launch_cmd)
+        self.link["expires_at"] += 10
+        self.show()
+        c.sleep = "off"
+        self.clock.t -= 5
+        c.wake("pad", "confirm")
+        self.assertEqual(c.dialog_view(), {})
+        self.assertIsNone(c.page_support)
+
+    def test_hardware_resume_checks_expiry_even_when_the_screen_did_not_sleep(self):
+        self.show()
+        self.assertEqual(self.c.sleep, "awake")
+        self.clock.t += 10
+        self.c.on_resume()
+        self.assertEqual(self.c.dialog_view(), {})
+        self.assertIsNone(self.c.page_support)
+
+    def test_sleep_stops_timer_and_wake_checks_expiry_before_redrawing(self):
+        self.show()
+        c = self.c
+        c.go_dark("off", 300)
+        self.advance(2)
+        self.assertFalse(c.support_timer)
+        c.wake("pad", "confirm")
+        self.assertTrue(c.support_timer)
+        c.go_dark("off", 300)
+        self.advance(2)
+        self.clock.t += 6
+        c.on_resume()
+        self.assertEqual(c.dialog_view(), {})
+        self.assertIsNone(c.page_support)
+
+    def test_resuming_another_game_with_home_closes_the_modal_immediately(self):
+        c = self.c
+        c.state, c.game = "paused", "dev:other"
+        self.show()
+        self.press("home")
+        self.assertFalse(c.support_open)
+        c.on_sup({"reply_to": "resume", "ok": False})
+        self.assertEqual(c.dialog_view(), {})
+        self.press("confirm")
+        self.assertTrue(c.support_open)
+        c.on_input({"event": "press", "action": "home", "slot": 0, "sent": "resume"})
+        self.assertFalse(c.support_open)
+
+    def test_external_game_closes_modal_and_pauses_timer_until_return(self):
+        self.show()
+        c = self.c
+        c.on_sup({"event": "state", "state": "launching", "game": "dev:other"})
+        self.assertFalse(c.support_open)
+        c.on_sup({"event": "state", "state": "running", "game": "dev:other"})
+        self.advance(2)
+        self.assertFalse(c.support_timer)
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertTrue(c.support_timer)
+        self.assertEqual(c.dialog_view(), {})
+        self.press("confirm")
+        self.assertTrue(c.support_open)
+        c.on_sup({"event": "state", "state": "running", "game": self.gid})
+        self.assertFalse(c.support_open)
+        self.clock.t += 10
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertIsNone(c.page_support)
+
+    def test_changed_link_needs_a_new_press_and_null_or_missing_clears_it(self):
+        self.show()
+        c = self.c
+        c.send_game_cmd("game", self.gid)
+        self.reply({**self.link, "url": "https://alice.example/new"})
+        self.assertEqual(c.dialog_view(), {})
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["qr"], qr.encode("https://alice.example/new"))
+        self.reply(None)
+        self.assertFalse(c.support_open)
+        self.show()
+        c.on_sup({"reply_to": "game", "id": self.gid, "game": self.record, "ok": True})
+        self.assertIsNone(c.page_support)
+
+    def test_expired_malformed_or_mismatched_sidecar_cannot_display_a_qr(self):
+        for fields in ({"url": "http://alice.example"}, {"url": "https://alice.example@elsewhere.example"},
+                       {"url": "https://alice.example/" + "x" * 460}, {"host": "other.example"},
+                       {"url": "https://alice.example:0/", "host": "alice.example:0"},
+                       {"url": "https://faß.example/", "host": "fass.example"},
+                       {"expires_at": "forever"}, {"expires_at": int(self.clock())}):
+            self.reply({**self.link, **fields})
+            self.assertIsNone(self.c.page_support)
+        for request_id in (True, float(self.c.page_request)):
+            self.reply(self.link, request_id=request_id)
+            self.assertIsNone(self.c.page_support)
+        self.reply(self.link, game=game("github:someone/else/other", "Other"))
+        self.assertIsNone(self.c.page_support)
+
+    def test_catalog_revocation_and_new_page_supersede_outstanding_replies(self):
+        self.show()
+        c = self.c
+        old = c.page_request
+        c.on_sup({"event": "catalog_changed", "catalog_generation": 11})
+        self.assertFalse(c.support_open)
+        self.reply(None, catalog_generation=11)
+        self.reply(self.link, request_id=old)
+        self.reply(self.link, request_id=c.page_request)
+        self.assertIsNone(c.page_support)
+        old = c.page_request
+        c.close_game()
+        c.open_game(self.gid)
+        self.reply(self.link, catalog_generation=11, request_id=old)
+        self.assertIsNone(c.page_support)
+        self.reply(self.link, catalog_generation=11)
+        self.assertTrue(c.page_support)
+        c.on_sup_down()
+        self.assertIsNone(c.page_support)
+
+    def test_support_does_not_change_shortcuts_paused_game_or_downloads(self):
+        c = self.c
+        self.reply(self.link)
+        c.state, c.game = "paused", self.gid
+        self.assertEqual(c.page_actions(), [("Resume", "resume")])
+        c.state, c.game = "idle", None
+        c.on_sup({"event": "download", "id": self.gid, "state": "downloading"})
+        self.assertEqual(c.page_actions(), [])
+        self.assertIsNone(c.page_support)
+
+
 class APlays(Base):
     """A on a game: installed, it starts; not installed, it downloads; can't
     be played (or downloading), Game info."""

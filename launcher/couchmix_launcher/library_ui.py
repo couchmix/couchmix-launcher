@@ -3,6 +3,7 @@
 import datetime
 import math
 import time
+from urllib.parse import urlsplit
 
 ACTIVE = ("connecting", "downloading", "verifying", "web_runtime")
 NOT_PROVIDED = "Not provided"
@@ -617,12 +618,40 @@ def downgrade_words(rec, update):
     return f"Release {ver} is available.", "It's older than the installed release.", "Install older release"
 
 
-def actions(rec, dl=None):
+def support_destination(value):
+    """Only the supervisor's validated sidecar can supply a QR. Check that
+    the full domain displayed by the TV agrees with what the phone opens."""
+    if not isinstance(value, dict) or type(value.get("expires_at")) is not int:
+        return None
+    url = value.get("url")
+    if not isinstance(url, str) or not url.isprintable() or "\\" in url or any(c.isspace() for c in url):
+        return None
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or not parsed.netloc.isascii()
+                or parsed.username is not None or parsed.port == 0
+                or len(url.encode("utf-8")) > 458):
+            return None
+        host = parsed.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if parsed.port not in (None, 443):
+            host += f":{parsed.port}"
+    except ValueError:
+        return None
+    if value.get("host") == host:
+        return {"host": host, "url": url, "expires_at": value["expires_at"]}
+    return None
+
+
+def actions(rec, dl=None, *, support=False):
     state = state_of(rec, dl)
     if state == "downloading":
         return []
     if state == "installed":
         out = [("Play", "play")]
+        if support:
+            out.append(("Support developer", "support"))
         if is_updatable(rec):
             update = update_info(rec)
             if failed_update(dl) or rec.get("update_needed") or update.get("state") == "available":
@@ -643,6 +672,8 @@ def actions(rec, dl=None):
     out = []
     if is_updatable(rec) and (rec.get("installable") or state == "failed" and rec.get("installable") is not False):
         out.append(("Install", "download"))
+        if support:
+            out.append(("Support developer", "support"))
     return out + release_actions(rec)
 
 

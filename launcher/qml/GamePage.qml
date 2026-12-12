@@ -189,7 +189,7 @@ Fader {
         objectName: "details"
         x: 720 * page.u
         y: page.below + 22 * page.u  // the first line level with the first button's words
-        width: page.width - x - page.edge - (repoQr.visible ? repoQr.width + 48 * page.u : 0)
+        width: page.width - x - page.edge - (repoQr.hasCode ? repoQr.width + 48 * page.u : 0)
         spacing: 14 * page.u
         readonly property real room: page.floor - y
 
@@ -277,7 +277,8 @@ Fader {
     Column {
         id: repoQr
         objectName: "repoQr"
-        visible: (page.info.qr || {}).size > 0
+        readonly property bool hasCode: (page.info.qr || {}).size > 0
+        visible: hasCode && backend.dialog.kind !== "support"
         width: 256 * page.u
         x: page.width - page.edge - width
         y: page.below + 22 * page.u

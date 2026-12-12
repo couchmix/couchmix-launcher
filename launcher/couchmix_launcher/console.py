@@ -482,11 +482,12 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
     safe_text = staticmethod(safe)
 
     def __init__(self, sup, inp, bt, log, timer, clock=time.monotonic, system=None, place_path=None,
-                 boot_path=None):
+                 boot_path=None, wall_clock=time.time):
         self.sup, self.inp, self.bt = sup, inp, bt
         self.log = log
         self.timer = timer
         self.clock = clock
+        self.wall_clock = wall_clock
         self.started = clock()
         # The supervisor.
         self.state = "idle"
@@ -569,6 +570,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.page_identity = None  # expected GitHub identity for a catalog selection
         self.page_request = 0
         self.catalog_generation = 0
+        self.page_support = None  # never merged into a game record or the library
+        self.support_open = False
+        self.support_checked = None
+        self.support_timer = False
         self.page_sel = None  # the focused action, stable when its label changes
         self.page_idx = 0
         self.page_from = "home"  # where B on Game info goes
@@ -707,6 +712,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.picker = None
             if self.screen == "game":
                 self.page_identity = None
+                self.clear_support()
         if self.screen == "devmode" and name != "devmode":
             self.devmode_left()
         if name != self.screen:
@@ -887,6 +893,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             return ("keep", self.trial_seq)
         if self.confirm and self.at_screens():
             return ("confirm", self.confirm)
+        if self.support_open and self.at_screens():
+            return ("support", self.page)
         return None
 
     def dialog_focus(self):
@@ -915,6 +923,10 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         focus = self.dialog_focus()
         key = self.dlg
         if focus is None:
+            return
+        if key[0] == "support":
+            if action in ("confirm", "back"):
+                self.support_open = False
             return
         if action in ("left", "right"):
             new = "yes" if action == "left" else "no"
@@ -1027,6 +1039,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
                     # is moot and must not reappear stale when it ends.
                     self.confirm = None
                     self.opts = None
+                    self.support_open = False
                 elif not msg.get("sent") and self.state == "idle":
                     self.go_home(f"pad{slot}")
             elif action:
@@ -1292,6 +1305,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         # reappear stale when it ends.
         self.confirm = None
         self.opts = None
+        self.support_open = False
         # Clear at once: the game is in front again before the next frame.
         self.resume_pending = True
         if not self.sup.send(cmd="resume", t=self.clock()):
@@ -1564,6 +1578,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     # ── Game info ──
     def open_game(self, gid, *, catalog_identity=None):
+        self.clear_support()
         rec = self.game_rec(gid) or {"id": gid}
         self.page_from = self.screen
         if self.screen == "all":
@@ -1585,11 +1600,52 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.confirm = self.page = self.page_rec = None
         self.set_screen(self.page_from)
 
+    def clear_support(self):
+        self.page_support = None
+        self.support_open = False
+        self.support_checked = None
+        if self.page_sel == "support":
+            self.page_sel, self.page_idx = None, 0
+
+    def set_support(self, value):
+        destination = lib.support_destination(value)
+        if not destination or not self.page.startswith("github:") or self.paused_key() == ("game", self.page):
+            self.clear_support()
+            return
+        if not self.page_support or destination["url"] != self.page_support["url"]:
+            self.support_open = False
+            self.page_support = destination
+        else:
+            self.page_support["expires_at"] = destination["expires_at"]
+        self.check_support()
+
+    def check_support(self):
+        """Timers use elapsed time. Also check UTC on activation and wake
+        in case the wall clock jumped or the console was suspended."""
+        if not self.page_support:
+            return
+        now = self.wall_clock()
+        expires = self.page_support["expires_at"]
+        if (not self.sup.up or now >= expires or
+                self.support_checked is not None and now < self.support_checked):
+            self.clear_support()
+            return
+        self.support_checked = now
+        # The hidden launcher is frozen. Wake and return from a game both
+        # recheck the deadline before showing the page again.
+        if not self.support_timer and self.sleep == "awake" and self.state not in GAME_FRONT:
+            self.support_timer = True
+            self.timer(max(0.001, min(1, expires - now)), self.support_tick)
+
+    def support_tick(self):
+        self.support_timer = False
+        self.check_support()
+
     def page_actions(self):
         if ("game", self.page) == self.paused_key():
             return [] if self.quitting() else [("Resume", "resume")]
         rec = self.page_rec or {}
-        acts = lib.actions(rec, self.downloads.get(self.page))
+        acts = lib.actions(rec, self.downloads.get(self.page), support=bool(self.page_support))
         if self.page in self.blocked:
             acts = [("Play anyway", "play") if cmd == "play" else (label, cmd) for label, cmd in acts]
         return acts
@@ -1623,7 +1679,13 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def game_action(self, cmd):
         gid = self.page
-        if cmd == "resume":
+        if cmd == "support":
+            self.check_support()
+            if self.page_support:
+                if "qr" not in self.page_support:
+                    self.page_support["qr"] = qr.encode(self.page_support["url"])
+                self.support_open = True
+        elif cmd == "resume":
             self.resume("game_info")
         elif cmd == "play" and self.paused_key():
             self.ask_switch(("game", gid), self.name_of(gid))
@@ -2766,6 +2828,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def on_sup_down(self):
         self.catalog_generation = 0
+        self.clear_support()
+        self.page_request += 1  # invalidate any reply queued by the old connection
         self.switch = None
         self.closing = False
         self.profile_sent = self.profile_deleting = None
@@ -2805,6 +2869,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             self.switch = None  # a game started meanwhile, from somewhere else
             self.opts = None
             self.pmenu = None
+            self.support_open = False
+        elif old in GAME_FRONT:
+            self.check_support()
         if state == "launching":
             # Ours, or started from elsewhere (a tool, the bench): either
             # way the starting screen names what the supervisor says.
@@ -3008,11 +3075,19 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         rec = msg.get("game")
         gid = string(msg.get("id")) or (string(rec.get("id")) if isinstance(rec, dict) else None)
         asked = self.replied("game", gid)
-        if msg.get("request_id") is not None and msg["request_id"] != self.page_request:
+        request_id = msg.get("request_id")
+        if request_id is not None and (type(request_id) is not int or request_id != self.page_request):
             return
         generation = msg.get("catalog_generation")
         if type(generation) is int and generation < self.catalog_generation:
             return
+        if self.page and asked == self.page and self.screen == "game":
+            if (msg.get("ok") and isinstance(rec, dict) and rec.get("id") == self.page
+                    and request_id is not None and type(generation) is int):
+                self.catalog_generation = generation
+                self.set_support(msg.get("support"))
+            else:
+                self.clear_support()
         if not msg.get("ok"):
             if msg.get("error") == "no_such_game" and asked:
                 was_open = self.page == asked
@@ -3119,6 +3194,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.downloads[gid] = msg
         if prev and prev.get("state") == st:
             return
+        if gid == self.page:
+            self.clear_support()
         err = msg["error"] or {}
         self.log("download_seen", id=gid, state=st, got=msg.get("got"), total=msg.get("total"),
                  error=err.get("kind"))
@@ -3457,6 +3534,9 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),
                     "body": body, "yes": yes, "no": "Cancel"}
+        if self.support_open and self.at_screens():
+            return {"kind": "support", "title": safe(lib.display_name(self.page_rec), 256),
+                    "host": self.page_support["host"], "qr": self.page_support["qr"]}
         return {}
 
     def pad_layout(self):
@@ -3664,6 +3744,7 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
 
     def wake(self, source, action):
         old, self.sleep = self.sleep, "awake"
+        self.check_support()
         self.log("screen_wake", source=source, action=action, state=self.state, **{"from": old})
         self.inp.send(cmd="screen", asleep=False)
         if old == "off" or self.dark_sent:
@@ -3845,6 +3926,8 @@ class Console(updates.Updates, netsetup.NetSetup, devmode.DevModeScreen, timezon
         self.log("power_resumed", seq=self.resume_seq)
         if self.sleep != "awake":
             self.wake("resume", None)
+        else:
+            self.check_support()
 
     def check_battery(self):
         """A toast once when handheld battery drops to low (<=15% discharging),
